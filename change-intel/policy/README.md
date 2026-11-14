@@ -1,0 +1,125 @@
+# Test catalogue (`policy/tests.toml`)
+
+The catalogue is the **only** list of security tests the pipeline can run. The engine
+(workstream A) picks from it, CI (workstream C, `ci/`) runs from it, and the benchmark
+(workstream B) labels `required_tests` with its ids.
+
+## The rule
+
+```
+final tests = baseline                                   (always, cannot be removed)
+            ∪ catalogue tests whose categories intersect the assessed categories
+              and whose min_risk <= the assessed risk     (policy, deterministic)
+            ∪ tests the model suggested that exist here   (unknown ids are dropped)
+```
+
+The rule is applied twice: by the engine when it writes `assessment.json`, and again by CI
+(`ci/ci_common.select_tests`) when it builds the matrix. So a test the engine forgot is still
+run, a risk below the deterministic floor is raised back, categories found by deterministic
+signals always count, and a made-up test id never reaches a runner. **The AI can only add tests
+or raise risk.**
+
+Baseline (every change): `sast_semgrep` (Semgrep default rules, new findings only),
+`sca_trivy` (known-vulnerable dependencies, HIGH/CRITICAL), `secrets_gitleaks` (secrets in the
+change's commits). In CI the baseline runs in its own job that does not depend on the assessment
+at all, and `ci/guard_check.py` fails the pipeline if any baseline test is missing from the
+assessment, the matrix or the results.
+
+## Tests
+
+<!-- catalogue-table:start -->
+| Test | Tool | Triggered by | Min risk | Needs | Typical runtime |
+|---|---|---|---|---|---|
+| `sast_semgrep` | semgrep | **baseline: always** | — | git history | 1-4 min |
+| `sca_trivy` | trivy | **baseline: always** | — | — | 30 s - 2 min (vulnerability DB download included) |
+| `secrets_gitleaks` | gitleaks | **baseline: always** | — | git history | 5-30 s |
+| `authz_two_user_tests` | two-user harness | authorization, authentication | low | running app | 10-60 s plus app start |
+| `authn_session_tests` | two-user harness | authentication | medium | running app | 10-30 s plus app start |
+| `sast_semgrep_deep` | semgrep | input_handling, data_access, crypto_secrets, authentication, security_config | low | git history | 2-8 min |
+| `dast_zap_baseline` | zap | security_config, input_handling, logging_errors | low | running app | 2-5 min plus app start |
+| `dast_zap_full` | zap | input_handling | high | running app | 10-30 min plus app start |
+| `secrets_gitleaks_history` | gitleaks | crypto_secrets | medium | git history | 10 s - 3 min (grows with history) |
+| `sast_semgrep_crypto` | semgrep | crypto_secrets | low | git history | 1-4 min |
+| `sca_osv_scanner` | osv-scanner | dependencies | low | — | 20 s - 2 min |
+| `sca_trivy_all` | trivy | dependencies | medium | — | 30 s - 2 min |
+| `iac_checkov` | checkov | infrastructure_iac | low | — | 1-5 min |
+| `iac_trivy_config` | trivy | infrastructure_iac, containers | low | — | 20 s - 2 min |
+| `container_trivy_hadolint` | hadolint | containers | low | — | under 10 s |
+| `container_trivy_image` | docker+trivy | containers | medium | — | 2-10 min (image build dominates) |
+| `ci_actionlint_zizmor` | actionlint+zizmor | ci_cd_pipeline | low | — | under 20 s |
+| `sast_semgrep_framework` | semgrep | security_config | low | git history | 1-3 min |
+| `sast_semgrep_logging` | semgrep | logging_errors | low | git history | under 1 min |
+
+Coverage by category (added tests, lowest trigger first):
+
+| Category | Tests |
+|---|---|
+| `authentication` | `authz_two_user_tests` (low+), `sast_semgrep_deep` (low+), `authn_session_tests` (medium+) |
+| `authorization` | `authz_two_user_tests` (low+) |
+| `data_access` | `sast_semgrep_deep` (low+) |
+| `input_handling` | `sast_semgrep_deep` (low+), `dast_zap_baseline` (low+), `dast_zap_full` (high+) |
+| `crypto_secrets` | `sast_semgrep_deep` (low+), `sast_semgrep_crypto` (low+), `secrets_gitleaks_history` (medium+) |
+| `dependencies` | `sca_osv_scanner` (low+), `sca_trivy_all` (medium+) |
+| `infrastructure_iac` | `iac_checkov` (low+), `iac_trivy_config` (low+) |
+| `containers` | `iac_trivy_config` (low+), `container_trivy_hadolint` (low+), `container_trivy_image` (medium+) |
+| `ci_cd_pipeline` | `ci_actionlint_zizmor` (low+) |
+| `security_config` | `sast_semgrep_deep` (low+), `dast_zap_baseline` (low+), `sast_semgrep_framework` (low+) |
+| `logging_errors` | `dast_zap_baseline` (low+), `sast_semgrep_logging` (low+) |
+<!-- catalogue-table:end -->
+
+The table is generated: `python ci/catalogue_doc.py --write` (a test fails if it is stale).
+
+How the choices were made:
+
+* **Cheap and precise first.** Each category gets a fast static test at `low` (seconds to a few
+  minutes). Slower tests that need a running app or an image build start at `medium`; the ZAP
+  *full* (active) scan only at `high`, and only against the app started inside the job.
+  One exception: the ZAP *baseline* is passive (spider + header/cookie/CORS/error checks, no
+  attacks), so it starts at `low` for `input_handling`, `security_config` and `logging_errors`.
+* **Tuned on the benchmark's dev split** (`benchmark/`, never the holdout). The labels showed CORS,
+  CSRF, XSS and path changes that the rules rate `low` but that still need the ZAP baseline, and
+  secret-key, JWT, TLS-verification and password-hash changes that need the deep Semgrep rulesets
+  (`p/security-audit` covers them), so `sast_semgrep_deep` is also triggered by `crypto_secrets`,
+  `authentication` and `security_config`. Rules-only dev test recall went from 46.8% to 58.7% for
+  0.33 more added tests per case (0 more on benign changes); the rest of the misses are changes
+  the rules do not detect or put in another category, which the catalogue cannot fix.
+* **Two databases for dependencies.** Trivy (baseline, HIGH/CRITICAL, fixable) plus OSV-Scanner
+  and a full Trivy run (all severities, unfixed, licenses) when dependencies changed.
+* **Access control needs a behavioural test.** Scanners rarely catch a removed `@login_required`
+  or owner check, so `authz_two_user_tests` logs in as two users and checks that user B and an
+  anonymous client cannot read, change or delete user A's objects (`ci/authz/README.md`).
+* **Own Semgrep rules where the registry is thin**: `semgrep/logging-errors.yml` (secrets in log
+  calls, exception text or tracebacks returned to clients, silenced security exceptions) and
+  `semgrep/security-config.yml` (CORS wildcard with credentials, cookie flags off, CSRF off, TLS
+  verification off, debug on). Each rule file has a test file next to it
+  (`semgrep --test --metrics off policy/semgrep`).
+* **Ids kept stable.** The ids from the engine's seed catalogue and the SPEC examples are kept
+  (`container_trivy_hadolint` now runs hadolint; Trivy's Dockerfile checks run in
+  `iac_trivy_config`, which `containers` also triggers).
+
+## Fields
+
+| Field | Meaning |
+|---|---|
+| `tool` | tool(s) used, informational |
+| `categories` | SPEC categories that trigger the test; `[]` for baseline tests |
+| `min_risk` | lowest assessed risk that triggers it (`none` < `low` < `medium` < `high` < `critical`) |
+| `description` | purpose in one line; the engine shows it to the model |
+| `runner` | `cmd`, `each` (per matching file), `image` (build each Dockerfile, then scan), `zap`, `authz` |
+| `commands` | argv lists, run without a shell from the target checkout |
+| placeholders | `{target}` `{reports}` `{engine}` `{policy}` `{base}` `{head}` `{file}` `{image}` `{app_url}` `{n}` |
+| `applies_to` / `each` | globs; no match = `not_applicable` (passes) |
+| `findings_exit` | exit codes that mean "found something"; any other non-zero code = error |
+| `needs` | tools from `ci/tools.lock.toml` (pinned versions, SHA-256 checked) |
+| `needs_app`, `needs_history` | the job starts the app / fetches full git history |
+| `timeout_minutes`, `expected_runtime`, `docs` | limits and documentation |
+
+## Changing the catalogue
+
+1. Edit `tests.toml`. New tools go in `ci/tools.lock.toml` with an exact version and SHA-256.
+2. `python ci/catalogue_doc.py --write` to refresh the table above.
+3. `uv run --no-project --with pytest --with pyyaml python -m pytest ci/tests demo/tests`
+   (checks every category is covered, every placeholder is known, every tool is pinned,
+   the baseline is intact, and the file still parses the way the engine reads it).
+4. Never remove a baseline test or give one categories: the guard and the tests will fail.
+   Changing the baseline is a SPEC change (agree with the team first).

@@ -1,0 +1,546 @@
+# Path rules: which changed files point at security-sensitive areas.
+#
+# A path hit says "risk may live here", never "this is risky". So path rules are `low`, with a
+# few `medium` exceptions for files that are security material in themselves (private keys,
+# keystores). Content rules (content.toml) and the model raise risk from there.
+#
+# Matching (see rules/README.md and check.py:glob_to_regex):
+#   - globs are matched case-insensitively against the repo-relative POSIX path, for both the
+#     old and the new path of a file (so renames and deletions count);
+#   - `**` = any number of directories, `*` and `?` stay inside one path segment, `{a,b}`
+#     alternatives, `[abc]` classes;
+#   - a glob without `/` matches the file name at any depth (gitignore style);
+#   - `${NAME}` expands a value from [vars] below;
+#   - [defaults].exclude applies to every rule unless the rule sets use_default_excludes = false.
+# Each rule: id, category (SPEC enum), min_risk, message, patterns, optional exclude,
+# example_hit / example_safe (paths, checked by tests/rules/).
+
+[vars]
+# Source files of the languages we cover (and their templates). Excludes css/images/docs.
+CODE = "{py,pyw,js,jsx,mjs,cjs,ts,tsx,mts,cts,vue,svelte,java,kt,kts,scala,groovy,go,cs,vb,fs,cshtml,razor,php,phtml,rb,erb,rake,ex,exs,rs,swift}"
+YAML = "{yml,yaml}"
+
+[defaults]
+# Tests, docs, fixtures and vendored code: a change there does not change the running app.
+exclude = [
+  "**/{test,tests,__tests__,testing,spec,specs,testdata,test-data,test_data,fixtures,__fixtures__,__mocks__,mocks,e2e,cypress,playwright}/**",
+  "**/{docs,doc,documentation,site-docs}/**",
+  "**/{node_modules,vendor,third_party,third-party,bower_components,.venv,venv,site-packages}/**",
+  "test_*.py", "*_test.py", "*_tests.py", "conftest.py",
+  "*_test.go",
+  "*.{test,spec,e2e-spec,cy,stories}.{js,jsx,ts,tsx,mjs,cjs}",
+  "*{Test,Tests,IT,Spec}.{java,kt,groovy,scala}",
+  "*{Test,Tests}.{cs,php}",
+  "*_spec.rb", "*_test.rb",
+  "*.{md,rst,adoc,png,jpg,jpeg,gif,svg,ico,webp,css,scss,sass,less,snap,map,lock.json.bak}",
+  "*.min.js", "CHANGELOG*", "LICENSE*", "NOTICE*", "AUTHORS*",
+]
+
+# ----------------------------------------------------------------------------- authentication
+
+[[rule]]
+id = "path-auth-dir"
+category = "authentication"
+min_risk = "low"
+message = "file in an authentication / session / identity module"
+patterns = [
+  "**/{auth,authn,authentication,login,logout,signin,signup,sso,oauth,oauth2,oidc,openid,saml,session,sessions,identity,accounts,passport,jwt,mfa,webauthn}/**/*.${CODE}",
+  "**/Areas/Identity/**",
+]
+example_hit = ["app/auth/views.py", "src/modules/oauth/strategy.ts", "accounts/backends.py", "Areas/Identity/Pages/Account/Login.cshtml.cs"]
+example_safe = ["app/auth/README.md", "static/auth/login.css", "tests/auth/test_views.py", "app/billing/views.py"]
+
+[[rule]]
+id = "path-auth-file"
+category = "authentication"
+min_risk = "low"
+message = "authentication, login, password, token or session handling file"
+patterns = [
+  "*{auth,authn,authenticat,login,logon,logout,signin,sign_in,sign-in,signup,sign_up,sign-up,password,passwd,credential,oauth,openid,oidc,saml,sso,jwt,mfa,2fa,otp,totp,webauthn,passkey,session,devise,warden,omniauth}*.${CODE}",
+]
+exclude = ["*author.*", "*authors*", "*authored*", "*tokeniz*", "*lexer*", "*oauthlib*"]
+example_hit = ["app/login.py", "src/services/AuthService.ts", "src/main/java/com/acme/JwtTokenProvider.java", "internal/auth/session_store.go", "app/Http/Controllers/Auth/LoginController.php", "config/initializers/devise.rb", "lib/insecurity_password.ts"]
+example_safe = ["app/models/author.py", "src/authors.js", "tests/test_login.py", "src/login.test.ts", "templates/login.css", "nlp/tokenizer.py"]
+
+[[rule]]
+id = "path-security-module"
+category = "authentication"
+min_risk = "low"
+message = "security module or security configuration class"
+patterns = [
+  "**/security/**/*.${CODE}",
+  "*{security,insecurity,websecurity,securityconfig}*.${CODE}",
+]
+example_hit = ["src/main/java/com/acme/security/JwtFilter.java", "src/main/java/com/acme/config/WebSecurityConfig.java", "lib/insecurity.ts", "app/core/security.py"]
+example_safe = ["docs/security/overview.md", "SECURITY.md", "src/test/java/com/acme/security/JwtFilterTest.java"]
+
+# ----------------------------------------------------------------------------- authorization
+
+[[rule]]
+id = "path-authz-dir"
+category = "authorization"
+min_risk = "low"
+message = "file in an authorization / permission / policy module"
+patterns = [
+  "**/{authz,authorization,permission,permissions,policies,policy,rbac,abac,acl,acls,guards,abilities,access,access_control,access-control}/**/*.${CODE}",
+]
+example_hit = ["app/Policies/PostPolicy.php", "app/policies/post_policy.rb", "src/guards/roles.guard.ts", "internal/rbac/enforcer.go"]
+example_safe = ["app/policies/README.md", "spec/policies/post_policy_spec.rb", "src/billing/invoice.ts"]
+
+[[rule]]
+id = "path-authz-file"
+category = "authorization"
+min_risk = "low"
+message = "authorization, permission, role or access-control file"
+patterns = [
+  "*{authoriz,authorisation,permission,policy,policies,role,roles,rbac,acl,guard,ability,abilities,access_control,accesscontrol,privilege,entitlement,ownership,tenant}*.${CODE}",
+  "permissions.py", "decorators.py",
+]
+exclude = ["*cookie_policy*", "*privacy_policy*", "*retry_policy*", "*cache_policy*", "*retrypolicy*"]
+example_hit = ["api/permissions.py", "src/auth/roles.guard.ts", "app/models/ability.rb", "app/Policies/PostPolicy.php", "src/Handlers/OwnerAuthorizationHandler.cs", "accounts/decorators.py"]
+example_safe = ["web/cookie_policy.py", "net/retry_policy.go", "tests/test_permissions.py", "pages/privacy_policy.tsx"]
+
+[[rule]]
+id = "path-middleware"
+category = "security_config"
+min_risk = "low"
+message = "request middleware / filter / interceptor (auth, CORS, CSRF and headers usually live here)"
+patterns = [
+  "**/{middleware,middlewares,filters,interceptors}/**/*.${CODE}",
+  "*{middleware,interceptor}*.${CODE}",
+  "*Filter.{java,kt}",
+  "middleware.{js,ts,mjs}",
+  "app/Http/Kernel.php",
+  "bootstrap/app.php",
+]
+example_hit = ["src/middleware.ts", "app/middleware/auth.js", "internal/middleware/ratelimit.go", "src/main/java/com/acme/web/TenantFilter.java", "app/Http/Kernel.php", "app/http/middlewares/cors.go"]
+example_safe = ["src/middleware.test.ts", "docs/middleware.md", "src/components/Filters.tsx"]
+
+[[rule]]
+id = "path-routes"
+category = "authorization"
+min_risk = "low"
+message = "route table: new or changed endpoints and the middleware attached to them"
+patterns = [
+  "urls.py", "routes.rb", "**/routes/**/*.${CODE}", "*{routes,router,routing,endpoints}*.${CODE}",
+  "**/config/routes/**",
+]
+exclude = ["**/{components,ui,frontend,client}/**/*router*.{jsx,tsx,vue,svelte}"]
+example_hit = ["project/urls.py", "config/routes.rb", "routes/web.php", "routes/login.ts", "src/app.routes.ts", "internal/http/router.go"]
+example_safe = ["tests/test_urls.py", "docs/routes.md", "src/components/AppRouter.tsx"]
+
+# ----------------------------------------------------------------------------- data access
+
+[[rule]]
+id = "path-data-access"
+category = "data_access"
+min_risk = "low"
+message = "data-access layer (ORM models, repositories, DAOs, raw queries)"
+patterns = [
+  "**/{repositories,repository,repos,dao,daos,dal,db,database,persistence,queries,query,sql,mappers,entities,models}/**/*.${CODE}",
+  "*{repository,repositories,_repo,dao,mapper,queries,query}.${CODE}",
+  "models.py", "*_model.py", "db.py", "database.py", "crud.py",
+  "*.sql", "*Mapper.xml", "*.hbm.xml", "schema.prisma", "*.prisma",
+]
+exclude = ["**/models/**/*.{onnx,pt,bin,h5,pkl}", "**/ml/**", "*query-client*", "*useQuery*"]
+example_hit = ["blog/models.py", "src/main/java/com/acme/repo/UserRepository.java", "app/Models/User.php", "app/models/user.rb", "internal/db/users.go", "src/users/users.repository.ts", "src/main/resources/mapper/UserMapper.xml", "prisma/schema.prisma", "sql/init.sql", "app/crud.py"]
+example_safe = ["tests/test_models.py", "docs/models.md", "src/hooks/useQuery.ts", "spec/models/user_spec.rb"]
+
+[[rule]]
+id = "path-db-migration"
+category = "data_access"
+min_risk = "low"
+message = "database migration (schema, grants, row-level security)"
+patterns = [
+  "**/migrations/**", "**/migrate/**", "**/alembic/versions/**", "**/db/changelog/**",
+  "**/flyway/**", "**/liquibase/**", "**/database/migrations/**",
+]
+exclude = ["**/migrations/__init__.py"]
+example_hit = ["blog/migrations/0004_add_owner.py", "db/migrate/20260101_create_users.rb", "database/migrations/2026_01_01_000000_create_users_table.php", "alembic/versions/abc123_add_roles.py"]
+example_safe = ["blog/migrations/__init__.py", "docs/migrations/howto.md"]
+
+# ----------------------------------------------------------------------------- dependencies
+
+[[rule]]
+id = "path-deps-python"
+category = "dependencies"
+min_risk = "low"
+message = "Python dependency manifest or lockfile changed"
+patterns = [
+  "requirements*.{txt,in}", "**/requirements/*.{txt,in}", "constraints*.txt", "Pipfile", "Pipfile.lock",
+  "pyproject.toml", "poetry.lock", "uv.lock", "pdm.lock", "setup.py", "setup.cfg", "environment.{yml,yaml}",
+]
+example_hit = ["requirements.txt", "requirements-dev.txt", "requirements/base.txt", "backend/pyproject.toml", "poetry.lock", "uv.lock", "Pipfile.lock", "setup.py"]
+example_safe = ["docs/requirements.txt", "requirements.md", "src/app/setup_helpers.py"]
+
+[[rule]]
+id = "path-deps-javascript"
+category = "dependencies"
+min_risk = "low"
+message = "JavaScript/TypeScript dependency manifest or lockfile changed"
+patterns = [
+  "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+  "pnpm-workspace.yaml", "bun.lock", "bun.lockb", "deno.json", "deno.lock",
+]
+exclude = ["**/fixtures/**"]
+example_hit = ["package.json", "frontend/package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb"]
+example_safe = ["node_modules/lodash/package.json", "tests/fixtures/app/package.json", "src/package.ts"]
+
+[[rule]]
+id = "path-deps-jvm"
+category = "dependencies"
+min_risk = "low"
+message = "Java/Kotlin dependency manifest, lockfile or build wrapper changed"
+patterns = [
+  "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+  "gradle.lockfile", "**/gradle/libs.versions.toml", "**/gradle/wrapper/gradle-wrapper.properties",
+  "**/.mvn/wrapper/maven-wrapper.properties", "ivy.xml", "build.sbt",
+]
+example_hit = ["pom.xml", "service/build.gradle.kts", "gradle/libs.versions.toml", "gradle/wrapper/gradle-wrapper.properties"]
+example_safe = ["src/main/resources/pom.properties.md", "docs/pom.xml"]
+
+[[rule]]
+id = "path-deps-go"
+category = "dependencies"
+min_risk = "low"
+message = "Go module manifest or checksum file changed"
+patterns = ["go.mod", "go.sum", "go.work", "go.work.sum"]
+example_hit = ["go.mod", "tools/go.sum", "go.work"]
+example_safe = ["cmd/go.go", "docs/go.mod"]
+
+[[rule]]
+id = "path-deps-dotnet"
+category = "dependencies"
+min_risk = "low"
+message = ".NET project / package references changed"
+patterns = [
+  "*.{csproj,fsproj,vbproj}", "packages.config", "packages.lock.json", "Directory.Packages.props",
+  "Directory.Build.props", "paket.dependencies", "paket.lock", "global.json",
+]
+example_hit = ["src/Api/Api.csproj", "Directory.Packages.props", "src/Api/packages.lock.json", "packages.config"]
+example_safe = ["src/Api/Program.cs", "test/Api.Tests/fixtures/Api.csproj"]
+
+[[rule]]
+id = "path-deps-php-ruby"
+category = "dependencies"
+min_risk = "low"
+message = "PHP (Composer) or Ruby (Bundler) dependency manifest or lockfile changed"
+patterns = ["composer.json", "composer.lock", "Gemfile", "Gemfile.lock", "*.gemspec", "gems.rb", "gems.locked"]
+example_hit = ["composer.json", "composer.lock", "Gemfile", "Gemfile.lock", "acme.gemspec"]
+example_safe = ["app/Gemfile.rb.md", "vendor/acme/composer.json"]
+
+[[rule]]
+id = "path-deps-other"
+category = "dependencies"
+min_risk = "low"
+message = "dependency manifest or lockfile changed (Rust, Elixir, Dart, Swift, C/C++, ...)"
+patterns = [
+  "Cargo.toml", "Cargo.lock", "mix.exs", "mix.lock", "pubspec.yaml", "pubspec.lock", "Package.swift",
+  "Package.resolved", "Podfile", "Podfile.lock", "conanfile.{txt,py}", "vcpkg.json", "*.nuspec",
+  ".terraform.lock.hcl",
+]
+example_hit = ["Cargo.lock", "mix.exs", "ios/Podfile.lock", "vcpkg.json", "infra/.terraform.lock.hcl"]
+example_safe = ["src/cargo.rs", "docs/Cargo.toml"]
+
+[[rule]]
+id = "path-deps-registry-config"
+category = "dependencies"
+min_risk = "low"
+message = "package registry / source configuration changed (dependency confusion, untrusted registry)"
+patterns = [
+  ".npmrc", ".yarnrc", ".yarnrc.yml", "pip.conf", "pip.ini", ".pypirc", "NuGet.{config,Config}",
+  "nuget.config", "**/.mvn/settings.xml", "settings.xml", ".gemrc", ".bundle/config", "renovate.json",
+  "renovate.json5", ".github/dependabot.{yml,yaml}", ".github/renovate.json",
+]
+use_default_excludes = false
+example_hit = [".npmrc", "frontend/.yarnrc.yml", "pip.conf", "NuGet.Config", ".github/dependabot.yml", "renovate.json"]
+example_safe = ["src/settings.py", "docs/npmrc.md"]
+
+# ----------------------------------------------------------------------------- infrastructure as code
+
+[[rule]]
+id = "path-iac-terraform"
+category = "infrastructure_iac"
+min_risk = "low"
+message = "Terraform / OpenTofu / Terragrunt configuration changed"
+patterns = ["*.tf", "*.tf.json", "*.tfvars", "*.tfvars.json", "terragrunt.hcl", "*.tofu"]
+example_hit = ["infra/main.tf", "modules/s3/variables.tf", "env/prod.tfvars", "live/prod/terragrunt.hcl"]
+example_safe = ["infra/README.md", "tests/fixtures/main.tf", "src/tf_utils.py"]
+
+[[rule]]
+id = "path-iac-cloudformation"
+category = "infrastructure_iac"
+min_risk = "low"
+message = "CloudFormation / SAM / Serverless / CDK / Bicep / ARM template changed"
+patterns = [
+  "**/{cloudformation,cfn,cdk,sam}/**/*.{yml,yaml,json,ts,py}", "*.template.{json,yml,yaml}",
+  "*.cfn.{json,yml,yaml}", "template.{yml,yaml}", "samconfig.toml", "serverless.{yml,yaml,ts}",
+  "cdk.json", "*.bicep", "azuredeploy*.json", "Pulumi*.{yml,yaml}",
+]
+example_hit = ["template.yaml", "infra/cloudformation/vpc.yml", "serverless.yml", "cdk.json", "main.bicep", "azuredeploy.parameters.json", "Pulumi.prod.yaml"]
+example_safe = ["src/templates/email.html", "docs/cloudformation/guide.md"]
+
+[[rule]]
+id = "path-iac-kubernetes"
+category = "infrastructure_iac"
+min_risk = "low"
+message = "Kubernetes / Helm / Kustomize / OpenShift manifest changed"
+patterns = [
+  "**/{k8s,kubernetes,kube,manifests,deploy,deployment,deployments,kustomize,overlays,openshift,argocd,flux,gitops}/**/*.${YAML}",
+  "**/{charts,chart,helm}/**/*.{yml,yaml,tpl}", "Chart.yaml", "values*.${YAML}", "kustomization.${YAML}",
+  "skaffold.${YAML}", "*.{deployment,service,ingress,networkpolicy,rbac}.${YAML}",
+]
+example_hit = ["k8s/deployment.yaml", "deploy/prod/ingress.yml", "charts/api/templates/deployment.yaml", "charts/api/values.yaml", "values-prod.yaml", "overlays/prod/kustomization.yaml", "api.deployment.yaml"]
+example_safe = ["docs/k8s/setup.md", "src/deploy.py", "tests/k8s/fixture.yaml"]
+
+[[rule]]
+id = "path-iac-config-mgmt"
+category = "infrastructure_iac"
+min_risk = "low"
+message = "configuration-management / provisioning code changed (Ansible, Packer, Vagrant, Nomad)"
+patterns = [
+  "**/{ansible,playbooks}/**/*.${YAML}", "playbook*.${YAML}", "site.yml", "*.pkr.hcl", "*.pkr.json",
+  "Vagrantfile", "*.nomad", "*.nomad.hcl",
+]
+example_hit = ["ansible/roles/web/tasks/main.yml", "playbook.yml", "images/base.pkr.hcl", "Vagrantfile", "jobs/api.nomad"]
+example_safe = ["docs/ansible/intro.md", "src/play.py"]
+
+[[rule]]
+id = "path-iac-webserver"
+category = "security_config"
+min_risk = "low"
+message = "web server / reverse proxy configuration changed (TLS, headers, access rules)"
+patterns = [
+  "nginx*.conf", "**/nginx/**/*.conf", "*.nginx", "**/sites-{available,enabled}/**", "httpd.conf",
+  "apache*.conf", ".htaccess", "Caddyfile", "haproxy.cfg", "envoy*.{yml,yaml}", "traefik*.{yml,yaml,toml}",
+]
+example_hit = ["nginx.conf", "deploy/nginx/default.conf", "public/.htaccess", "Caddyfile", "haproxy.cfg"]
+example_safe = ["docs/nginx.md", "src/conf.py"]
+
+# ----------------------------------------------------------------------------- containers
+
+[[rule]]
+id = "path-container-dockerfile"
+category = "containers"
+min_risk = "low"
+message = "container image definition changed"
+patterns = ["Dockerfile", "Dockerfile.*", "*.Dockerfile", "*.dockerfile", "Containerfile", "Containerfile.*", ".dockerignore"]
+example_hit = ["Dockerfile", "docker/Dockerfile.prod", "api.Dockerfile", "Containerfile", ".dockerignore"]
+example_safe = ["docs/Dockerfile.md", "src/dockerfile_parser.py"]
+
+[[rule]]
+id = "path-container-compose"
+category = "containers"
+min_risk = "low"
+message = "container composition / runtime config changed (ports, volumes, privileges, secrets)"
+patterns = [
+  "docker-compose*.${YAML}", "compose*.${YAML}", "**/.devcontainer/**", "devcontainer.json",
+]
+example_hit = ["docker-compose.yml", "docker-compose.prod.yaml", "compose.yaml", ".devcontainer/devcontainer.json"]
+example_safe = ["docs/compose.md", "src/compose.ts"]
+
+# ----------------------------------------------------------------------------- CI/CD
+
+[[rule]]
+id = "path-ci-github-actions"
+category = "ci_cd_pipeline"
+min_risk = "low"
+message = "GitHub Actions workflow or action changed (triggers, permissions, secrets, third-party actions)"
+patterns = [".github/workflows/*.${YAML}", ".github/actions/**/action.${YAML}", "/action.${YAML}"]
+use_default_excludes = false
+example_hit = [".github/workflows/ci.yml", ".github/workflows/release.yaml", ".github/actions/setup/action.yml", "action.yml"]
+example_safe = [".github/ISSUE_TEMPLATE/bug.yml", "docs/workflows/ci.yml", "src/action.yml"]
+
+[[rule]]
+id = "path-ci-other"
+category = "ci_cd_pipeline"
+min_risk = "low"
+message = "CI/CD pipeline definition changed (GitLab, Jenkins, Azure, CircleCI, Bitbucket, ...)"
+patterns = [
+  ".gitlab-ci.yml", ".gitlab-ci*.${YAML}", ".gitlab/ci/**", "**/.gitlab/**/*.gitlab-ci.yml",
+  "Jenkinsfile", "Jenkinsfile.*", "*.jenkinsfile", "**/jenkins/**/*.groovy", "**/vars/*.groovy",
+  "azure-pipelines*.${YAML}", "**/.azure-pipelines/**", "**/.azuredevops/**/*.${YAML}",
+  ".circleci/config.yml", ".travis.yml", "bitbucket-pipelines.yml", ".drone.yml", ".buildkite/**",
+  "cloudbuild*.${YAML}", "buildspec*.${YAML}", "**/.tekton/**", ".woodpecker.yml", ".woodpecker/**",
+  "appveyor.yml", "codemagic.yaml", "Earthfile",
+]
+use_default_excludes = false
+example_hit = [".gitlab-ci.yml", ".gitlab/ci/test.yml", "Jenkinsfile", "azure-pipelines.yml", ".circleci/config.yml", "bitbucket-pipelines.yml", "buildspec.yml", "cloudbuild.yaml"]
+example_safe = ["docs/jenkins.md", "src/pipeline.py"]
+
+[[rule]]
+id = "path-ci-review-controls"
+category = "ci_cd_pipeline"
+min_risk = "low"
+message = "code-review ownership or repository automation config changed"
+patterns = ["CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS", ".github/settings.yml", ".pre-commit-config.yaml", ".husky/**", "lefthook.yml"]
+use_default_excludes = false
+example_hit = [".github/CODEOWNERS", "CODEOWNERS", ".pre-commit-config.yaml", ".husky/pre-commit"]
+example_safe = ["OWNERS.md", "src/codeowners.py"]
+
+[[rule]]
+id = "path-ci-security-tool-config"
+category = "ci_cd_pipeline"
+min_risk = "low"
+message = "security scanner configuration or ignore list changed (may suppress findings)"
+patterns = [
+  ".semgrepignore", ".semgrep.yml", ".semgrep/**", ".gitleaks.toml", ".gitleaksignore", ".trivyignore",
+  "trivy.yaml", ".snyk", ".checkov.{yml,yaml}", ".bandit", "bandit.yaml", ".tfsec/**", "tfsec.yml",
+  "sonar-project.properties", ".zap/**", "zap*.conf", ".hadolint.yaml", "dependency-check-suppressions.xml",
+  "*suppressions*.xml", ".grype.yaml", ".kics*", ".secrets.baseline", ".github/codeql/**", "zizmor.yml",
+]
+use_default_excludes = false
+example_hit = [".gitleaksignore", ".trivyignore", ".semgrepignore", "sonar-project.properties", "config/dependency-check-suppressions.xml", ".github/codeql/codeql-config.yml", ".secrets.baseline"]
+example_safe = [".gitignore", ".eslintrc.json", "src/semgrep.py"]
+
+# ----------------------------------------------------------------------------- security configuration
+
+[[rule]]
+id = "path-config-python-web"
+category = "security_config"
+min_risk = "low"
+message = "Python web framework settings changed (Django/Flask/FastAPI: debug, hosts, CORS, cookies, middleware)"
+patterns = ["settings.py", "**/settings/*.py", "*_settings.py", "settings_*.py", "config.py", "**/core/config.py", "wsgi.py", "asgi.py", "**/app/main.py", "**/app/__init__.py"]
+exclude = ["**/settings/__init__.py"]
+example_hit = ["mysite/settings.py", "mysite/settings/production.py", "app/config.py", "backend/app/core/config.py", "app/main.py", "mysite/wsgi.py"]
+example_safe = ["tests/settings.py", "docs/settings.py", "mysite/settings/__init__.py"]
+
+[[rule]]
+id = "path-config-jvm"
+category = "security_config"
+min_risk = "low"
+message = "Spring / Java web configuration changed (profiles, actuator, CORS, TLS, error pages)"
+patterns = [
+  "application*.{yml,yaml,properties}", "bootstrap*.{yml,yaml,properties}", "**/WEB-INF/web.xml",
+  "*{WebConfig,WebMvcConfig,CorsConfig,MvcConfig,SecurityConfiguration,AppConfig}*.{java,kt}",
+  "**/WEB-INF/*.xml", "server.xml", "context.xml", "struts*.xml",
+]
+example_hit = ["src/main/resources/application.yml", "src/main/resources/application-prod.properties", "src/main/webapp/WEB-INF/web.xml", "src/main/java/com/acme/config/CorsConfig.java"]
+example_safe = ["src/test/resources/application.yml", "docs/application.yml"]
+
+[[rule]]
+id = "path-config-dotnet"
+category = "security_config"
+min_risk = "low"
+message = "ASP.NET configuration / startup changed (middleware order, auth, CORS, HSTS, error pages)"
+patterns = ["web.config", "Web.*.config", "appsettings*.json", "Startup.cs", "Program.cs", "launchSettings.json", "Global.asax*"]
+example_hit = ["src/Api/web.config", "src/Api/appsettings.Production.json", "src/Api/Program.cs", "src/Api/Startup.cs"]
+example_safe = ["test/Api.Tests/Program.cs", "docs/web.config"]
+
+[[rule]]
+id = "path-config-node"
+category = "security_config"
+min_risk = "low"
+message = "Node app bootstrap / framework config changed (Express app, Nest main, Next config: headers, CORS, sessions)"
+patterns = [
+  "app.{js,ts,mjs,cjs}", "server.{js,ts,mjs,cjs}", "**/src/main.ts", "next.config.{js,mjs,cjs,ts}",
+  "nuxt.config.{js,ts}", "nest-cli.json", "vercel.json", "netlify.toml", "**/config/{default,production,custom-environment-variables}.{json,js,yml,yaml}",
+]
+exclude = ["**/{components,pages,public,static,assets}/**"]
+example_hit = ["app.js", "server.ts", "src/main.ts", "next.config.mjs", "vercel.json", "config/production.json"]
+example_safe = ["src/components/index.ts", "tests/app.js"]
+
+[[rule]]
+id = "path-config-php-ruby"
+category = "security_config"
+min_risk = "low"
+message = "Laravel / Symfony / Rails configuration changed (session, CORS, CSP, environments, initializers)"
+patterns = [
+  "**/config/*.php", "php.ini", ".user.ini", "**/config/packages/**/*.${YAML}", "**/config/environments/*.rb",
+  "**/config/initializers/*.rb", "**/config/application.rb", "**/config/{secrets,credentials,database,storage,cable}.yml",
+  "**/config/credentials/*.yml.enc", "**/config/master.key",
+]
+example_hit = ["config/session.php", "config/cors.php", "config/packages/security.yaml", "config/environments/production.rb", "config/initializers/content_security_policy.rb", "config/application.rb", "config/database.yml"]
+example_safe = ["docs/config/session.php", "app/Http/Controllers/HomeController.php"]
+
+[[rule]]
+id = "path-config-cors-csp-headers"
+category = "security_config"
+min_risk = "low"
+message = "CORS / CSP / security-header / cookie / CSRF configuration file changed"
+patterns = [
+  "*{cors,csp,content_security_policy,content-security-policy,security_headers,security-headers,securityheaders,helmet,csrf,xsrf,cookie,cookies,hsts,same_site,samesite}*.{${CODE},json,yml,yaml,toml,conf,config}",
+]
+exclude = ["*cookie_policy*", "*cookie-policy*", "*cookiebanner*", "*cookie-banner*", "*cookie_consent*", "*cookie-consent*"]
+example_hit = ["config/initializers/cors.rb", "src/config/cors.ts", "app/csp.py", "src/helmet.config.js", "lib/csrf.ts", "src/middleware/cookies.js"]
+example_safe = ["src/components/CookieBanner.tsx", "pages/cookie-policy.tsx", "tests/test_cors.py"]
+
+[[rule]]
+id = "path-config-env-file"
+category = "crypto_secrets"
+min_risk = "low"
+message = "environment / secrets config file changed (check for committed secrets)"
+patterns = [
+  ".env", ".env.*", "*.env", ".flaskenv", "secrets.{yml,yaml,json,toml}", "*secrets*.{yml,yaml,json,toml}",
+  "credentials.{json,yml,yaml}", "**/.aws/credentials", "**/.docker/config.json", ".netrc", "*.ovpn",
+  "service-account*.json", "*serviceaccount*.json", "firebase*.json", "google-services.json",
+  "GoogleService-Info.plist", "**/config/master.key", "*.kubeconfig", "kubeconfig",
+]
+exclude = ["*.example", "*.sample", "*.template", "*.dist", ".env.example*", ".env.sample*", ".env.template*", "*sealed*"]
+example_hit = [".env", ".env.production", "config/secrets.yml", "deploy/service-account-prod.json", ".netrc", "kubeconfig"]
+example_safe = [".env.example", ".env.sample", "docs/.env", "src/env.ts"]
+
+[[rule]]
+id = "path-key-material"
+category = "crypto_secrets"
+min_risk = "medium"
+message = "private key, keystore or password file committed"
+patterns = [
+  "*.{pem,key,p12,pfx,jks,keystore,jceks,bks,p8,ppk,asc,gpg,kdbx}", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+  "*_rsa", ".htpasswd", "*.htpasswd", "*.tfstate", "*.tfstate.backup", "*.mobileprovision",
+]
+exclude = ["*.pub", "*public*.pem", "*cert*.pem", "*ca-bundle*", "*cacert*", "*chain*.pem", "*.crt", "*fullchain*"]
+example_hit = ["deploy/server.key", "certs/private.pem", "keystore.jks", "id_rsa", ".htpasswd", "infra/terraform.tfstate", "ios/dist.p12"]
+example_safe = ["id_rsa.pub", "certs/ca-bundle.pem", "certs/server-cert.pem", "tests/fixtures/server.key", "src/key.py"]
+
+[[rule]]
+id = "path-crypto-code"
+category = "crypto_secrets"
+min_risk = "low"
+message = "cryptography, signing, secret-storage or TLS code changed"
+patterns = [
+  "*{crypto,crypt,cipher,encrypt,decrypt,hmac,kms,keystore,keyring,secret,secrets,vault,signing,signer,signature,certificate,x509,tls,ssl,hashing,hasher,random,nonce}*.${CODE}",
+  "**/{crypto,cryptography,secrets,vault,kms,pki,tls,ssl}/**/*.${CODE}",
+]
+exclude = ["*description*", "*sslmode*"]
+example_hit = ["app/utils/crypto.py", "src/lib/encrypt.ts", "internal/kms/client.go", "src/main/java/com/acme/security/TokenSigner.java", "app/Services/HashingService.php", "lib/secrets_manager.rb"]
+example_safe = ["tests/test_crypto.py", "docs/crypto.md", "src/components/Description.tsx"]
+
+# ----------------------------------------------------------------------------- input handling
+
+[[rule]]
+id = "path-input-surface"
+category = "input_handling"
+min_risk = "low"
+message = "untrusted-input handling file (upload, parsing, (de)serialization, templates, redirects, webhooks, proxies)"
+patterns = [
+  "*{upload,uploader,download,serializ,deserializ,unmarshal,parser,validator,validation,validate,sanitiz,escape,xml,yaml,template_render,redirect,webhook,proxy,fetch_url,url_fetch,urlfetch,graphql,resolver,file_handler,filehandler,archive,unzip,extract}*.${CODE}",
+  "serializers.py", "forms.py", "schemas.py",
+]
+example_hit = ["api/serializers.py", "app/forms.py", "src/upload/upload.controller.ts", "internal/hooks/webhook.go", "app/Validators/UserValidator.php", "lib/xml_parser.rb", "src/graphql/resolvers.ts"]
+example_safe = ["tests/test_serializers.py", "docs/upload.md", "src/upload.test.ts"]
+
+[[rule]]
+id = "path-api-spec"
+category = "input_handling"
+min_risk = "low"
+message = "API surface definition changed (OpenAPI / GraphQL / protobuf schema)"
+patterns = ["openapi*.{yml,yaml,json}", "swagger*.{yml,yaml,json}", "*.graphql", "*.graphqls", "*.gql", "*.proto"]
+example_hit = ["openapi.yaml", "api/swagger.json", "schema.graphql", "proto/users.proto"]
+example_safe = ["docs/openapi.yaml", "tests/fixtures/schema.graphql"]
+
+# ----------------------------------------------------------------------------- logging and errors
+
+[[rule]]
+id = "path-logging-errors"
+category = "logging_errors"
+min_risk = "low"
+message = "logging, audit or error-handling code/config changed"
+patterns = [
+  "*{logging,logger,log_config,logconfig,audit,error_handler,errorhandler,exception_handler,exceptionhandler,errorpage,error_page}*.${CODE}",
+  "*{ExceptionHandler,ErrorController,GlobalExceptionHandler,ProblemDetails}*.{java,kt,cs}",
+  "log4j2*.{xml,yml,yaml,json,properties}", "log4j.properties", "logback*.xml", "logging.{yml,yaml,json,conf,ini}",
+  "nlog.config", "serilog*.json", "**/errors/**/*.${CODE}",
+]
+example_hit = ["app/logging.py", "src/main/resources/log4j2.xml", "src/main/resources/logback-spring.xml", "src/main/java/com/acme/web/GlobalExceptionHandler.java", "app/audit_log.py", "src/middleware/errorHandler.ts"]
+example_safe = ["tests/test_logging.py", "docs/logging.md", "src/catalog.py"]

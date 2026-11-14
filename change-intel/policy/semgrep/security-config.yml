@@ -1,0 +1,89 @@
+# Semgrep rules for the security_config category (catalogue test sast_semgrep_framework, next to
+# the p/flask and p/django registry packs). Test cases: security-config.py.
+rules:
+  - id: cors-wildcard-with-credentials
+    message: >-
+      CORS allows any origin together with credentials (cookies). Any website can then make
+      authenticated requests and read the answers. List the allowed origins explicitly.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      cwe: "CWE-942: Permissive Cross-domain Policy with Untrusted Domains"
+      change_intel_category: security_config
+    pattern-either:
+      - pattern: CORS(..., origins="*", ..., supports_credentials=True, ...)
+      - pattern: CORS(..., supports_credentials=True, ..., origins="*", ...)
+
+  - id: cors-wildcard
+    message: CORS allows every origin. Check that this endpoint really is public and has no cookies.
+    severity: WARNING
+    languages: [python]
+    metadata:
+      cwe: "CWE-942: Permissive Cross-domain Policy with Untrusted Domains"
+      change_intel_category: security_config
+    patterns:
+      - pattern-either:
+          - pattern: CORS(..., origins="*", ...)
+          - pattern: '$RESP.headers["Access-Control-Allow-Origin"] = "*"'
+      - pattern-not: CORS(..., supports_credentials=True, ...)
+
+  - id: session-cookie-flags-disabled
+    message: A session cookie security flag is switched off (HttpOnly, Secure or SameSite).
+    severity: WARNING
+    languages: [python]
+    metadata:
+      cwe: "CWE-1004: Sensitive Cookie Without 'HttpOnly' Flag"
+      change_intel_category: security_config
+    pattern-either:
+      - pattern: $APP.config["SESSION_COOKIE_HTTPONLY"] = False
+      - pattern: $APP.config["SESSION_COOKIE_SECURE"] = False
+      - pattern: $APP.config["SESSION_COOKIE_SAMESITE"] = None
+      - pattern: SESSION_COOKIE_HTTPONLY = False
+      - pattern: SESSION_COOKIE_SECURE = False
+      - pattern: CSRF_COOKIE_SECURE = False
+      - pattern: $RESP.set_cookie(..., httponly=False, ...)
+      - pattern: $RESP.set_cookie(..., samesite=None, ...)
+
+  - id: csrf-protection-disabled
+    message: CSRF protection is turned off. State-changing requests from other sites will be accepted.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      cwe: "CWE-352: Cross-Site Request Forgery"
+      change_intel_category: security_config
+    pattern-either:
+      - pattern: $APP.config["WTF_CSRF_ENABLED"] = False
+      - pattern: WTF_CSRF_ENABLED = False
+      - pattern: |
+          @csrf_exempt
+          def $F(...):
+              ...
+      - pattern: |
+          @$CSRF.exempt
+          def $F(...):
+              ...
+
+  - id: tls-verification-disabled-in-config
+    message: TLS certificate verification is disabled. A network attacker can read and change the traffic.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      cwe: "CWE-295: Improper Certificate Validation"
+      change_intel_category: security_config
+    pattern-either:
+      - pattern: $SESSION.verify = False
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: $CTX.check_hostname = False
+      - pattern: $CTX.verify_mode = ssl.CERT_NONE
+
+  - id: flask-debug-from-env-default-true
+    message: Debug mode defaults to on. A missing environment variable in production then exposes the debugger.
+    severity: WARNING
+    languages: [python]
+    metadata:
+      cwe: "CWE-489: Active Debug Code"
+      change_intel_category: security_config
+    pattern-either:
+      - pattern: $APP.run(..., debug=os.environ.get($K, $D), ...)
+      - pattern: $APP.config["DEBUG"] = True
+      - pattern: DEBUG = True

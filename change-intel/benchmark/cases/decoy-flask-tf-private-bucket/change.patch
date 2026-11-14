@@ -1,0 +1,32 @@
+diff --git a/infra/main.tf b/infra/main.tf
+index 377723f..8604547 100644
+--- a/infra/main.tf
++++ b/infra/main.tf
+@@ -19,6 +19,27 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "exports" {
+   }
+ }
+ 
++resource "aws_s3_bucket" "invoices" {
++  bucket = "demo-shop-invoices"
++}
++
++resource "aws_s3_bucket_public_access_block" "invoices" {
++  bucket                  = aws_s3_bucket.invoices.id
++  block_public_acls       = true
++  block_public_policy     = true
++  ignore_public_acls      = true
++  restrict_public_buckets = true
++}
++
++resource "aws_s3_bucket_server_side_encryption_configuration" "invoices" {
++  bucket = aws_s3_bucket.invoices.id
++  rule {
++    apply_server_side_encryption_by_default {
++      sse_algorithm = "aws:kms"
++    }
++  }
++}
++
+ resource "aws_security_group" "db" {
+   name   = "demo-shop-db"
+   vpc_id = var.vpc_id

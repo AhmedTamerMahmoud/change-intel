@@ -1,0 +1,41 @@
+diff --git a/middleware/auth.js b/middleware/auth.js
+index 982f88b..0175b4c 100644
+--- a/middleware/auth.js
++++ b/middleware/auth.js
+@@ -3,7 +3,7 @@ const jwt = require('jsonwebtoken')
+ 
+ const SECRET = process.env.JWT_SECRET
+ 
+-function requireAuth (req, res, next) {
++function authenticate (req, res, next) {
+   const header = req.get('authorization') || ''
+   const token = header.startsWith('Bearer ') ? header.slice(7) : req.cookies.token
+   if (!token) return res.status(401).json({ error: 'login required' })
+@@ -23,4 +23,4 @@ function issueToken (user) {
+   return jwt.sign({ sub: user.id, roles: user.roles }, SECRET, { algorithm: 'HS256', expiresIn: '1h' })
+ }
+ 
+-module.exports = { requireAuth, requireRole, issueToken }
++module.exports = { authenticate, requireRole, issueToken }
+diff --git a/server.js b/server.js
+index 964cef2..091af4b 100644
+--- a/server.js
++++ b/server.js
+@@ -7,7 +7,7 @@ const rateLimit = require('express-rate-limit')
+ 
+ const notes = require('./routes/notes')
+ const users = require('./routes/users')
+-const { requireAuth } = require('./middleware/auth')
++const { authenticate } = require('./middleware/auth')
+ const log = require('./lib/log')
+ 
+ const app = express()
+@@ -19,7 +19,7 @@ app.use(cookieParser())
+ app.use('/api/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 20 }))
+ 
+ app.use('/api', users)
+-app.use('/api/notes', requireAuth, notes)
++app.use('/api/notes', authenticate, notes)
+ 
+ app.get('/healthz', (req, res) => res.json({ ok: true }))
+ 

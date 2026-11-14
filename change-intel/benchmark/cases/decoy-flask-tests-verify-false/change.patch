@@ -1,0 +1,26 @@
+diff --git a/tests/test_payments.py b/tests/test_payments.py
+new file mode 100644
+index 0000000..2ebd68c
+--- /dev/null
++++ b/tests/test_payments.py
+@@ -0,0 +1,20 @@
++import requests
++import responses
++
++from shop import payments
++
++
++@responses.activate
++def test_charge_posts_amount(monkeypatch):
++    monkeypatch.setenv("SHOP_SECRET_KEY", "test")
++    monkeypatch.setenv("SHOP_PAYMENTS_URL", "https://localhost:8443")
++    responses.post("https://localhost:8443/v1/charges", json={"id": "ch_1"})
++    assert payments.charge(1, 500, "tok")["id"] == "ch_1"
++
++
++def test_stub_server_is_self_signed():
++    # The local stub uses a throwaway self-signed cert; this test only checks it is up.
++    try:
++        requests.get("https://localhost:8443/health", verify=False, timeout=1)
++    except requests.ConnectionError:
++        pass

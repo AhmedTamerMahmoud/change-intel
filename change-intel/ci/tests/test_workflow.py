@@ -1,0 +1,228 @@
+"""ci/github/*.yml: structure and hardening, plus actionlint and zizmor when they are installed.
+
+The structural checks need PyYAML (`uv run --no-project --with pytest --with pyyaml ...`);
+actionlint/zizmor checks are skipped when the binaries are missing (CI installs them with
+ci/install_tools.py; locally: `python ci/install_tools.py --dest ~/.local/bin actionlint zizmor`).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from conftest import CI_DIR
+
+WORKFLOW = CI_DIR / "github" / "change-intel.yml"
+CALLER = CI_DIR / "github" / "example-caller.yml"
+# This repository's own test workflow for change-intel/ci, policy and demo.
+SELF_TEST = CI_DIR.parents[1] / ".github" / "workflows" / "change-intel-ci.yml"
+yaml = pytest.importorskip("yaml")
+
+
+def load(p: Path) -> dict:
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
+    if True in data:  # PyYAML reads the key `on` as boolean True
+        data["on"] = data.pop(True)
+    return data
+
+
+WF = load(WORKFLOW)
+CALL = load(CALLER)
+JOBS = WF["jobs"]
+
+
+def steps(job: str) -> list[dict]:
+    return JOBS[job].get("steps", [])
+
+
+def all_steps():
+    for name, job in JOBS.items():
+        for s in job.get("steps", []):
+            yield name, s
+
+
+def test_is_reusable_with_spec_inputs():
+    call = WF["on"]["workflow_call"]
+    assert call["inputs"]["model"]["default"] == "none"
+    assert call["inputs"]["anthropic-model"]["default"] == "claude-sonnet-5-5"
+    assert call["secrets"]["anthropic-api-key"]["required"] is False
+    assert {"risk", "human-review"} <= set(call["outputs"])
+
+
+def test_jobs():
+    assert set(JOBS) == {"plan", "baseline", "assess", "comment", "added-tests", "human-review", "gate"}
+
+
+def test_self_test_workflow_is_hardened():
+    st = load(SELF_TEST)
+    assert st["permissions"] == {}
+    assert st["jobs"]["test"]["permissions"] == {"contents": "read"}
+    assert set(st["jobs"]["test"]["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest"}
+
+
+def test_no_dangerous_triggers_anywhere():
+    for p in [*(CI_DIR / "github").glob("*.yml"), SELF_TEST]:
+        text = p.read_text(encoding="utf-8")
+        assert "pull_request_target" not in re.sub(r"#.*", "", text), p.name
+        assert "workflow_run" not in re.sub(r"#.*", "", text), p.name
+    assert list(CALL["on"]) == ["pull_request"]
+
+
+def test_least_privilege():
+    assert WF["permissions"] == {}
+    assert CALL["permissions"] == {}
+    allowed = {"contents": "read", "pull-requests": "write"}
+    for name, job in JOBS.items():
+        assert "permissions" in job, f"{name} has no explicit permissions"
+        for scope, level in (job["permissions"] or {}).items():
+            assert allowed.get(scope) == level, f"{name}: {scope}: {level}"
+    assert JOBS["comment"]["permissions"] == {"pull-requests": "write"}
+    writers = [n for n, j in JOBS.items() if "write" in (j["permissions"] or {}).values()]
+    assert writers == ["comment"]
+    assert JOBS["human-review"]["permissions"] == {}
+
+
+def test_actions_pinned_to_full_sha_with_version_comment():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    uses = re.findall(r"uses:\s*(\S+)(.*)", text)
+    assert uses
+    for ref, comment in uses:
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), ref
+        assert re.search(r"# v\d+\.\d+\.\d+", comment), f"{ref} needs a '# vX.Y.Z' comment"
+
+
+def test_checkouts_do_not_persist_credentials():
+    for name, s in all_steps():
+        if "actions/checkout@" in s.get("uses", ""):
+            assert s["with"]["persist-credentials"] is False, name
+
+
+def test_no_expressions_inside_run_scripts():
+    for name, s in all_steps():
+        if "run" in s:
+            assert "${{" not in s["run"], f"{name}: {s.get('name')} expands an expression inside the script"
+
+
+def test_api_key_only_reaches_the_assess_step():
+    holders = []
+    for name, s in all_steps():
+        if "anthropic-api-key" in str(s.get("env", {})):
+            holders.append((name, s.get("name")))
+    assert holders == [("assess", "change-intel assess")]
+
+
+def test_untrusted_pr_text_goes_through_env():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for field in ["pull_request.title", "pull_request.body", "head_ref"]:
+        for line in text.splitlines():
+            if field in line:
+                assert re.match(r"\s+[A-Z_]+: \$\{\{", line), line
+
+
+def test_baseline_never_waits_for_the_ai():
+    assert JOBS["baseline"]["needs"] == "plan"
+    assert "assess" not in str(JOBS["baseline"].get("if", ""))
+    assert "baseline" in JOBS["plan"]["outputs"]
+
+
+def test_engine_comes_from_a_trusted_ref():
+    for name, s in all_steps():
+        if s.get("name") == "Check out the engine (trusted ref)":
+            assert "head" not in s["with"]["ref"], name
+    plan = steps("plan")[0]["run"]
+    assert 'ref="${IN_REF:-$PR_BASE}"' in plan
+
+
+def test_change_checkouts_use_the_head_sha():
+    for name, s in all_steps():
+        if s.get("name") == "Check out the change":
+            assert s["with"]["ref"] == "${{ needs.plan.outputs.head }}", name
+            assert s["with"]["path"] == "target"
+
+
+def test_gate_waits_for_everything():
+    g = JOBS["gate"]
+    assert set(g["needs"]) == {"plan", "baseline", "assess", "added-tests", "human-review"}
+    assert g["if"] == "always()"
+    assert "gate.py" in steps("gate")[-1]["run"]
+
+
+def test_human_review_uses_an_environment():
+    hr = JOBS["human-review"]
+    assert hr["environment"] == "${{ inputs.review-environment }}"
+    assert hr["if"] == "needs.assess.outputs.human_review == 'true'"
+
+
+def test_comment_only_on_same_repo_prs():
+    cond = JOBS["comment"]["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in cond
+    assert not any("checkout" in s.get("uses", "") for s in steps("comment")), "comment job must not run PR code"
+
+
+def test_matrices_come_from_scripts():
+    assert JOBS["baseline"]["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.baseline) }}"
+    assert JOBS["added-tests"]["strategy"]["matrix"] == "${{ fromJSON(needs.assess.outputs.matrix) }}"
+    assert JOBS["added-tests"]["strategy"]["fail-fast"] is False
+
+
+def test_caller_passes_secrets_explicitly():
+    job = CALL["jobs"]["change-intel"]
+    assert job["uses"] == "./.github/workflows/change-intel.yml"
+    assert job["secrets"] != "inherit"
+    assert set(job["permissions"]) == {"contents", "pull-requests"}
+
+
+# --- external linters ------------------------------------------------------------------------
+
+def lint_repo(tmp_path: Path) -> Path:
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    shutil.copy(WORKFLOW, wf / "change-intel.yml")
+    shutil.copy(CALLER, wf / "security.yml")
+    shutil.copy(SELF_TEST, wf / "change-intel-ci.yml")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=False)
+    return tmp_path
+
+
+@pytest.mark.skipif(shutil.which("actionlint") is None, reason="actionlint not installed")
+def test_actionlint(tmp_path):
+    repo = lint_repo(tmp_path)
+    proc = subprocess.run(["actionlint", "-no-color"], cwd=repo, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("zizmor") is None, reason="zizmor not installed")
+@pytest.mark.parametrize("persona", ["regular", "pedantic"])
+def test_zizmor(tmp_path, persona):
+    repo = lint_repo(tmp_path)
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "ZIZMOR_GITHUB_TOKEN")}
+    proc = subprocess.run(["zizmor", "--offline", "--persona", persona, "--format", "plain",
+                           str(repo / ".github" / "workflows")], capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# --- the plan job's shell script, run for real --------------------------------------------
+
+@pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="needs bash")
+@pytest.mark.parametrize("env,ok,expect", [
+    ({}, True, "engine_repo=o/r\nengine_ref=" + "a" * 40),
+    ({"IN_REPO": "owner/engine", "IN_REF": "v1.2"}, True, "engine_repo=owner/engine\nengine_ref=v1.2"),
+    ({"EVENT_NAME": "push"}, False, "runs on pull_request"),
+    ({"PR_HEAD": "main"}, False, "bad base/head SHA"),
+    ({"IN_PATH": "../x"}, False, "bad engine-path"),
+    ({"IN_REF": "main;id"}, False, "bad engine-ref"),
+    ({"IN_REPO": "o/r x"}, False, "bad engine-repository"),
+])
+def test_plan_script(tmp_path, env, ok, expect):
+    script = steps("plan")[0]["run"]
+    out = tmp_path / "out"
+    full = {**os.environ, "GITHUB_OUTPUT": str(out), "EVENT_NAME": "pull_request", "PR_BASE": "a" * 40,
+            "PR_HEAD": "b" * 40, "REPO": "o/r", "IN_REPO": "", "IN_REF": "", "IN_PATH": "change-intel", **env}
+    proc = subprocess.run(["bash", "-c", script], env=full, capture_output=True, text=True)
+    assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
+    assert expect in (out.read_text() if ok else proc.stdout)

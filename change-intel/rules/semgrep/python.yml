@@ -1,0 +1,184 @@
+# Taint rules for Python web apps (Flask, Django, FastAPI). Run on changed files only.
+# metadata.category / metadata.min_risk use the SPEC vocabulary; the engine turns each
+# finding into a signal {source: "semgrep", id, file, line, message, category, min_risk}.
+rules:
+  - id: sg-py-sqli
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data flows into a SQL string ($SINK). Use bound parameters.
+    metadata: {category: data_access, min_risk: high, cwe: "CWE-89"}
+    pattern-sources: &py-sources
+      - pattern-either:
+          - pattern: flask.request.$ATTR
+          - pattern: request.$ATTR.get(...)
+          - pattern: request.$ATTR[...]
+          - pattern: request.get_json(...)
+          - patterns:
+              - pattern: request.$ATTR
+              - metavariable-regex:
+                  metavariable: $ATTR
+                  regex: ^(args|form|values|json|data|files|cookies|headers|GET|POST|COOKIES|META|FILES|body|query_params|path_params)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $C.execute($SINK, ...)
+              - pattern: $C.executemany($SINK, ...)
+              - pattern: $C.executescript($SINK, ...)
+              - pattern: $M.objects.raw($SINK, ...)
+              - pattern: $Q.extra(..., where=$SINK, ...)
+              - pattern: django.db.models.expressions.RawSQL($SINK, ...)
+              - pattern: sqlalchemy.text($SINK)
+              - pattern: text($SINK)
+              - pattern: pandas.read_sql($SINK, ...)
+              - pattern: pd.read_sql($SINK, ...)
+          - focus-metavariable: $SINK
+    pattern-sanitizers: &py-sanitizers
+      - pattern-either:
+          - pattern: int(...)
+          - pattern: float(...)
+          - pattern: uuid.UUID(...)
+          - pattern: bool(...)
+
+  - id: sg-py-command-injection
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data reaches a shell command. Pass an argument list without shell=True and validate input.
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-78"}
+    pattern-sources: *py-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.system($CMD)
+              - pattern: os.popen($CMD, ...)
+              - pattern: subprocess.$F($CMD, ..., shell=True, ...)
+              - pattern: subprocess.getoutput($CMD)
+              - pattern: subprocess.getstatusoutput($CMD)
+              - pattern: asyncio.create_subprocess_shell($CMD, ...)
+          - focus-metavariable: $CMD
+    pattern-sanitizers:
+      - pattern: shlex.quote(...)
+      - pattern: int(...)
+
+  - id: sg-py-code-injection
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data is evaluated as code or compiled as a template (RCE / SSTI).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-94"}
+    pattern-sources: *py-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($CODE, ...)
+              - pattern: exec($CODE, ...)
+              - pattern: flask.render_template_string($CODE, ...)
+              - pattern: render_template_string($CODE, ...)
+              - pattern: jinja2.Template($CODE, ...)
+              - pattern: Template($CODE, ...)
+              - pattern: $ENV.from_string($CODE, ...)
+          - focus-metavariable: $CODE
+
+  - id: sg-py-deserialization
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data is deserialized with pickle / unsafe YAML (RCE).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-502"}
+    pattern-sources: *py-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: pickle.loads(...)
+          - pattern: pickle.load(...)
+          - pattern: dill.loads(...)
+          - pattern: jsonpickle.decode(...)
+          - pattern: marshal.loads(...)
+          - patterns:
+              - pattern: yaml.load(...)
+              - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+              - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+              - pattern-not: yaml.load(..., Loader=SafeLoader, ...)
+          - pattern: yaml.unsafe_load(...)
+
+  - id: sg-py-ssrf
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data controls the URL of an outbound request (SSRF).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-918"}
+    pattern-sources: *py-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$M($URL, ...)
+              - pattern: httpx.$M($URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: urllib.request.Request($URL, ...)
+              - patterns:
+                  - pattern: $SESSION.$M($URL, ...)
+                  - metavariable-regex:
+                      metavariable: $SESSION
+                      regex: ^(session|sess|http|http_client|client|async_client|requests_session)$
+                  - metavariable-regex:
+                      metavariable: $M
+                      regex: ^(get|post|put|patch|delete|head|request|stream)$
+          - focus-metavariable: $URL
+          - pattern-not-inside: |
+              f"https://$HOST/..."
+    pattern-sanitizers:
+      - patterns:
+          - pattern: f"$PREFIX{...}..."
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: ^https?://[^/{]+/
+      - pattern: '"$PREFIX" + ...'
+
+  - id: sg-py-path-traversal
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: Request data is used as a file path (path traversal). Use secure_filename / safe_join or send_from_directory.
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-22"}
+    pattern-sources: *py-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($P, ...)
+              - pattern: io.open($P, ...)
+              - pattern: flask.send_file($P, ...)
+              - pattern: send_file($P, ...)
+              - pattern: FileResponse($P, ...)
+              - pattern: os.remove($P)
+              - pattern: os.unlink($P)
+              - pattern: shutil.rmtree($P, ...)
+              - pattern: pathlib.Path($P, ...).$M(...)
+          - focus-metavariable: $P
+    pattern-sanitizers:
+      - pattern: werkzeug.utils.secure_filename(...)
+      - pattern: secure_filename(...)
+      - pattern: os.path.basename(...)
+      - pattern: werkzeug.utils.safe_join(...)
+      - pattern: safe_join(...)
+
+  - id: sg-py-open-redirect
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: Request data is used as a redirect target (open redirect).
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-601"}
+    pattern-sources: *py-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: flask.redirect(...)
+          - pattern: redirect(...)
+          - pattern: django.http.HttpResponseRedirect(...)
+          - pattern: HttpResponseRedirect(...)
+          - pattern: RedirectResponse(...)
+    pattern-sanitizers:
+      - pattern: url_for(...)
+      - patterns:
+          - pattern-inside: |
+              if url_has_allowed_host_and_scheme(...):
+                  ...
+          - pattern: $X

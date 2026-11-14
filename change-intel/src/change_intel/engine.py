@@ -1,0 +1,70 @@
+"""Glue: change -> signals -> (model) -> guard -> assessment.json."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from .agent import assess_with_model
+from .change import Change
+from .config import Settings, load_settings
+from .guard import finalize
+from .llm import LLMError, Provider, provider_for
+from .policy import load_catalogue
+from .signals import collect
+
+
+def assess_change(change: Change, model: str = "none", settings: Settings | None = None,
+                  provider: Provider | None = None) -> tuple[dict, dict]:
+    """Assess one change. Returns (assessment, meta). Never raises for model problems: a failed model
+    run falls back to the rules-only result with human_review = true and the error recorded."""
+    s = settings or load_settings()
+    t0 = time.monotonic()
+    catalogue = load_catalogue(s.policy_file)
+    signals, notes = collect(change, s.rules_dir, s.semgrep)
+    errors = list(notes)
+    if catalogue.source.startswith("built-in"):
+        errors.append(f"test catalogue not found ({s.policy_file}); using the default baseline")
+
+    meta: dict = {"usage": {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}, "model": model,
+                  "files": len(change.files), "signals": len(signals)}
+    verdict = None
+    if provider is None and model not in ("", "none"):
+        try:
+            provider = provider_for(model, s.ollama, s.anthropic, s.openrouter)
+        except LLMError as exc:
+            errors.append(str(exc))
+    if provider is not None:
+        verdict, model_errors, m = assess_with_model(provider, change, signals, catalogue, s.agent)
+        errors += model_errors
+        u = m["usage"]
+        cost = provider.cost(u) if hasattr(provider, "cost") else 0.0
+        meta["usage"] = {**u, "cost_usd": cost}
+        meta.update({k: v for k, v in m.items() if k != "usage"})
+    model_name = getattr(provider, "name", None) or (model if model not in ("",) else "none")
+    assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
+                                       files_changed=len(change.files))
+    meta["guard"] = guard_notes
+    meta["model_verdict"] = verdict
+    meta["seconds"] = round(time.monotonic() - t0, 2)
+    return assessment, meta
+
+
+def change_from_spec(spec: dict) -> Change:
+    """Benchmark/library input: {"diff": path} or {"repo", "base", "head"}, plus optional "id", "description"."""
+    desc = spec.get("description", "") or ""
+    if spec.get("diff"):
+        return Change.from_diff(spec["diff"], spec.get("repo"), spec.get("id"), desc)
+    if spec.get("repo") and spec.get("base") and spec.get("head"):
+        return Change.from_git(spec["repo"], spec["base"], spec["head"], spec.get("id"), desc)
+    if spec.get("diff_text") is not None:
+        return Change.from_text(spec["diff_text"], spec.get("id", "change"), desc)
+    raise ValueError("change needs 'diff', 'diff_text', or 'repo' + 'base' + 'head'")
+
+
+def assess_with_meta(change: dict, model: str = "none", settings: Settings | None = None) -> tuple[dict, dict]:
+    return assess_change(change_from_spec(change), model, settings)
+
+
+def assess(change: dict, model: str = "none", settings: Settings | None = None) -> dict:
+    return assess_with_meta(change, model, settings)[0]

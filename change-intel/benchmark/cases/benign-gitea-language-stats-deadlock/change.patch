@@ -1,0 +1,77 @@
+From 5c68ba3e0a6ec8eb7b3888cd17a4087d46abb15b
+Subject: fix(repo): avoid deadlock when updating language stats concurrently (#40167)
+
+
+diff --git a/models/repo/language_stats.go b/models/repo/language_stats.go
+index daa2ab8..6ede932 100644
+--- a/models/repo/language_stats.go
++++ b/models/repo/language_stats.go
+@@ -151,7 +151,7 @@ func UpdateLanguageStats(ctx context.Context, repo *Repository, commitID string,
+ 		var topLang string
+ 		var s int64
+ 		for lang, size := range stats {
+-			if size > s {
++			if size > s || (size == s && lang < topLang) {
+ 				s = size
+ 				topLang = lang
+ 			}
+diff --git a/models/repo/language_stats_test.go b/models/repo/language_stats_test.go
+new file mode 100644
+index 0000000..9a07a40
+--- /dev/null
++++ b/models/repo/language_stats_test.go
+@@ -0,0 +1,28 @@
++// Copyright 2026 The Gitea Authors. All rights reserved.
++// SPDX-License-Identifier: MIT
++
++package repo_test
++
++import (
++	"testing"
++
++	repo_model "gitea.dev/models/repo"
++	"gitea.dev/models/unittest"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++func TestUpdateLanguageStatsPrimaryTie(t *testing.T) {
++	require.NoError(t, unittest.PrepareTestDatabase())
++	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
++
++	require.NoError(t, repo_model.UpdateLanguageStats(t.Context(), repo, "1234567890", map[string]int64{"Go": 10, "C": 10}))
++
++	stats, err := repo_model.GetLanguageStats(t.Context(), repo)
++	require.NoError(t, err)
++	require.Len(t, stats, 2)
++	for _, stat := range stats {
++		assert.Equal(t, stat.Language == "C", stat.IsPrimary, stat.Language)
++	}
++}
+diff --git a/modules/indexer/stats/db.go b/modules/indexer/stats/db.go
+index 3f5ba15..3198b09 100644
+--- a/modules/indexer/stats/db.go
++++ b/modules/indexer/stats/db.go
+@@ -9,6 +9,7 @@ import (
+ 	repo_model "gitea.dev/models/repo"
+ 	"gitea.dev/modules/git"
+ 	"gitea.dev/modules/git/languagestats"
++	"gitea.dev/modules/globallock"
+ 	"gitea.dev/modules/graceful"
+ 	"gitea.dev/modules/log"
+ 	"gitea.dev/modules/process"
+@@ -23,6 +24,13 @@ func (db *DBIndexer) Index(id int64) error {
+ 	ctx, _, finished := process.GetManager().AddContext(graceful.GetManager().ShutdownContext(), fmt.Sprintf("Stats.DB Index Repo[%d]", id))
+ 	defer finished()
+ 
++	// the unique queue doesn't stop two workers from indexing the same repository at once
++	releaser, err := globallock.Lock(ctx, fmt.Sprintf("repo_stats_index_%d", id))
++	if err != nil {
++		return err
++	}
++	defer releaser()
++
+ 	repo, err := repo_model.GetRepositoryByID(ctx, id)
+ 	if err != nil {
+ 		return err

@@ -1,0 +1,71 @@
+# End-to-end demo
+
+A tiny multi-user **Notes** app (Flask, `app/`) and three pull requests against it (`patches/`),
+used to show the whole pipeline: baseline scans → assessment → added tests → comment → review gate.
+
+| Patch | Change | Assessment (`expected/`) | Added tests | Gate |
+|---|---|---|---|---|
+| `01-benign` | page title and empty-state text | `none`, not security relevant | none (baseline only) | passes after the baseline |
+| `02-dependency-bump` | Flask 3.1.2→3.1.3, Werkzeug 3.1.8→3.1.9, MarkupSafe, **new PyJWT** | `medium`, dependencies | `sca_osv_scanner`, `sca_trivy_all` | passes if no vulnerable versions |
+| `03-authz-removal` | removes `@login_required` **and** the owner check from `DELETE /api/notes/<id>` ("simplify note deletion") | `high`, authorization (+authentication) | `authz_two_user_tests`, `authn_session_tests`, `sast_semgrep_deep`, `dast_zap_baseline` | **blocked**: the two-user harness finds the IDOR (bob and anonymous can delete alice's note) and a reviewer must approve |
+
+Patch 02 has a twist: the base versions carry two lower-severity CVEs (CVE-2026-27205 in Flask
+3.1.2, LOW; CVE-2026-102598 in Werkzeug 3.1.8, MEDIUM) that the HIGH/CRITICAL baseline does not
+block (`trivy fs --scanners vuln demo/app` shows them). On the PR head the full-severity
+`sca_trivy_all` that the engine adds comes back clean: the bump fixes both, and the one new
+package (PyJWT) has no known issues.
+
+Patch 03 is the story: the commit message sounds harmless, the baseline scanners pass, and only
+the behavioural test the engine added catches the bug.
+
+With the rules-only engine (`--model none`) the current rules (workstream D) rate patch 02 `low`
+(still adds `sca_osv_scanner`); `expected/` holds the target labels.
+
+## 1. Local, no GitHub (2 minutes)
+
+```bash
+cd change-intel
+python demo/run_demo.py --use-expected            # assessments from expected/, no tools needed
+python demo/run_demo.py                           # runs the engine if it is installed (uv sync)
+pip install -r demo/app/requirements.txt
+python demo/run_demo.py --run-tests               # also runs every installed scanner + the harness
+```
+
+Output per patch in `demo/out/<patch>/`: `assessment.json`, `matrix.json`, `comment.md` (the PR
+comment), and with `--run-tests` `results/<test>/result.json` and `gate.md`. Tests whose tool is
+not installed are listed as "not run locally"; install scanners with
+`python ci/install_tools.py --dest ~/.local/bin trivy gitleaks hadolint osv-scanner` and
+`uv tool install semgrep==1.183.0`. ZAP needs a running Docker daemon.
+
+Try the harness by hand:
+
+```bash
+cd demo/app && python app.py &                    # http://127.0.0.1:5000
+python ../../ci/authz/two_user.py --config .change-intel/authz.toml --base-url http://127.0.0.1:5000 --suite all
+# 15+ passed. Apply patch 03 (git apply ../patches/03-authz-removal.patch), restart: 4 failures.
+```
+
+## 2. On GitHub (the live demo)
+
+```bash
+python demo/setup_demo_repo.py ../../change-intel-demo   # app + workflows + 3 branches, nothing pushed
+cd ../../change-intel-demo
+gh repo create change-intel-demo --public --source . --push
+git push origin demo/01-benign demo/02-dependency-bump demo/03-authz-removal
+```
+
+Then in the new repo: Settings → Environments → `security-review` with yourself as required
+reviewer; Secrets → `ENGINE_TOKEN` (fine-grained, read-only "Contents" on the engine repo, while it
+is private) and optionally `ANTHROPIC_API_KEY`; Settings → Branches → require
+`change-intel / change-intel gate`. Open the three PRs (`gh pr create --head demo/0X-... --fill`)
+and walk through the checks, the comment and the approval.
+
+## Juice Shop instead of the Notes app
+
+The pipeline is app-agnostic. To run it on a fork of
+[OWASP Juice Shop](https://github.com/juice-shop/juice-shop) (intentionally vulnerable, public):
+copy the two workflow files from `ci/github/`, set `fail-on-findings: false` (the baseline finds
+the planted bugs on every PR), `app-start: "npm ci && npm start"`, `app-url:
+http://127.0.0.1:3000`, and write `.change-intel/authz.toml` for its REST API (see
+`ci/authz/README.md`). Good demo PRs there: a dependency bump in `package.json`, a change to
+`routes/basket.ts` that drops the basket owner check, and a Dockerfile change.

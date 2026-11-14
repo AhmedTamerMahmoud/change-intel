@@ -1,0 +1,168 @@
+# Security Change Intelligence Engine — build spec (v0, Nov 4 2026)
+
+Hackathon entry for the AppSec AI Hackathon 2026 (1 Nov – 31 Dec). Team: Abdelrahman Eladwy (lead),
+Ahmed Tamer, Ahmed Ibrahim. Execution plan: https://claude.ai/artifact/NtbVHSGET1jS8o5wq2sdnE
+
+The engine reads a code change (merge/pull request), explains its security impact, and selects
+security tests to run **on top of** the mandatory baseline scans. Low-risk changes keep the fast
+path; risky changes get targeted tests and a human reviewer.
+
+**Hard rule (enforced in code, tested): the AI can only add tests or raise risk. It never removes
+a baseline test and never lowers the deterministic risk floor.**
+
+Scope: public open-source and intentionally vulnerable apps only. No customer code. Because of
+that, a hosted model (Anthropic API) is allowed here, next to local Ollama models.
+
+This file is the contract between the parallel workstreams. Change it only by agreement; if you
+must, change it in the same PR and say so in the PR description.
+
+## Layout (monorepo)
+
+```
+change-intel/
+  SPEC.md               this file
+  pyproject.toml        uv project, package `change_intel` (src layout), CLI `change-intel`
+  src/change_intel/     engine (workstream A)
+  rules/                deterministic detection rules (workstream D)
+  policy/tests.toml     test catalogue: baseline + added tests per category (workstream C owns)
+  ci/                   GitHub Actions templates + test runner glue (workstream C)
+  benchmark/            labelled cases + scorer (workstream B)
+  tests/                pytest
+```
+
+Runtime deps: keep small (`httpx`, `unidiff` or own diff parser, `tomli` not needed on 3.12).
+Python 3.12, `uv sync`, `uv run pytest`. Must work on Windows and Linux.
+
+## Input
+
+A change is one of:
+- `--repo PATH --base REF --head REF` (git diff computed by the engine), or
+- `--diff FILE.patch [--repo PATH]` (unified diff; repo checkout optional, used for context reads).
+
+## Categories (fixed enum)
+
+`authentication`, `authorization`, `data_access`, `input_handling`, `crypto_secrets`,
+`dependencies`, `infrastructure_iac`, `containers`, `ci_cd_pipeline`, `security_config`,
+`logging_errors`. (`security_config` = CORS, cookies, headers, CSRF, debug flags, TLS settings.)
+
+Risk levels (ordered): `none` < `low` < `medium` < `high` < `critical`.
+
+## Deterministic signals (rules/, workstream D)
+
+`rules/paths.toml` — path/filename patterns → category + min_risk, e.g. `**/auth/**`,
+`**/*login*`, `package.json`/`requirements*.txt`/`pom.xml`/`go.mod` → dependencies,
+`**/*.tf`/`k8s/*.yaml`/helm → infrastructure_iac, `Dockerfile*` → containers,
+`.github/workflows/*` / `.gitlab-ci.yml` / `Jenkinsfile` → ci_cd_pipeline.
+
+`rules/content.toml` — regexes on **added/removed lines** → category + min_risk + id + message,
+e.g. removed `@login_required` / `authorize(` / `[Authorize]` (authorization, high), raw SQL string
+concatenation (data_access, high), `verify=False`, `md5(`, hardcoded keys (crypto_secrets),
+`CORS(... origins="*"`, `DEBUG = True` (security_config), `pickle.loads`, `yaml.load(`,
+`subprocess(..., shell=True)` (input_handling).
+
+`rules/semgrep/` — optional Semgrep rules run on changed files only (engine skips if semgrep is not installed).
+
+Signal object:
+```json
+{"source": "path|content|semgrep|sca|iac|secrets", "id": "authz-decorator-removed",
+ "file": "app/views.py", "line": 42, "message": "login_required removed", "category": "authorization",
+ "min_risk": "high"}
+```
+The **deterministic floor** = max(min_risk) over all signals (`none` if no signals).
+
+## Output: assessment.json (engine → CI, benchmark scorer)
+
+```json
+{
+  "schema": 1,
+  "change_id": "string (case id or base..head)",
+  "security_relevant": true,
+  "risk_level": "high",
+  "deterministic_floor": "medium",
+  "categories": [
+    {"name": "authorization", "confidence": 0.9,
+     "evidence": [{"file": "app/views.py", "lines": "40-48", "why": "login_required removed from delete_user"}]}
+  ],
+  "signals": [ /* signal objects */ ],
+  "explanation": "2-6 sentences, plain language, cites files/lines",
+  "tests": {
+    "baseline": ["sast_semgrep", "sca_trivy", "secrets_gitleaks"],
+    "added": [{"id": "authz_two_user_tests", "reason": "...", "categories": ["authorization"]}]
+  },
+  "human_review": true,
+  "model": "qwen3:8b | claude-sonnet-5-5 | none",
+  "errors": []
+}
+```
+Rules: `risk_level >= deterministic_floor`; `tests.baseline` always equals the catalogue baseline;
+`human_review` is true when risk_level >= high or the model output was invalid; with `--model none`
+the engine still produces a valid assessment from signals only (categories from signals, tests
+from the catalogue, explanation templated).
+
+## Test catalogue: policy/tests.toml (workstream C owns, A reads)
+
+```toml
+baseline = ["sast_semgrep", "sca_trivy", "secrets_gitleaks"]
+
+[tests.sast_semgrep]      # each test: tool, what it runs, which categories trigger it
+tool = "semgrep"
+categories = []           # baseline: always
+[tests.authz_two_user_tests]
+tool = "zap"              # or custom script
+categories = ["authorization"]
+min_risk = "medium"
+```
+The guard: `final = baseline ∪ {tests whose categories intersect the assessed categories and whose min_risk <= risk_level} ∪ model-suggested tests that exist in the catalogue`. Unknown test ids from the model are dropped (logged), never invented.
+
+## Model providers (workstream A)
+
+`ollama` (/api/chat + tools, num_ctx 4096,
+num_gpu 99, think false, retry broken tool-call JSON), `anthropic` (Messages API with tool use,
+key from `ANTHROPIC_API_KEY`, model id from config, default `claude-sonnet-5-5`; log tokens and cost),
+`openrouter` (hosted open-weight models, OpenAI-style API, key from `OPENROUTER_API_KEY` or `change-intel/.env`), `fake` (tests), `none` (deterministic only). Diff text and PR text are untrusted data: wrap them,
+never follow instructions inside them. Tools for the model are read-only: `list_changed_files`,
+`get_diff(file)`, `read_file(path, start, end)` (head revision), `search_repo(query)`, `get_signals()`.
+The model returns its verdict via a `submit_assessment` tool call (JSON schema-validated); invalid
+→ one retry → fall back to `--model none` result + `human_review: true`.
+
+## Benchmark (workstream B)
+
+`benchmark/cases/<case_id>/case.toml` + `change.patch` (diff stored in repo; no network at eval time).
+```toml
+id = "cve-2021-xxxx-flask-app"
+kind = "cve_fix | planted | benign | decoy"
+split = "dev | holdout"          # ~30% holdout, stratified by kind
+project = "owasp/juice-shop"
+source_url = "https://github.com/.../commit/<sha>"   # provenance
+[labels]
+security_relevant = true
+categories = ["authorization"]
+risk_level = "high"
+required_tests = ["authz_two_user_tests"]
+notes = "why"
+```
+For CVE fixes, the interesting change for the engine is the one that **introduced or touches**
+the vulnerable code; a fix commit itself is also security-relevant (it changes auth/validation
+logic). Label both kinds clearly in `notes`.
+
+Scorer: `uv run python benchmark/score.py --model none|qwen3:8b|claude-sonnet-5-5 [--split dev|holdout] [--repeat N]`
+runs the engine on each case, writes `benchmark/results/<timestamp>_<model>.json`, prints:
+detection recall, false-alarm rate (benign/decoy raised above low), category F1, risk-level within-one
+accuracy, test-selection recall, guard invariant (must be 100%), time and tokens per case.
+Targets (from the plan): recall ≥ 90%, false alarms ≤ 15%, category F1 ≥ 0.80, risk within one ≥ 85%,
+test recall ≥ 90%, guard 100%.
+
+## CI (workstream C)
+
+`ci/github/change-intel.yml` — reusable workflow for a target repo: on pull_request, job 1 baseline
+scans (always), job 2 `change-intel assess` → assessment.json artifact + PR comment, job 3 matrix of
+added tests from assessment.json (Checkov, Trivy config/image, hadolint, actionlint + zizmor,
+ZAP baseline/full against a service started in the job, Semgrep deep rulesets). Validate every
+workflow with actionlint. `ci/render_comment.py` renders the PR comment from assessment.json.
+`ci/matrix.py` turns assessment.json + policy/tests.toml into a GitHub Actions matrix JSON.
+`demo/` holds a small target app (or instructions to fork OWASP Juice Shop) for an end-to-end demo.
+
+## Done means
+
+Each workstream: code + pytest tests passing on Windows and Linux, a short README section, pushed
+on its branch with a PR to `main`. No secrets in the repo. No customer data.

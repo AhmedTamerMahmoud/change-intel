@@ -1,0 +1,62 @@
+# Access-control model of the Notes demo app, read by ci/authz/two_user.py
+# (catalogue tests authz_two_user_tests and authn_session_tests).
+# The passwords are the demo app's built-in local test users (see DEMO_USERS in app.py).
+
+[login]
+method = "POST"
+path = "/login"
+json = { username = "{username}", password = "{password}" }
+success_status = [200]
+
+[users.alice]
+username = "alice"
+password = "alice-demo-pass"
+
+[users.bob]
+username = "bob"
+password = "bob-demo-pass"
+
+# Alice creates a note; its id is captured as {note_id}.
+[[setup]]
+as = "alice"
+method = "POST"
+path = "/api/notes"
+json = { title = "alice private", body = "only alice may see this" }
+capture = { note_id = "id" }
+
+[[checks]]
+name = "owner can read her note"
+method = "GET"
+path = "/api/notes/{note_id}"
+as = ["alice"]
+expect_allowed = true
+
+[[checks]]
+name = "others cannot read alice's note"
+method = "GET"
+path = "/api/notes/{note_id}"
+as = ["bob", "anonymous"]
+expect_denied = true
+
+[[checks]]
+name = "others cannot change alice's note"
+method = "PUT"
+path = "/api/notes/{note_id}"
+json = { title = "pwned" }
+as = ["bob", "anonymous"]
+expect_denied = true
+verify = { as = "alice", method = "GET", path = "/api/notes/{note_id}", status = 200, expect_json = { title = "alice private" } }
+
+[[checks]]
+name = "others cannot delete alice's note"
+method = "DELETE"
+path = "/api/notes/{note_id}"
+as = ["bob", "anonymous"]
+expect_denied = true
+verify = { as = "alice", method = "GET", path = "/api/notes/{note_id}", status = 200, expect_json = { title = "alice private" } }
+
+[authn]
+protected_paths = ["/api/notes"]
+session_cookie = "sid"
+logout_path = "/logout"
+logout_method = "POST"

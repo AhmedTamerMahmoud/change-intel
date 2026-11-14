@@ -1,0 +1,129 @@
+# Taint and structural rules for ASP.NET Core.
+rules:
+  - id: sg-cs-sqli
+    mode: taint
+    languages: [csharp]
+    severity: ERROR
+    message: Request data flows into a SQL string (SqlCommand / FromSqlRaw / ExecuteSqlRaw). Use parameters or FromSqlInterpolated.
+    metadata: {category: data_access, min_risk: high, cwe: "CWE-89"}
+    pattern-sources: &cs-sources
+      - pattern-either:
+          - pattern: Request.Query[...]
+          - pattern: Request.Form[...]
+          - pattern: Request.Headers[...]
+          - pattern: Request.Cookies[...]
+          - pattern: Request.QueryString
+          - pattern: HttpContext.Request.Query[...]
+          - patterns:
+              - pattern-inside: |
+                  public $RT $M(..., [$ATTR] $T $P, ...) { ... }
+              - pattern: $P
+              - metavariable-regex:
+                  metavariable: $ATTR
+                  regex: ^(FromQuery|FromForm|FromRoute|FromHeader|FromBody)
+          - patterns:
+              - pattern-inside: |
+                  public $RT $M(..., [$ATTR(...)] $T $P, ...) { ... }
+              - pattern: $P
+              - metavariable-regex:
+                  metavariable: $ATTR
+                  regex: ^(FromQuery|FromForm|FromRoute|FromHeader|FromBody)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: new SqlCommand($Q, ...)
+              - pattern: new NpgsqlCommand($Q, ...)
+              - pattern: new MySqlCommand($Q, ...)
+              - pattern: new SqliteCommand($Q, ...)
+              - pattern: $CMD.CommandText = $Q
+              - pattern: $SET.FromSqlRaw($Q, ...)
+              - pattern: $DB.Database.ExecuteSqlRaw($Q, ...)
+              - pattern: $DB.Database.ExecuteSqlRawAsync($Q, ...)
+              - pattern: $CONN.Query($Q, ...)
+              - pattern: $CONN.QueryAsync($Q, ...)
+              - pattern: $CONN.Execute($Q, ...)
+              - pattern: $CONN.ExecuteAsync($Q, ...)
+          - focus-metavariable: $Q
+    pattern-sanitizers: &cs-sanitizers
+      - pattern-either:
+          - pattern: int.Parse(...)
+          - pattern: Guid.Parse(...)
+          - pattern: Convert.ToInt32(...)
+
+  - id: sg-cs-command-injection
+    mode: taint
+    languages: [csharp]
+    severity: ERROR
+    message: Request data reaches a process start (command injection).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-78"}
+    pattern-sources: *cs-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: Process.Start(...)
+          - pattern: new ProcessStartInfo(...)
+          - pattern: $PSI.Arguments = $X
+          - pattern: $PSI.FileName = $X
+    pattern-sanitizers: *cs-sanitizers
+
+  - id: sg-cs-path-traversal
+    mode: taint
+    languages: [csharp]
+    severity: ERROR
+    message: Request data is used as a file path (path traversal).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-22"}
+    pattern-sources: *cs-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: File.$M(...)
+          - pattern: new FileStream(...)
+          - pattern: PhysicalFile(...)
+          - pattern: Path.Combine(...)
+          - pattern: new StreamReader(...)
+    pattern-sanitizers:
+      - pattern: Path.GetFileName(...)
+
+  - id: sg-cs-ssrf
+    mode: taint
+    languages: [csharp]
+    severity: ERROR
+    message: Request data controls the URL of an outbound request (SSRF).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-918"}
+    pattern-sources: *cs-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $C.GetAsync($U, ...)
+              - pattern: $C.GetStringAsync($U, ...)
+              - pattern: $C.GetByteArrayAsync($U, ...)
+              - pattern: $C.PostAsync($U, ...)
+              - pattern: new Uri($U)
+              - pattern: WebRequest.Create($U)
+              - pattern: $WC.DownloadString($U)
+          - focus-metavariable: $U
+
+  - id: sg-cs-open-redirect
+    mode: taint
+    languages: [csharp]
+    severity: WARNING
+    message: Request data is used as a redirect target (open redirect). Use LocalRedirect or Url.IsLocalUrl.
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-601"}
+    pattern-sources: *cs-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: Redirect(...)
+          - pattern: RedirectPermanent(...)
+          - pattern: Response.Redirect(...)
+
+  - id: sg-cs-insecure-deserialization
+    languages: [csharp]
+    severity: ERROR
+    message: Unsafe .NET deserializer (BinaryFormatter / TypeNameHandling other than None) - RCE on untrusted data.
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-502"}
+    pattern-either:
+      - pattern: new BinaryFormatter()
+      - pattern: new NetDataContractSerializer(...)
+      - pattern: new LosFormatter(...)
+      - pattern: new SoapFormatter(...)
+      - pattern: TypeNameHandling = TypeNameHandling.All
+      - pattern: TypeNameHandling = TypeNameHandling.Auto
+      - pattern: TypeNameHandling = TypeNameHandling.Objects

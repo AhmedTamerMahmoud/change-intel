@@ -1,0 +1,49 @@
+# Tests the change-intel CI scripts, the test catalogue, the demo and the workflows themselves
+# (change-intel/ci/tests, change-intel/demo/tests) on Linux and Windows. The engine tests have their own
+# workflow file.
+name: change-intel ci tests
+
+on:
+  push:
+    branches: [main]
+    paths: ["change-intel/ci/**", "change-intel/policy/**", "change-intel/demo/**", ".github/workflows/change-intel-ci.yml"]
+  pull_request:
+    paths: ["change-intel/ci/**", "change-intel/policy/**", "change-intel/demo/**", ".github/workflows/change-intel-ci.yml"]
+
+permissions: {}
+
+concurrency:
+  group: change-intel-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pytest (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read # check out the repository
+    defaults:
+      run:
+        working-directory: change-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Install linters (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python ci/install_tools.py --dest "$RUNNER_TEMP/ci-tools" --github-path "$GITHUB_PATH" actionlint
+          uv tool install zizmor==1.32.0
+          uv tool install semgrep==1.183.0
+          uv tool install shellcheck-py==0.11.0.1
+      - name: Tests
+        run: uv run --no-project --with pytest --with pyyaml --with flask==3.1.2 python -m pytest ci/tests demo/tests -q

@@ -1,0 +1,35 @@
+diff --git a/app/routes/diagnostics.js b/app/routes/diagnostics.js
+new file mode 100644
+index 0000000..2a3bc42
+--- /dev/null
++++ b/app/routes/diagnostics.js
+@@ -0,0 +1,13 @@
++"use strict";
++const { exec } = require("child_process");
++
++function DiagnosticsHandler() {
++    this.ping = (req, res) => {
++        const host = req.query.host || "localhost";
++        exec(`ping -c 2 ${host}`, (err, stdout, stderr) => {
++            res.type("text/plain").send(err ? stderr : stdout);
++        });
++    };
++}
++
++module.exports = DiagnosticsHandler;
+diff --git a/app/routes/index.js b/app/routes/index.js
+index a9e5542..b5b6d4a 100644
+--- a/app/routes/index.js
++++ b/app/routes/index.js
+@@ -72,6 +72,11 @@ const index = (app, db) => {
+         return res.redirect(req.query.url);
+     });
+ 
++    // Diagnostics
++    const DiagnosticsHandler = require("./diagnostics");
++    const diagnosticsHandler = new DiagnosticsHandler();
++    app.get("/diagnostics/ping", diagnosticsHandler.ping);
++
+     // Research Page
+     app.get("/research", isLoggedIn, researchHandler.displayResearch);
+ 

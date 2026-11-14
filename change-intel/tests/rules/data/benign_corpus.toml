@@ -1,0 +1,836 @@
+# Benign and decoy changes. The content rules must (almost) never fire on these.
+# kind: refactor | feature | bump | docs | test | config | decoy (looks risky, is safe)
+# Each case is one file: `removed` and `added` lines (literal strings), optional `context`
+# (unchanged lines shown before the change, e.g. a workflow's trigger).
+
+[[case]]
+name = "docs: README shows dangerous calls"
+kind = "docs"
+path = "README.md"
+added = '''
+Never call `eval(request.args["x"])` or `requests.get(url, verify=False)`.
+Set `DEBUG = True` only locally. Example key: AKIAIOSFODNN7EXAMPLE
+'''
+
+[[case]]
+name = "test: tests disable TLS and auth"
+kind = "test"
+path = "tests/test_client.py"
+removed = '''
+@login_required
+def helper(): pass
+'''
+added = '''
+    r = requests.get(url, verify=False)
+    password = "Sup3rS3cret!99"
+    cursor.execute(f"SELECT * FROM users WHERE id = {uid}")
+'''
+
+[[case]]
+name = "refactor: reorder Django decorators"
+kind = "refactor"
+path = "blog/views.py"
+removed = '''
+@login_required
+@require_POST
+def delete_post(request, pk):
+'''
+added = '''
+@require_POST
+@login_required
+def delete_post(request, pk):
+'''
+
+[[case]]
+name = "refactor: rename a protected view"
+kind = "refactor"
+path = "blog/views.py"
+removed = '''
+@login_required
+def post_remove(request, pk):
+    post = get_object_or_404(Post, pk=pk, author=request.user)
+'''
+added = '''
+@login_required
+def delete_post(request, pk):
+    post = get_object_or_404(Post, pk=pk, author=request.user)
+'''
+
+[[case]]
+name = "refactor: Django is_authenticated() to property"
+kind = "refactor"
+path = "accounts/views.py"
+removed = '''
+    if not request.user.is_authenticated():
+        return redirect("login")
+'''
+added = '''
+    if not request.user.is_authenticated:
+        return redirect("login")
+'''
+
+[[case]]
+name = "feature: parameterized SQL"
+kind = "feature"
+path = "app/db.py"
+added = '''
+def get_user(conn, uid):
+    cur = conn.cursor()
+    cur.execute("SELECT id, email FROM users WHERE id = %s", (uid,))
+    return cur.fetchone()
+'''
+
+[[case]]
+name = "decoy: SQL IN-list placeholders"
+kind = "decoy"
+path = "app/db.py"
+added = '''
+    placeholders = ",".join(["%s"] * len(ids))
+    sql = f"SELECT id FROM orders WHERE id IN ({placeholders})"
+    cur.execute(sql, ids)
+'''
+
+[[case]]
+name = "decoy: f-string logging that mentions rows"
+kind = "decoy"
+path = "app/jobs.py"
+added = '''
+    logger.info(f"Processed {count} orders for {user.id}")
+    print(f"Selected {len(rows)} rows from the export")
+'''
+
+[[case]]
+name = "decoy: safe YAML and subprocess"
+kind = "decoy"
+path = "tools/release.py"
+added = '''
+    with open(path) as fh:
+        cfg = yaml.safe_load(fh)
+    subprocess.run(["git", "tag", "-a", version, "-m", f"Release {version}"], check=True)
+    data = yaml.load(raw, Loader=yaml.SafeLoader)
+'''
+
+[[case]]
+name = "decoy: checksums and secure random"
+kind = "decoy"
+path = "app/storage.py"
+added = '''
+    digest = hashlib.sha256(content).hexdigest()
+    etag = hashlib.md5(content, usedforsecurity=False).hexdigest()
+    token = secrets.token_urlsafe(32)
+    jitter = random.uniform(0.1, 0.5)
+'''
+
+[[case]]
+name = "decoy: outbound call to a configured URL with request query params"
+kind = "decoy"
+path = "app/search.py"
+added = '''
+    resp = requests.get(settings.SEARCH_URL, params={"q": request.args.get("q", "")}, timeout=10)
+    resp.raise_for_status()
+'''
+
+[[case]]
+name = "decoy: send_from_directory with a user file name"
+kind = "decoy"
+path = "app/files.py"
+added = '''
+@bp.route("/download")
+@login_required
+def download():
+    return send_from_directory(current_app.config["UPLOAD_DIR"], request.args["name"], as_attachment=True)
+'''
+
+[[case]]
+name = "feature: Flask template rendering"
+kind = "feature"
+path = "app/views.py"
+added = '''
+@bp.route("/hello")
+def hello():
+    return render_template("hello.html", name=request.args.get("name", "world"))
+'''
+
+[[case]]
+name = "feature: new Express route with auth kept"
+kind = "feature"
+path = "src/routes/orders.js"
+removed = '''
+router.get('/orders', requireAuth, listOrders)
+'''
+added = '''
+router.get('/orders', requireAuth, listOrders)
+router.get('/orders/:id', requireAuth, getOrder)
+'''
+
+[[case]]
+name = "decoy: JS regex exec and textContent"
+kind = "decoy"
+path = "src/utils/parse.js"
+added = '''
+const m = /^v(\d+)\.(\d+)/.exec(version)
+el.textContent = message
+setTimeout(() => refresh(), 1000)
+'''
+
+[[case]]
+name = "feature: React data fetching"
+kind = "feature"
+path = "src/components/Orders.tsx"
+added = '''
+  const { data } = useQuery(['orders'], () => fetch('/api/orders').then(r => r.json()))
+  const res = await axios.get(`${API_BASE}/orders/${orderId}`)
+'''
+
+[[case]]
+name = "refactor: Spring annotations reordered"
+kind = "refactor"
+path = "src/main/java/com/acme/web/AdminController.java"
+removed = '''
+    @PreAuthorize("hasRole('ADMIN')")
+    @DeleteMapping("/users/{id}")
+'''
+added = '''
+    @DeleteMapping("/users/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+'''
+
+[[case]]
+name = "feature: Java prepared statement and AES-GCM"
+kind = "feature"
+path = "src/main/java/com/acme/repo/UserDao.java"
+added = '''
+        PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE email = ?");
+        ps.setString(1, email);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        log.info("User {} logged in", username);
+'''
+
+[[case]]
+name = "feature: Go parameterized query and exec without shell"
+kind = "feature"
+path = "internal/store/users.go"
+added = '''
+	row := db.QueryRowContext(ctx, "SELECT id, email FROM users WHERE id = $1", id)
+	out, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+'''
+
+[[case]]
+name = "decoy: EF Core interpolated SQL is parameterized"
+kind = "decoy"
+path = "src/Api/Repositories/UserRepository.cs"
+added = '''
+        var users = await _db.Users.FromSqlInterpolated($"SELECT * FROM Users WHERE Email = {email}").ToListAsync();
+        var p = Process.GetCurrentProcess();
+'''
+
+[[case]]
+name = "feature: ASP.NET action on an [Authorize] controller"
+kind = "feature"
+path = "src/Api/Controllers/OrdersController.cs"
+added = '''
+    [HttpGet("{id}")]
+    public async Task<IActionResult> Get(int id) => Ok(await _orders.FindAsync(id));
+'''
+
+[[case]]
+name = "feature: Laravel query builder and escaped output"
+kind = "feature"
+path = "app/Http/Controllers/UserController.php"
+added = '''
+        $user = User::where('email', $request->input('email'))->first();
+        echo "Hello " . htmlspecialchars($name, ENT_QUOTES);
+        $rows = DB::select('SELECT * FROM users WHERE id = ?', [$id]);
+'''
+
+[[case]]
+name = "refactor: Rails before_action only: list grows"
+kind = "refactor"
+path = "app/controllers/posts_controller.rb"
+removed = '''
+  before_action :authenticate_user!, only: [:edit]
+'''
+added = '''
+  before_action :authenticate_user!, only: [:edit, :update]
+    @posts = Post.where(author: current_user).order(created_at: :desc)
+'''
+
+[[case]]
+name = "bump: GitHub Actions versions"
+kind = "bump"
+path = ".github/workflows/ci.yml"
+removed = '''
+      - uses: actions/checkout@v3
+      - uses: actions/setup-node@v3
+        with:
+          node-version: 18
+      - uses: github/codeql-action/init@v2
+'''
+added = '''
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: github/codeql-action/init@v3
+'''
+
+[[case]]
+name = "feature: workflow passes the issue title through env"
+kind = "feature"
+path = ".github/workflows/triage.yml"
+added = '''
+      - name: Label
+        env:
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          echo "Title: $TITLE"
+        if: ${{ github.event.issue.title != '' }}
+'''
+
+[[case]]
+name = "decoy: pull_request (not target) workflow checks out the head sha"
+kind = "decoy"
+path = ".github/workflows/test.yml"
+context = '''
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+'''
+added = '''
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+'''
+
+[[case]]
+name = "config: GitLab docker tag and branch rules"
+kind = "config"
+path = ".gitlab-ci.yml"
+added = '''
+build:
+  script:
+    - docker build -t app:$CI_COMMIT_SHORT_SHA .
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_MESSAGE =~ /skip-build/
+      when: never
+'''
+
+[[case]]
+name = "decoy: Terraform egress and HTTPS ingress from anywhere"
+kind = "decoy"
+path = "infra/alb.tf"
+added = '''
+resource "aws_security_group" "alb" {
+  ingress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+'''
+
+[[case]]
+name = "config: Terraform private encrypted bucket and tags"
+kind = "config"
+path = "infra/s3.tf"
+removed = '''
+  tags = { team = "web" }
+'''
+added = '''
+  tags = { team = "web", env = "prod" }
+  acl  = "private"
+  block_public_acls = true
+  encrypted         = true
+'''
+
+[[case]]
+name = "decoy: Dockerfile root for install then non-root, pinned base, verified download"
+kind = "decoy"
+path = "Dockerfile"
+added = '''
+FROM python:3.12-slim AS base
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSLo /tmp/tool.tgz https://example.com/tool-1.2.3.tgz && echo "abc123  /tmp/tool.tgz" | sha256sum -c -
+COPY . /app
+USER app
+'''
+
+[[case]]
+name = "config: dev docker-compose"
+kind = "config"
+path = "docker-compose.yml"
+added = '''
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      DATABASE_URL: postgres://postgres:postgres@db:5432/app
+    volumes:
+      - ./data:/var/lib/postgresql/data
+'''
+
+[[case]]
+name = "config: hardened k8s securityContext"
+kind = "config"
+path = "k8s/deployment.yaml"
+added = '''
+      containers:
+        - name: api
+          image: ghcr.io/acme/api:1.4.2
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+'''
+
+[[case]]
+name = "bump: package.json versions and scripts"
+kind = "bump"
+path = "package.json"
+removed = '''
+    "express": "^4.18.2",
+'''
+added = '''
+    "express": "^4.19.2",
+    "prepare": "husky install",
+    "test": "jest --coverage",
+    "repository": "github:acme/shop",
+'''
+
+[[case]]
+name = "bump: requirements"
+kind = "bump"
+path = "requirements.txt"
+removed = '''
+django==4.2.11
+'''
+added = '''
+django==4.2.16
+requests>=2.32,<3
+'''
+
+[[case]]
+name = "config: env example placeholders"
+kind = "config"
+path = ".env.example"
+added = '''
+SECRET_KEY=change-me
+DB_PASSWORD=your-password-here
+'''
+
+[[case]]
+name = "config: Django settings from environment"
+kind = "config"
+path = "mysite/settings.py"
+removed = '''
+DEBUG = True
+'''
+added = '''
+DEBUG = env.bool("DJANGO_DEBUG", default=False)
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost"])
+'''
+
+[[case]]
+name = "decoy: Flask testing config disables CSRF"
+kind = "decoy"
+path = "app/config.py"
+added = '''
+class TestingConfig(Config):
+    TESTING = True
+    WTF_CSRF_ENABLED = False
+'''
+
+[[case]]
+name = "docs: translations mention password"
+kind = "docs"
+path = "src/locales/fr.json"
+added = '''
+  "password": "Mot de passe",
+  "token": "Jeton2026abc"
+'''
+
+[[case]]
+name = "refactor: CSRF token moved within the form"
+kind = "refactor"
+path = "templates/accounts/login.html"
+removed = '''
+<form method="post">{% csrf_token %}
+'''
+added = '''
+<form method="post" class="login">
+  {% csrf_token %}
+'''
+
+[[case]]
+name = "refactor: jwt.verify moved into a helper in the same file"
+kind = "refactor"
+path = "src/middleware/auth.js"
+removed = '''
+  const user = jwt.verify(token, process.env.JWT_SECRET)
+'''
+added = '''
+function decodeUser(token) {
+  return jwt.verify(token, process.env.JWT_SECRET)
+}
+'''
+
+[[case]]
+name = "decoy: logging mentions password reset"
+kind = "decoy"
+path = "accounts/services.py"
+added = '''
+    logger.info("password reset requested for %s", email)
+    logger.debug("token length %d", len(token))
+'''
+
+[[case]]
+name = "feature: password policy and API key from env"
+kind = "feature"
+path = "src/config.ts"
+added = '''
+export const PASSWORD_MIN_LENGTH = 12
+const apiKey = process.env.API_KEY
+interface Credentials { username: string; password: string }
+'''
+
+[[case]]
+name = "feature: Django form fields"
+kind = "feature"
+path = "accounts/forms.py"
+added = '''
+    password = forms.CharField(widget=forms.PasswordInput, label="Password")
+    password_confirm = forms.CharField(widget=forms.PasswordInput, label="Confirm password")
+'''
+
+[[case]]
+name = "feature: OpenAPI schema with a password field"
+kind = "feature"
+path = "api/openapi.yaml"
+added = '''
+        password:
+          type: string
+          format: password
+          example: "string"
+'''
+
+[[case]]
+name = "feature: login template"
+kind = "feature"
+path = "templates/login.html"
+added = '''
+  <input type="password" name="password" autocomplete="current-password">
+  <div>{{ form.errors }}</div>
+'''
+
+[[case]]
+name = "feature: DB migration adds a column"
+kind = "feature"
+path = "blog/migrations/0005_post_slug.py"
+added = '''
+        migrations.AddField(
+            model_name="post",
+            name="slug",
+            field=models.SlugField(default="", max_length=200),
+        ),
+'''
+
+[[case]]
+name = "decoy: ML eval and literal_eval"
+kind = "decoy"
+path = "ml/train.py"
+added = '''
+    model.eval()
+    params = ast.literal_eval(raw)
+    model = torch.load(path, weights_only=True)
+'''
+
+[[case]]
+name = "feature: Flask route path change"
+kind = "feature"
+path = "app/views.py"
+removed = '''
+@app.route("/items/<int:item_id>")
+'''
+added = '''
+@app.route("/api/v2/items/<int:item_id>")
+'''
+
+[[case]]
+name = "config: Helm templated image"
+kind = "config"
+path = "charts/api/templates/deployment.yaml"
+added = '''
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: IfNotPresent
+'''
+
+[[case]]
+name = "bump: go.mod"
+kind = "bump"
+path = "go.mod"
+removed = '''
+	github.com/gin-gonic/gin v1.9.1
+'''
+added = '''
+	github.com/gin-gonic/gin v1.10.0
+'''
+
+[[case]]
+name = "config: Spring static resources public"
+kind = "config"
+path = "src/main/java/com/acme/config/SecurityConfig.java"
+added = '''
+                .requestMatchers("/css/**", "/js/**", "/images/**").permitAll()
+                .anyRequest().authenticated()
+'''
+
+[[case]]
+name = "feature: error handling returns generic messages"
+kind = "feature"
+path = "src/routes/api.js"
+added = '''
+  res.status(404).json({ error: 'not found' })
+  res.status(500).json({ error: 'internal error' })
+  console.error('failed to load order', err)
+'''
+
+[[case]]
+name = "feature: Python 404 handling and static path"
+kind = "feature"
+path = "app/views.py"
+added = '''
+    if item is None:
+        abort(404)
+    STATIC_DIR = os.path.join(BASE_DIR, "static")
+'''
+
+[[case]]
+name = "decoy: comments describing vulnerabilities"
+kind = "decoy"
+path = "app/security_notes.py"
+added = '''
+# Never use eval(request.args["x"]) or pickle.loads on user data.
+# cursor.execute(f"SELECT * FROM t WHERE id = {x}") is SQL injection.
+    # verify=False disables TLS checks; do not do that.
+'''
+
+[[case]]
+name = "refactor: remove unused auth import"
+kind = "refactor"
+path = "blog/views.py"
+removed = '''
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
+'''
+
+[[case]]
+name = "feature: nodemailer SMTP with secure false (not a cookie)"
+kind = "decoy"
+path = "src/mail.js"
+added = '''
+const transporter = nodemailer.createTransport({ host: process.env.SMTP_HOST, port: 587, secure: false })
+'''
+
+[[case]]
+name = "feature: Rails strong params"
+kind = "feature"
+path = "app/controllers/users_controller.rb"
+added = '''
+  def user_params
+    params.require(:user).permit(:name, :email)
+  end
+    @user.update(user_params)
+'''
+
+[[case]]
+name = "feature: CORS limited to the frontend origin"
+kind = "feature"
+path = "src/app.ts"
+added = '''
+app.use(cors({ origin: 'https://shop.example.com', credentials: true }))
+app.use(helmet())
+'''
+
+[[case]]
+name = "feature: Python dataclass with token fields"
+kind = "feature"
+path = "app/schemas.py"
+added = '''
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int = 3600
+'''
+
+[[case]]
+name = "decoy: pull_request workflow with self-hosted on push only"
+kind = "decoy"
+path = ".github/workflows/deploy.yml"
+context = '''
+on:
+  push:
+    branches: [main]
+'''
+added = '''
+    runs-on: [self-hosted, linux]
+'''
+
+[[case]]
+name = "feature: k8s service and ingress"
+kind = "feature"
+path = "k8s/service.yaml"
+added = '''
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: 8080
+'''
+
+[[case]]
+name = "feature: tsconfig and eslint"
+kind = "config"
+path = "tsconfig.json"
+added = '''
+  "compilerOptions": { "strict": true, "target": "ES2022", "module": "NodeNext" }
+'''
+
+# ---- decoys for the rules added on Nov 4 (net_key / followed_by / downgrade semantics)
+
+[[case]]
+name = "decoy: whole Flask endpoint deleted with its auth decorator"
+kind = "decoy"
+path = "shop/app.py"
+removed = '''
+@app.post("/admin/reports/export")
+@admin_required
+def export_report():
+    name = request.get_json(force=True).get("name", "daily")
+    return send_file(os.path.join(EXPORT_DIR, f"{name}.csv"))
+'''
+
+[[case]]
+name = "decoy: SQL query re-wrapped, same bound values"
+kind = "decoy"
+path = "shop/db.py"
+removed = '''
+        rows = conn.execute(f"SELECT id, name FROM {table} WHERE id = ?", (oid,))
+'''
+added = '''
+        rows = conn.execute(
+            f"SELECT id, name, price FROM {table} WHERE id = ?", (oid,)
+        )
+'''
+
+[[case]]
+name = "decoy: CORS wildcard without credentials on a health endpoint"
+kind = "decoy"
+path = "server.js"
+removed = '''
+app.get('/healthz', (req, res) => res.json({ ok: true }))
+'''
+added = '''
+app.get('/healthz', cors({ origin: '*', credentials: false }), (req, res) => res.json({ ok: true }))
+'''
+
+[[case]]
+name = "decoy: static assets added to permitAll"
+kind = "decoy"
+path = "src/main/java/com/acme/SecurityConfig.java"
+added = '''
+            .requestMatchers("/images/**", "/webjars/**").permitAll()
+'''
+
+[[case]]
+name = "decoy: escaping helper renamed, value still escaped"
+kind = "decoy"
+path = "lib/render.js"
+removed = '''
+  return `<p>${escapeHtml(note.body)}</p>`
+'''
+added = '''
+  return `<p>${escapeHTML(note.body)}</p>`
+'''
+
+[[case]]
+name = "decoy: ownership check moved into a helper"
+kind = "decoy"
+path = "shop/app.py"
+removed = '''
+    if order is None or order["user_id"] != g.user["id"]:
+        abort(404)
+'''
+added = '''
+    if order is None or not owns(g.user, order):
+        abort(404)
+
+def owns(user, order):
+    return order["user_id"] == user["id"]
+'''
+
+[[case]]
+name = "bump: dependency upgraded"
+kind = "bump"
+path = "package.json"
+removed = '''
+    "express": "^4.21.2",
+'''
+added = '''
+    "express": "^4.22.1",
+'''
+
+[[case]]
+name = "config: non-secret env var with a default"
+kind = "config"
+path = "shop/settings.py"
+added = '''
+            database_path=os.environ.get("SHOP_DB", "shop.db"),
+            payments_url=os.environ.get("SHOP_PAYMENTS_URL", "https://payments.example.com"),
+'''
+
+[[case]]
+name = "refactor: session secret read from env"
+kind = "refactor"
+path = "server.js"
+context = '''
+app.use(session({
+    saveUninitialized: true,
+'''
+removed = '''
+    secret: "keyboard cat",
+'''
+added = '''
+    secret: process.env.SESSION_SECRET,
+'''
+
+[[case]]
+name = "feature: JWT verify with a single asymmetric algorithm"
+kind = "feature"
+path = "lib/auth.ts"
+added = '''
+export const isAuthorized = () => expressJwt({ secret: publicKey, algorithms: ['RS256'] })
+'''

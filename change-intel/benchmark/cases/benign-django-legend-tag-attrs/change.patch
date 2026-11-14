@@ -1,0 +1,66 @@
+From 817df1c4d6d38f416460d7d9354d7deab9d35139
+Subject: Fixed #37463 -- Fixed attrs mutation in legend_tag().
+
+
+diff --git a/django/forms/boundfield.py b/django/forms/boundfield.py
+index 7f3f2d8..9964ba0 100644
+--- a/django/forms/boundfield.py
++++ b/django/forms/boundfield.py
+@@ -190,13 +190,12 @@ class BoundField(RenderableFieldMixin):
+         widget = self.field.widget
+         id_ = widget.attrs.get("id") or self.auto_id
+         if id_:
++            attrs = {**(attrs or {})}
+             id_for_label = widget.id_for_label(id_)
+             if id_for_label:
+-                attrs = attrs or {}
+                 if tag != "legend":
+                     attrs = {**attrs, "for": id_for_label}
+             if self.field.required and hasattr(self.form, "required_css_class"):
+-                attrs = attrs or {}
+                 if "class" in attrs:
+                     attrs["class"] += " " + self.form.required_css_class
+                 else:
+diff --git a/docs/releases/6.1.3.txt b/docs/releases/6.1.3.txt
+index 3fa207a..517fcd7 100644
+--- a/docs/releases/6.1.3.txt
++++ b/docs/releases/6.1.3.txt
+@@ -21,6 +21,11 @@ Bugfixes
+   (:ticket:`37403`). Using such an expression in an ``IN`` lookup is likely
+   unintended, since SQL ``NULL`` cannot match any value.
+ 
++* Fixed a regression in Django 6.1 where
++  :meth:`~django.forms.BoundField.legend_tag` with a custom ``attrs`` could add
++  the :attr:`~django.forms.Form.required_css_class` more than once
++  (:ticket:`37463`).
++
+ * Added compatibility for ``oracledb`` 26.0.0+ (:ticket:`37411`).
+ 
+ * Fixed a crash in :djadmin:`makemessages` on Windows when processing files
+diff --git a/tests/forms_tests/tests/test_forms.py b/tests/forms_tests/tests/test_forms.py
+index c2137f4..dc8514f 100644
+--- a/tests/forms_tests/tests/test_forms.py
++++ b/tests/forms_tests/tests/test_forms.py
+@@ -3974,6 +3974,22 @@ aria-describedby="id_age_error"></td></tr>""",
+             "<legend>Field2:</legend>",
+         )
+ 
++    def test_legend_has_required_css_class_multiple_render(self):
++        class SomeForm(Form):
++            required_css_class = "required"
++            field = CharField(max_length=10)
++
++        f = SomeForm({"field": "test"})
++        attrs = {"class": "foo"}
++        self.assertHTMLEqual(
++            f["field"].legend_tag(attrs=attrs),
++            '<legend class="foo required">Field:</legend>',
++        )
++        self.assertHTMLEqual(
++            f["field"].legend_tag(attrs=attrs),
++            '<legend class="foo required">Field:</legend>',
++        )
++
+     def test_label_split_datetime_not_displayed(self):
+         class EventForm(Form):
+             happened_at = SplitDateTimeField(widget=SplitHiddenDateTimeWidget)

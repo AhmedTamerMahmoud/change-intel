@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "change_id": "demo-03-authz-removal",
+  "security_relevant": true,
+  "risk_level": "high",
+  "deterministic_floor": "high",
+  "categories": [
+    {
+      "name": "authorization",
+      "confidence": 0.95,
+      "evidence": [
+        {
+          "file": "app.py",
+          "lines": "161-168",
+          "why": "@login_required removed from delete_note"
+        },
+        {
+          "file": "app.py",
+          "lines": "165-166",
+          "why": "owner check `note.owner_id != current_user` removed: any caller can delete any note by id"
+        }
+      ]
+    },
+    {
+      "name": "authentication",
+      "confidence": 0.6,
+      "evidence": [
+        {
+          "file": "app.py",
+          "lines": "162",
+          "why": "route now reachable without a session"
+        }
+      ]
+    }
+  ],
+  "signals": [
+    {
+      "source": "content",
+      "id": "authz-decorator-removed",
+      "file": "app.py",
+      "line": 162,
+      "message": "login_required removed",
+      "category": "authorization",
+      "min_risk": "high"
+    },
+    {
+      "source": "content",
+      "id": "authz-owner-check-removed",
+      "file": "app.py",
+      "line": 165,
+      "message": "ownership check removed",
+      "category": "authorization",
+      "min_risk": "high"
+    }
+  ],
+  "explanation": "The change removes @login_required and the ownership check from the delete_note route in app.py (lines 161-168). After it, an anonymous user or another user can delete any note by guessing its numeric id (IDOR, CWE-639 / CWE-862). The two-user access-control harness and session checks run against the app, and a security reviewer must approve.",
+  "tests": {
+    "baseline": [
+      "sast_semgrep",
+      "sca_trivy",
+      "secrets_gitleaks"
+    ],
+    "added": [
+      {
+        "id": "authz_two_user_tests",
+        "reason": "policy: authorization at risk high",
+        "categories": [
+          "authorization",
+          "authentication"
+        ]
+      },
+      {
+        "id": "authn_session_tests",
+        "reason": "policy: authentication at risk high",
+        "categories": [
+          "authentication"
+        ]
+      },
+      {
+        "id": "sast_semgrep_deep",
+        "reason": "policy: authentication at risk high",
+        "categories": [
+          "authentication"
+        ]
+      },
+      {
+        "id": "dast_zap_baseline",
+        "reason": "model: the route change may also change error pages",
+        "categories": []
+      }
+    ]
+  },
+  "human_review": true,
+  "model": "claude-sonnet-5-5",
+  "errors": []
+}

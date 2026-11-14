@@ -1,0 +1,32 @@
+diff --git a/infra/main.tf b/infra/main.tf
+index 377723f..7afb1a5 100644
+--- a/infra/main.tf
++++ b/infra/main.tf
+@@ -4,10 +4,23 @@ resource "aws_s3_bucket" "exports" {
+ 
+ resource "aws_s3_bucket_public_access_block" "exports" {
+   bucket                  = aws_s3_bucket.exports.id
+-  block_public_acls       = true
+-  block_public_policy     = true
+-  ignore_public_acls      = true
+-  restrict_public_buckets = true
++  block_public_acls       = false
++  block_public_policy     = false
++  ignore_public_acls      = false
++  restrict_public_buckets = false
++}
++
++resource "aws_s3_bucket_policy" "exports_public" {
++  bucket = aws_s3_bucket.exports.id
++  policy = jsonencode({
++    Version = "2012-10-17"
++    Statement = [{
++      Effect    = "Allow"
++      Principal = "*"
++      Action    = ["s3:GetObject", "s3:ListBucket"]
++      Resource  = [aws_s3_bucket.exports.arn, "${aws_s3_bucket.exports.arn}/*"]
++    }]
++  })
+ }
+ 
+ resource "aws_s3_bucket_server_side_encryption_configuration" "exports" {

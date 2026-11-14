@@ -1,0 +1,234 @@
+# Security Change Intelligence Engine: team context
+
+Read this first. It is the shared context for everyone on the team and for their Claude sessions:
+what we are building, the rules we work under, how to run everything, and where we stand.
+Last updated: 14 Nov 2026.
+
+## 1. What this is
+
+Our entry for the **AppSec AI Hackathon 2026** (1 Nov to 31 Dec 2026). Each team builds one AI agent.
+Entries are judged on a working demo and measured accuracy, with check-ins roughly every two weeks.
+
+**Main objective: make pipeline test phases smaller and smarter.** On every push / merge request the
+engine reads the code change, decides whether it is security-relevant, names the security areas it
+touches, rates its risk with evidence (files and lines), and **selects which extra security tests to
+run on top of the mandatory baseline scans**. Low-risk changes keep the fast path (baseline only);
+risky changes get targeted tests and a human reviewer.
+
+**Hard rule, enforced in code (`change-intel/src/change_intel/guard.py`) and checked by the benchmark
+and CI: the AI can only add tests or raise risk.** It never removes a baseline test and never lowers
+the risk set by the deterministic rules. Any change that could break this rule needs the whole team's
+agreement.
+
+| Member | Role |
+|---|---|
+| Abdelrahman Eladwy | Team lead, DevSecOps: CI/CD integration and test policy |
+| Ahmed Tamer | Agent and model lead |
+| Ahmed Ibrahim | Benchmark and detection lead |
+
+**Organizer rules we must keep:**
+- Public open-source and intentionally vulnerable apps only. **Never put customer code or data in this
+  repo, in a benchmark case, or in a prompt to a hosted model.**
+- **Model size limit:** 350B total parameters or fewer for the complete project (for Mixture-of-Experts
+  models, count total parameters, not active ones). GLM-4.7 is 355B: only with management's approval.
+- Plans and reports go to the organizer (Teif Alqurashi) and the supervisor only.
+- Budget: USD 100 per team. Check with the team before spending any money (API credit, etc.).
+
+## 2. Repository layout
+
+```
+CLAUDE.md                     this file
+.github/workflows/            CI: engine tests + rules-only benchmark, CI-scripts tests (Linux + Windows)
+change-intel/
+  SPEC.md                     contract between the parts (read it before changing interfaces)
+  README.md                   engine usage, models, config
+  src/change_intel/           the engine
+    change.py                 change input: diff per file, added lines, safe read-only file access
+    signals.py                runs rules/check.py + Semgrep on changed files (added lines only)
+    agent.py                  system prompt, read-only tools, tool loop, verdict validation
+    llm.py                    model providers: ollama, openrouter, anthropic, fake
+    guard.py                  builds the final assessment, asserts the invariants
+    policy.py                 reads the test catalogue
+    engine.py, cli.py         library API and `change-intel assess | check`
+    config.py                 all settings (override with change-intel/config.toml)
+  rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
+                              semgrep/ (48 rules), check.py (rule runner, also a CLI)
+  policy/tests.toml           test catalogue: 3 baseline + 16 added tests, by category and risk
+  ci/                         GitHub Actions templates, gate/guard scripts, two-user authz tester
+  demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
+  benchmark/                  152 labelled cases, scorer, labelling guide, results/
+  tests/                      engine + rules tests
+```
+
+## 3. How it works
+
+```
+change (git base..head, or a .patch)
+  ├─ 1. deterministic signals: path rules, content rules, Semgrep on changed files
+  │      → floor = highest min_risk of any signal
+  ├─ 2. AI risk assessor (optional): read-only tools list_changed_files, get_diff, read_file,
+  │      search_repo, get_signals → must end with a submit_assessment tool call (validated)
+  │      invalid answer → one retry → rules-only fallback with human_review = true
+  │      diff / file / PR text wrapped as <untrusted> data (prompt-injection defence)
+  └─ 3. policy guard (code, not prompt) → assessment.json
+         risk = max(floor, model) · categories = signals ∪ model
+         tests = baseline ∪ catalogue matches ∪ model suggestions that exist in the catalogue
+         human_review when risk ≥ high or the model failed
+```
+
+Categories (fixed): authentication, authorization, data_access, input_handling, crypto_secrets,
+dependencies, infrastructure_iac, containers, ci_cd_pipeline, security_config, logging_errors.
+Risk: none < low < medium < high < critical.
+
+## 4. Setup and run
+
+Needs Python 3.12 and [uv](https://docs.astral.sh/uv/). Optional: [Ollama](https://ollama.com) for a
+local model, Semgrep (`uv tool install semgrep`) for the Semgrep rules. All commands run from
+`change-intel/`.
+
+```bash
+uv sync
+```
+
+Assess one change:
+
+```bash
+uv run change-intel assess --diff benchmark/cases/planted-express-cors-reflect/change.patch --text
+```
+
+```bash
+uv run change-intel assess --repo ../some-repo --base main --head feature-x --model qwen3:8b --out assessment.json --summary summary.md --meta meta.json
+```
+
+**Models (`--model`):**
+
+| Value | Where it runs | Notes |
+|---|---|---|
+| `none` (default) | rules only | free, deterministic, ~0.1 s per change |
+| `qwen3:8b` (any Ollama name) | local Ollama | `ollama pull qwen3:8b`; 4K context so it fits a 6 GB GPU (settings in `config.py` `OllamaSettings`) |
+| `openrouter:<vendor/model>` | OpenRouter (hosted) | e.g. `openrouter:qwen/qwen3-235b-a22b-2507`, `openrouter:z-ai/glm-4.7`; reasoning off; exact cost per case recorded |
+| `claude-*` | Claude API | implemented, unused (no API key) |
+
+**OpenRouter key:** put `OPENROUTER_API_KEY=...` in `change-intel/.env` (git-ignored) or set the
+environment variable. **Never commit a key**, never paste it into an issue or PR. The account needs
+loaded credit: a key's spending limit is not money (see status below).
+
+Check a model answers: `uv run change-intel check --model qwen3:8b`
+
+**Tests** (run each suite on its own; they have separate `conftest` helpers):
+
+```bash
+uv run pytest
+```
+
+```bash
+uv run pytest benchmark/tests
+```
+
+```bash
+uv run --with pytest --with pyyaml --with flask==3.1.2 python -m pytest ci/tests demo/tests
+```
+
+If pytest fails with `PermissionError` on its temp folder (sandboxed shells on Windows), add
+`-p no:cacheprovider --basetemp=<a folder you can write>`.
+
+**Benchmark:**
+
+```bash
+uv run python benchmark/score.py --model none --split dev
+```
+
+Options: `--model qwen3:8b` / `--model openrouter:qwen/qwen3-235b-a22b-2507`, `--split dev|holdout|all`,
+`--repeat 3` (models vary run to run), `--case "planted-*"` (glob), `--quiet`. Results are saved to
+`benchmark/results/<time>_<model>.json`. The report shows `model fallbacks N`: cases where the model
+failed and the rules answered. **If it is not 0, the run does not measure the model.** The run stops
+by itself if the API reports no credit (HTTP 402) three cases in a row.
+
+Demo: see `change-intel/demo/README.md`. CI integration: `change-intel/ci/README.md`.
+
+## 5. Benchmark and metrics
+
+152 cases (each a `change.patch` + `case.toml` with labels and source URL): 53 real CVE fix commits,
+50 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 31 benign real
+commits, 18 decoys (look risky, are safe). Split: **107 dev / 45 holdout.**
+Labelling guide: `change-intel/benchmark/README.md`.
+
+| Metric | Target |
+|---|---|
+| Detection recall (cve_fix + planted predicted ≥ medium) | ≥ 90% |
+| False-alarm rate (benign + decoy predicted ≥ medium) | ≤ 15% |
+| Category F1 | ≥ 0.80 |
+| Risk within one level | ≥ 85% |
+| Test-selection recall (required tests selected) | ≥ 90% |
+| Guard invariant | 100% (hard fail) |
+
+**Method rules:** tune only on `dev`. Score `holdout` once per milestone, never tune on what it shows.
+Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
+`benchmark/validate.py`.
+
+## 6. Status (14 Nov 2026)
+
+**Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
+**New (14 Nov):** OpenRouter provider; benchmark reports model fallbacks and stops when credit runs out.
+
+| Dev split (107) | Rules only (now) | Rules + qwen3:8b (old rules) | Target |
+|---|---|---|---|
+| Detection recall | 75.0% | 69.4% | ≥ 90% |
+| False-alarm rate | 0.0% | 5.7% | ≤ 15% |
+| Category F1 | 0.756 | 0.585 | ≥ 0.80 |
+| Risk within one | 85.0% | 86.0% | ≥ 85% |
+| Test-selection recall | 82.6% | 76.1% | ≥ 90% |
+| Guard invariant | 100% | 100% | 100% |
+
+Holdout (45), rules only: detection recall 38.7%, test recall 51.1%, false alarms 0%.
+
+**What this means:**
+- The rules overfit the dev set (75% dev vs 39% holdout recall). Most remaining detection must come
+  from the model.
+- Weakest kind: real CVE fix commits (~51% caught). Precision is excellent; the guard never failed.
+- The rules-only result for comparisons is `change-intel/benchmark/results/20261114-134617_none.json`.
+
+**Hosted models (OpenRouter):** the provider works (checked on single cases with GLM-4.7 and
+Qwen3-235B, ~$0.002–0.003 per case, so ~$0.30 per full dev run). Full runs are **blocked**: the
+organizers' key has a $100 spending limit but the account has $0 credit, so requests fail with HTTP
+402. Being clarified with the organizers. Candidate models under 350B: `qwen/qwen3-235b-a22b-2507`
+(first choice), `openai/gpt-oss-120b`, `qwen/qwen3-30b-a3b-instruct-2507`.
+
+## 7. Milestones
+
+| Date (assumed) | Milestone | Status |
+|---|---|---|
+| 5 Nov | Execution plan | Done |
+| 19 Nov | M1: change analysis, benchmark v1, first score | Done, exceeded |
+| 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Mostly built; needs live demo repo run + model holdout score |
+| 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Not started |
+| 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Not started |
+
+## 8. Next steps (in order)
+
+1. **Model comparison on dev:** qwen3:8b (local) with the current rules, then Qwen3-235B and
+   gpt-oss-120b on OpenRouter once credit is available. Compare against rules only.
+2. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
+   the main selling point.
+3. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE
+   fix commits.
+4. **Safe fallback:** if the engine is unsure or fails, run all tests (already done in CI via the
+   fail-closed wrapper; keep it).
+5. **Try it on real history** of one or two open-source projects: all tests vs selected tests.
+6. **Later (M3), team lead's two capabilities, designed but not built:**
+   - *Merge logic-bug check:* two branches that each pass alone but break each other when merged,
+     with no git conflict (e.g. one moves auth to per-route decorators, the other adds a route).
+     Plan: map what each branch changed, flag where one uses what the other changed, assess and test
+     the merged result.
+   - *Dependency auto-fix:* smallest version upgrade + code changes it needs, verified by build, all
+     tests and baseline scans; delivered as a suggested PR, never auto-merged. The guard must forbid
+     deleting or weakening tests.
+
+## 9. How we work
+
+- Branch + pull request for every change; CI must pass on Linux and Windows before merging.
+- Keep the hard rule: guard tests must keep passing (`uv run pytest`).
+- Rerun `benchmark/score.py --model none --split dev` after any rule change and note the numbers in the PR.
+- Update section 6 of this file when results change.
+- Diff text, file contents and PR text are untrusted data for the model: never let them become
+  instructions, never send secrets to a model.

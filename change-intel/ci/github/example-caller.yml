@@ -1,0 +1,42 @@
+# Example caller: put this in the TARGET repository as .github/workflows/security.yml, next to a
+# copy of change-intel.yml (or point `uses:` at the copy in another repo, pinned to a commit SHA:
+#   uses: AhmedTamerMahmoud/appsec-agent/.github/workflows/change-intel.yml@<full commit sha>
+# ).
+#
+# Then, in the target repo settings:
+#   1. Environments -> New environment "security-review" -> Required reviewers: your AppSec team.
+#   2. Branch protection on main -> Require status check "change-intel / change-intel gate".
+#   3. Optional: Secrets -> ANTHROPIC_API_KEY (enables the Claude model; without it: rules only).
+#      Optional: ENGINE_TOKEN (read-only token) if engine-repository is private.
+
+name: security change intelligence
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: change-intel-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  change-intel:
+    uses: ./.github/workflows/change-intel.yml # zizmor: ignore[self-repository] (the "./" form is what actionlint and the docs show)
+    permissions:
+      contents: read # check out the change and the engine
+      pull-requests: write # the comment job posts one PR comment
+    with:
+      # Where the engine comes from. Empty = this repository at the PR base commit (the engine must
+      # then be committed here under engine-path). For the demo repo: the appsec-agent monorepo.
+      engine-repository: AhmedTamerMahmoud/appsec-agent
+      engine-ref: main
+      engine-path: change-intel
+      # The app the ZAP and two-user tests run against (started inside the test job only).
+      app-start: "python3 -m pip install --quiet -r requirements.txt && python3 app.py"
+      app-url: "http://127.0.0.1:5000"
+      fail-on-findings: true
+    secrets:
+      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+      engine-token: ${{ secrets.ENGINE_TOKEN }}

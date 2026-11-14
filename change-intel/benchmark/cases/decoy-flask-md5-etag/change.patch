@@ -1,0 +1,28 @@
+diff --git a/shop/app.py b/shop/app.py
+index 6ee51b9..fe08da3 100644
+--- a/shop/app.py
++++ b/shop/app.py
+@@ -1,4 +1,6 @@
+ """Small demo shop used by the change-intel benchmark (synthetic, not a real product)."""
++import hashlib
++import json
+ import os
+ import subprocess
+ 
+@@ -56,7 +58,15 @@ def list_orders():
+ def search_products():
+     term = request.args.get("q", "")
+     sort = request.args.get("sort", "name")
+-    return jsonify(db.search_products(term, sort))
++    results = db.search_products(term, sort)
++    body = json.dumps(results, sort_keys=True)
++    # Cache validator only, not a security control.
++    etag = hashlib.md5(body.encode(), usedforsecurity=False).hexdigest()
++    if request.headers.get("If-None-Match") == etag:
++        return "", 304
++    resp = jsonify(results)
++    resp.headers["ETag"] = etag
++    return resp
+ 
+ 
+ @app.get("/admin/users")

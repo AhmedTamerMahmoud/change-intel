@@ -1,0 +1,73 @@
+# GitHub Actions workflow rules (run on changed .github/workflows/*.yml files).
+rules:
+  - id: sg-gha-script-injection
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      Untrusted GitHub context ($EXPR) is interpolated into a run: script. An attacker controls
+      it (issue/PR title or body, branch name, commit message). Pass it through env: instead.
+    metadata: {category: ci_cd_pipeline, min_risk: high, cwe: "CWE-78"}
+    patterns:
+      - pattern-inside: "steps: [...]"
+      - pattern: "run: $SCRIPT"
+      - metavariable-regex:
+          metavariable: $SCRIPT
+          regex: '(?s).*\$\{\{\s*(github\.event\.(issue\.(title|body)|pull_request\.(title|body|head\.ref|head\.label|head\.repo\.default_branch)|comment\.body|review\.body|review_comment\.body|pages\.[^}]*\.page_name|commits\.[^}]*\.(message|author\.(email|name))|head_commit\.(message|author\.(email|name))|discussion\.(title|body)|workflow_run\.(head_branch|head_commit\.message|display_title))|github\.head_ref)\s*\}\}'
+      - focus-metavariable: $SCRIPT
+
+  - id: sg-gha-github-script-injection
+    languages: [yaml]
+    severity: ERROR
+    message: "Untrusted GitHub context is interpolated into actions/github-script code. Pass it through env: and read process.env."
+    metadata: {category: ci_cd_pipeline, min_risk: high, cwe: "CWE-94"}
+    patterns:
+      - pattern-inside: "steps: [...]"
+      - pattern-inside: |
+          uses: $ACTION
+          ...
+      - pattern: "script: $SCRIPT"
+      - metavariable-regex:
+          metavariable: $ACTION
+          regex: ^actions/github-script@
+      - metavariable-regex:
+          metavariable: $SCRIPT
+          regex: '(?s).*\$\{\{\s*(github\.event\.(issue\.(title|body)|pull_request\.(title|body|head\.ref)|comment\.body|review\.body|head_commit\.message)|github\.head_ref)\s*\}\}'
+      - focus-metavariable: $SCRIPT
+
+  - id: sg-gha-pull-request-target-checkout-head
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      pull_request_target / workflow_run workflow checks out the untrusted PR head ($REF). That
+      code runs with the base repo's secrets and write token ("pwn request").
+    metadata: {category: ci_cd_pipeline, min_risk: high, cwe: "CWE-829"}
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              on:
+                ...
+                pull_request_target: ...
+                ...
+              ...
+          - pattern-inside: |
+              on: [..., pull_request_target, ...]
+              ...
+          - pattern-inside: |
+              on: pull_request_target
+              ...
+          - pattern-inside: |
+              on:
+                ...
+                workflow_run: ...
+                ...
+              ...
+      - pattern-inside: |
+          uses: $CHECKOUT
+          ...
+      - pattern: "ref: $REF"
+      - metavariable-regex:
+          metavariable: $CHECKOUT
+          regex: ^actions/checkout@
+      - metavariable-regex:
+          metavariable: $REF
+          regex: '(?s).*\$\{\{\s*(github\.event\.pull_request\.head\.(sha|ref)|github\.head_ref|github\.event\.workflow_run\.head_(sha|branch))\s*\}\}|(?s).*refs/pull/'

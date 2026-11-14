@@ -1,0 +1,52 @@
+From a2a0b4f2764f7b192bff4bb75ed56ce017931a71
+Subject: Fixed #37427 -- Kept generic relation queryset routing lazy.
+
+
+diff --git a/django/contrib/contenttypes/fields.py b/django/contrib/contenttypes/fields.py
+index 6b6d56b..89e896a 100644
+--- a/django/contrib/contenttypes/fields.py
++++ b/django/contrib/contenttypes/fields.py
+@@ -649,12 +649,12 @@ def create_generic_related_manager(superclass, rel):
+             """
+             Filter the queryset for the instance this manager is bound to.
+             """
+-            db = self._db or router.db_for_read(self.model, instance=self.instance)
+             with queryset._avoid_cloning():
+-                return (
+-                    queryset.using(db)
+-                    .fetch_mode(self.instance._state.fetch_mode)
+-                    .filter(**self.core_filters)
++                queryset._add_hints(instance=self.instance)
++                if self._db:
++                    queryset = queryset.using(self._db)
++                return queryset.fetch_mode(self.instance._state.fetch_mode).filter(
++                    **self.core_filters
+                 )
+ 
+         def _remove_prefetched_objects(self):
+diff --git a/tests/multiple_database/tests.py b/tests/multiple_database/tests.py
+index a7f31ca..665ad24 100644
+--- a/tests/multiple_database/tests.py
++++ b/tests/multiple_database/tests.py
+@@ -1926,6 +1926,21 @@ class RouterTestCase(TestCase):
+         self.assertEqual(pro.reviews.db_manager("default").db, "default")
+         self.assertEqual(pro.reviews.db_manager("default").all().db, "default")
+ 
++    def test_generic_key_subquery(self):
++        book = Book.objects.create(
++            title="Pro Django", published=datetime.date(2008, 12, 16)
++        )
++        reviews = Review.objects.filter(pk__in=book.reviews.all())
++        self.assertSequenceEqual(reviews, [])
++
++    def test_generic_relation_queryset_uses_instance_database(self):
++        book = Book.objects.using("default").create(
++            title="Pro Django", published=datetime.date(2008, 12, 16)
++        )
++        queryset = book.reviews.all()
++        self.assertIsNone(queryset._db)
++        self.assertEqual(queryset.db, "default")
++
+     def test_subquery(self):
+         """Make sure as_sql works with subqueries and primary/replica."""
+         # Create a book and author on the other database

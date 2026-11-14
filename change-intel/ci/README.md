@@ -1,0 +1,122 @@
+# CI integration (workstream C)
+
+Runs the Security Change Intelligence Engine on every pull request in GitHub Actions:
+mandatory baseline scans always, `change-intel assess` for the security view, the tests the
+assessment adds, a human-review gate for risky changes, and one required status check.
+
+```
+pull_request
+  ├─ plan ──────────────┬─ baseline (matrix: sast_semgrep, sca_trivy, secrets_gitleaks)   always
+  │  trusted engine ref │
+  │  baseline list      └─ assess ── change-intel assess → assessment.json (artifact)
+  │                                  matrix.py → added tests; render_comment.py → comment.md
+  │                                  guard_check.py (baseline intact)
+  │                         ├─ comment       one PR comment, updated in place
+  │                         ├─ added-tests   matrix of the added tests (ZAP, authz, Checkov, ...)
+  │                         └─ human-review  environment approval when human_review = true
+  └──────────────────────────── gate         guard + every result + approval → pass / fail
+```
+
+## Files
+
+| File | What |
+|---|---|
+| `github/change-intel.yml` | reusable workflow (`on: workflow_call`); copy it to `.github/workflows/` of the repo that runs it |
+| `github/example-caller.yml` | the `pull_request` workflow that calls it (inputs, secrets, permissions) |
+| `matrix.py` | assessment.json + `policy/tests.toml` → GitHub Actions matrix. Baseline always in, unknown ids dropped, policy re-applied |
+| `render_comment.py` | the PR comment (Markdown). Untrusted text is escaped: no HTML, links, images, @mentions, `#123` refs, table breaks |
+| `guard_check.py` | fails if a baseline test is missing from the catalogue, the assessment, the matrix or the results |
+| `gate.py` | final check: guard + every selected test passed + reviewer approved (when required) |
+| `run_assess.py` | runs `change-intel assess`; picks the model; writes a fail-closed fallback if the engine breaks |
+| `run_test.py` | runs one catalogue test by id → `reports/<id>/result.json` (`passed`, `findings`, `not_applicable`, `skipped`, `error`). A selected app test that the repo has not configured (no app, no `authz.toml`) is `skipped`, which fails the gate unless `allow-skipped` |
+| `install_tools.py` + `tools.lock.toml` | installs pinned scanners; binaries are SHA-256 checked before they run |
+| `authz/two_user.py` | two-user access-control harness ([authz/README.md](authz/README.md)) |
+| `ci_common.py` | shared: catalogue loader, assessment checks, the selection rule |
+| `catalogue_doc.py` | regenerates the table in `policy/README.md` |
+| `fixtures/` | sample assessments: `none`, `low`, `medium`, `high`, `invalid_model_fallback`, `hostile_text`, and `bad/` ones the guard must reject |
+| `tests/` | pytest for all of the above, plus actionlint and zizmor on the workflows. In this repo they run on Ubuntu and Windows via `.github/workflows/change-intel-ci.yml` |
+
+All scripts are standard-library Python 3.11+ and run on Linux and Windows; only the workflow
+itself assumes an ubuntu runner.
+
+## Set up a repository
+
+1. Copy `github/change-intel.yml` to `.github/workflows/change-intel.yml` and
+   `github/example-caller.yml` to `.github/workflows/security.yml`. Edit the caller's inputs:
+   `engine-repository`/`engine-ref` (where the engine comes from; empty = this repo at the PR's
+   base commit), and `app-start`/`app-url` if ZAP and the two-user harness should run.
+2. Settings → Environments → **`security-review`** → required reviewers (the AppSec team).
+3. Settings → Branches → protect `main` → required status check **`change-intel / change-intel gate`**.
+4. Optional secrets: `ANTHROPIC_API_KEY` (Claude model; without it the engine runs rules-only),
+   `ENGINE_TOKEN` (read-only token if the engine repo is private).
+5. For the two-user tests add `.change-intel/authz.toml` (users, login, objects, checks); see
+   `demo/app/.change-intel/authz.toml`.
+
+`demo/setup_demo_repo.py` does steps 1 and 5 for the demo app.
+
+### Inputs
+
+| Input | Default | Meaning |
+|---|---|---|
+| `engine-repository` | `""` | repo holding `change-intel/`; empty = this repo at the PR base commit |
+| `engine-ref` | `""` | ref of that repo; empty = PR base (same repo) or default branch |
+| `engine-path` | `change-intel` | folder of the engine inside the repo |
+| `model` | `none` | model when no Anthropic key is available (`none` = deterministic rules only) |
+| `anthropic-model` | `claude-sonnet-5-5` | used when the `anthropic-api-key` secret is set |
+| `app-start`, `app-url` | `""` | start the app inside the test job for ZAP / authz tests |
+| `fail-on-findings` | `true` | scanner findings fail the gate (set `false` for intentionally vulnerable apps such as Juice Shop) |
+| `allow-skipped` | `false` | let app tests pass as `skipped` when no app is configured |
+| `review-environment` | `security-review` | environment whose reviewers approve risky changes |
+| `post-comment` | `true` | post/update the PR comment |
+
+Model choice (`run_assess.py`): with the `anthropic-api-key` secret → `anthropic-model`; without
+it → `model` (default `none`). Fork PRs never receive secrets, so they always run rules-only.
+
+## Security design
+
+* **No `pull_request_target`.** Fork PRs get a read-only token and no secrets. The comment job
+  is skipped for them; the assessment is still in the job summary and the artifact.
+* **Trusted engine.** The engine, the catalogue and these scripts are checked out from the PR's
+  *base* commit (or a pinned engine repo/ref), never from the PR head, so a PR cannot weaken the
+  policy that judges it. The PR code is checked out separately into `target/` and only read
+  (or, for app tests, run in a job with no secrets).
+* **Least privilege.** `permissions: {}` at the top; `contents: read` per job; only `comment` has
+  `pull-requests: write`, and it never checks out code. `persist-credentials: false` everywhere.
+* **Pinned supply chain.** Actions pinned to full commit SHAs; scanners from `tools.lock.toml`
+  (exact versions, SHA-256 verified, ZAP image by digest). No third-party "setup-scanner" actions.
+* **No script injection.** No `${{ }}` inside `run:`; values come through `env:`. Test commands
+  come only from the catalogue; the matrix carries ids, and `run_test.py` refuses unknown ids.
+* **Fail closed.** Engine crash/timeout/invalid output → fallback assessment with
+  `human_review: true`; baseline still runs; any `error`/missing result fails the gate; a model
+  that lowers the risk below the deterministic floor is overruled and triggers review.
+* **Untrusted text stays inert.** The PR title/body is passed to the engine as a file (data);
+  model text in the comment is escaped (`tests/test_render_comment.py` has the hostile cases).
+* **Known limit.** A same-repo PR can edit `.github/workflows/*` itself. Protect the workflow
+  files and `change-intel/policy/` with CODEOWNERS, or call the reusable workflow from a separate
+  repo pinned by SHA.
+
+## Run the tests
+
+```bash
+cd change-intel
+uv run --no-project --with pytest --with pyyaml python -m pytest ci/tests demo/tests
+```
+
+Optional tools make more tests run (otherwise they are skipped):
+
+```bash
+python ci/install_tools.py --dest ~/.local/bin actionlint
+uv tool install zizmor==1.32.0
+uv tool install semgrep==1.183.0
+```
+
+Once the engine's `pyproject.toml` is on `main`, `uv run pytest ci/tests demo/tests` works too.
+
+## Try the scripts by hand
+
+```bash
+python ci/matrix.py --assessment ci/fixtures/high.json
+python ci/render_comment.py --assessment ci/fixtures/high.json
+python ci/guard_check.py --assessment ci/fixtures/bad/missing_baseline.json
+python ci/run_test.py secrets_gitleaks --target ../ --base HEAD~3 --head HEAD
+```

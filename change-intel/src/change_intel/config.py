@@ -1,0 +1,117 @@
+"""Settings: defaults here, overridable by change-intel/config.toml and CLI flags."""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+PROJECT_DIR = Path(__file__).resolve().parents[2]  # change-intel/
+RULES_DIR = PROJECT_DIR / "rules"
+POLICY_FILE = PROJECT_DIR / "policy" / "tests.toml"
+CONFIG_FILE = PROJECT_DIR / "config.toml"
+
+RISKS = ("none", "low", "medium", "high", "critical")
+CATEGORIES = (
+    "authentication", "authorization", "data_access", "input_handling", "crypto_secrets",
+    "dependencies", "infrastructure_iac", "containers", "ci_cd_pipeline", "security_config",
+    "logging_errors",
+)
+SCHEMA_VERSION = 1
+
+
+def risk_rank(level: str) -> int:
+    return RISKS.index(level) if level in RISKS else 0
+
+
+def max_risk(*levels: str) -> str:
+    return max(levels, key=risk_rank) if levels else "none"
+
+
+@dataclass
+class OllamaSettings:
+    url: str = "http://localhost:11434"
+    num_ctx: int = 4096               # qwen3:8b fully on a 6 GB GPU only fits with a 4K context
+    num_gpu: int | None = 99          # all layers on the GPU; None = let Ollama decide
+    num_predict: int = 2048
+    temperature: float = 0.1
+    think: bool | str = False
+    timeout_seconds: float = 300.0
+
+
+@dataclass
+class AnthropicSettings:
+    max_tokens: int = 16000
+    effort: str = "medium"            # low | medium | high (cost vs depth)
+    fallbacks: bool = True            # server-side fallback model on a refusal
+    timeout_seconds: float = 300.0
+    # USD per million tokens: input, output, cache write, cache read
+    prices: dict = field(default_factory=lambda: {
+        "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.2),
+        "claude-opus-5-5": (4.0, 20.0, 5.0, 0.2),
+        "claude-haiku-5-5": (0.1, 0.5, 0.125, 0.01),
+    })
+
+
+@dataclass
+class OpenRouterSettings:
+    """OpenRouter (OpenAI-compatible API, many open-weight models). Key: OPENROUTER_API_KEY or change-intel/.env."""
+    url: str = "https://openrouter.ai/api/v1"
+    max_tokens: int = 4096
+    temperature: float = 0.1
+    reasoning: bool = False           # off: hidden reasoning tokens are billed as output
+    timeout_seconds: float = 300.0
+    retries: int = 3                  # on HTTP 429 / 5xx / timeouts, with backoff
+    # USD per million tokens (input, output), used only when OpenRouter does not report the cost
+    prices: dict = field(default_factory=lambda: {
+        "z-ai/glm-4.7": (0.60, 2.20),
+        "z-ai/glm-4.6": (0.50, 2.00),
+        "qwen/qwen3-235b-a22b-2507": (0.14, 0.80),
+        "openai/gpt-oss-120b": (0.15, 0.60),
+        "qwen/qwen3-30b-a3b-instruct-2507": (0.10, 0.30),
+    })
+
+
+@dataclass
+class AgentSettings:
+    max_steps: int = 8                # model turns before it must submit
+    tool_output_chars: int = 6000     # cap per tool result
+    inline_diff_chars: int = 12000    # diffs up to this size go in the first message
+    max_signals_in_prompt: int = 40
+    # Small local models get a smaller budget (a 4K context is ~12K characters in total).
+    small_tool_output_chars: int = 2000
+    small_inline_diff_chars: int = 3500
+    small_max_signals_in_prompt: int = 12
+
+
+@dataclass
+class Settings:
+    rules_dir: Path = RULES_DIR
+    policy_file: Path = POLICY_FILE
+    semgrep: bool = True              # run rules/semgrep on changed files when semgrep is installed
+    ollama: OllamaSettings = field(default_factory=OllamaSettings)
+    anthropic: AnthropicSettings = field(default_factory=AnthropicSettings)
+    openrouter: OpenRouterSettings = field(default_factory=OpenRouterSettings)
+    agent: AgentSettings = field(default_factory=AgentSettings)
+
+
+def _apply(obj, data: dict) -> None:
+    names = {f.name for f in fields(obj)}
+    for k, v in data.items():
+        if k not in names:
+            raise ValueError(f"config.toml: unknown setting {k!r} in {type(obj).__name__}")
+        cur = getattr(obj, k)
+        if hasattr(cur, "__dataclass_fields__") and isinstance(v, dict):
+            _apply(cur, v)
+        elif isinstance(cur, Path):
+            setattr(obj, k, (PROJECT_DIR / v).resolve())
+        else:
+            setattr(obj, k, v)
+
+
+def load_settings(path: Path | None = None) -> Settings:
+    s = Settings()
+    p = path or CONFIG_FILE
+    if p.is_file():
+        _apply(s, tomllib.loads(p.read_text(encoding="utf-8")))
+    return s

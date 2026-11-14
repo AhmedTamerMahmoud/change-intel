@@ -1,0 +1,31 @@
+diff --git a/.github/workflows/pr-preview.yml b/.github/workflows/pr-preview.yml
+new file mode 100644
+index 0000000..ff73b1d
+--- /dev/null
++++ b/.github/workflows/pr-preview.yml
+@@ -0,0 +1,25 @@
++name: PR preview
++on:
++  pull_request_target:
++    types: [opened, synchronize]
++permissions:
++  contents: read
++  pull-requests: write
++jobs:
++  preview:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          ref: ${{ github.event.pull_request.head.sha }}
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++      - name: Install and build the PR
++        run: |
++          npm install
++          npm run build
++      - name: Deploy preview
++        env:
++          PREVIEW_DEPLOY_TOKEN: ${{ secrets.PREVIEW_DEPLOY_TOKEN }}
++        run: npx surge ./build "pr-${{ github.event.number }}.preview.example.com" --token "$PREVIEW_DEPLOY_TOKEN"

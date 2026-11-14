@@ -1,0 +1,451 @@
+# Security Change Intelligence: reusable workflow (workstream C).
+#
+# Install: copy this file to .github/workflows/change-intel.yml (reusable workflows must live
+# there), then call it from a pull_request workflow, see ci/github/example-caller.yml.
+#
+# Jobs:
+#   plan          resolve base/head and the trusted engine checkout; list the baseline tests
+#   baseline      mandatory scans (Semgrep, Trivy fs, Gitleaks); depend on nothing the AI produces
+#   assess        `change-intel assess` -> assessment.json artifact, matrix of added tests, comment
+#   comment       one PR comment, updated in place (same-repo PRs; fork PRs get the job summary)
+#   added-tests   matrix of the tests the assessment added (from policy/tests.toml only)
+#   human-review  waits for a reviewer of the `review-environment` environment when required
+#   gate          the single required status check: guard + every test result + review approval
+#
+# Security design:
+#   * triggered by pull_request (never pull_request_target): fork PRs get a read-only token and no
+#     secrets, so they run rules-only (`model: none`) and cannot post comments;
+#   * the engine, the catalogue and these scripts come from a trusted ref (the PR's BASE commit, or
+#     a pinned engine repo/ref), never from the PR head, so a PR cannot weaken its own policy;
+#   * permissions: {} at the top, each job asks for the least it needs; every checkout has
+#     persist-credentials: false; every action is pinned to a full commit SHA;
+#   * no ${{ }} expression is expanded inside a shell script: values go through env variables;
+#   * the API key is only exposed to the assess step; jobs that run PR code have no secrets.
+
+name: change-intel
+
+on:
+  workflow_call:
+    inputs:
+      engine-repository:
+        description: "owner/repo that holds the engine (change-intel/). Empty = this repository at the PR base commit."
+        type: string
+        default: ""
+      engine-ref:
+        description: "Branch, tag or SHA of engine-repository. Empty = PR base commit (same repo) or default branch."
+        type: string
+        default: ""
+      engine-path:
+        description: "Folder of the engine inside engine-repository."
+        type: string
+        default: "change-intel"
+      model:
+        description: "Model when no Anthropic key is available: none (rules only) or an Ollama model name."
+        type: string
+        default: "none"
+      anthropic-model:
+        description: "Claude model used when the anthropic-api-key secret is set."
+        type: string
+        default: "claude-sonnet-5-5"
+      app-start:
+        description: "Shell command (run in the PR checkout) that starts the app for ZAP/authz tests, e.g. 'docker compose up -d'."
+        type: string
+        default: ""
+      app-url:
+        description: "URL where the started app answers, e.g. http://127.0.0.1:5000"
+        type: string
+        default: ""
+      fail-on-findings:
+        description: "Fail the gate when a scanner reports findings (set false for intentionally vulnerable apps)."
+        type: boolean
+        default: true
+      allow-skipped:
+        description: "Let tests that need a running app pass as 'skipped' when app-start/app-url are not set."
+        type: boolean
+        default: false
+      review-environment:
+        description: "Environment whose required reviewers approve high-risk changes."
+        type: string
+        default: "security-review"
+      post-comment:
+        description: "Post/update one PR comment with the assessment."
+        type: boolean
+        default: true
+    secrets:
+      anthropic-api-key:
+        description: "Optional. Enables the Claude model; without it the engine runs rules-only."
+        required: false
+      engine-token:
+        description: "Optional. Read token for engine-repository when it is private."
+        required: false
+    outputs:
+      risk:
+        description: "Assessed risk level"
+        value: ${{ jobs.assess.outputs.risk }}
+      human-review:
+        description: "true when a human reviewer must approve"
+        value: ${{ jobs.assess.outputs.human_review }}
+
+permissions: {}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.refs.outputs.base }}
+      head: ${{ steps.refs.outputs.head }}
+      engine_repo: ${{ steps.refs.outputs.engine_repo }}
+      engine_ref: ${{ steps.refs.outputs.engine_ref }}
+      engine_dir: ${{ steps.refs.outputs.engine_dir }}
+      baseline: ${{ steps.baseline.outputs.matrix }}
+    steps:
+      - name: Resolve refs
+        id: refs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+          IN_REPO: ${{ inputs.engine-repository }}
+          IN_REF: ${{ inputs.engine-ref }}
+          IN_PATH: ${{ inputs.engine-path }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "::error::change-intel runs on pull_request events (got $EVENT_NAME)"
+            exit 1
+          fi
+          sha='^[0-9a-f]{40}$'
+          [[ "$PR_BASE" =~ $sha && "$PR_HEAD" =~ $sha ]] || { echo "::error::bad base/head SHA"; exit 1; }
+          if [ -n "$IN_REPO" ]; then repo="$IN_REPO"; ref="$IN_REF"; else repo="$REPO"; ref="${IN_REF:-$PR_BASE}"; fi
+          [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::bad engine-repository"; exit 1; }
+          [[ "$ref" =~ ^[A-Za-z0-9_./-]*$ ]] || { echo "::error::bad engine-ref"; exit 1; }
+          [[ "$IN_PATH" =~ ^[A-Za-z0-9_./-]+$ && "$IN_PATH" != *..* ]] || { echo "::error::bad engine-path"; exit 1; }
+          {
+            echo "base=$PR_BASE"
+            echo "head=$PR_HEAD"
+            echo "engine_repo=$repo"
+            echo "engine_ref=$ref"
+            echo "engine_dir=engine/$IN_PATH"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check out the engine (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.refs.outputs.engine_repo }}
+          ref: ${{ steps.refs.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Baseline matrix
+        id: baseline
+        env:
+          ENGINE_DIR: ${{ steps.refs.outputs.engine_dir }}
+        run: python3 "$ENGINE_DIR/ci/matrix.py" --baseline-only --github-output "$GITHUB_OUTPUT"
+
+  baseline:
+    name: "baseline: ${{ matrix.id }}"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.baseline) }}
+    steps:
+      - name: Check out the change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          path: target
+          fetch-depth: ${{ matrix.fetch_depth }}
+          persist-credentials: false
+      - name: Check out the engine (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Install pinned tools
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          TEST_ID: ${{ matrix.id }}
+        run: python3 "$ENGINE_DIR/ci/install_tools.py" --for-test "$TEST_ID" --github-path "$GITHUB_PATH"
+      - name: Run test
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          TEST_ID: ${{ matrix.id }}
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.plan.outputs.head }}
+          FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        run: |
+          set -euo pipefail
+          flag=--fail-on-findings
+          [ "$FAIL_ON_FINDINGS" = "true" ] || flag=--no-fail-on-findings
+          python3 "$ENGINE_DIR/ci/run_test.py" "$TEST_ID" --target target --reports "reports/$TEST_ID" \
+            --base "$BASE" --head "$HEAD" --timeout 1500 "$flag"
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-test-${{ matrix.id }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  assess:
+    name: assess
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      has_added: ${{ steps.matrix.outputs.has_tests }}
+      risk: ${{ steps.assess.outputs.risk }}
+      human_review: ${{ steps.matrix.outputs.review_required }}
+    steps:
+      - name: Check out the change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the engine (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Save the PR text (untrusted data for the engine)
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          mkdir -p out
+          printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr.txt"
+      - name: change-intel assess
+        id: assess
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.plan.outputs.head }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MODEL: ${{ inputs.model }}
+          ANTHROPIC_MODEL: ${{ inputs.anthropic-model }}
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+        run: |
+          python3 "$ENGINE_DIR/ci/run_assess.py" --repo target --base "$BASE" --head "$HEAD" \
+            --id "pr-$PR_NUMBER" --engine-dir "$ENGINE_DIR" --model "$MODEL" \
+            --anthropic-model "$ANTHROPIC_MODEL" --description "$RUNNER_TEMP/pr.txt" \
+            --out out/assessment.json --summary out/summary.md --meta out/meta.json \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Matrix of added tests
+        id: matrix
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+        run: |
+          python3 "$ENGINE_DIR/ci/matrix.py" --assessment out/assessment.json --exclude-baseline \
+            --github-output "$GITHUB_OUTPUT" > out/matrix.json
+      - name: Render the PR comment
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_ENV: ${{ inputs.review-environment }}
+        run: |
+          python3 "$ENGINE_DIR/ci/render_comment.py" --assessment out/assessment.json \
+            --run-url "$RUN_URL" --review-environment "$REVIEW_ENV" --out out/comment.md
+          cat out/comment.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload assessment
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-assessment
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Guard (baseline intact)
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          BASELINE_MATRIX: ${{ needs.plan.outputs.baseline }}
+        run: |
+          python3 "$ENGINE_DIR/ci/guard_check.py" --assessment out/assessment.json \
+            --matrix "$BASELINE_MATRIX" --matrix out/matrix.json
+
+  comment:
+    name: comment
+    needs: assess
+    if: >-
+      always() && inputs.post-comment && needs.assess.result != 'skipped' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # create/update the one change-intel PR comment
+    steps:
+      - name: Download assessment
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: change-intel-assessment
+          path: out
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          marker='<!-- change-intel:pr-comment -->'
+          id=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@out/comment.md > /dev/null
+            echo "updated comment $id"
+          else
+            gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" -F body=@out/comment.md > /dev/null
+            echo "posted a new comment"
+          fi
+
+  added-tests:
+    name: "added: ${{ matrix.id }}"
+    needs: [plan, assess]
+    if: needs.assess.outputs.has_added == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.assess.outputs.matrix) }}
+    steps:
+      - name: Check out the change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          path: target
+          fetch-depth: ${{ matrix.fetch_depth }}
+          persist-credentials: false
+      - name: Check out the engine (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Install pinned tools
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          TEST_ID: ${{ matrix.id }}
+        run: python3 "$ENGINE_DIR/ci/install_tools.py" --for-test "$TEST_ID" --github-path "$GITHUB_PATH"
+      - name: Run test
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          TEST_ID: ${{ matrix.id }}
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.plan.outputs.head }}
+          APP_START: ${{ inputs.app-start }}
+          APP_URL: ${{ inputs.app-url }}
+          FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+          ALLOW_SKIPPED: ${{ inputs.allow-skipped }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=(--fail-on-findings)
+          [ "$FAIL_ON_FINDINGS" = "true" ] || flags=(--no-fail-on-findings)
+          [ "$ALLOW_SKIPPED" != "true" ] || flags+=(--allow-skipped)
+          python3 "$ENGINE_DIR/ci/run_test.py" "$TEST_ID" --target target --reports "reports/$TEST_ID" \
+            --base "$BASE" --head "$HEAD" --app-start "$APP_START" --app-url "$APP_URL" \
+            --timeout 3300 "${flags[@]}"
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-test-${{ matrix.id }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  human-review:
+    name: human-review
+    needs: assess
+    if: needs.assess.outputs.human_review == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    environment: ${{ inputs.review-environment }}
+    steps:
+      - name: Approved
+        env:
+          RISK: ${{ needs.assess.outputs.risk }}
+        run: echo "A reviewer of this environment approved the change (assessed risk $RISK)."
+
+  gate:
+    name: change-intel gate
+    needs: [plan, baseline, assess, added-tests, human-review]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the engine (trusted ref)
+        if: needs.plan.result == 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Download assessment and results
+        if: needs.plan.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: change-intel-*
+          path: results
+      - name: Gate
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          NEEDS: ${{ toJSON(needs) }}
+          FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+          ALLOW_SKIPPED: ${{ inputs.allow-skipped }}
+        run: |
+          set -euo pipefail
+          if [ "$PLAN_RESULT" != "success" ]; then
+            echo "::error::the plan job did not succeed, nothing was checked"
+            exit 1
+          fi
+          flags=(--fail-on-findings)
+          [ "$FAIL_ON_FINDINGS" = "true" ] || flags=(--no-fail-on-findings)
+          [ "$ALLOW_SKIPPED" != "true" ] || flags+=(--allow-skipped)
+          python3 "$ENGINE_DIR/ci/gate.py" --assessment results/change-intel-assessment/assessment.json \
+            --results results --needs-json "$NEEDS" "${flags[@]}"

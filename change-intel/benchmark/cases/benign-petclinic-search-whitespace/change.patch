@@ -1,0 +1,64 @@
+From bb37aad8c332264723817d855e8b3b96b7c392bc
+Subject: fix: normalize whitespace in owner search
+
+
+diff --git a/src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java b/src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java
+index 70e60b8..b4b6145 100644
+--- a/src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java
++++ b/src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java
+@@ -99,6 +99,9 @@ class OwnerController {
+ 		if (lastName == null) {
+ 			lastName = ""; // empty string signifies broadest possible search
+ 		}
++		else {
++			lastName = lastName.strip();
++		}
+ 
+ 		// find owners by last name
+ 		Page<Owner> ownersResults = findPaginatedForOwnersLastName(page, lastName);
+diff --git a/src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java b/src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java
+index 558b9ae..dd379a5 100644
+--- a/src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java
++++ b/src/test/java/org/springframework/samples/petclinic/owner/OwnerControllerTests.java
+@@ -44,6 +44,8 @@ import static org.mockito.ArgumentMatchers.any;
+ import static org.mockito.ArgumentMatchers.anyString;
+ import static org.mockito.ArgumentMatchers.eq;
+ import static org.mockito.BDDMockito.given;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
+ import static org.mockito.Mockito.when;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+@@ -155,6 +157,32 @@ class OwnerControllerTests {
+ 			.andExpect(view().name("redirect:/owners/" + TEST_OWNER_ID));
+ 	}
+ 
++	@Test
++	void processFindFormIgnoresSurroundingWhitespace() throws Exception {
++		Page<Owner> tasks = new PageImpl<>(List.of(george()));
++		when(this.owners.findByLastNameStartingWith(eq("Franklin"), any(Pageable.class))).thenReturn(tasks);
++
++		for (String lastName : List.of(" Franklin", "Franklin ", " Franklin ")) {
++			mockMvc.perform(get("/owners?page=1").param("lastName", lastName))
++				.andExpect(status().is3xxRedirection())
++				.andExpect(view().name("redirect:/owners/" + TEST_OWNER_ID));
++		}
++
++		verify(this.owners, times(3)).findByLastNameStartingWith(eq("Franklin"), any(Pageable.class));
++	}
++
++	@Test
++	void processFindFormWithWhitespaceOnlyLastNameReturnsAllOwners() throws Exception {
++		Page<Owner> tasks = new PageImpl<>(List.of(george(), new Owner()));
++		when(this.owners.findByLastNameStartingWith(eq(""), any(Pageable.class))).thenReturn(tasks);
++
++		mockMvc.perform(get("/owners?page=1").param("lastName", "   "))
++			.andExpect(status().isOk())
++			.andExpect(view().name("owners/ownersList"));
++
++		verify(this.owners).findByLastNameStartingWith(eq(""), any(Pageable.class));
++	}
++
+ 	@Test
+ 	void processFindFormNoOwnersFound() throws Exception {
+ 		Page<Owner> tasks = new PageImpl<>(List.of());

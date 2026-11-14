@@ -1,0 +1,92 @@
+# Semgrep rules for the logging_errors category (catalogue test sast_semgrep_logging).
+# Test cases: logging-errors.py (run: semgrep --test --metrics off policy/semgrep).
+rules:
+  - id: secret-in-log-call
+    message: >-
+      A password, token or secret is passed to a log call. Logs are copied to many places
+      (CI output, log shipping, support tickets); log an id or a redacted value instead.
+    severity: WARNING
+    languages: [python]
+    metadata:
+      category: security
+      cwe: "CWE-532: Insertion of Sensitive Information into Log File"
+      change_intel_category: logging_errors
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: $LOG.$METHOD(..., $X, ...)
+                  - pattern: $LOG.$METHOD(..., f"...{$X}...", ...)
+              - metavariable-regex:
+                  metavariable: $METHOD
+                  regex: ^(debug|info|warning|warn|error|exception|critical|log)$
+          - pattern: print(..., $X, ...)
+          - pattern: print(..., f"...{$X}...", ...)
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i)^[\w.\[\]'"]*(password|passwd|pwd|secret|token|api_?key|private_?key|credential)s?['"\]]*$
+
+  - id: exception-text-returned-to-client
+    message: >-
+      Exception details are sent back in the HTTP response. They can reveal paths, SQL, library
+      versions and internal state. Log the exception and return a generic error.
+    severity: WARNING
+    languages: [python]
+    metadata:
+      category: security
+      cwe: "CWE-209: Generation of Error Message Containing Sensitive Information"
+      change_intel_category: logging_errors
+    patterns:
+      - pattern-inside: |
+          try:
+              ...
+          except $E as $ERR:
+              ...
+      - pattern-either:
+          - pattern: return str($ERR)
+          - pattern: return repr($ERR)
+          - pattern: return f"...{$ERR}..."
+          - pattern: jsonify(..., error=str($ERR), ...)
+          - pattern: jsonify(..., error=f"...{$ERR}...", ...)
+          - pattern: 'jsonify({..., "error": str($ERR), ...})'
+          - pattern: make_response(str($ERR), ...)
+
+  - id: traceback-in-response
+    message: The full traceback is returned to the caller. Log it server-side instead.
+    severity: WARNING
+    languages: [python]
+    metadata:
+      category: security
+      cwe: "CWE-209: Generation of Error Message Containing Sensitive Information"
+      change_intel_category: logging_errors
+    pattern-either:
+      - pattern: return traceback.format_exc(...)
+      - pattern: return ..., traceback.format_exc(...)
+      - pattern: return jsonify(..., trace=traceback.format_exc(...), ...)
+
+  - id: security-exception-silenced
+    message: >-
+      A security-relevant exception (signature, token, permission or certificate check) is caught
+      and ignored, so the check silently passes. Fail closed: deny and log.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      category: security
+      cwe: "CWE-390: Detection of Error Condition Without Action"
+      change_intel_category: logging_errors
+    patterns:
+      - pattern-either:
+          - pattern: |
+              try:
+                  ...
+              except $E:
+                  pass
+          - pattern: |
+              try:
+                  ...
+              except $E as $V:
+                  pass
+      # Only exception types whose name says they come from a security check.
+      - metavariable-regex:
+          metavariable: $E
+          regex: (?i)(signature|token|jwt|permission|forbidden|unauthori[sz]ed|ssl|certificate|verif|auth|csrf)

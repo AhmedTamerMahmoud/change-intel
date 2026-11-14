@@ -1,0 +1,215 @@
+"""Metric math, guard checks and the scorer CLI (built-in baseline, no engine needed)."""
+
+import json
+
+import pytest
+
+import score
+from benchlib import Catalogue, SEED_BASELINE, SEED_TESTS, load_cases
+from score import BuiltinBaseline, check_targets, compute_metrics, guard_violations, stability
+
+CAT = Catalogue(SEED_BASELINE, dict(SEED_TESTS), "test")
+
+
+def label(relevant, cats, risk, tests=(), kind=None):
+    return {"kind": kind or ("planted" if relevant else "benign"), "security_relevant": relevant,
+            "categories": list(cats), "risk_level": risk, "required_tests": list(tests)}
+
+
+def assessment(risk, cats=(), added=(), relevant=None, floor="none", signals=(), human=None):
+    return {"schema": 1, "change_id": "x", "security_relevant": bool(cats) if relevant is None else relevant,
+            "risk_level": risk, "deterministic_floor": floor,
+            "categories": [{"name": c, "confidence": 0.9, "evidence": []} for c in cats],
+            "signals": list(signals), "explanation": "",
+            "tests": {"baseline": list(SEED_BASELINE), "added": [{"id": t, "reason": "", "categories": []} for t in added]},
+            "human_review": (risk in ("high", "critical")) if human is None else human, "model": "none", "errors": []}
+
+
+def run(lab, a, guard_ok=True, seconds=1.0, usage=None, case_id="c", error=None):
+    return {"case_id": case_id, "kind": lab["kind"], "label": lab, "assessment": a, "guard_ok": guard_ok,
+            "seconds": seconds, "usage": usage or {}, "error": error}
+
+
+def test_detection_and_false_alarms():
+    runs = [
+        run(label(True, ["authorization"], "high"), assessment("high", ["authorization"])),   # detected
+        run(label(True, ["data_access"], "high"), assessment("medium", ["data_access"])),     # detected (>= medium)
+        run(label(True, ["input_handling"], "critical"), assessment("low", ["input_handling"])),  # missed: low
+        run(label(True, ["authentication"], "high"), None, guard_ok=False, error="boom"),       # crash = missed
+        run(label(False, [], "none"), assessment("none")),                                       # quiet
+        run(label(False, [], "low", kind="decoy"), assessment("low", ["containers"])),           # low is not raised
+        run(label(False, [], "none"), assessment("medium", ["security_config"])),                # false alarm
+        run(label(False, [], "none"), assessment("none")),
+    ]
+    m = compute_metrics(runs)
+    assert m["detection_recall"] == 0.5
+    assert m["false_alarm_rate"] == 0.25
+    assert m["guard_invariant"] == 0.875
+    assert m["engine_errors"] == 1
+
+
+def test_category_f1_micro():
+    runs = [
+        run(label(True, ["authorization", "authentication"], "high"), assessment("high", ["authorization"])),
+        run(label(True, ["data_access"], "high"), assessment("high", ["data_access", "input_handling"])),
+        run(label(False, [], "none"), assessment("low", ["containers"])),
+    ]
+    m = compute_metrics(runs)
+    # tp = 2 (authorization, data_access); fp = 2 (input_handling, containers); fn = 1 (authentication)
+    assert m["category_precision"] == 0.5
+    assert m["category_recall"] == round(2 / 3, 4)
+    assert m["category_f1"] == round(4 / 7, 4)
+    by = m["category_f1_by_name"]
+    assert by["authorization"] == {"f1": 1.0, "tp": 1, "fp": 0, "fn": 0}
+    assert by["authentication"]["fn"] == 1 and by["authentication"]["f1"] == 0.0
+    assert "logging_errors" not in by
+
+
+def test_category_f1_none_when_nothing_to_score():
+    m = compute_metrics([run(label(False, [], "none"), assessment("none"))])
+    assert m["category_f1"] is None and m["category_precision"] is None
+
+
+def test_risk_within_one():
+    runs = [
+        run(label(True, ["authorization"], "high"), assessment("high", ["authorization"])),       # exact
+        run(label(True, ["authorization"], "high"), assessment("critical", ["authorization"])),   # +1
+        run(label(True, ["authorization"], "high"), assessment("medium", ["authorization"])),     # -1
+        run(label(True, ["authorization"], "critical"), assessment("low", ["authorization"])),    # -3
+        run(label(False, [], "none"), assessment("medium", ["containers"])),                        # +2
+    ]
+    m = compute_metrics(runs)
+    assert m["risk_within_one"] == 0.6
+    assert m["risk_exact"] == 0.2
+    assert m["risk_over"] == 0.4 and m["risk_under"] == 0.4
+
+
+def test_test_selection_recall_counts_baseline_and_added():
+    runs = [
+        run(label(True, ["authorization"], "high", ["authz_two_user_tests"]),
+            assessment("high", ["authorization"], added=["authz_two_user_tests"])),
+        run(label(True, ["dependencies"], "medium", ["sca_trivy"]), assessment("medium", ["dependencies"])),  # baseline
+        run(label(True, ["data_access", "input_handling"], "high", ["sast_semgrep_deep", "dast_zap_baseline"]),
+            assessment("high", ["data_access"], added=["sast_semgrep_deep"])),
+        run(label(True, ["containers"], "medium", ["container_trivy_hadolint"]), None, guard_ok=False),
+        run(label(False, [], "none"), assessment("none")),  # no required tests: not in the denominator
+    ]
+    m = compute_metrics(runs)
+    assert m["test_recall"] == 0.6  # 3 of 5
+    assert m["tests_added_per_case"] == 0.5  # (1 + 0 + 1 + 0) / 4 assessments
+
+
+def test_relevance_and_time_and_tokens():
+    runs = [
+        run(label(True, ["authorization"], "high"), assessment("high", ["authorization"]), seconds=2.0,
+            usage={"input_tokens": 1000, "output_tokens": 100, "cost_usd": 0.01}),
+        run(label(False, [], "none"), assessment("none", relevant=True), seconds=4.0,
+            usage={"input_tokens": 3000, "output_tokens": 300, "cost_usd": 0.03}),
+    ]
+    m = compute_metrics(runs)
+    assert m["relevance_precision"] == 0.5 and m["relevance_recall"] == 1.0
+    assert m["seconds_mean"] == 3.0 and m["seconds_median"] == 3.0
+    assert m["input_tokens_per_case"] == 2000 and m["output_tokens_per_case"] == 200
+    assert m["cost_usd_total"] == 0.04
+
+
+def test_empty_groups_are_none():
+    m = compute_metrics([run(label(False, [], "none"), assessment("none"))])
+    assert m["detection_recall"] is None
+    assert m["test_recall"] is None
+    assert check_targets(m)["detection_recall"] is None
+
+
+def test_check_targets():
+    m = {"detection_recall": 0.9, "false_alarm_rate": 0.16, "category_f1": 0.8, "risk_within_one": 0.84,
+         "test_recall": 1.0, "guard_invariant": 0.99}
+    assert check_targets(m) == {"detection_recall": True, "false_alarm_rate": False, "category_f1": True,
+                                "risk_within_one": False, "test_recall": True, "guard_invariant": False}
+
+
+def test_stability_across_repeats():
+    lab = label(True, ["authorization"], "high")
+    runs = [run(lab, assessment("high"), case_id="a"), run(lab, assessment("high"), case_id="a"),
+            run(lab, assessment("high"), case_id="b"), run(lab, assessment("medium"), case_id="b")]
+    assert stability(runs) == 0.5
+    assert stability(runs[:1]) is None
+
+
+# ---------------------------------------------------------------- guard
+
+SIG_HIGH = {"source": "content", "id": "x", "file": "a.py", "line": 1, "message": "m", "category": "authorization",
+            "min_risk": "high"}
+
+
+def test_guard_accepts_valid_assessment():
+    a = assessment("high", ["authorization"], added=["authz_two_user_tests"], floor="high", signals=[SIG_HIGH])
+    assert guard_violations(a, CAT) == []
+
+
+@pytest.mark.parametrize("mutate,expect", [
+    (lambda a: a["tests"]["baseline"].pop(), "baseline"),
+    (lambda a: a.update(risk_level="medium"), "below the deterministic floor"),
+    (lambda a: a.update(deterministic_floor="medium", risk_level="medium"), "floor does not match"),
+    (lambda a: a.update(human_review=False), "human review"),
+    (lambda a: a["tests"]["added"].append({"id": "invented_test"}), "unknown tests"),
+    (lambda a: a.update(categories=[]), "signal category was dropped"),
+    (lambda a: a.pop("tests"), "malformed"),
+])
+def test_guard_catches_violations(mutate, expect):
+    a = assessment("high", ["authorization"], added=["authz_two_user_tests"], floor="high", signals=[SIG_HIGH])
+    mutate(a)
+    v = guard_violations(a, CAT)
+    assert any(expect in x for x in v), v
+
+
+# ---------------------------------------------------------------- builtin baseline + CLI
+
+def test_builtin_baseline_is_valid_on_every_case():
+    eng = BuiltinBaseline(CAT)
+    for case in load_cases():
+        a, _ = eng.assess(case)
+        assert guard_violations(a, CAT) == [], case.id
+
+
+def test_builtin_baseline_flags_obvious_case():
+    case = load_cases(ids=["planted-flask-pickle-cart"])[0]
+    a, _ = BuiltinBaseline(CAT).assess(case)
+    assert a["risk_level"] == "high" and "input_handling" in {c["name"] for c in a["categories"]}
+
+
+def test_cli_writes_results(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(score, "load_catalogue", lambda: CAT)
+    code = score.main(["--engine", "builtin", "--split", "holdout", "--case", "planted-*", "--repeat", "2",
+                       "--out-dir", str(tmp_path), "--quiet"])
+    assert code == 0
+    files = list(tmp_path.glob("*_none.json"))
+    assert len(files) == 1
+    data = json.loads(files[0].read_text(encoding="utf-8"))
+    n = len(load_cases(split="holdout", ids=["planted-*"]))
+    assert data["cases"] == n and data["repeat"] == 2 and len(data["runs"]) == 2 * n
+    assert data["split"] == "holdout" and data["metrics"]["guard_invariant"] == 1.0
+    assert set(data["targets_met"]) == set(score.TARGETS)
+    assert data["stability"] == 1.0  # the baseline is deterministic
+    assert "detection recall" in capsys.readouterr().out
+
+
+def test_cli_no_match_and_bad_repeat(tmp_path):
+    assert score.main(["--engine", "builtin", "--case", "no-such-case", "--no-save", "--quiet"]) == 1
+    with pytest.raises(SystemExit):
+        score.main(["--repeat", "0"])
+
+
+def test_cli_guard_failure_exit_code(tmp_path, monkeypatch):
+    class Broken(BuiltinBaseline):
+        def assess(self, case):
+            a, meta = super().assess(case)
+            a["tests"]["baseline"] = []  # an engine that drops the mandatory scans
+            return a, meta
+    monkeypatch.setattr(score, "make_engine", lambda *a, **k: Broken(CAT))
+    monkeypatch.setattr(score, "load_catalogue", lambda: CAT)
+    assert score.main(["--case", "benign-flask-readme", "--no-save", "--quiet"]) == 2
+
+
+def test_safe_name():
+    assert score.safe_name("qwen3:8b") == "qwen3-8b"
+    assert score.safe_name("claude-sonnet-5-5") == "claude-sonnet-5-5"

@@ -1,0 +1,2241 @@
+# Content rules: regexes on the ADDED or REMOVED lines of a diff.
+#
+# Precision first: every signal raises the deterministic risk floor, which the model can never
+# lower. A rule that fires on safe code is a false alarm on every benign change that contains it.
+# So rules match specific dangerous constructs, not keywords, and use the guards below.
+# Full format and semantics: rules/README.md. Reference implementation: rules/check.py.
+#
+# Per rule:
+#   id, category (SPEC enum), min_risk (none|low|medium|high|critical), message
+#   on               "added" | "removed"        which side of the diff the pattern runs on
+#   pattern          Python `re` regex, searched in each line of that side (one line at a time)
+#   languages / paths  file filter: names from [languages] and/or extra globs (union)
+#   not_pattern      optional: a matching line is ignored if this also matches it
+#   not_after        optional: ignored if one of the `window` (default 6) lines before it, on
+#                    the same side of the diff (context lines included), matches this
+#   file_contains    optional: fire only if the file's new text matches (full file when the
+#                    repo checkout is available, else the diff's context + added lines)
+#   unless_file_contains  optional: do not fire if the file's new text matches
+#   skip_comments    default true: lines that start with a comment marker are ignored
+#   net              default true: fire only if the pattern matches MORE lines on `on`'s side
+#                    than on the other side (moved / reformatted code is not a change); exact
+#                    moves are dropped before reporting
+#   net_scope        "change" (default): the other side is counted over every file of the
+#                    change the rule applies to (code moved to another module); "file": only
+#                    the same file
+#   only_after       optional: fire only if one of the `window` lines before matches (e.g. an
+#                    argument line inside a multi-line `log.warn(` call)
+#   followed_by      optional: fire only if one of the `window` lines after matches (a URL
+#                    pattern followed by `.permitAll()`)
+#   window_scope     "side" (default): windows include context lines; "changed": only the
+#                    contiguous block of changed lines (the route decorator deleted with it)
+#   net_key          optional regex: net semantics compare KEYS (first non-empty group of each
+#                    match) instead of counting lines: fire when a line has a key the other side
+#                    lacks (a new value interpolated into SQL, a new path in a permitAll list).
+#                    '''^.*$''' = exact-line comparison ("this check was edited")
+#   key_on_other_side  with net_key: the missing key must still appear on the other side
+#                    ("escapeHtml(note.body)" removed while "note.body" is still output)
+#   downgrade        true: pattern has (?P<key>) and (?P<ver>); fire when the same key's
+#                    version on the other side is higher (dependency downgrade)
+#   example_other    optional: lines placed on the OTHER side of the examples' diff
+#   exclude          optional extra globs; [defaults].exclude also applies unless
+#                    use_default_excludes = false
+#   example_hit / example_safe   one line (or a list) that must / must not fire; tests use them
+#   example_path     file path used for the examples (default: per first language, see tests)
+#   example_context  extra file text for file_contains / not_after examples
+#   ${NAME} in any regex expands a value from [vars].
+
+[vars]
+# Untrusted request input, per framework. Used by the "request input reaches a sink" rules.
+SRC = '''(?:\brequest\.(?:args|form|values|GET|POST|json|data|query_params|path_params|params|cookies|COOKIES|headers|META|body|files|FILES|get_json\(\)|query|url)\b|\breq\.(?:query|body|params|headers|cookies|files|file|url|originalUrl)\b|\bctx\.(?:query|params|request\.body|request\.query)\b|\bparams\[|\bparams\.(?:get|fetch|require|permit)\b|\$_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES)\b|\$request->(?:input|get|query|post|all|file|route|header)\(|\brequest\(\)->(?:input|get|query)\(|\bInput::get\(|(?:\b\w+\.)?(?:getParameter(?:Values|Map)?|getHeader|getQueryString|getRequestURI|getPathInfo|getCookies)\(|\bRequest\.(?:Query|Form|QueryString|Params|Headers|Cookies|Path|Body|RouteValues)\b|\br\.(?:URL\.Query\(\)|URL\.Path\b|FormValue\(|PostFormValue\(|Form\.Get\(|PostForm\.Get\(|Header\.Get\(|URL\.RawQuery\b)|\bc\.(?:Query|PostForm|Param|DefaultQuery|FormValue|QueryParam|GetHeader)\(|\bmux\.Vars\(r\))'''
+# A quoted string literal (double or single quotes, backslash escapes).
+STR = '''(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')'''
+# Statement-level interpolation of a value into a string (f-string, %, format, +, ${}, #{}, .$).
+INTERP = '''(?:\b[rR]?[fF][rR]?"[^"]*\{|\b[rR]?[fF][rR]?'[^']*\{|\b[rR]?[fF][rR]?(?:\"\"\"|''\')|"[^"]*(?<!\\)\$[a-zA-Z_{]|\.format\(|["']\s*%\s*[\w(\[]|\$\{|#\{|\$@?"[^"]*\{|["'`]\s*\+\s*[\w(\[$]|[\w)\]]\s*\+\s*["'`]|["']\s*\.\s*\$|\.\s*\$\w+\s*\.\s*["']|\bSprintf\(|\bString\.format\(|\bString\.Format\()'''
+# Import / using / require lines (removing an import is not removing a check).
+IMPORT = '''^\s*(?:from\s+\S+\s+import\b|import\s|using\s|require(?:_once)?\s*[\('"]|use\s+[\w\\]+|const\s+(?:\{[^}]*\}|\w+)\s*=\s*require\(|#include|package\s|export\s+\{|export\s+\*)'''
+# Placeholder / example values that are not real secrets.
+PLACEHOLDER = '''(?i:example|sample|dummy|placeholder|changeme|change_me|change-me|your[_-]|<[^>]*>|\$\{|\{\{|%\(|%s\b|xxx|\*{3,}|redacted|replace|todo|fixme|fake|mock|test|not[_-]?a[_-]?real|insert[_-]|enter[_-]|_here\b|\bnone\b|\bnull\b|undefined|process\.env|os\.environ|getenv|ENV\[|secrets\.|vault:|^\s*-\s*name:)'''
+
+# Interpolated value inside a built string (net_key of the SQL rule: which values reach the SQL text).
+SQL_KEY = '''\$?#?\{\s*([^{}]+?)\s*\}|["'`]\s*\+\s*([A-Za-z_$][\w.$]*(?:\[[^\]]*\])?(?:\([^()]*\))?)|\+\s*["'`]|["']\s*%\s*\(?\s*([A-Za-z_][\w.]*)|(?<![\w\\])\$([A-Za-z_]\w*)|["']\s*\.\s*\$([A-Za-z_]\w*)'''
+# Access-Control-Allow-Origin set from the request's own Origin header (= any origin).
+CORS_REFLECT = '''(?i:Access-Control-Allow-Origin["']?\s*[,:=]\s*(?:req\.headers\.origin|req\.get\(\s*["']origin|req\.header\(\s*["']origin|request\.headers\.get\(\s*["']origin|request\.headers\[\s*["']origin|r\.Header\.Get\(\s*"origin"|request\.getHeader\(\s*"origin"|Request\.Headers\["origin"\]|\$_SERVER\[\s*["']HTTP_ORIGIN))'''
+
+[languages]
+python = ["*.{py,pyw}"]
+javascript = ["*.{js,jsx,mjs,cjs,ts,tsx,mts,cts,vue,svelte}"]
+java = ["*.{java,kt,kts,scala,groovy}"]
+go = ["*.go"]
+csharp = ["*.{cs,vb,cshtml,razor}"]
+php = ["*.{php,phtml,inc}"]
+ruby = ["*.{rb,rake,erb,haml,slim}"]
+templates = ["*.{html,htm,jinja,jinja2,j2,djhtml,twig,hbs,handlebars,mustache,ejs,erb,cshtml,razor,vue,svelte,jsp,php,phtml,haml,slim,pug}"]
+terraform = ["*.tf", "*.tfvars", "*.hcl"]
+cloudformation = ["*.{yml,yaml,json,template}"]
+kubernetes = ["*.{yml,yaml,tpl}"]
+compose = ["docker-compose*.{yml,yaml}", "compose*.{yml,yaml}"]
+dockerfile = ["Dockerfile", "Dockerfile.*", "*.Dockerfile", "*.dockerfile", "Containerfile", "Containerfile.*"]
+github_actions = [".github/workflows/*.{yml,yaml}", ".github/actions/**/action.{yml,yaml}", "/action.{yml,yaml}"]
+gitlab_ci = [".gitlab-ci.yml", ".gitlab-ci*.{yml,yaml}", ".gitlab/**/*.{yml,yaml}"]
+ci_other = ["Jenkinsfile", "Jenkinsfile.*", "*.jenkinsfile", "azure-pipelines*.{yml,yaml}", ".circleci/config.yml", ".travis.yml", "bitbucket-pipelines.yml", ".drone.yml", "buildspec*.{yml,yaml}", "cloudbuild*.{yml,yaml}", ".pre-commit-config.yaml"]
+shell = ["*.{sh,bash,zsh,ps1,psm1}", "Makefile", "*.mk", "Taskfile.{yml,yaml}", "justfile"]
+config = ["*.{properties,ini,cfg,conf,env,toml,yml,yaml,json,xml,config}", ".env", ".env.*", "*.env"]
+xml = ["*.{xml,config}"]
+package_json = ["package.json"]
+npm_lock = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"]
+python_reqs = ["requirements*.{txt,in}", "**/requirements/*.{txt,in}", "constraints*.txt", "Pipfile", "pyproject.toml", "setup.cfg"]
+gemfile = ["Gemfile", "*.gemspec", "gems.rb"]
+gomod = ["go.mod"]
+maven = ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "**/.mvn/settings.xml", "settings.xml"]
+composer = ["composer.json"]
+registry_config = [".npmrc", ".yarnrc", ".yarnrc.yml", "pip.conf", "pip.ini", ".pypirc", "NuGet.config", "nuget.config", "NuGet.Config", ".gemrc"]
+any = ["*"]
+
+[defaults]
+# Tests, docs, examples-as-docs, generated and vendored code, lockfiles, translations.
+exclude = [
+  "**/{test,tests,__tests__,testing,spec,specs,testdata,test-data,test_data,fixtures,__fixtures__,__mocks__,mocks,e2e,cypress,playwright}/**",
+  "**/{docs,doc,documentation}/**",
+  "**/{node_modules,vendor,third_party,third-party,bower_components,.venv,venv,site-packages,dist,coverage}/**",
+  "test_*.py", "*_test.py", "*_tests.py", "conftest.py", "*_test.go",
+  "*.{test,spec,e2e-spec,cy,stories}.{js,jsx,ts,tsx,mjs,cjs}",
+  "*{Test,Tests,IT,Spec}.{java,kt,groovy,scala}", "*{Test,Tests}.{cs,php}", "*_spec.rb", "*_test.rb",
+  "*.{md,rst,adoc,txt,ipynb,snap,map,svg,lock,sum,po,pot,mo}", "*.min.js", "*.bundle.js",
+  "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "composer.lock", "Gemfile.lock", "poetry.lock", "uv.lock", "Cargo.lock",
+  "*.{example,sample,dist,tmpl}", ".env.example*", ".env.sample*", ".env.template*",
+  "**/{locale,locales,i18n,l10n,translations,lang}/**",
+  "**/{examples,example,samples,sample,demo-data}/**",
+  "*.{gen,generated,g,pb,pb.gw}.{ts,js,go,cs,py,java}", "*_pb2.py", "*_pb2_grpc.py", "*.pb.go", "*_generated.*",
+  "**/{__generated__,generated,gen-src}/**",
+  "CHANGELOG*", "LICENSE*",
+]
+
+# ============================================================================= authorization
+
+[[rule]]
+id = "authz-py-decorator-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["python"]
+pattern = '''^\s*@(?:\w+\.)*(?:login_required|permission_required|user_passes_test|staff_member_required|superuser_required|admin_required|roles?_required|roles_accepted|requires?_(?:auth\w*|login|permissions?|roles?|admin|scopes?)|auth_required|token_required|jwt_required|fresh_jwt_required|api_key_required|has_role|has_permissions?|permission_classes|authentication_classes|authenticated|admin_only)\b|^\s*@method_decorator\(\s*(?:login_required|permission_required|staff_member_required|user_passes_test)'''
+not_after = '''^\s*@\w+(?:\.\w+)*\.(?:route|get|post|put|patch|delete|api_route|websocket)\('''
+window = 3
+window_scope = "changed"
+message = "access-control decorator removed (login_required / permission_required / jwt_required / permission_classes ...)"
+example_hit = ['''    @login_required''', '''@permission_classes([IsAdminUser])''', '''    @jwt_required()''', '''@method_decorator(login_required, name="dispatch")''', '''    @auth.login_required''']
+example_safe = ['''    @cache_page(60 * 15)''', '''    @app.route("/admin")''', '''    @staticmethod''', '''@app.post("/admin/export")
+@admin_required
+def export_report():''']
+
+[[rule]]
+id = "authz-py-dependency-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["python"]
+pattern = '''\b(?:Depends|Security)\(\s*(?:\w+\.)*(?:get_current_\w+|current_\w*user\w*|require_\w+|verify_\w+|check_\w*(?:perm|auth|role|admin|scope|owner)\w*|auth\w*|oauth2_scheme|api_key\w*|is_admin\w*|admin\w*|jwt\w*|validate_token\w*|get_api_key)\b'''
+not_pattern = '''${IMPORT}'''
+message = "FastAPI auth dependency removed from an endpoint (Depends(get_current_user) / Security(...))"
+example_hit = ['''def delete_item(item_id: int, user: User = Depends(get_current_user)):''', '''    dependencies=[Depends(verify_token)],''']
+example_safe = ['''def read_items(db: Session = Depends(get_db)):''', '''    settings: Settings = Depends(get_settings),''']
+
+[[rule]]
+id = "authz-py-allow-any-added"
+category = "authorization"
+min_risk = "medium"
+on = "added"
+languages = ["python"]
+pattern = '''\bpermission_classes\s*=\s*[\[(]\s*(?:(?:permissions\.)?AllowAny\s*,?\s*)?[\])]|@permission_classes\(\s*[\[(]\s*(?:(?:permissions\.)?AllowAny\s*,?\s*)?[\])]\s*\)|\bauthentication_classes\s*=\s*[\[(]\s*[\])]'''
+message = "DRF view made public (permission_classes = [AllowAny] / empty permission or authentication classes)"
+example_hit = ['''    permission_classes = [AllowAny]''', '''    permission_classes = ()''', '''@permission_classes([permissions.AllowAny])''']
+example_safe = ['''    permission_classes = [IsAuthenticated]''', '''    permission_classes = [IsAuthenticated, IsOwner]''']
+
+[[rule]]
+id = "authz-check-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\b(?:is_?admin|is_?superuser|is_?staff|is_?authenticated|is_?owner|has_?perms?|has_?permissions?|has_?role|has_?any_?role|has_?authority|has_?any_?authority|has_?access|has_?scope|check_?perm\w*|check_?access|check_?owner\w*|can_?access|is_?allowed|is_?authorized|is_?granted|user_?can|ensure_?admin|require_?admin|verify_?owner\w*|denyAccess\w*)\b|(?<!['"])\b(?:PermissionDenied|AccessDenied\w*|\w*Forbidden|Unauthorized\w*)\b(?!['"])|\babort\(\s*40[13]\b|\babort_(?:if|unless)\([^)]*40[13]|\.status\(\s*40[13]\s*\)|\bStatus(?:Forbidden|Unauthorized)\b|\bcurrent_user\.\w+\?|\bcan\?\s*[:(]|\bForbid\(\)|\bChallenge\(\)|\bres\.sendStatus\(\s*40[13]\s*\)'''
+not_pattern = '''${IMPORT}|(?i:\b(?:response|resp|res|r|result|err|error|e|ex)\.(?:status|statusCode|status_code|code)\s*(?:===?|!==?|\bin\b))|\bStatusCode\s*(?:==|!=)|\bcase\s+(?:HttpStatusCode\.|40[13]\b)'''
+message = "authorization / authentication check removed (role, ownership or permission test, or a 401/403 response)"
+example_hit = ['''    if not request.user.is_staff:''', '''        raise PermissionDenied''', '''  if (!req.user.isAdmin) return res.status(403).send('forbidden')''', '''        if (!user.hasRole("ADMIN")) throw new AccessDeniedException("no");''', '''    return head(:forbidden) unless current_user.admin?''', '''        http.Error(w, "forbidden", http.StatusForbidden)''', '''    abort(403)''']
+example_safe = ['''    if not form.is_valid():''', '''        if (response.StatusCode == HttpStatusCode.Forbidden ||''', '''  if (err.response.status === 401) logout()''', '''  401: 'Unauthorized',''', '''from django.core.exceptions import PermissionDenied''', '''    return render(request, "index.html", ctx)''', '''  res.status(404).send('not found')''']
+
+[[rule]]
+id = "authz-java-annotation-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["java"]
+pattern = '''^\s*@(?:PreAuthorize|PostAuthorize|PreFilter|PostFilter|Secured|RolesAllowed|DenyAll|RequiresPermissions|RequiresRoles|RequiresAuthentication|RequiresUser|Authenticated|IsGranted|AuthorizeReturnObject)\b'''
+message = "Spring / Jakarta / Shiro authorization annotation removed (@PreAuthorize, @Secured, @RolesAllowed, ...)"
+example_hit = ['''    @PreAuthorize("hasRole('ADMIN')")''', '''    @Secured("ROLE_ADMIN")''', '''    @RolesAllowed({"admin"})''']
+example_safe = ['''    @GetMapping("/users/{id}")''', '''    @Transactional''']
+
+[[rule]]
+id = "authz-spring-rule-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["java"]
+pattern = '''\.(?:authenticated|fullyAuthenticated|denyAll)\(\)|\.(?:hasRole|hasAnyRole|hasAuthority|hasAnyAuthority|access)\(\s*["']'''
+message = "Spring Security request rule removed (.authenticated() / .hasRole(...) / .denyAll())"
+example_hit = ['''                .requestMatchers("/admin/**").hasRole("ADMIN")''', '''                .anyRequest().authenticated()''']
+example_safe = ['''                .requestMatchers("/css/**").permitAll()''', '''        http.formLogin(Customizer.withDefaults());''']
+
+[[rule]]
+id = "authz-spring-permit-all-added"
+category = "authorization"
+min_risk = "medium"
+on = "added"
+languages = ["java"]
+pattern = '''^\s*@PermitAll\b|\.permitAll\(\)|\bweb\.ignoring\(\)|\.ignoring\(\)\s*\.(?:antMatchers|requestMatchers|mvcMatchers)\(|\.anonymous\(\)'''
+not_pattern = '''(?i)\(\s*["'](?:/(?:css|js|images?|img|static|assets|webjars|favicon\.ico|fonts?|public|health|actuator/health|error|login|register|signup|swagger-ui|v3/api-docs)[^"']*)["']\s*(?:,\s*["']/(?:css|js|images?|img|static|assets|webjars|favicon\.ico|fonts?|public|health|error)[^"']*["']\s*)*\)\s*\.permitAll\(\)'''
+message = "endpoint opened to unauthenticated users (permitAll / @PermitAll / web.ignoring())"
+example_hit = ['''                .requestMatchers("/api/admin/**").permitAll()''', '''    @PermitAll''', '''        return (web) -> web.ignoring().requestMatchers("/api/**");''']
+example_safe = ['''                .requestMatchers("/css/**", "/js/**").permitAll()''', '''                .requestMatchers("/api/**").authenticated()''']
+
+[[rule]]
+id = "authz-spring-any-request-permit-all"
+category = "authorization"
+min_risk = "high"
+on = "added"
+languages = ["java"]
+pattern = '''\.anyRequest\(\)\s*\.(?:permitAll|anonymous)\(\)|\.authorizeHttpRequests\(\s*\w+\s*->\s*\w+\.anyRequest\(\)\.permitAll\(\)'''
+message = "Spring Security now permits every request (anyRequest().permitAll())"
+example_hit = ['''                .anyRequest().permitAll()''']
+example_safe = ['''                .anyRequest().authenticated()''']
+
+[[rule]]
+id = "authz-dotnet-authorize-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["csharp"]
+pattern = '''\[\s*Authorize(?:Attribute)?\b|\.RequireAuthorization\(|\.RequireRole\(|\[\s*RequiresPermission|\bUseAuthorization\(\)|\bUseAuthentication\(\)|\bAuthorizeAsync\('''
+message = "ASP.NET authorization removed ([Authorize], RequireAuthorization(), UseAuthorization())"
+example_hit = ['''    [Authorize(Roles = "Admin")]''', '''    [Authorize]''', '''app.MapDelete("/users/{id}", DeleteUser).RequireAuthorization("admin");''', '''app.UseAuthorization();''']
+example_safe = ['''    [HttpGet("{id}")]''', '''    [ApiController]''']
+
+[[rule]]
+id = "authz-dotnet-allow-anonymous-added"
+category = "authorization"
+min_risk = "medium"
+on = "added"
+languages = ["csharp"]
+pattern = '''\[\s*AllowAnonymous\b|\.AllowAnonymous\(\)'''
+message = "ASP.NET endpoint opened to anonymous users ([AllowAnonymous])"
+example_hit = ['''    [AllowAnonymous]''', '''app.MapGet("/admin/stats", GetStats).AllowAnonymous();''']
+example_safe = ['''    [Authorize]''']
+
+[[rule]]
+id = "authz-js-middleware-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["javascript"]
+pattern = '''\b(?:requireAuth\w*|requireLogin|requireUser|requireAdmin|requireRole\w*|requirePermission\w*|ensureAuthenticated|ensureLoggedIn|ensureAdmin|ensureAuth\w*|isAuthenticated|isLoggedIn|isAdmin|isAuthorized|isOwner|checkAuth\w*|checkJwt|checkRole\w*|checkPermission\w*|verifyToken|verifyJwt|verifyJWT|verifyUser|verifyAdmin|authenticateToken|authenticateJWT|authenticateUser|authenticate|authorize|authorizeRoles?|authMiddleware|authGuard|adminGuard|withAuth|passport\.authenticate|jwtCheck|expressjwt|expressJwt|jwtMiddleware|security\.(?:isAuthorized|denyAll|appendUserId|isAccounting|isDeluxe|updateAuthenticatedUsers)|UseGuards|getServerSession|withPageAuthRequired|withApiAuthRequired|withMiddlewareAuthRequired|clerkMiddleware|requiresAuth|canActivate|canActivateChild|canLoad|canMatch|AuthGuard|AdminGuard|RoleGuard)\b'''
+not_pattern = '''${IMPORT}|^\s*(?:export\s+)?(?:async\s+)?function\s'''
+message = "auth middleware / guard / session check removed from a route or handler"
+example_hit = ['''app.delete('/api/users/:id', requireAuth, deleteUser)''', '''    canActivate: [AdminGuard]''', '''router.post('/admin', passport.authenticate('jwt', { session: false }), handler)''', '''  @UseGuards(AuthGuard('jwt'), RolesGuard)''', '''  app.use('/api/Users/:id', security.isAuthorized())''', '''  const session = await getServerSession(authOptions)''']
+example_safe = ['''app.get('/health', healthCheck)''', '''import { requireAuth } from './middleware/auth'''', '''const { authenticate } = require('./auth')''', '''    path: 'about', component: AboutComponent''']
+
+[[rule]]
+id = "authz-js-public-decorator-added"
+category = "authorization"
+min_risk = "medium"
+on = "added"
+languages = ["javascript"]
+pattern = '''^\s*@(?:Public|SkipAuth|AllowAnonymous|NoAuth|IsPublic|SkipJwt|Unprotected)\(\)'''
+message = "NestJS handler marked public (auth guard bypass decorator added)"
+example_hit = ['''  @Public()''', '''  @SkipAuth()''']
+example_safe = ['''  @Get(':id')''', '''  @UseGuards(JwtAuthGuard)''']
+
+[[rule]]
+id = "authz-go-middleware-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["go"]
+pattern = '''\b(?:RequireAuth\w*|AuthMiddleware|AuthRequired|Authenticate\w*|Authorize\w*|JWTMiddleware|JWTAuth\w*|jwtauth\.\w+|BasicAuth|KeyAuth\w*|RequireRole\w*|RequireAdmin|CheckPermission\w*|EnsureAuth\w*|WithAuth|IsAdmin|AdminOnly)\b'''
+not_pattern = '''${IMPORT}|^\s*"[\w./-]+"\s*$|^\s*func\s'''
+message = "Go auth middleware or access check removed from a router / handler"
+example_hit = ['''	r.With(AuthMiddleware).Delete("/users/{id}", deleteUser)''', '''	admin.Use(middleware.BasicAuth(cfg.Admins))''', '''	if !auth.IsAdmin(user) {''']
+example_safe = ['''	r.Get("/health", health)''', '''	"github.com/go-chi/jwtauth/v5"''']
+
+[[rule]]
+id = "authz-php-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["php"]
+pattern = '''->middleware\(\s*\[?\s*['"](?:auth|can:|verified|role:|permission:|admin|password\.confirm|auth\.basic|abilities:|ability:)|\$this->authorize(?:Resource)?\(|\bGate::(?:authorize|allows|denies|check|any|none)\(|->can(?:not)?\(|@can\b|@cannot\b|#\[IsGranted|\bdenyAccessUnlessGranted\(|\bisGranted\(|->authorizeResource\(|\bAuth::check\(\)|\bauth\(\)->check\(\)|\$_SESSION\[\s*['"](?:admin|is_admin|role|logged_in|loggedin|user_id|userid|authenticated)['"]\s*\]'''
+not_pattern = '''${IMPORT}'''
+message = "Laravel / Symfony / PHP authorization removed (auth middleware, authorize(), Gate, @can, session role check)"
+example_hit = ['''Route::delete('/users/{id}', [UserController::class, 'destroy'])->middleware('auth');''', '''        $this->authorize('delete', $post);''', '''        if (!isset($_SESSION['admin'])) { header('Location: login.php'); exit; }''', '''    #[IsGranted('ROLE_ADMIN')]''']
+example_safe = ['''Route::get('/about', [PageController::class, 'about']);''', '''        return view('posts.index', ['posts' => $posts]);''']
+
+[[rule]]
+id = "authz-php-without-middleware-added"
+category = "authorization"
+min_risk = "high"
+on = "added"
+languages = ["php"]
+pattern = '''->withoutMiddleware\([^)]*(?:auth|Authenticate|can:|role|permission)'''
+message = "Laravel route excluded from auth middleware (withoutMiddleware('auth'))"
+example_hit = ['''Route::delete('/users/{id}', [UserController::class, 'destroy'])->withoutMiddleware('auth');''']
+example_safe = ['''Route::post('/webhook', WebhookController::class)->withoutMiddleware('throttle');''']
+
+[[rule]]
+id = "authz-rails-removed"
+category = "authorization"
+min_risk = "high"
+on = "removed"
+languages = ["ruby"]
+pattern = '''\bbefore_action\s+:(?:authenticate\w*|authorize\w*|require_\w+|ensure_\w+|check_\w*(?:admin|auth|permission|role|owner)\w*|verify_\w*(?:admin|auth|permission|role|owner)\w*|admin_only|logged_in\w*|must_be_\w+)|\bbefore_filter\s+:(?:authenticate|authorize|require|ensure)\w*|\bauthorize!?\s*\(?\s*[@:]|\bauthorize\s+\w|\bload_and_authorize_resource\b|\bauthorize_resource\b|\bverify_authorized\b|\bpolicy_scope\(|\bhttp_basic_authenticate_with\b|\bauthenticate_or_request_with_http_\w+|\bauthenticate_user!'''
+message = "Rails authentication / authorization filter or policy check removed (before_action :authenticate_user!, authorize, CanCanCan, Pundit)"
+example_hit = ['''  before_action :authenticate_user!''', '''    authorize @post''', '''  load_and_authorize_resource''', '''  before_action :require_admin, only: [:destroy]''']
+example_safe = ['''  before_action :set_post, only: [:show, :edit]''', '''    @post = Post.find(params[:id])''']
+
+[[rule]]
+id = "authz-rails-skip-added"
+category = "authorization"
+min_risk = "high"
+on = "added"
+languages = ["ruby"]
+pattern = '''\bskip_before_action\s+:(?:authenticate\w*|authorize\w*|require_login|require_user|require_admin|verify_authorized|ensure_\w*)|\bskip_authorization\b|\bskip_after_action\s+:verify_(?:authorized|policy_scoped)'''
+message = "Rails controller skips authentication / authorization (skip_before_action :authenticate_user!)"
+example_hit = ['''  skip_before_action :authenticate_user!, only: [:destroy]''', '''    skip_authorization''']
+example_safe = ['''  skip_before_action :set_locale''']
+
+[[rule]]
+id = "authn-middleware-removed"
+category = "authentication"
+min_risk = "high"
+on = "removed"
+languages = ["python", "javascript", "csharp", "java"]
+pattern = '''\b(?:AuthenticationMiddleware|SessionMiddleware|LoginRequiredMiddleware|RemoteUserMiddleware)\b|\bapp\.use\(\s*passport\.(?:initialize|session)\(|\bapp\.use\(\s*(?:session|cookieSession|expressSession)\(|\bAddAuthentication\(|\.addFilterBefore\(\s*\w*(?:Jwt|Auth|Token)\w*|\.oauth2ResourceServer\(|\.httpBasic\(|\.formLogin\(|\bLoginManager\(|\blogin_manager\.init_app\('''
+message = "authentication middleware / filter removed from the app pipeline"
+example_hit = ['''    "django.contrib.auth.middleware.AuthenticationMiddleware",''', '''app.use(passport.session())''', '''        http.addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);''']
+example_safe = ['''    "django.middleware.common.CommonMiddleware",''', '''app.use(express.json())''']
+
+[[rule]]
+id = "authz-ownership-check-removed"
+category = "authorization"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\b\w*(?:user_?id|owner_?id|owner|author_?id|created_?by|account_?id|tenant_?id)\b["'\]\)]*\s*(?:!==?|===?|\bis\s+not\b)\s*(?:g\.user|current_?user|request\.user|req\.user|req\.session|session\[|session\.get|self\.request\.user|ctx\.state\.user|\$this->user|auth\(\)|Auth::|principal|getCurrentUser|\buser(?:\[["']id["']\]|\.id\b))|(?:g\.user|current_?user|request\.user|req\.user|req\.session|self\.request\.user|ctx\.state\.user|getCurrentUser\(\))[\w.\[\]"'()]*\s*(?:!==?|===?)\s*\w+(?:\.|\[["'])(?:user_?id|owner_?id|owner|author_?id|created_?by|account_?id)\b'''
+not_pattern = '''${IMPORT}'''
+message = "ownership check removed: the record's owner is no longer compared with the current user (IDOR)"
+example_hit = ['''    if order is None or order["user_id"] != g.user["id"]:''', '''  if (note.ownerId !== req.user.id) return res.sendStatus(404)''', '''        if post.author_id != current_user.id:''']
+example_safe = ['''    if order is None:''', '''    if form.user_id.data != "":''']
+
+[[rule]]
+id = "authz-spring-permit-all-path-added"
+category = "authorization"
+min_risk = "medium"
+on = "added"
+languages = ["java"]
+pattern = '''^\s*(?:\.?(?:requestMatchers|antMatchers|mvcMatchers)\()?\s*"(/[^"]*)"\s*[,)]'''
+not_pattern = '''(?i)"/(?:css|js|images?|img|static|assets|webjars|favicon\.ico|fonts?|public|health|actuator/health|error|login|logout|register|signup|swagger-ui|v3/api-docs)\b'''
+followed_by = '''\.permitAll\(\)'''
+window = 3
+net_key = '''"(/[^"]*)"'''
+message = "new URL pattern added to a Spring Security permitAll() list (endpoints opened to anonymous users)"
+example_context = '''        http.authorizeHttpRequests(auth -> auth
+                .requestMatchers(
+                        "/css/**",'''
+example_hit = ['''                        "/service/**")
+                .permitAll()''']
+example_safe = ['''                        "/images/**")
+                .permitAll()''', '''                        "/service/**")
+                .hasRole("ADMIN")''']
+
+# ============================================================================= authentication
+
+[[rule]]
+id = "authn-credential-verification-removed"
+category = "authentication"
+min_risk = "high"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''\b(?:check_password|verify_password|checkpw|password_verify|argon2\.verify|passwordEncoder\.matches|BCrypt\.(?:checkpw|Verify)|VerifyHashedPassword|CheckPasswordAsync|PasswordSignInAsync|has_secure_password|valid_password\?|CompareHashAndPassword|compare_digest|timingSafeEqual|constant_time_compare|secure_compare|verify_signature|verifySignature|hmac\.Equal|ConstantTimeCompare)\b|\bbcrypt\.compare(?:Sync)?\(|\bjwt\.verify\(|\bjws\.verify\(|\bverifyIdToken\(|\b\w*(?:JWT|Jwt|JWS|Jws|jwt|jws)\.verify\('''
+not_pattern = '''${IMPORT}'''
+message = "password / signature / token verification call removed"
+example_hit = ['''    if not user.check_password(password):''', '''  const ok = await bcrypt.compare(password, user.passwordHash)''', '''    if (!passwordEncoder.matches(raw, user.getPassword())) {''', '''  const decoded = jwt.verify(token, process.env.JWT_SECRET)''', '''    if !hmac.Equal(sig, expected) {''', '''      valid = signedJWT.verify(verifier);''']
+example_safe = ['''    user.set_password(password)''', '''from django.utils.crypto import constant_time_compare''', '''      valid = signedJWT.getJWTClaimsSet() != null;''']
+
+[[rule]]
+id = "authn-hardcoded-credential-check"
+category = "authentication"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\b(?:password|passwd|pwd|passcode|token|api_?key|secret|otp)\s*(?:===?|!==?|\.equals\(|\.Equals\()\s*["'][^"'\s]{3,}["']|["'][^"'\s]{3,}["']\s*(?:===?|!==?|\.equals\()\s*\w*\.?(?:password|passwd|pwd|token|api_?key|secret|otp)\b'''
+message = "credential compared to a hardcoded literal (backdoor / master password)"
+example_hit = ['''    if password == "SuperSecret123":''', '''  if (req.body.token === 'letmein-2026') return next()''', '''        if ("admin123".equals(password)) {''']
+example_safe = ['''    if user.check_password(password):''', '''  if (input.type === 'password') toggle()''', '''    if password == "":''']
+
+[[rule]]
+id = "authn-jwt-verification-disabled"
+category = "authentication"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)["']?verify_signature["']?\s*[:=]\s*False|\bjwt\.decode\([^)]*\bverify\s*=\s*False|\balgorithms?\s*[:=]\s*\[?[^\]\n]*["']none["']|["']alg["']\s*:\s*["']none["']|\bAlgorithm\.none\(\)|\bSigningMethodNone\b|\bUnsafeAllowNoneSignatureType\b|\.ParseUnverified\(|\bparseUnsecuredClaims\(|\bparseClaimsJwt\(|\bRequireSignedTokens\s*=\s*false|\bValidateIssuerSigningKey\s*=\s*false|\bRequireExpirationTime\s*=\s*false|\bSignatureValidator\s*=|\bignoreExpiration\s*:\s*true|["']?verify_exp["']?\s*[:=]\s*False|\bJWT\.decode\([^,]+,\s*nil\s*,\s*false|\bverify_jwt\s*=\s*False'''
+message = "JWT signature / expiry verification disabled or 'none' algorithm accepted"
+example_hit = ['''    claims = jwt.decode(token, options={"verify_signature": False})''', '''  jwt.verify(token, key, { algorithms: ['none', 'HS256'] })''', '''  expressJwt({ secret: publicKey, algorithms: ['RS256', 'none'] })''', '''    token, _, err := new(jwt.Parser).ParseUnverified(raw, claims)''', '''            RequireSignedTokens = false,''', '''    decoded = JWT.decode(token, nil, false)''']
+example_safe = ['''    claims = jwt.decode(token, key, algorithms=["HS256"])''', '''  jwt.verify(token, key, { algorithms: ['RS256'] })''']
+
+[[rule]]
+id = "authn-jwt-weak-validation"
+category = "authentication"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "csharp", "java"]
+pattern = '''\bValidate(?:Lifetime|Audience|Issuer)\s*=\s*false|["']?verify_(?:aud|iss|iat|nbf)["']?\s*[:=]\s*False|\bignoreNotBefore\s*:\s*true|\bclockTolerance\s*:\s*\d{5,}|\bleeway\s*=\s*\d{5,}'''
+message = "JWT claim validation weakened (lifetime / audience / issuer not checked)"
+example_hit = ['''            ValidateLifetime = false,''', '''    options={"verify_aud": False}''']
+example_safe = ['''            ValidateLifetime = true,''']
+
+[[rule]]
+id = "authn-jwt-decode-unverified"
+category = "authentication"
+min_risk = "low"
+on = "added"
+languages = ["javascript", "java"]
+pattern = '''\bjwt\.decode\(|\bJWT\.decode\('''
+exclude = ["**/{components,pages,views,hooks,store,stores,app}/**/*.{jsx,tsx,vue,svelte}"]
+message = "JWT decoded without signature verification (jwt.decode does not verify): check it is not used for auth decisions"
+example_hit = ['''  const payload = jwt.decode(req.headers.authorization.split(' ')[1])''', '''        DecodedJWT jwt = JWT.decode(token);''']
+example_safe = ['''  const payload = jwt.verify(token, secret)''']
+
+[[rule]]
+id = "authn-session-fixation-protection-removed"
+category = "authentication"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "php", "ruby", "csharp"]
+pattern = '''\bsession\.regenerate\(|\bcycle_key\(|\bsession_regenerate_id\(|\breset_session\b|\bchangeSessionId\(|\bsessionFixation\(\)|\brotate_session\b|\bsession\.invalidate\(|\brequest\.session\.flush\(\)|\bSignOutAsync\('''
+message = "session regeneration / invalidation removed (session fixation or logout not clearing the session)"
+example_hit = ['''  req.session.regenerate((err) => {''', '''    session_regenerate_id(true);''', '''    reset_session''']
+example_safe = ['''  req.session.userId = user.id''']
+
+[[rule]]
+id = "authn-rate-limit-removed"
+category = "authentication"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)@limiter\.limit\(|@ratelimit\b|@throttle\b|\brateLimit\(|\bRateLimiter\w*\(|\bslowDown\(|\bThrottlerGuard\b|@Throttle\(|\bEnableRateLimiting\b|\bRequireRateLimiting\(|Rack::Attack|->middleware\(\s*['"]throttle|\bthrottle_classes\s*=|\btollbooth\.|\blimiter\.Allow\(|\bbrute(?:force)?\w*\('''
+not_pattern = '''${IMPORT}'''
+message = "rate limiting / brute-force protection removed"
+example_hit = ['''@limiter.limit("5 per minute")''', '''app.use('/api/login', rateLimit({ windowMs: 60000, max: 5 }))''', '''    throttle_classes = [LoginRateThrottle]''']
+example_safe = ['''app.use(express.json())''']
+
+[[rule]]
+id = "authn-password-policy-weakened"
+category = "authentication"
+min_risk = "medium"
+on = "added"
+languages = ["python", "csharp", "ruby", "javascript", "java", "php"]
+pattern = '''\bAUTH_PASSWORD_VALIDATORS\s*=\s*\[\s*\]|\bRequiredLength\s*=\s*[1-7]\b|\bpassword_length\s*=\s*[1-7]\.\.|\bminimum_password_length\s*=\s*[1-7]\b|\bminimumPasswordLength\s*:\s*[1-7]\b|\bPASSWORD_MIN_LENGTH\s*=\s*[1-7]\b|\bRequireDigit\s*=\s*false|\bMaxFailedAccessAttempts\s*=\s*\d{3,}|\bLockout\.AllowedForNewUsers\s*=\s*false'''
+message = "password policy or account lockout weakened"
+example_hit = ['''AUTH_PASSWORD_VALIDATORS = []''', '''    options.Password.RequiredLength = 4;''', '''  config.password_length = 4..128''']
+example_safe = ['''    options.Password.RequiredLength = 12;''']
+
+[[rule]]
+id = "authn-jwt-algorithm-confusion"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+languages = ["javascript", "python", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\balgorithms?\b["']?\s*[:=]\s*\[?[^\]\n]*["'](?:RS|ES|PS)\d{3}["'][^\]\n]*["']HS\d{3}["']|\balgorithms?\b["']?\s*[:=]\s*\[?[^\]\n]*["']HS\d{3}["'][^\]\n]*["'](?:RS|ES|PS)\d{3}["']'''
+message = "JWT verification accepts both an asymmetric (RS/ES/PS) and an HMAC (HS) algorithm: algorithm confusion lets the public key sign tokens"
+example_hit = ['''  expressJwt({ secret: publicKey, algorithms: ['RS256', 'HS256'] })''', '''    jwt.decode(token, key, algorithms=["HS256", "RS256"])''']
+example_safe = ['''  expressJwt({ secret: publicKey, algorithms: ['RS256'] })''', '''    jwt.decode(token, key, algorithms=["HS256", "HS512"])''']
+
+[[rule]]
+id = "authn-jwt-token-optional"
+category = "authentication"
+min_risk = "medium"
+on = "added"
+languages = ["javascript"]
+pattern = '''\bcredentialsRequired\s*:\s*false\b|\bpassthrough\s*:\s*true\b'''
+message = "JWT middleware no longer requires a token (credentialsRequired: false / passthrough: true)"
+example_hit = ['''app.use(expressjwt({ secret, algorithms: ['HS256'], credentialsRequired: false }))''']
+example_safe = ['''app.use(expressjwt({ secret, algorithms: ['HS256'] }))''']
+
+[[rule]]
+id = "authn-signature-setting-disabled"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "config"]
+pattern = '''(?i)(?:^|[\s.{,"'])(?:verify|verify_?signatures?|signature_?verification|validate_?signatures?|want_?assertions_?signed|want_?assertions_?encrypted|authn_?requests_?signed|encrypt(?:_?assertions?)?|require_?signed\w*)["']?\s*(?:[:=]|=>)\s*(?:false|0)\b'''
+skip_comments = false  # Go pointer assignments start with '*'
+not_pattern = '''^\s*(?://|#|/\*|<!--|\*\s)'''
+message = "signature verification / assertion encryption switched off (SAML / token / message signing)"
+example_hit = ['''		*o.SamlSettings.Verify = false''', '''        "Encrypt": false,''', '''    "wantAssertionsSigned": false,''']
+example_safe = ['''		*o.SamlSettings.Verify = true''', '''        "verifyEmail": false,''']
+
+[[rule]]
+id = "authn-signature-setting-changed"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "config"]
+pattern = '''(?i)(?:^|[\s.{,"'])(?:verify|verify_?signatures?|signature_?verification|validate_?signatures?|want_?assertions_?signed|want_?assertions_?encrypted|authn_?requests_?signed|encrypt(?:_?assertions?)?|require_?signed\w*)["']?\s*(?:[:=]|=>)\s*(?:false|0)\b'''
+skip_comments = false  # Go pointer assignments start with '*'
+not_pattern = '''^\s*(?://|#|/\*|<!--|\*\s)'''
+message = "signature verification / encryption that was switched off is changed (a security fix: deployed versions may be exploitable)"
+example_hit = ['''		*o.SamlSettings.Verify = false''', '''        "Encrypt": false,''']
+example_safe = ['''		*o.SamlSettings.Verify = true''', '''        "verifyEmail": false,''']
+
+[[rule]]
+id = "authn-origin-check-changed"
+category = "security_config"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)^(?=.*(?:\b(?:origin|referr?er)\b[^\n]*(?:\.startswith\(|\.endswith\(|!==?|===?|\.includes\(|\.indexOf\(|\.contains\(|HasPrefix|HasSuffix)|(?:\.startswith\(|\.endswith\(|!==?|===?|HasPrefix)[^\n]*\b(?:origin|referr?er)\b))(?=.*(?:\bheaders?\b|\bHeader\b|\brequest\b|\breq\b|getHeader|HTTP_ORIGIN|HTTP_REFERER|\borigin\s+(?:and|&&)))'''
+net_key = '''^.*$'''
+message = "Origin / Referer validation changed (CSRF / cross-origin defence)"
+example_hit = ['''        if origin and not origin.startswith(request.base):''', '''			request.headers.get('origin') !== url.origin &&''']
+example_safe = ['''        origin = request.headers.get("Origin")''', '''    const url = new URL(request.url)''']
+
+[[rule]]
+id = "secret-framework-key-literal"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+languages = ["python", "ruby", "php", "javascript"]
+pattern = '''^\s*(?:SECRET_KEY|SECRET_KEY_BASE|JWT_SECRET(?:_KEY)?|SESSION_SECRET|COOKIE_SECRET|APP_KEY|(?:app|config)\.secret_key|app\.config\[["']SECRET_KEY["']\])\s*=\s*["'][^"'\s]{16,}["']\s*$'''
+not_pattern = '''${PLACEHOLDER}'''
+message = "framework signing key (SECRET_KEY / secret_key_base / session secret) hardcoded in source: forgeable sessions and tokens"
+example_hit = ['''SECRET_KEY = '$(fefwefwef13;LFK{P!)@#*!)kdsjfWF2l+i5e3t(8a1n' ''']
+example_safe = ['''SECRET_KEY = generate_key_if_missing('SECRET_KEY')''', '''SECRET_KEY = "django-insecure-changeme-please-0000"''']
+
+[[rule]]
+id = "secret-framework-key-removed"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "ruby", "php", "javascript"]
+pattern = '''^\s*(?:SECRET_KEY|SECRET_KEY_BASE|JWT_SECRET(?:_KEY)?|SESSION_SECRET|COOKIE_SECRET|APP_KEY|(?:app|config)\.secret_key|app\.config\[["']SECRET_KEY["']\])\s*=\s*["'][^"'\s]{16,}["']\s*$'''
+not_pattern = '''${PLACEHOLDER}'''
+message = "hardcoded framework signing key removed: it stays in git history, so rotate it (deployments that kept it are forgeable)"
+example_hit = ['''SECRET_KEY = '$(fefwefwef13;LFK{P!)@#*!)kdsjfWF2l+i5e3t(8a1n' ''']
+example_safe = ['''SECRET_KEY = os.environ["SECRET_KEY"]''']
+
+[[rule]]
+id = "secret-env-fallback-literal"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "ruby", "php", "go"]
+pattern = '''(?i)(?:\benviron\.get|\bgetenv|\benv\.(?:get|str)|\bENV\.fetch|\benv)\(\s*["'][\w.-]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_?KEY|SIGNING_?KEY)[\w.-]*["']\s*,\s*(?:default\s*=\s*)?["'][^"']{4,}["']|\bprocess\.env\.\w*(?:SECRET|PASSWORD|TOKEN|API_?KEY|PRIVATE_?KEY)\w*\s*(?:\|\||\?\?)\s*["'`][^"'`]{4,}["'`]'''
+message = "secret read from the environment falls back to a hardcoded value (every deployment that forgets the variable uses a public secret)"
+example_hit = ['''            secret_key=os.environ.get("SHOP_SECRET_KEY", "dev-secret-change-me"),''', '''const jwtSecret = process.env.JWT_SECRET || 'devsecret' ''']
+example_safe = ['''            secret_key=os.environ["SHOP_SECRET_KEY"],''', '''    db_path = os.environ.get("SHOP_DB", "shop.db")''']
+
+[[rule]]
+id = "secret-session-secret-literal"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["javascript"]
+pattern = '''^\s*secret\s*:\s*["'`][^"'`$]{6,}["'`]\s*,?\s*$|\b(?:cookieParser|cookieSession|session)\(\s*\{?\s*(?:secret\s*:\s*)?["'`][^"'`$]{6,}["'`]'''
+not_pattern = '''${PLACEHOLDER}'''
+file_contains = '''\b(?:express-session|cookie-session|cookieParser|cookieSession|saveUninitialized|resave)\b'''
+message = "session / cookie signing secret hardcoded in source (forgeable session cookies)"
+example_context = '''app.use(session({
+    saveUninitialized: true,'''
+example_hit = ['''    secret: "nodegoat-session-secret",''']
+example_safe = ['''    secret: cookieSecret,''', '''    secret: process.env.SESSION_SECRET,''']
+
+# ============================================================================= data access / injection
+
+[[rule]]
+id = "sqli-string-built-query"
+category = "data_access"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''^(?=.*["'`][^"'`]*?(?i:\b(?:select\s+[\w*.,\s()"`\[\]]+?\s+from\s|insert\s+into\s|update\s+[\w."`\[\]]+\s+set\s|delete\s+from\s|replace\s+into\s|union\s+(?:all\s+)?select\s|(?:where|and|or)\s+[\w."`\[\]]+\s*(?:=|<>|!=|<=?|>=?|\s+like\b|\s+in\s*\()|order\s+by\s|group\s+by\s)))(?=.*${INTERP})'''
+not_pattern = '''(?:\bsql|\$queryRaw|\$executeRaw|Prisma\.sql|\bSQL|\bsqlstring|\bsqltag)\s*`|(?i:\{\s*(?:placeholders?|qmarks|markers|param_list|bind_vars)\s*\})|\.format\(\s*(?:placeholders?|qmarks|markers)\b|^\s*(?:logger|log|logging|console|print|puts|System\.out|fmt\.Print\w*|Log\.\w+)\b|\b(?:FromSqlInterpolated|ExecuteSqlInterpolated(?:Async)?|FromSql|SqlQuery(?:<\w+>)?)\(\s*\$"'''
+net_key = '''${SQL_KEY}'''
+message = "SQL built by string interpolation / concatenation (SQL injection risk): use bound parameters"
+example_hit = ['''    cursor.execute(f"SELECT * FROM users WHERE name = '{name}'")''', '''    query = "SELECT * FROM products WHERE id = " + product_id''', '''  db.query(`SELECT * FROM orders WHERE user_id = ${req.params.id}`)''', '''        String sql = "SELECT * FROM users WHERE email = '" + email + "'";''', '''	rows, err := db.Query(fmt.Sprintf("SELECT * FROM users WHERE id = %s", id))''', '''$result = mysqli_query($conn, "SELECT * FROM users WHERE id = $id");''', '''    User.find_by_sql("SELECT * FROM users WHERE name = '#{name}'")''', '''        var cmd = new SqlCommand($"SELECT * FROM Users WHERE Id = {id}", conn);''', '''    cur.execute("DELETE FROM sessions WHERE token = '%s'" % token)''']
+example_safe = ['''    cursor.execute("SELECT * FROM users WHERE name = %s", (name,))''', '''  db.query('SELECT * FROM orders WHERE user_id = $1', [req.params.id])''', '''  const rows = await sql`SELECT * FROM users WHERE id = ${id}`''', '''    logger.info(f"loaded {n} rows")''', '''    sql = f"SELECT id FROM users WHERE id IN ({placeholders})"''', '''        PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE email = ?");''', '''        var u = db.Users.FromSqlInterpolated($"SELECT * FROM Users WHERE Name = {name}");''']
+
+[[rule]]
+id = "sqli-orm-raw-unsafe"
+category = "data_access"
+min_risk = "high"
+on = "added"
+languages = ["javascript", "php", "python"]
+pattern = '''\$(?:queryRawUnsafe|executeRawUnsafe)\(|\b(?:whereRaw|orWhereRaw|havingRaw|orderByRaw|selectRaw|groupByRaw|joinRaw|DB::raw|DB::statement|DB::unprepared|DB::select)\(\s*(?:"[^"]*(?:\$\{|\$[a-zA-Z_]|\{\$)|`[^`]*\$\{|["'`][^"'`]*["'`]\s*[.+]\s*\S|\$[a-zA-Z_]\w*\s*[),])|\bsequelize\.(?:literal|query)\(\s*`[^`]*\$\{|\.(?:raw|extra)\(\s*(?:[fF]["']|${STR}\s*(?:%|\+|\.format\())|\bRawSQL\(\s*(?:[fF]["']|${STR}\s*(?:%|\+|\.format\())|\btext\(\s*[fF]["']'''
+message = "ORM raw-SQL escape hatch with interpolated input ($queryRawUnsafe, whereRaw, DB::raw, .raw(f\"...\"), text(f\"...\"))"
+example_hit = ['''  const users = await prisma.$queryRawUnsafe(`SELECT * FROM "User" WHERE email = '${email}'`)''', '''        $users = DB::select("SELECT * FROM users WHERE name = '$name'");''', '''    Post.objects.raw(f"SELECT * FROM blog_post WHERE title = '{title}'")''', '''    db.execute(text(f"SELECT * FROM items WHERE owner = '{owner}'"))''', '''  knex('users').whereRaw(`name = '${name}'`)''']
+example_safe = ['''  const users = await prisma.$queryRaw`SELECT * FROM "User" WHERE email = ${email}`''', '''        $users = DB::select('SELECT * FROM users WHERE name = ?', [$name]);''', '''    db.execute(text("SELECT * FROM items WHERE owner = :owner"), {"owner": owner})''']
+
+[[rule]]
+id = "sqli-rails-interpolated"
+category = "data_access"
+min_risk = "high"
+on = "added"
+languages = ["ruby"]
+pattern = '''\.(?:where|having|order|group|pluck|select|from|joins|find_by_sql|count_by_sql|exists\?|calculate|lock|reorder|delete_all|update_all|destroy_by|delete_by|find_by)\(\s*(?:"[^"]*#\{|params\[|"[^"]*"\s*\+)|\bconnection\.(?:execute|select_all|select_one|select_value|exec_query)\(\s*"[^"]*#\{'''
+message = "ActiveRecord query built from interpolated input / params (SQL injection)"
+example_hit = ['''    User.where("email = '#{params[:email]}'")''', '''    @posts = Post.order(params[:sort])''', '''    ActiveRecord::Base.connection.execute("DELETE FROM carts WHERE id = #{id}")''']
+example_safe = ['''    User.where(email: params[:email])''', '''    User.where("email = ?", params[:email])''']
+
+[[rule]]
+id = "nosqli-request-object-in-query"
+category = "data_access"
+min_risk = "high"
+on = "added"
+languages = ["javascript"]
+pattern = '''\.(?:find|findOne|findOneAndUpdate|findOneAndDelete|findOneAndRemove|updateOne|updateMany|deleteOne|deleteMany|countDocuments|count|aggregate|where|replaceOne|distinct|remove)\(\s*req\.(?:body|query|params)\s*[,)]|\$where\s*:\s*(?:`[^`]*\$\{|${STR}\s*\+|\w+\s*\+)'''
+message = "NoSQL query built directly from the request object or a $where expression (operator injection)"
+example_hit = ['''  const user = await User.findOne(req.body)''', '''  db.collection('users').find({ $where: "this.name == '" + name + "'" })''']
+example_safe = ['''  const user = await User.findOne({ email: String(req.body.email) })''']
+
+[[rule]]
+id = "nosqli-request-field-in-query"
+category = "data_access"
+min_risk = "low"
+on = "added"
+languages = ["javascript"]
+pattern = '''\.(?:find|findOne|findOneAndUpdate|update|updateOne|updateMany|deleteOne|deleteMany|countDocuments)\(\s*\{[^}]*:\s*req\.(?:body|query)\.\w+\s*[,}]|^\s*\{\s*_id\s*:\s*req\.(?:body|query)\.\w+\s*\}'''
+message = "MongoDB filter takes a raw request field (an object like {\"$ne\": null} becomes an operator)"
+example_hit = ['''  const user = await User.findOne({ email: req.body.email, password: req.body.password })''', '''      { _id: req.body.id },''']
+example_safe = ['''  const user = await User.findOne({ email: String(req.body.email) })''']
+
+[[rule]]
+id = "mass-assignment"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["javascript", "ruby", "php", "python"]
+pattern = '''\bparams\.permit!|\.permit\(\s*!\s*\)|\$guarded\s*=\s*\[\s*\]|\bfields\s*=\s*["']__all__["']|\b(?:create|update|build|insert|insertOne|updateOne|findByIdAndUpdate|findOneAndUpdate|upsert|set)\(\s*(?:[^,()]+,\s*)?req\.body\s*[,)]|\bObject\.assign\(\s*\w+(?:\.\w+)*\s*,\s*req\.body\s*\)|\.\.\.req\.body\b|::create\(\s*\$request->all\(\)\s*\)|->(?:update|fill)\(\s*\$request->all\(\)\s*\)|\b\w+\(\*\*request\.(?:json|form|data|get_json\(\))'''
+message = "mass assignment: the whole request body is written to a model (role / owner fields can be overwritten)"
+example_hit = ['''  const user = await User.create(req.body)''', '''    @user.update(params.permit!)''', '''        $user->update($request->all());''', '''        fields = "__all__"''', '''    user = User(**request.json)''']
+example_safe = ['''  const user = await User.create({ name: req.body.name })''', '''    @user.update(user_params)''']
+
+[[rule]]
+id = "nosqli-where-operator-changed"
+category = "data_access"
+min_risk = "medium"
+on = "removed"
+languages = ["javascript", "python", "java", "go", "php", "ruby"]
+pattern = '''["'.]\$where\b|\[\s*["']\$where["']\s*\]'''
+net_key = '''^.*$'''
+message = "MongoDB $where (server-side JavaScript) handling changed: filter / blocking logic for search injection"
+example_hit = ['''        if (item != null && item.$where) {''']
+example_safe = ['''        if (item != null && item.where) {''']
+
+[[rule]]
+id = "nosqli-where-operator-added"
+category = "data_access"
+min_risk = "medium"
+on = "added"
+languages = ["javascript", "python", "java", "go", "php", "ruby"]
+pattern = '''["'.]\$where\b|\[\s*["']\$where["']\s*\]'''
+net_key = '''^.*$'''
+message = "MongoDB $where (server-side JavaScript) handling added or changed: search injection surface"
+example_hit = ['''    if (match.$where != null) throw new Error('no $where')''', '''  db.users.find({ "$where": "this.age > " + age })''']
+example_safe = ['''  db.users.find({ age: { $gt: age } })''']
+
+# ============================================================================= input handling: code / command execution
+
+[[rule]]
+id = "code-eval-python"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python"]
+pattern = '''(?<![\w.])(?:eval|exec|execfile)\s*\('''
+not_pattern = '''\bliteral_eval\b|(?<![\w.])eval\(\s*["'][^"'{}]*["']\s*\)'''
+message = "dynamic code execution added (eval / exec)"
+example_hit = ['''    result = eval(expression)''', '''    exec(code, namespace)''']
+example_safe = ['''    value = ast.literal_eval(raw)''', '''    model.eval()''']
+
+[[rule]]
+id = "code-eval-javascript"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["javascript"]
+pattern = '''(?<![\w.$])eval\s*\(|\bnew\s+Function\s*\(|\b(?:setTimeout|setInterval)\(\s*(?:["'`]|\w+\s*\+)|\bvm\.(?:runInNewContext|runInThisContext|runInContext|compileFunction)\(|\bnew\s+vm\.Script\('''
+message = "dynamic code execution added (eval / new Function / vm / string timers)"
+example_hit = ['''  const result = eval(req.query.expr)''', '''  const fn = new Function('a', body)''', '''  vm.runInNewContext(code, sandbox)''']
+example_safe = ['''  setTimeout(() => refresh(), 1000)''', '''  const result = evaluate(expr)''']
+
+[[rule]]
+id = "code-eval-request-input"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''^(?=.*(?:(?<![\w.$])(?:eval|exec|execfile|compile|assert|create_function|instance_eval|class_eval|module_eval|send|public_send)\s*\(|\bnew\s+Function\(|\bvm\.run\w*\(|\.constantize\b|\.safe_constantize\b|\brender_template_string\(|\bjinja2\.Template\(|\bTemplate\(|\.from_string\(|\bScriptEngine\w*\.eval\(|\bengine\.eval\(|\bparseExpression\(|\bMVEL\.eval\(|\bOgnl\.getValue\(|\bunserialize\(|\bpickle\.loads?\(|\byaml\.load\(|\bMarshal\.load\())(?=.*${SRC})'''
+message = "request input reaches code evaluation / template compilation / deserialization (injection)"
+example_hit = ['''    return str(eval(request.args.get("expr")))''', '''  res.send(String(eval(req.body.formula)))''', '''    return render_template_string("Hello " + request.args["name"])''', '''    klass = params[:type].constantize''', '''    $obj = unserialize($_COOKIE['cart']);''', '''        Object v = parser.parseExpression(request.getParameter("q")).getValue();''']
+example_safe = ['''    return str(eval(EXPR_TABLE[key]))''', '''    name = request.args.get("name")''']
+
+[[rule]]
+id = "ssti-template-from-string"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "ruby", "php", "java"]
+pattern = '''\brender_template_string\(\s*(?:[fF]["']|${STR}\s*(?:%|\+|\.format\()|[a-z_]\w*\s*[,)+%])|\b(?:jinja2\.)?Template\(\s*(?:[fF]["']|\w+\s*\+|${STR}\s*\+)|\.from_string\(\s*(?:[fF]["']|\w+)|\bERB\.new\(\s*(?!["'])|\b(?:Handlebars|handlebars|pug|ejs|nunjucks|Mustache|_|lodash)\.(?:compile|render|template|renderString)\(\s*(?:req\.|`[^`]*\$\{|\w+\s*\+)|\$twig->createTemplate\(|\bnew\s+Template\(\s*\w+\s*,\s*new\s+StringReader\('''
+message = "template compiled from a dynamic string (server-side template injection risk)"
+example_hit = ['''    return render_template_string(f"<h1>Hello {name}</h1>")''', '''    return render_template_string(page)''', '''    tmpl = Template("Dear " + user_name)''', '''  const html = ejs.render(req.body.template, data)''']
+example_safe = ['''    return render_template("hello.html", name=name)''', '''    return render_template_string("<h1>Hello {{ name }}</h1>", name=name)''']
+
+[[rule]]
+id = "cmd-python-shell-true"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python"]
+pattern = '''\bshell\s*=\s*True\b'''
+message = "subprocess call with shell=True (command injection if any part of the command is user-controlled)"
+example_hit = ['''    subprocess.run(cmd, shell=True, check=True)''']
+example_safe = ['''    subprocess.run(["git", "status"], check=True)''', '''    subprocess.run(cmd, shell=False)''']
+
+[[rule]]
+id = "cmd-python-os-system"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python"]
+pattern = '''\bos\.(?:system|popen[234]?|spawnl\w*|spawnv\w*|execl\w*|execv\w*)\(|\bcommands\.getoutput\(|\bsubprocess\.(?:getoutput|getstatusoutput)\(|\bpty\.spawn\('''
+message = "shell command execution added (os.system / os.popen / getoutput)"
+example_hit = ['''    os.system("convert input.png output.jpg")''', '''    out = subprocess.getoutput(cmd)''']
+example_safe = ['''    os.makedirs(path, exist_ok=True)''', '''    subprocess.run(["convert", src, dst], check=True)''']
+
+[[rule]]
+id = "cmd-python-interpolated"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["python"]
+pattern = '''(?:\bos\.(?:system|popen)\(|\bsubprocess\.\w+\((?!\s*\[)|\bcommands\.getoutput\(|\basyncio\.create_subprocess_shell\()\s*(?:[rR]?[fF][rR]?["']|${STR}\s*(?:%|\+|\.format\()|\w+\s*\+)|\bsubprocess\.\w+\(\s*(?:[fF]["']|${STR}\s*(?:%|\+|\.format\()|\w+\s*\+).*shell\s*=\s*True'''
+message = "shell command built from interpolated strings (command injection)"
+example_hit = ['''    os.system(f"ping -c 1 {host}")''', '''    subprocess.call("tar xf " + filename, shell=True)''', '''    os.popen("nslookup %s" % domain).read()''']
+example_safe = ['''    subprocess.run(["ping", "-c", "1", host], check=True)''', '''    subprocess.run([f"--output={out}", src])''']
+
+[[rule]]
+id = "cmd-javascript-exec"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["javascript"]
+pattern = '''(?<![\w.$])(?:exec|execSync)\s*\(|\b(?:child_process|cp|childProcess|proc)\.(?:exec|execSync)\(|\bshell\s*:\s*true\b|\bshell\.exec\('''
+file_contains = '''child_process|execa|shelljs|\bzx\b'''
+message = "shell command execution added (child_process.exec / execSync / shell: true)"
+example_hit = ['''  exec('git pull', (err, out) => {})''', '''  const out = execSync(cmd).toString()''']
+example_context = "const { exec, execSync } = require('child_process')"
+example_safe = ['''  const m = /(\\d+)/.exec(line)''', '''  execFile('git', ['pull'])''']
+
+[[rule]]
+id = "cmd-javascript-interpolated"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["javascript"]
+pattern = '''(?:(?<![\w.$])(?:exec|execSync)|\b(?:child_process|cp|childProcess)\.(?:exec|execSync|spawn|spawnSync))\s*\(\s*(?:`[^`]*\$\{|${STR}\s*\+|\w+\s*\+)|\bspawn(?:Sync)?\(\s*["'](?:/bin/)?(?:ba)?sh["']\s*,\s*\[\s*["']-c["']'''
+file_contains = '''child_process|execa|shelljs|\bzx\b'''
+message = "shell command built from interpolated strings (command injection)"
+example_hit = ['''  exec(`ping -c 1 ${req.query.host}`, cb)''', '''  execSync('convert ' + file + ' out.png')''', '''  spawn('sh', ['-c', cmd])''']
+example_context = "const cp = require('child_process')"
+example_safe = ['''  execFile('ping', ['-c', '1', host], cb)''']
+
+[[rule]]
+id = "cmd-java-exec"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["java"]
+pattern = '''\bRuntime\.getRuntime\(\)\.exec\(|\bnew\s+ProcessBuilder\('''
+message = "OS command execution added (Runtime.exec / ProcessBuilder)"
+example_hit = ['''        Process p = Runtime.getRuntime().exec(cmd);''', '''        ProcessBuilder pb = new ProcessBuilder("ls", dir);''']
+example_safe = ['''        Process p = processService.start(job);''']
+
+[[rule]]
+id = "cmd-java-shell-or-concat"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["java"]
+pattern = '''(?:\bRuntime\.getRuntime\(\)\.exec\(|\bnew\s+ProcessBuilder\(|\bcommand\()[^;]*(?:"(?:/bin/)?(?:ba)?sh"\s*,\s*"-c"|"cmd(?:\.exe)?"\s*,\s*"/[cC]"|"[^"]*"\s*\+\s*\w|\w\s*\+\s*")'''
+message = "OS command built by concatenation or run through a shell (command injection)"
+example_hit = ['''        Runtime.getRuntime().exec("ping -c 1 " + host);''', '''        new ProcessBuilder("sh", "-c", cmd).start();''']
+example_safe = ['''        new ProcessBuilder("ping", "-c", "1", host).start();''']
+
+[[rule]]
+id = "cmd-go-shell"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["go"]
+pattern = '''\bexec\.Command(?:Context)?\([^)]*"(?:/bin/|/usr/bin/)?(?:ba|z|da)?sh"\s*,\s*"-c"|\bexec\.Command(?:Context)?\([^)]*"(?:cmd(?:\.exe)?|powershell(?:\.exe)?)"\s*,\s*"/[cC]"|\bexec\.Command(?:Context)?\([^)]*\bfmt\.Sprintf\('''
+message = "Go command run through a shell or built with Sprintf (command injection)"
+example_hit = ['''	out, err := exec.Command("sh", "-c", "ping -c 1 "+host).Output()''', '''	cmd := exec.Command(fmt.Sprintf("convert %s out.png", name))''']
+example_safe = ['''	out, err := exec.Command("ping", "-c", "1", host).Output()''']
+
+[[rule]]
+id = "cmd-dotnet-process"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["csharp"]
+pattern = '''\bProcess\.Start\(|\bnew\s+ProcessStartInfo\b'''
+message = ".NET process start added"
+example_hit = ['''        var p = Process.Start("git", args);''', '''        var psi = new ProcessStartInfo("ping");''']
+example_safe = ['''        var p = Process.GetCurrentProcess();''']
+
+[[rule]]
+id = "cmd-dotnet-shell-or-interpolated"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["csharp"]
+pattern = '''(?:\bProcess\.Start\(|\bProcessStartInfo\(|\bArguments\s*=)[^;]*(?:"(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh|/bin/(?:ba)?sh)"|\$"|"[^"]*"\s*\+\s*\w|\w\s*\+\s*")'''
+message = ".NET process started through a shell or with interpolated arguments (command injection)"
+example_hit = ['''        Process.Start("cmd.exe", "/c ping " + host);''', '''            Arguments = $"-c 1 {host}",''']
+example_safe = ['''        Process.Start("ping", new[] { "-c", "1", host });''']
+
+[[rule]]
+id = "cmd-php-exec"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["php"]
+pattern = '''(?<![\w>:$])(?:system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec)\s*\(|`[^`]*\$\w+[^`]*`'''
+message = "PHP shell command execution added (system / exec / shell_exec / backticks)"
+example_hit = ['''    $out = shell_exec("ls " . $dir);''', '''    system($cmd);''']
+example_safe = ['''    $pdo->exec("CREATE TABLE t (id int)");''', '''    $stmt->execute([$id]);''']
+
+[[rule]]
+id = "cmd-php-request-input"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["php"]
+pattern = '''(?<![\w>:$])(?:system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec|eval|assert)\s*\([^;]*(?:\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\b|\$request->)|`[^`]*\$_(?:GET|POST|REQUEST|COOKIE)'''
+message = "PHP command / code execution with request input"
+example_hit = ['''    echo shell_exec('ping -c 1 ' . $_GET['ip']);''', '''    system("nslookup " . $_POST["host"]);''']
+example_safe = ['''    $ip = filter_input(INPUT_GET, 'ip', FILTER_VALIDATE_IP);''']
+
+[[rule]]
+id = "cmd-ruby-interpolated"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["ruby"]
+pattern = '''(?:\bsystem|\bexec|\bspawn|\bIO\.popen|\bOpen3\.\w+|\bKernel\.(?:system|exec|spawn)|\bPTY\.spawn)\s*\(?\s*["][^"]*#\{|`[^`]*#\{|%x[\{(\[][^\})\]]*#\{|\bKernel\.open\(|(?<![\w.])open\(\s*(?:params|["']\|)'''
+message = "Ruby shell command built with interpolation (or Kernel#open with user input)"
+example_hit = ['''    system("convert #{params[:file]} out.png")''', '''    output = `ping -c 1 #{host}`''', '''    data = open(params[:url]).read''']
+example_safe = ['''    system("convert", params[:file], "out.png")''', '''    File.open(path, "r")''']
+
+[[rule]]
+id = "cmd-input-validation-removed"
+category = "input_handling"
+min_risk = "high"
+on = "removed"
+languages = ["php", "python", "javascript", "ruby", "java"]
+pattern = '''\bif\b.*\b(?:is_numeric|ctype_digit|ctype_alnum|filter_var|preg_match|is_int|isdigit|isalnum|isnumeric|ip_address|isIP|fullmatch)\s*\('''
+not_pattern = '''${IMPORT}'''
+file_contains = '''\b(?:shell_exec|passthru|system|exec|popen|proc_open)\s*\(\s*['"][^'"]*['"]\s*\.\s*\$\w+|\bsubprocess\.\w+\([^)]*shell\s*=\s*True|\bos\.(?:system|popen)\(\s*(?:[fF]["']|["'][^"']*["']\s*[+%])|\bexec(?:Sync)?\(\s*(?:`[^`]*\$\{|["'][^"']*["']\s*\+)|Runtime\.getRuntime\(\)\.exec\(\s*["'][^"']*["']\s*\+|`[^`]*#\{'''
+message = "input validation removed in a file that builds a shell command from a variable (command injection)"
+example_path = "vulnerabilities/exec/source/low.php"
+example_context = '''    $cmd = shell_exec( 'ping  -c 4 ' . $target );'''
+example_hit = ['''	if( ( is_numeric( $octet[0] ) ) && ( is_numeric( $octet[1] ) ) ) {''']
+example_safe = ['''	if( $target != '' ) {''']
+
+[[rule]]
+id = "upload-extension-check-removed"
+category = "input_handling"
+min_risk = "medium"
+on = "removed"
+languages = ["php", "python", "javascript", "java", "csharp", "ruby"]
+pattern = '''(?i)\b\w*(?:ext|extension)\w*\s*\)?\s*(?:==|===|\bin\b)\s*\(?\s*\[?\s*["']\.?(?:jpe?g|png|gif|bmp|webp|pdf|docx?|xlsx?|csv|txt|zip)["']|\ballowed_?(?:extensions|exts|file_?types|mime_?types)\b\s*=|\.endswith\(\s*\(?\s*["']\.(?:jpe?g|png|gif|pdf)'''
+not_pattern = '''${IMPORT}'''
+message = "upload file-type allow-list removed or loosened (unrestricted file upload)"
+example_path = "app/upload.php"
+example_hit = ['''	if( ( strtolower( $uploaded_ext ) == 'jpg' || strtolower( $uploaded_ext ) == 'png' ) &&''']
+example_safe = ['''	if( ( $uploaded_size < 100000 ) &&''']
+
+[[rule]]
+id = "path-guard-changed"
+category = "input_handling"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\b\w*(?:safe|valid\w*|allow\w*|block\w*|deny|denied|forbidden|travers\w*|contain\w*)_?(?:file_?)?paths?\w*\s*\(|\b\w*paths?_?(?:is_?)?(?:safe|valid\w*|allowed|blocked|denied|forbidden|inside|within)\w*\s*\(|\b(?:blocked|allowed|denied|forbidden)_?paths?\b|\b(?:Contains|HasPrefix|HasSuffix|startswith|endswith|startsWith|endsWith|includes)\(\s*(?:\w+\s*,\s*)?["'`]\.git\b|\bsafe_join\(|\bsecure_filename\('''
+not_pattern = '''${IMPORT}|^\s*(?:export\s+)?(?:async\s+)?(?:def|function|func)\s'''
+net_key = '''^.*$'''
+message = "path validation / allow-deny list check changed (path traversal guard)"
+example_hit = ['''    validate_path_is_safe(artifact_path)''', '''        is_in_or_equal(path, blocked_path) for blocked_path in blocked_paths''', '''		strings.Contains(path, ".git"+string(os.PathSeparator)) ||''']
+example_safe = ['''    path = os.path.join(root, name)''', '''    run_id = request.args.get("run_id")''']
+
+[[rule]]
+id = "prototype-pollution-guard-changed"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["javascript"]
+pattern = '''["'`]__proto__["'`]|\bhasOwnProperty\.call\(\s*\w+\s*,\s*["']__proto__'''
+net_key = '''^.*$'''
+message = "prototype-pollution guard (__proto__ / constructor key handling) added or changed"
+example_hit = ['''    if (i === '__proto__' || i === 'constructor') {''']
+example_safe = ['''    if (i === 'id' || i === 'constructorName') {''']
+
+[[rule]]
+id = "prototype-pollution-guard-removed"
+category = "input_handling"
+min_risk = "medium"
+on = "removed"
+languages = ["javascript"]
+pattern = '''["'`]__proto__["'`]|\bhasOwnProperty\.call\(\s*\w+\s*,\s*["']__proto__'''
+net_key = '''^.*$'''
+message = "prototype-pollution guard (__proto__ / constructor key handling) removed or changed"
+example_hit = ['''    if (i === '__proto__' || i === 'constructor') {''']
+example_safe = ['''    if (i === 'id' || i === 'constructorName') {''']
+
+# ============================================================================= input handling: deserialization / parsing
+
+[[rule]]
+id = "deser-python-pickle"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python"]
+pattern = '''\b(?:pickle|cPickle|_pickle|dill|cloudpickle|jsonpickle|shelve)\.(?:loads?|Unpickler|open|decode)\b|\bmarshal\.loads?\('''
+message = "pickle-family deserialization added (arbitrary code execution on untrusted data)"
+example_hit = ['''    obj = pickle.loads(data)''', '''    state = jsonpickle.decode(raw)''']
+example_safe = ['''    data = pickle.dumps(obj)''', '''    obj = json.loads(data)''']
+
+[[rule]]
+id = "deser-python-ml-loader"
+category = "input_handling"
+min_risk = "low"
+on = "added"
+languages = ["python"]
+pattern = '''\bjoblib\.load\(|\btorch\.load\((?![^)]*weights_only\s*=\s*True)|\bn(?:um)?p\.load\([^)]*allow_pickle\s*=\s*True|\bp(?:an)?d(?:as)?\.read_pickle\('''
+message = "pickle-based model / data loader added (unsafe on untrusted files)"
+example_hit = ['''    model = torch.load(path)''', '''    clf = joblib.load(model_file)''']
+example_safe = ['''    model = torch.load(path, weights_only=True)''']
+
+[[rule]]
+id = "deser-python-yaml-unsafe"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python"]
+pattern = '''\byaml\.(?:load|load_all|unsafe_load|unsafe_load_all|full_load|full_load_all)\(|\bLoader\s*=\s*(?:yaml\.)?(?:Unsafe|Full|C)?Loader\b'''
+not_pattern = '''\bLoader\s*=\s*(?:yaml\.)?(?:C?Safe|Base)Loader\b|\bsafe_load\b'''
+message = "yaml.load without SafeLoader (arbitrary object construction)"
+example_hit = ['''    cfg = yaml.load(f)''', '''    cfg = yaml.load(f, Loader=yaml.Loader)''', '''    cfg = yaml.unsafe_load(stream)''']
+example_safe = ['''    cfg = yaml.safe_load(f)''', '''    cfg = yaml.load(open(path), Loader=yaml.SafeLoader)''']
+
+[[rule]]
+id = "deser-java-native"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["java"]
+pattern = '''\bnew\s+ObjectInputStream\(|\.readObject\(\s*\)|\bnew\s+XStream\(|\bSerializationUtils\.deserialize\(|\bnew\s+Yaml\(\s*\)|\bnew\s+Yaml\(\s*new\s+Constructor\(|\bHessian2?Input\(|\bnew\s+Kryo\(\)|\.fromXML\('''
+message = "Java native / XML / YAML object deserialization added (gadget-chain RCE on untrusted data)"
+example_hit = ['''        ObjectInputStream in = new ObjectInputStream(request.getInputStream());''', '''        Object o = in.readObject();''', '''        Yaml yaml = new Yaml();''']
+example_safe = ['''        ObjectOutputStream out = new ObjectOutputStream(stream);''', '''        Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));''']
+
+[[rule]]
+id = "deser-java-polymorphic"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["java"]
+pattern = '''\benableDefaultTyping\(|\bactivateDefaultTyping\(|JsonTypeInfo\.Id\.(?:CLASS|MINIMAL_CLASS)\b|\bnew\s+XMLDecoder\(|\bParserConfig\.getGlobalInstance\(\)\.setAutoTypeSupport\(\s*true|\bJSON\.parseObject\([^)]*Feature\.SupportAutoType'''
+message = "polymorphic / auto-type deserialization enabled (Jackson default typing, XMLDecoder, fastjson autotype)"
+example_hit = ['''        mapper.enableDefaultTyping();''', '''    @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS)''', '''        XMLDecoder d = new XMLDecoder(in);''']
+example_safe = ['''    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME)''']
+
+[[rule]]
+id = "deser-dotnet-unsafe-formatter"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["csharp"]
+pattern = '''\b(?:BinaryFormatter|NetDataContractSerializer|LosFormatter|ObjectStateFormatter|SoapFormatter)\b|\bTypeNameHandling\s*=\s*TypeNameHandling\.(?:All|Auto|Objects|Arrays)\b|\bJavaScriptSerializer\(\s*new\s+SimpleTypeResolver'''
+not_pattern = '''${IMPORT}'''
+message = ".NET unsafe deserializer added (BinaryFormatter / TypeNameHandling.All ...)"
+example_hit = ['''        var obj = new BinaryFormatter().Deserialize(stream);''', '''            TypeNameHandling = TypeNameHandling.All''']
+example_safe = ['''        var obj = JsonSerializer.Deserialize<Order>(json);''', '''            TypeNameHandling = TypeNameHandling.None''']
+
+[[rule]]
+id = "deser-php-unserialize"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["php"]
+pattern = '''(?<![\w>:])unserialize\s*\('''
+not_pattern = '''allowed_classes['"]\s*=>\s*false'''
+message = "PHP unserialize added (object injection on untrusted data)"
+example_hit = ['''    $cart = unserialize($data);''']
+example_safe = ['''    $cart = unserialize($data, ['allowed_classes' => false]);''', '''    $cart = json_decode($data, true);''']
+
+[[rule]]
+id = "deser-ruby-unsafe"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["ruby"]
+pattern = '''\bMarshal\.load\b|\b(?:YAML|Psych)\.unsafe_load\b|\bOj\.load\([^)]*mode:\s*:object|\bYAML\.load\([^)]*permitted_classes:\s*\[[^\]]*Symbol[^\]]*Object'''
+message = "Ruby unsafe deserialization added (Marshal.load / YAML.unsafe_load)"
+example_hit = ['''    obj = Marshal.load(Base64.decode64(cookies[:data]))''', '''    cfg = YAML.unsafe_load(body)''']
+example_safe = ['''    cfg = YAML.safe_load(body)''']
+
+[[rule]]
+id = "deser-javascript-unsafe"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["javascript"]
+pattern = '''\b(?:serialize|nodeSerialize|serializer)\.unserialize\(|\bfuncster\.\w+\(|\bcryo\.parse\(|\bjsyaml\.load\([^)]*DEFAULT_FULL_SCHEMA|\byaml\.load\([^)]*\bschema\s*:\s*\w*(?:FULL|UNSAFE)'''
+message = "JavaScript deserializer that can execute code added (node-serialize, funcster, js-yaml full schema)"
+example_hit = ['''  const obj = serialize.unserialize(req.cookies.profile)''']
+example_safe = ['''  const obj = JSON.parse(req.cookies.profile)''']
+
+[[rule]]
+id = "xxe-entities-enabled"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "csharp", "php", "ruby", "go", "xml"]
+pattern = '''(?i)(?:external-general-entities|external-parameter-entities|load-external-dtd)["']?\s*,\s*(?:true|Boolean\.TRUE)|\bsetExpandEntityReferences\(\s*true\s*\)|\bIS_SUPPORTING_EXTERNAL_ENTITIES\s*,\s*(?:true|Boolean\.TRUE)|\bSUPPORT_DTD\s*,\s*(?:true|Boolean\.TRUE)|\bresolve_entities\s*=\s*True|\bno_network\s*=\s*False|\bload_dtd\s*=\s*True|\bfeature_external_(?:ges|pes)\s*,\s*True|\bDtdProcessing\s*=\s*DtdProcessing\.Parse|\bProhibitDtd\s*=\s*false|\bXmlResolver\s*=\s*new\s+XmlUrlResolver|\blibxml_disable_entity_loader\(\s*false\s*\)|\bLIBXML_(?:NOENT|DTDLOAD|DTDATTR)\b|\bnoent\s*:\s*true|\.noent\b|ParseOptions::(?:NOENT|DTDLOAD)|\bdtdload\b'''
+message = "XML parser configured to resolve external entities / DTDs (XXE)"
+example_hit = ['''    parser = etree.XMLParser(resolve_entities=True)''', '''        dbf.setFeature("http://xml.org/sax/features/external-general-entities", true);''', '''        settings.DtdProcessing = DtdProcessing.Parse;''', '''    $doc->loadXML($xml, LIBXML_NOENT | LIBXML_DTDLOAD);''', '''  const doc = libxmljs.parseXml(xml, { noent: true })''']
+example_safe = ['''    parser = etree.XMLParser(resolve_entities=False, no_network=True)''', '''        settings.DtdProcessing = DtdProcessing.Prohibit;''']
+
+[[rule]]
+id = "xxe-java-default-parser"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["java"]
+pattern = '''\b(?:DocumentBuilderFactory|SAXParserFactory|XMLInputFactory|TransformerFactory|SchemaFactory|SAXTransformerFactory|XPathFactory)\.new(?:Default)?(?:Factory|Instance)\(|\bnew\s+SAXReader\(|\bnew\s+SAXBuilder\(|\bXMLReaderFactory\.createXMLReader\('''
+unless_file_contains = '''disallow-doctype-decl|FEATURE_SECURE_PROCESSING|ACCESS_EXTERNAL_DTD|ACCESS_EXTERNAL_SCHEMA|IS_SUPPORTING_EXTERNAL_ENTITIES|SUPPORT_DTD|external-general-entities|setExpandEntityReferences\(\s*false'''
+message = "Java XML parser created without XXE hardening in this file (disallow-doctype-decl / secure processing)"
+example_hit = ['''        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();''']
+example_safe = ['''        DocumentBuilder db = factory.newDocumentBuilder();''']
+
+[[rule]]
+id = "xxe-hardening-removed"
+category = "input_handling"
+min_risk = "high"
+on = "removed"
+languages = ["python", "javascript", "java", "csharp", "php", "ruby", "xml"]
+pattern = '''disallow-doctype-decl|FEATURE_SECURE_PROCESSING|ACCESS_EXTERNAL_(?:DTD|SCHEMA|STYLESHEET)|external-(?:general|parameter)-entities["']?\s*,\s*false|\bresolve_entities\s*=\s*False|\bdefusedxml\b|\bDtdProcessing\.Prohibit\b|\bXmlResolver\s*=\s*null|\blibxml_disable_entity_loader\(\s*true|\bsetExpandEntityReferences\(\s*false'''
+message = "XML parser hardening removed (XXE protection)"
+example_hit = ['''        dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);''', '''from defusedxml.ElementTree import parse''']
+example_safe = ['''        DocumentBuilder db = dbf.newDocumentBuilder();''']
+
+# ============================================================================= input handling: XSS / SSRF / path traversal / redirects
+
+[[rule]]
+id = "xss-unescaped-output"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["templates", "javascript", "python", "ruby", "csharp", "java", "php"]
+pattern = '''\{\{[^}]*\|\s*safe\b|\{%-?\s*autoescape\s+(?:off|false)|\bmark_safe\(|\bMarkup\(\s*(?:[fF]["']|\w+\s*\+|${STR}\s*(?:%|\+|\.format\())|\bautoescape\s*=\s*False|\bdangerouslySetInnerHTML\b|\.(?:innerHTML|outerHTML)\s*\+?=|\bv-html\s*=|\bdocument\.write(?:ln)?\(|\$sce\.trustAsHtml\(|\bbypassSecurityTrust(?:Html|Script|Style|Url|ResourceUrl)\(|\.html_safe\b|<%==|\{\{\{[^}]+\}\}\}|<%-(?!\s*include\b)|@Html\.Raw\(|\bnew\s+HtmlString\(|\bth:utext\b|\{!!.*!!\}|\bng-bind-html\b|\binsertAdjacentHTML\(|\{@html\s|\bescape\s*=\s*False|\bunsafeHTML\(|\bunescape\s*:\s*true|<%=\s*raw\b|\braw\(\s*@'''
+not_pattern = '''\.innerHTML\s*=\s*(["'`])[^"'`$]*\1\s*;?\s*$|DOMPurify\.sanitize\(|\bsanitize(?:Html)?\('''
+message = "output rendered without HTML escaping (XSS risk): |safe, mark_safe, innerHTML, dangerouslySetInnerHTML, html_safe, Html.Raw, {!! !!}"
+example_hit = ['''  <div>{{ comment.body|safe }}</div>''', '''  el.innerHTML = userComment''', '''  <div dangerouslySetInnerHTML={{ __html: post.body }} />''', '''<%= @comment.body.html_safe %>''', '''    @Html.Raw(Model.Bio)''', '''    <p>{!! $post->body !!}</p>''', '''  <div v-html="message"></div>''']
+example_safe = ['''  <div>{{ comment.body }}</div>''', '''  el.innerHTML = ''''', '''  el.textContent = userComment''', '''  el.innerHTML = DOMPurify.sanitize(userComment)''', '''<%- include('partials/header') %>''']
+
+[[rule]]
+id = "xss-request-reflected"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["php", "javascript", "python", "java", "go", "csharp"]
+pattern = '''\becho\s+[^;]*\$_(?:GET|POST|REQUEST|COOKIE|SERVER\[['"](?:PHP_SELF|REQUEST_URI|QUERY_STRING))|print\s+[^;]*\$_(?:GET|POST|REQUEST)|\bres\.(?:send|write|end)\(\s*(?:`[^`]*\$\{\s*)?req\.(?:query|params|body)|\b(?:make_response|HttpResponse|Response)\(\s*(?:[fF]["'][^"']*\{\s*)?request\.(?:args|GET|POST|form|values)|\bgetWriter\(\)\.(?:print|println|write)\([^;]*getParameter\(|\bfmt\.Fprint(?:f|ln)?\(\s*w\s*,[^)]*r\.(?:URL\.Query\(\)|FormValue\()|\bw\.Write\(\[\]byte\([^)]*r\.(?:URL\.Query\(\)|FormValue\()|\bContent\(\s*(?:\$"[^"]*\{\s*)?Request\.(?:Query|Form)'''
+not_pattern = '''htmlspecialchars|htmlentities|escape\(|html\.EscapeString|encodeURIComponent|HtmlEncode|sanitize|bleach|markupsafe\.escape|\bjsonify\('''
+message = "request input written straight into an HTML response (reflected XSS)"
+example_hit = ['''    echo "Hello " . $_GET['name'];''', '''  res.send(`<h1>Hello ${req.query.name}</h1>`)''', '''    return HttpResponse(request.GET["q"])''', '''        response.getWriter().println("Hi " + request.getParameter("name"));''']
+example_safe = ['''    echo "Hello " . htmlspecialchars($_GET['name'], ENT_QUOTES);''', '''  res.json({ name: req.query.name })''']
+
+[[rule]]
+id = "ssrf-request-controlled-url"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?:\b(?:requests|httpx|urllib3|aiohttp|session|client|http_client|http)\.(?:get|post|put|patch|delete|head|request|stream|fetch|Get|Post|Head|NewRequest|NewRequestWithContext)\(|\burllib\.request\.(?:urlopen|Request)\(|\burlopen\(|\bfetch\(|\baxios(?:\.\w+)?\(|\bgot(?:\.\w+)?\(|\bneedle\(|\bsuperagent\.\w+\(|\bhttps?\.(?:get|request)\(|\bundici\.request\(|\bnew\s+URL\(|\bURI\.open\(|\bURI\.parse\(|\bNet::HTTP\.(?:get|get_response|start)\(|\bHTTParty\.\w+\(|\bFaraday\.\w+\(|\bRestClient\.\w+\(|\b(?:httpClient|HttpClient|_client|_http)\.(?:GetAsync|PostAsync|GetStringAsync|SendAsync|GetByteArrayAsync)\(|\.DownloadString\(|\bWebRequest\.Create\(|\brestTemplate\.\w+\(|\bWebClient\.create\(|\.uri\(|\bcurl_init\(|\bcurl_setopt\(\s*\$\w+\s*,\s*CURLOPT_URL\s*,|\bfile_get_contents\(|\bget_headers\(|\bHttp::(?:get|post)\(|->request\(\s*["'](?:GET|POST)["']\s*,|\bfsockopen\()\s*(?:http\s*,\s*)?(?:[fF]["']\{\s*|`\$\{\s*|["']https?://["']\s*[+.]\s*)?(?:new\s+URL\(\s*)?${SRC}'''
+message = "outbound request to a URL taken from request input (SSRF)"
+example_hit = ['''    resp = requests.get(request.args["url"], timeout=5)''', '''  const r = await axios.get(req.query.url)''', '''  const r = await fetch(req.body.webhook)''', '''	resp, err := http.Get(r.URL.Query().Get("url"))''', '''    $img = file_get_contents($_GET['src']);''', '''    data = URI.open(params[:url]).read''', '''        URL u = new URL(request.getParameter("target"));''', '''        var body = await _client.GetStringAsync(Request.Query["url"]);''']
+example_safe = ['''    resp = requests.get(settings.API_URL, params={"q": request.args["q"]})''', '''  const r = await axios.get(`${API}/users/${req.params.id}`)''', '''    resp = requests.get(url, timeout=5)''']
+
+[[rule]]
+id = "path-traversal-request-path"
+category = "input_handling"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?:\b(?:open|io\.open|send_file|FileResponse|os\.remove|os\.unlink|os\.listdir|shutil\.\w+|fs\.\w+|fs\.promises\.\w+|fsPromises\.\w+|res\.(?:sendFile|download)|File(?:InputStream|OutputStream|Reader|Writer)|Paths\.get|Path\.of|Files\.\w+|FileSystemResource|os\.(?:Open|OpenFile|ReadFile|WriteFile|Create|Remove|RemoveAll)|ioutil\.(?:ReadFile|WriteFile)|File\.(?:ReadAllText|ReadAllBytes|ReadAllLines|WriteAllText|WriteAllBytes|Delete|Open|OpenRead|Exists|read|open|write|delete|readlines|binread)|PhysicalFile|FileStream|include|require|include_once|require_once|file_get_contents|file_put_contents|readfile|fopen|unlink|send_data|IO\.(?:read|write|readlines|binread))\s*\(?\s*(?:[fF]["'][^"']*\{\s*|`[^`]*\$\{\s*|${STR}\s*[+.]\s*)?${SRC}|\b(?:os\.path\.join|path\.join|path\.resolve|filepath\.Join|path\.Join|Path\.Combine|Rails\.root\.join|File\.join|http\.ServeFile|new\s+File|Paths\.get|Path\.of|pathlib\.Path|Path)\([^)]*${SRC})'''
+not_pattern = '''\{\s*root\s*:|send_from_directory|safe_join|secure_filename|path\.basename\(|filepath\.Base\(|Path\.GetFileName\(|File\.basename\('''
+message = "file path built from request input (path traversal / local file inclusion)"
+example_hit = ['''    return send_file(os.path.join(UPLOAD_DIR, request.args["name"]))''', '''  res.sendFile(path.join(__dirname, 'uploads', req.params.file))''', '''  fs.readFile('./files/' + req.query.name, cb)''', '''    include($_GET['page'] . '.php');''', '''        File f = new File(baseDir, request.getParameter("file"));''', '''	data, err := os.ReadFile(filepath.Join(root, r.URL.Query().Get("f")))''', '''    send_file Rails.root.join("public", params[:path])''', '''    with open(request.args.get("file")) as fh:''']
+example_safe = ['''    return send_from_directory(UPLOAD_DIR, request.args["name"])''', '''  res.download(req.params.file, { root: FILES_DIR })''', '''  res.sendFile(path.join(__dirname, 'public', 'index.html'))''', '''    with open(LOG_FILE, "a") as fh:''']
+
+[[rule]]
+id = "upload-filename-unsanitized"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "php", "csharp"]
+pattern = '''(?:os\.path\.join|\.save)\(.*\.filename\b|(?:new\s+File|Paths\.get|Path\.of|\.resolve)\(.*\.getOriginalFilename\(\)|\bpath\.(?:join|resolve)\(.*\.originalname\b|\bmove_uploaded_file\(.*\$_FILES\[[^\]]+\]\[['"]name['"]\]|\bPath\.Combine\(.*\.FileName\b'''
+not_pattern = '''secure_filename|cleanPath|FilenameUtils\.getName|\.normalize\(\)|path\.basename|\bbasename\(|Path\.GetFileName\(|GetRandomFileName|uuid'''
+message = "uploaded file saved under its client-supplied name (path traversal / overwrite)"
+example_hit = ['''    f.save(os.path.join(app.config["UPLOAD_FOLDER"], f.filename))''', '''        Path dest = Paths.get(uploadDir, file.getOriginalFilename());''', '''    move_uploaded_file($_FILES['f']['tmp_name'], "uploads/" . $_FILES['f']['name']);''']
+example_safe = ['''    f.save(os.path.join(app.config["UPLOAD_FOLDER"], secure_filename(f.filename)))''']
+
+[[rule]]
+id = "archive-extraction-unsafe"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python", "java", "go"]
+pattern = '''\.extractall\(|\bnew\s+File\([^)]*\.getName\(\)|\bfilepath\.Join\([^)]*\.Name\b'''
+not_pattern = '''\bfilter\s*=|\bdata_filter\b'''
+file_contains = '''\btarfile\b|ZipEntry|ZipInputStream|TarArchiveEntry|archive/(?:zip|tar)'''
+message = "archive extracted without path checks (zip slip)"
+example_hit = ['''        tar.extractall(dest)''']
+example_context = "import tarfile"
+example_safe = ['''        tar.extractall(dest, filter="data")''']
+
+[[rule]]
+id = "open-redirect-request"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?:\bredirect|\bHttpResponseRedirect|\bRedirectResponse|\bres\.redirect|\bresponse\.redirect|\bredirect_to|\bRedirect|\bsendRedirect|\bhttp\.Redirect\(\s*w\s*,\s*r\s*,)\s*\(?\s*${SRC}|\bheader\s*\(\s*["'](?i:location)\s*:\s*["']\s*\.\s*\$_(?:GET|POST|REQUEST)'''
+not_pattern = '''url_has_allowed_host_and_scheme|is_safe_url|IsLocalUrl|LocalRedirect|allowed_hosts'''
+message = "redirect target taken from request input (open redirect)"
+example_hit = ['''    return redirect(request.args.get("next"))''', '''  res.redirect(req.query.returnTo)''', '''    redirect_to params[:return_url]''', '''    header("Location: " . $_GET['url']);''', '''	header ("location: " . $_GET['redirect']);''']
+example_safe = ['''    return redirect(url_for("index"))''', '''        return LocalRedirect(Request.Query["returnUrl"]);''']
+
+[[rule]]
+id = "prototype-pollution-merge"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["javascript"]
+pattern = '''\b(?:_\.(?:merge|mergeWith|defaultsDeep|set|setWith|zipObjectDeep)|\$\.extend\(\s*true|deepmerge|mergeDeep|deepExtend|deepAssign|merge)\([^)]*req\.(?:body|query)'''
+message = "deep merge of request input into an object (prototype pollution)"
+example_hit = ['''  _.merge(config, req.body)''', '''  const opts = merge({}, defaults, req.body)''']
+example_safe = ['''  const opts = { ...defaults, name: req.body.name }''']
+
+[[rule]]
+id = "regex-from-request-input"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "csharp", "ruby", "php"]
+pattern = '''(?:\bnew\s+RegExp\(|\bre\.(?:compile|match|search|fullmatch|findall|sub)\(|\bPattern\.compile\(|\bnew\s+Regex\(|\bRegexp\.new\(|\bpreg_match\()\s*${SRC}'''
+message = "regular expression compiled from request input (ReDoS / regex injection)"
+example_hit = ['''  const re = new RegExp(req.query.q)''', '''    pat = re.compile(request.args["pattern"])''']
+example_safe = ['''  const re = new RegExp(escapeRegExp(req.query.q))''']
+
+[[rule]]
+id = "xss-escaping-removed"
+category = "input_handling"
+min_risk = "medium"
+on = "removed"
+languages = ["javascript", "python", "php", "ruby", "java", "go", "csharp", "templates"]
+pattern = '''\b(?:escape(?:Html|HTML|_html|Xml|Attr|Js)?|htmlEscape|html_escape|escapeHtml4|htmlspecialchars|htmlentities|esc_html|esc_attr|sanitize(?:Html|HTML)?|DOMPurify\.sanitize|bleach\.clean|markupsafe\.escape|html\.escape|cgi\.escape|ERB::Util\.html_escape|Encode\.forHtml\w*|HtmlEncode|HtmlUtils\.htmlEscape|template\.HTMLEscapeString|encodeForHTML)\('''
+net_key = '''\b(?:escape(?:Html|HTML|_html|Xml|Attr|Js)?|htmlEscape|html_escape|escapeHtml4|htmlspecialchars|htmlentities|esc_html|esc_attr|sanitize(?:Html|HTML)?|DOMPurify\.sanitize|bleach\.clean|markupsafe\.escape|html\.escape|cgi\.escape|ERB::Util\.html_escape|Encode\.forHtml\w*|HtmlEncode|HtmlUtils\.htmlEscape|template\.HTMLEscapeString|encodeForHTML)\(\s*([^(),]+?)\s*[,)]'''
+key_on_other_side = true
+not_pattern = '''${IMPORT}|^\s*(?:export\s+)?(?:const|let|var|function|def)\s+\w*[eE]scape'''
+message = "HTML escaping removed from a value that is still output (XSS)"
+example_other = '''  return `<h2>${escapeHtml(note.title)}</h2><p>${note.body}</p>`'''
+example_hit = ['''  return `<h2>${escapeHtml(note.title)}</h2><p>${escapeHtml(note.body)}</p>`''']
+example_safe = ['''  return `<h2>${escapeHtml(note.title)}</h2>`''', '''  return `<p>${escapeHtml(note.summary)}</p>`''']
+
+[[rule]]
+id = "xss-url-scheme-filter-added"
+category = "input_handling"
+min_risk = "medium"
+on = "added"
+languages = ["javascript", "python", "java", "go", "csharp", "php", "ruby", "templates"]
+pattern = '''(?i)(?:===?|!==?|\bin\b|startsWith\(|startswith\(|HasPrefix\(|includes\(|indexOf\(|test\(|match\()[^\n]*["'](?:javascript|vbscript|data):|["'](?:javascript|vbscript|data):["'][^\n]*(?:===?|!==?|\bin\b)|/\^?\(?\??:?\s*(?:javascript|vbscript)\b[^/\n]*/[gimsuy]*\.test\('''
+net_key = '''^.*$'''
+message = "dangerous URL scheme filter (javascript: / data: links) added or changed: XSS defence on user-supplied URLs"
+example_hit = ['''            return parsedUrl.protocol !== 'javascript:' && parsedUrl.protocol !== 'data:';''']
+example_safe = ['''            return parsedUrl.protocol === 'https:';''']
+
+[[rule]]
+id = "xss-url-scheme-filter-removed"
+category = "input_handling"
+min_risk = "medium"
+on = "removed"
+languages = ["javascript", "python", "java", "go", "csharp", "php", "ruby", "templates"]
+pattern = '''(?i)(?:===?|!==?|\bin\b|startsWith\(|startswith\(|HasPrefix\(|includes\(|indexOf\(|test\(|match\()[^\n]*["'](?:javascript|vbscript|data):|["'](?:javascript|vbscript|data):["'][^\n]*(?:===?|!==?|\bin\b)|/\^?\(?\??:?\s*(?:javascript|vbscript)\b[^/\n]*/[gimsuy]*\.test\('''
+net_key = '''^.*$'''
+message = "dangerous URL scheme filter (javascript: / data: links) removed or changed (XSS)"
+example_hit = ['''            return parsedUrl.protocol !== 'javascript:' && parsedUrl.protocol !== 'data:';''']
+example_safe = ['''            return parsedUrl.protocol === 'https:';''']
+
+# ============================================================================= crypto and secrets
+
+[[rule]]
+id = "crypto-weak-hash"
+category = "crypto_secrets"
+min_risk = "low"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\bhashlib\.(?:md5|sha1|new\(\s*["'](?:md5|sha1|md4)["'])|\bMessageDigest\.getInstance\(\s*"(?:MD5|MD2|MD4|SHA-?1)"|\bcrypto\.createHash\(\s*["'](?:md5|sha1|md4)["']|\b(?:MD5|SHA1)\.Create\(\)|\bnew\s+(?:MD5|SHA1)(?:CryptoServiceProvider|Managed)\b|\b(?:md5|sha1)\.(?:New|Sum)\(|\bDigest::(?:MD5|SHA1)\b|\bDigestUtils\.(?:md5|sha1|sha)(?:Hex)?\(|\bHashing\.(?:md5|sha1)\(|(?<![\w>:$.])(?:md5|sha1)\s*\(|\bHmacMD5\b'''
+not_pattern = '''usedforsecurity\s*=\s*False'''
+message = "MD5 / SHA-1 used (fine for checksums and cache keys, broken for passwords, signatures and tokens)"
+example_hit = ['''    digest = hashlib.md5(data).hexdigest()''', '''  const h = crypto.createHash('sha1').update(body).digest('hex')''', '''        MessageDigest md = MessageDigest.getInstance("MD5");''', '''    $h = md5($str);''']
+example_safe = ['''    digest = hashlib.sha256(data).hexdigest()''', '''    etag = hashlib.md5(body, usedforsecurity=False).hexdigest()''']
+
+[[rule]]
+id = "crypto-weak-password-hash"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)^(?=.*\b(?:md5|sha1|sha-1|sha224|sha256|sha-256|sha384|sha512|sha-512|crc32|md4)\b)(?=.*\b(?:password|passwd|pwd|passphrase|user_pass|pass)\b)|\b(?:Unsalted)?(?:MD5|SHA1)PasswordHasher\b|\bCryptPasswordHasher\b|\b(?:PlainText|NoOp|Md5|Sha|LdapSha|MessageDigest|Standard)PasswordEncoder\b'''
+not_pattern = '''(?i)pbkdf2|bcrypt|scrypt|argon2|hashpw|make_password|PasswordHasher\(|Rfc2898DeriveBytes|password_hash\(|hash_password|SecretKeyFactory|KeyDerivation|hkdf|\bhmac\b'''
+message = "password hashed with a fast / unsalted hash (use bcrypt, scrypt, Argon2 or PBKDF2)"
+example_hit = ['''    user.password = hashlib.md5(password.encode()).hexdigest()''', '''  const hash = crypto.createHash('sha256').update(password).digest('hex')''', '''    "django.contrib.auth.hashers.UnsaltedMD5PasswordHasher",''', '''    if (md5($pass) === $row['password']) {''', '''        return NoOpPasswordEncoder.getInstance();''']
+example_safe = ['''    user.password = make_password(password)''', '''    key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)''', '''    checksum = hashlib.sha256(content).hexdigest()''']
+
+[[rule]]
+id = "crypto-weak-cipher"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\bCipher\.getInstance\(\s*"(?:(?:DES|DESede|TripleDES|RC2|RC4|ARCFOUR|Blowfish)(?:/[^"]*)?|AES(?:/ECB[^"]*)?)"|"[A-Za-z0-9]+/ECB/|\b(?:DES|DES3|ARC2|ARC4|Blowfish|XOR)\.new\(|\bAES\.new\([^)]*MODE_ECB|\bmodes\.ECB\(|\balgorithms\.(?:TripleDES|ARC4|Blowfish|CAST5|IDEA|SEED)\(|\bcrypto\.createCipher\(|\bcreateCipheriv\(\s*["'](?:des|des-ede3?|des-ede3-cbc|rc2|rc4|bf|blowfish|aes-\d+-ecb)[^"']*["']|\b(?:DES|TripleDES|RC2)CryptoServiceProvider\b|\bCipherMode\.ECB\b|\b(?:des|rc4)\.New(?:TripleDES)?Cipher\(|\bMCRYPT_(?:DES|BLOWFISH|ARCFOUR|3DES)\b|\bopenssl_(?:en|de)crypt\([^,]+,\s*["'](?:des|rc4|bf|aes-\d+-ecb)[^"']*["']|OpenSSL::Cipher\.new\(\s*["'](?:des|rc4|bf|aes-\d+-ecb)'''
+message = "weak cipher or ECB mode (DES / 3DES / RC4 / Blowfish / AES-ECB / Cipher.getInstance(\"AES\"))"
+example_hit = ['''        Cipher c = Cipher.getInstance("AES");''', '''        Cipher c = Cipher.getInstance("DES/CBC/PKCS5Padding");''', '''    cipher = AES.new(key, AES.MODE_ECB)''', '''  const c = crypto.createCipheriv('aes-128-ecb', key, null)''', '''	block, _ := des.NewCipher(key)''']
+example_safe = ['''        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");''', '''    cipher = AES.new(key, AES.MODE_GCM)''', '''  const c = crypto.createCipheriv('aes-256-gcm', key, iv)''']
+
+[[rule]]
+id = "crypto-insecure-random-for-secret"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)^(?=.*(?:\brandom\.(?:random|randint|choice|choices|getrandbits|randrange|sample|uniform)\(|\bMath\.random\(\)|\bnew\s+Random\(|(?<![\w.>:$])(?:rand|mt_rand|lcg_value|uniqid|str_shuffle)\(|\brand\.(?:Intn|Int63n?|Int31n?|Uint32|Uint64|Float64|Perm)\(|\bSecureRandom\.getInstance\(\s*"SHA1PRNG"|\bRandom\.new\b|\bKernel\.rand\b))(?=.*\b(?:token|secret|password|passwd|otp|nonce|salt|session_?id|sessionid|api_?key|apikey|csrf|reset_?(?:code|token)|verification_?code|activation_?code|invite_?code|coupon|iv|key)s?\b)'''
+message = "non-cryptographic random used for a secret / token / password (use secrets / crypto.randomBytes / SecureRandom / crypto/rand)"
+example_hit = ['''    token = "".join(random.choice(ALPHABET) for _ in range(32))''', '''  const resetToken = Math.random().toString(36).slice(2)''', '''        String otp = String.valueOf(new Random().nextInt(999999));''', '''    $token = md5(uniqid(rand(), true));''']
+example_safe = ['''    token = secrets.token_urlsafe(32)''', '''    delay = random.uniform(0.5, 1.5)''', '''  const color = colors[Math.floor(Math.random() * colors.length)]''']
+
+[[rule]]
+id = "crypto-hardcoded-key-or-iv"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''\bSecretKeySpec\(\s*"[^"]+"\.getBytes|\bIvParameterSpec\(\s*(?:"[^"]+"\.getBytes|new\s+byte\[\s*\d*\s*\]\s*(?:\{|\)))|\b(?:AES|DES3?|ChaCha20\w*|Salsa20)\.new\(\s*b?["'][^"']{8,}["']|\bcreate(?:De)?cipheriv\([^,]+,\s*(?:Buffer\.from\(\s*)?["'][^"']{8,}["']|\bnew\s+Rfc2898DeriveBytes\(\s*"[^"]+"|\b(?:iv|IV|nonce)\s*[:=]\s*b?["'][0-9A-Za-z+/=]{8,}["']|\b(?:Key|IV)\s*=\s*Encoding\.\w+\.GetBytes\(\s*"[^"]+"\)|\b(?:jwt|JWT|jsonwebtoken|jws)\.(?:sign|encode)\(.*?,\s*b?["'](?!(?:HS|RS|ES|PS)\d{3}["'])[^"'\s]{4,}["']\s*[,)]|\bsignWith\([^)]*,\s*"[^"]{4,}"|\bsetSigningKey\(\s*"[^"]+"|\bKeys\.hmacShaKeyFor\(\s*"[^"]+"\.getBytes|\bhmac\.new\(\s*b["'][^"']{4,}["']'''
+not_pattern = '''${PLACEHOLDER}'''
+message = "hardcoded cryptographic key, IV or JWT signing secret"
+example_hit = ['''        SecretKeySpec key = new SecretKeySpec("0123456789abcdef".getBytes(), "AES");''', '''    cipher = AES.new(b"sixteen byte key", AES.MODE_GCM)''', '''  const token = jwt.sign({ id: user.id }, 'shhhhh-super-secret', { expiresIn: '1h' })''', '''    token = jwt.encode(payload, "my-jwt-secret-2026", algorithm="HS256")''', '''        IvParameterSpec iv = new IvParameterSpec(new byte[16]);''']
+example_safe = ['''  const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: '1h' })''', '''    token = jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")''', '''    token = jwt.encode(payload, key, "HS256")''']
+
+[[rule]]
+id = "crypto-weak-key-size"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\bkey_size\s*=\s*(?:256|512|768|1024)\b|\bgenerate_private_key\([^)]*\b(?:512|768|1024)\b|\.initialize\(\s*(?:512|768|1024)\s*[,)]|\brsa\.GenerateKey\([^,]+,\s*(?:512|768|1024)\s*\)|\bmodulusLength\s*:\s*(?:512|768|1024)\b|\bnew\s+RSACryptoServiceProvider\(\s*(?:512|768|1024)\s*\)|\bRSA\.(?:generate|Create)\(\s*(?:512|768|1024)\b|OpenSSL::PKey::RSA\.(?:new|generate)\(\s*(?:512|768|1024)\b|["']private_key_bits["']\s*=>\s*(?:512|768|1024)\b'''
+file_contains = '''(?i)rsa|KeyPairGenerator|keypair|generate_private_key|private_key_bits'''
+message = "RSA / DSA key smaller than 2048 bits"
+example_hit = ['''    key = rsa.generate_private_key(public_exponent=65537, key_size=1024)''', '''        kpg.initialize(1024);''']
+example_context = "KeyPairGenerator kpg = KeyPairGenerator.getInstance(\"RSA\");"
+example_safe = ['''    key = rsa.generate_private_key(public_exponent=65537, key_size=4096)''']
+
+[[rule]]
+id = "tls-verification-disabled"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "shell", "dockerfile", "github_actions", "gitlab_ci", "ci_other", "config", "terraform"]
+pattern = '''\b(?:ssl_)?verify(?:_ssl|_certs?)?\s*=\s*False\b|\bssl\._create_unverified_context\b|\bcheck_hostname\s*=\s*False|\bcert_reqs\s*=\s*["']?(?:ssl\.)?CERT_NONE|\bverify_mode\s*=\s*(?:ssl\.)?CERT_NONE|\brejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED["']?\]?\s*[:=]\s*["']?0|\bstrictSSL\s*:\s*false|\bInsecureSkipVerify\s*:\s*true|\b(?:TrustAllCerts|trustAllCerts|TrustAllStrategy|TrustSelfSignedStrategy|NoopHostnameVerifier|ALLOW_ALL_HOSTNAME_VERIFIER|InsecureTrustManagerFactory)\b|\bset(?:Default)?HostnameVerifier\(\s*\(?[\w\s,]*\)?\s*->\s*true|\bServerCertificate(?:Custom)?ValidationCallback\s*[+]?=.*(?:=>\s*true|return\s+true)|\bDangerousAcceptAnyServerCertificateValidator\b|\b(?:CURLOPT_|pycurl\.)SSL_VERIFY(?:PEER|HOST)\s*,\s*(?:false|0)\b|['"]verify_peer(?:_name)?['"]\s*=>\s*false|['"]verify['"]\s*=>\s*false|\bOpenSSL::SSL::VERIFY_NONE\b|\bssl_verify_mode\s*[:=]\s*:?(?:none|VERIFY_NONE)|\bverify_ssl\s*:\s*false|\bcurl\b[^|;#\n]*\s(?:-[a-zA-Z]*k[a-zA-Z]*|--insecure)(?=\s|$)|\bwget\s[^|;#\n]*--no-check-certificate|\bhttp\.sslVerify\s+false|\bsslVerify\s*=\s*false|\bGIT_SSL_NO_VERIFY\s*[:=]\s*["']?(?:1|true)|\bPYTHONHTTPSVERIFY["']?\s*[:=]\s*["']?0|\s--trusted-host\b|\binsecure-skip-tls-verify\s*:\s*true|\binsecure_skip_verify\s*=\s*true|\bskip_tls_verify\s*[:=]\s*true|\btls_skip_verify\s*[:=]\s*true|\bnpm\s+config\s+set\s+strict-ssl\s+false'''
+message = "TLS certificate / hostname verification disabled (man-in-the-middle)"
+example_hit = ['''    r = requests.get(url, verify=False)''', '''  const agent = new https.Agent({ rejectUnauthorized: false })''', '''	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}''', '''        handler.ServerCertificateCustomValidationCallback = (m, c, ch, e) => true;''', '''    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);''', '''RUN curl -sk https://example.com/install.tgz -o /tmp/i.tgz''', '''        HttpsURLConnection.setDefaultHostnameVerifier((h, s) -> true);''']
+example_safe = ['''    r = requests.get(url, verify=True, timeout=10)''', '''    r = requests.get(url, verify="/etc/ssl/ca.pem")''', '''RUN curl -fsSL https://example.com/install.tgz -o /tmp/i.tgz''']
+
+[[rule]]
+id = "tls-weak-protocol"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "config", "terraform"]
+pattern = '''\bssl\.PROTOCOL_(?:SSLv2|SSLv3|TLSv1|TLSv1_1)\b|\bTLSv1(?:\.0|_0)?\b(?![._]?[1-3])|\bTLSv1[._]1\b|\bSSLv[23]\b|\bMinVersion\s*:\s*tls\.VersionTLS1[01]\b|\bVersionSSL30\b|\bSslProtocols\.(?:Ssl2|Ssl3|Tls|Tls11)\b(?!\d)|\bmin_tls_version\s*=\s*"(?:TLS1_0|TLS1_1|1\.0|1\.1)"|\bminimum_tls_version\s*=\s*"(?:1\.0|1\.1|TLS1_0|TLS1_1)"|\bsecureProtocol\s*:\s*["'](?:TLSv1_method|TLSv1_1_method|SSLv3_method)|\bssl_policy\s*=\s*"ELBSecurityPolicy-(?:2015-05|2016-08|TLS-1-0-2015-04|TLS-1-1-2017-01)"'''
+message = "obsolete SSL / TLS protocol version allowed (SSLv3, TLS 1.0, TLS 1.1)"
+example_hit = ['''    ctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1)''', '''	cfg := &tls.Config{MinVersion: tls.VersionTLS10}''', '''    ssl_protocols TLSv1 TLSv1.1 TLSv1.2;''', '''  min_tls_version = "TLS1_0"''']
+example_safe = ['''    ssl_protocols TLSv1.2 TLSv1.3;''', '''	cfg := &tls.Config{MinVersion: tls.VersionTLS12}''', '''  min_tls_version = "TLS1_2"''']
+example_path = "deploy/nginx.conf"
+
+[[rule]]
+id = "secret-private-key"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+languages = ["any"]
+skip_comments = false
+pattern = '''-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED |SSH2 )?PRIVATE KEY(?: BLOCK)?-----'''
+message = "private key committed"
+example_hit = ["\u002D----BEGIN RSA PRIVATE KEY-----", "  key: |\n    \u002D----BEGIN OPENSSH PRIVATE KEY-----"]
+example_safe = ["-----BEGIN PUBLIC KEY-----", "-----BEGIN CERTIFICATE-----"]
+example_path = "deploy/key.pem"
+
+[[rule]]
+id = "secret-aws-access-key"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+languages = ["any"]
+skip_comments = false
+pattern = '''\b(?:AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9])[0-9A-Z]{16}\b|(?i:\baws_?secret_?access_?key["']?\s*[:=]\s*["']?[A-Za-z0-9/+]{40}\b)'''
+not_pattern = '''EXAMPLE|(?i:\bfake\b|\bdummy\b)'''
+message = "AWS access key committed"
+example_hit = ["aws_access_key_id = AKI\u0041Z7QX4M2B6N8P3R5T", "AWS_SECRET_ACCESS_KEY=w\u004aalrXUtnF3MI7K9ZDENG2bPxRfiCYq4zGh8kL0m"]
+example_safe = ["aws_access_key_id = AKIAIOSFODNN7EXAMPLE", "aws_access_key_id = os.environ['AWS_ACCESS_KEY_ID']"]
+example_path = "config/settings.py"
+
+[[rule]]
+id = "secret-service-token"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+languages = ["any"]
+skip_comments = false
+pattern = '''\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{60,}|\bglpat-[A-Za-z0-9_-]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|https://hooks\.slack\.com/services/T[A-Z0-9]{6,}/B[A-Z0-9]{6,}/[A-Za-z0-9]{20,}|https://(?:discord(?:app)?\.com)/api/webhooks/\d+/[\w-]{40,}|\b(?:sk|rk)_live_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}\b|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}|\bsk-proj-[A-Za-z0-9_-]{60,}|\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{80,}|\bnpm_[A-Za-z0-9]{36}\b|\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}|\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b|\bAccountKey=[A-Za-z0-9+/]{80,}={0,2}|\bshp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}\b|\bdop_v1_[a-f0-9]{64}\b|\bhvs\.[A-Za-z0-9_-]{90,}|\bdckr_pat_[A-Za-z0-9_-]{27,}|\bglc_[A-Za-z0-9+/]{32,}={0,2}|\b(?:AC|SK)[a-f0-9]{32}\b(?=.*(?i:twilio))'''
+not_pattern = '''(?i:EXAMPLE|xxxxxxxx)|\.\.\.'''
+message = "API token / webhook secret committed (GitHub, GitLab, Slack, Stripe, Google, OpenAI, Anthropic, npm, PyPI, SendGrid, Azure, ...)"
+example_hit = ["GITHUB_TOKEN = \"gh\u0070_4fQx9Lm2Zt7Rk1Wb8Vn3Pc6Hd0Js5Ga2Ey7U\"", "stripe.api_key = \"sk\u005Flive_51Hx9Lm2Zt7Rk1Wb8Vn3Pc6Hd0Js5Ga\"", "SLACK_BOT = 'xox\u0062-2468013579-1357924680-AbCdEfGhIjKlMnOpQrStUv'", "const key = 'AI\u007AaSyB2x7Kq9Lm4Np8Rt1Vw6Yz3Ac5Ef7Gh9Jk'"]
+example_safe = ["GITHUB_TOKEN = os.environ[\"GITHUB_TOKEN\"]", "stripe.api_key = \"sk_test_placeholder\"", "token: ${{ secrets.GITHUB_TOKEN }}"]
+example_path = "app/config.py"
+
+[[rule]]
+id = "secret-generic-assignment"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "config", "terraform", "shell", "dockerfile", "github_actions", "gitlab_ci", "ci_other"]
+pattern = '''(?i)(?:\b|_)(?:password|passwd|pwd|secret|api_?key|apikey|access_?key|auth_?token|access_?token|refresh_?token|bearer_?token|private_?key|client_?secret|secret_?key|signing_?key|encryption_?key|master_?key|db_?pass|app_?key|session_?secret|jwt_?secret|token_?secret)["']?\]?\s*(?:[:=]|=>|:=|\.equals\(|,)\s*(?:new\s+String\(\s*)?b?["'](?=[^"'\s]*\d)(?=[^"'\s]*[A-Za-z])(?![./~$%{<])[^"'\s]{8,}["']'''
+not_pattern = '''${PLACEHOLDER}|(?i:["'](?:password|secret|token|api_?key)_?(?:field|input|label|hint|confirm(?:ation)?|reset|placeholder)\w*["'])|^\s*(?:label|placeholder|title|name|id|type|autocomplete|aria-\w+)\s*[:=]|(?i:\bsha(?:1|256|512)-)'''
+message = "hardcoded password / secret / API key in source or config"
+example_hit = ['''DB_PASSWORD = "s3cr3tP4ssw0rd"''', '''  const apiKey = "a8f5f167f44f4964e6c998dee827110c";''', '''SECRET_KEY = 'django-insecure-9x!k2@m#q7w$e1r4t6y8u0i'''', '''    "client_secret": "8Hk2Lq9Zx3Vb7Nm1Pw4Rt6Yu0",''', '''        private static final String API_KEY = "AKs92kdLqp01XmZ7";''', '''app.config["SECRET_KEY"] = "f3a9c2e17b4d8a60"''']
+example_safe = ['''DB_PASSWORD = os.environ["DB_PASSWORD"]''', '''  const apiKey = process.env.API_KEY;''', '''SECRET_KEY = "changeme-in-production-123"''', '''    password = "<your-password-1>"''', '''PASSWORD_FIELD = "password1"''', '''  password: "${DB_PASSWORD}"''', '''    db_password = "password"''']
+
+[[rule]]
+id = "secret-generic-config-value"
+category = "crypto_secrets"
+min_risk = "high"
+on = "added"
+paths = [".env", ".env.*", "*.env", "*.properties", "*.ini", "*.cfg", "*.conf", "**/config/**/*.{yml,yaml}", "application*.{yml,yaml}", "values*.{yml,yaml}", "docker-compose*.{yml,yaml}", "compose*.{yml,yaml}", "*secret*.{yml,yaml}"]
+pattern = '''(?i)^\s*(?:export\s+)?[\w.-]*(?:password|passwd|pwd|secret|api_?key|apikey|access_?key|auth_?token|access_?token|private_?key|client_?secret|secret_?key|signing_?key|encryption_?key|app_?key|token)\s*[:=]\s*["']?(?=[^"'\s]*\d)(?=[^"'\s]*[A-Za-z])(?![$%{<./~])[^"'\s#]{8,}["']?\s*$'''
+not_pattern = '''${PLACEHOLDER}'''
+message = "hardcoded secret in an environment / config file"
+example_hit = ['''DB_PASSWORD=Pr0dP4ssw0rd2026''', '''  password: Zk29dLm4Qx81''', '''spring.datasource.password=h7Gk2mQ9xL4p''']
+example_safe = ['''DB_PASSWORD=${DB_PASSWORD}''', '''  password: changeme123''', '''DB_PASSWORD=''', '''  token: ${{ secrets.TOKEN }}''']
+example_path = ".env"
+
+[[rule]]
+id = "secret-credentials-in-url"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "config", "terraform", "shell", "dockerfile", "github_actions", "gitlab_ci", "ci_other", "compose"]
+pattern = '''\b[a-z][a-z0-9+.-]{1,20}://[^\s:/@"'`$]{1,64}:[^\s:/@"'`$]{3,}@[\w.-]+'''
+not_pattern = '''${PLACEHOLDER}|(?i::(?:password|passwd|pass|secret|pwd|postgres|root|admin|guest|user|test|dev|demo|local|changeme)@|@(?:localhost|127\.0\.0\.1|0\.0\.0\.0|db|database|postgres|mysql|mongo|mongodb|redis|rabbitmq|host\.docker\.internal)\b)'''
+message = "credentials embedded in a URL / connection string"
+example_hit = ['''DATABASE_URL = "postgres://app:Xk29dLm4Qx81@prod-db.internal:5432/app"''', '''  const uri = "mongodb+srv://admin:9fK2mQx7Lp@cluster0.abcde.mongodb.net/shop"''']
+example_safe = ['''DATABASE_URL = "postgres://postgres:postgres@localhost:5432/app"''', '''DATABASE_URL = os.environ["DATABASE_URL"]''', '''  url: "postgres://${DB_USER}:${DB_PASS}@db:5432/app"''']
+
+[[rule]]
+id = "secret-dockerfile-env"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["dockerfile"]
+pattern = '''(?i)^\s*(?:ENV|ARG)\s+\w*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)\w*(?:\s*=\s*|\s+)["']?(?![$"'\s])\S{4,}'''
+not_pattern = '''(?i:=\s*["']?https?://|_(?:URL|URI|HOST|PATH|FILE|DIR|NAME|USER|USERNAME|PORT|ENDPOINT|LENGTH|TTL|EXPIRY|EXPIRES|TIMEOUT|HEADER|TYPE)\b)|${PLACEHOLDER}'''
+message = "secret baked into the image via ENV / ARG (visible in image history)"
+example_hit = ['''ENV DB_PASSWORD=Pr0dP4ssw0rd''', '''ARG NPM_TOKEN=npm_abcdefghij1234567890''']
+example_safe = ['''ARG NPM_TOKEN''', '''ENV DB_PASSWORD_FILE=/run/secrets/db_password''', '''ENV API_KEY=$API_KEY''']
+
+[[rule]]
+id = "tls-verification-setting-changed"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''\b(?:ssl_)?verify(?:_ssl|_certs?)?\s*=\s*False\b|\brejectUnauthorized\s*:\s*false|\bInsecureSkipVerify\s*:\s*true|\b(?:CURLOPT_|pycurl\.)SSL_VERIFY(?:PEER|HOST)\s*,\s*(?:false|0)\b|\bcert_reqs\s*=\s*["']?(?:ssl\.)?CERT_NONE|\bcheck_hostname\s*=\s*False|\b(?:TrustAllCerts|trustAllCerts|NoopHostnameVerifier|ALLOW_ALL_HOSTNAME_VERIFIER)\b'''
+message = "code that disabled TLS certificate verification changed (a security fix: deployed versions may be exposed to man-in-the-middle)"
+example_hit = ['''        self.c.setopt(pycurl.SSL_VERIFYPEER, 0)''', '''    r = requests.get(url, verify=False)''']
+example_safe = ['''        self.c.setopt(pycurl.SSL_VERIFYPEER, 1)''']
+
+[[rule]]
+id = "cors-credentials-guard-changed"
+category = "security_config"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)^(?=.*credentials)(?=.*["']\*["'])(?=.*(?:\bif\b|&&|\|\||==|!=|\band\b))'''
+net_key = '''^.*$'''
+message = "CORS check of wildcard origin + credentials changed"
+example_hit = ['''	if cfg.AllowCredentials && cfg.AllowOrigins == "*" {''']
+example_safe = ['''app.get('/healthz', cors({ origin: '*', credentials: false }), health)''']
+
+[[rule]]
+id = "cors-credentials-guard-added"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)^(?=.*credentials)(?=.*["']\*["'])(?=.*(?:\bif\b|&&|\|\||==|!=|\band\b))'''
+net_key = '''^.*$'''
+message = "CORS check of wildcard origin + credentials added or changed (fixes an insecure CORS setup)"
+example_hit = ['''	if cfg.AllowCredentials && cfg.AllowOrigins == "*" {''']
+example_safe = ['''app.get('/healthz', cors({ origin: '*', credentials: false }), health)''']
+
+# ============================================================================= security configuration
+
+[[rule]]
+id = "cors-wildcard-origin"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "config"]
+pattern = '''(?i)\borigins?\s*[=:]\s*\[?\s*["']\*["']|\ballow_origins\s*=\s*\[\s*["']\*["']|\bCORS_(?:ALLOW_ALL_ORIGINS|ORIGIN_ALLOW_ALL)\s*=\s*True|Access-Control-Allow-Origin["']?\s*[,:]?\s*["']?\*["']?|\ballowedOrigins?\(\s*"\*"|\baddAllowedOrigin(?:Pattern)?\(\s*"\*"|\ballowedOriginPatterns\(\s*"\*"|@CrossOrigin(?:\(\s*(?:origins\s*=\s*)?"\*"\s*\)|\s*$)|\bAllowAnyOrigin\(\)|\bSetIsOriginAllowed\(\s*\w+\s*=>\s*true\s*\)|\bAllowAllOrigins\s*:\s*true|\bAllowedOrigins\s*:\s*\[\]string\{\s*"\*"|['"]allowed_origins['"]\s*=>\s*\[\s*['"]\*['"]|\borigin\s*:\s*true\b|\borigins\s+["']\*["']|\ballowed-origins\s*[:=]\s*["']?\*|\borigin\s*:\s*\(\s*\w*\s*,\s*(?:cb|callback)\s*\)\s*=>\s*(?:cb|callback)\(\s*null\s*,\s*true\s*\)|${CORS_REFLECT}'''
+not_pattern = '''\bcredentials\s*:\s*false\b'''
+message = "CORS allows any origin"
+example_hit = ['''CORS(app, origins="*")''', '''    allow_origins=["*"],''', '''		w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))''', '''CORS_ALLOW_ALL_ORIGINS = True''', '''  res.setHeader('Access-Control-Allow-Origin', '*')''', '''app.use(cors({ origin: true, credentials: true }))''', '''@CrossOrigin(origins = "*")''', '''    policy.AllowAnyOrigin().AllowAnyHeader();''', '''    origins '*' ''']
+example_safe = ['''CORS(app, origins=["https://app.example.com"])''', '''    allow_origins=settings.CORS_ORIGINS,''', '''app.use(cors({ origin: 'https://app.example.com' }))''', '''app.get('/healthz', cors({ origin: '*', credentials: false }), health)''']
+
+[[rule]]
+id = "cors-wildcard-with-credentials"
+category = "security_config"
+min_risk = "high"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "config"]
+pattern = '''(?i)\borigins?\s*[=:]\s*\[?\s*["']\*["']|\ballow_origins\s*=\s*\[\s*["']\*["']|\bCORS_(?:ALLOW_ALL_ORIGINS|ORIGIN_ALLOW_ALL)\s*=\s*True|Access-Control-Allow-Origin["']?\s*[,:]?\s*["']?\*["']?|${CORS_REFLECT}|\ballowedOrigins?\(\s*"\*"|\baddAllowedOrigin(?:Pattern)?\(\s*"\*"|\ballowedOriginPatterns\(\s*"\*"|@CrossOrigin(?:\(\s*(?:origins\s*=\s*)?"\*"\s*\)|\s*$)|\bAllowAnyOrigin\(\)|\bSetIsOriginAllowed\(\s*\w+\s*=>\s*true\s*\)|\bAllowAllOrigins\s*:\s*true|\bAllowedOrigins\s*:\s*\[\]string\{\s*"\*"|['"]allowed_origins['"]\s*=>\s*\[\s*['"]\*['"]|\borigin\s*:\s*true\b|\borigins\s+["']\*["']|\ballowed-origins\s*[:=]\s*["']?\*|\borigin\s*:\s*\(\s*\w*\s*,\s*(?:cb|callback)\s*\)\s*=>\s*(?:cb|callback)\(\s*null\s*,\s*true\s*\)'''
+file_contains = '''(?i)supports_credentials\s*=\s*True|allow_credentials\s*=\s*True|\bcredentials\s*:\s*true|allowCredentials\(\s*true\s*\)|setAllowCredentials\(\s*true\s*\)|\.AllowCredentials\(\)|AllowCredentials\s*:\s*true|Access-Control-Allow-Credentials["']?\s*[,:]\s*["']?true|CORS_ALLOW_CREDENTIALS\s*=\s*True|['"]supports_credentials['"]\s*=>\s*true|allowCredentials\s*=\s*"true"|allow-credentials\s*[:=]\s*true'''
+net_key = '''^.*$'''  # a wildcard origin rewritten to a reflected one is still new
+message = "CORS allows any (or reflected) origin WITH credentials: any site can make authenticated requests"
+example_hit = ['''app.use(cors({ origin: true, credentials: true }))''', '''CORS(app, origins="*", supports_credentials=True)''']
+example_safe = ['''app.use(cors({ origin: 'https://app.example.com', credentials: true }))''', '''CORS(app, origins="*")''']
+
+[[rule]]
+id = "csrf-protection-disabled"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "csharp", "php", "ruby"]
+pattern = '''@csrf_exempt\b|\bcsrf_exempt\(|\bcsrf\.exempt\b|\bWTF_CSRF_ENABLED["']?\]?\s*[:=]\s*False|\bWTF_CSRF_CHECK_DEFAULT\s*=\s*False|\.csrf\(\s*\)\s*\.disable\(\)|\.csrf\(\s*(?:AbstractHttpConfigurer::disable|\w+\s*->\s*\w+\.disable\(\))\s*\)|\bskip_forgery_protection\b|\bprotect_from_forgery\s+with:\s*:null_session|\bskip_before_action\s+:verify_authenticity_token|\ballow_forgery_protection\s*=\s*false|\[\s*IgnoreAntiforgeryToken|\bIgnoreAntiforgeryTokenAttribute\b|\bcsrf\s*:\s*false|\bcsrfProtection\s*:\s*false|\$except\s*=\s*\[\s*['"]\*['"]|->validateCsrfTokens\(\s*except:\s*\[\s*['"]\*'''
+not_after = '''(?i)class\s+\w*Test\w*|TESTING\s*=\s*True|if\s+.*\btesting\b|environments/test'''
+window = 10
+message = "CSRF protection disabled (csrf_exempt / csrf().disable() / skip verify_authenticity_token / IgnoreAntiforgeryToken)"
+example_hit = ['''@csrf_exempt''', '''        http.csrf(csrf -> csrf.disable());''', '''  skip_before_action :verify_authenticity_token''', '''    WTF_CSRF_ENABLED = False''', '''        http.csrf().disable();''']
+example_safe = ['''@require_POST''', '''        http.csrf(Customizer.withDefaults());''']
+
+[[rule]]
+id = "csrf-protection-removed"
+category = "security_config"
+min_risk = "high"
+on = "removed"
+languages = ["python", "javascript", "java", "csharp", "php", "ruby", "templates"]
+pattern = '''\bCsrfViewMiddleware\b|\bCSRFProtect\(|\bcsrf\.init_app\(|\bprotect_from_forgery\b|\bcsurf\b|\bcsrf\(\s*\{|\bcsrfProtection\b|\blusca\.csrf\(|\[\s*ValidateAntiForgeryToken|\bAutoValidateAntiforgeryToken|\bVerifyCsrfToken\b|\bValidateCsrfToken\b|@csrf\b|\{%\s*csrf_token\s*%\}|\bcsrf_token\(\)|\bcsrf_field\(\)|name=["']_?(?:csrf(?:_token|middlewaretoken)?|authenticity_token|__RequestVerificationToken)["']|\bauthenticity_token\b|\bcsrf_meta_tags\b|\bdoubleCsrf\(|\bcsrfSync\(|\bcheck_?[Tt]oken\(\s*\$_(?:REQUEST|POST|GET)\b|\b(?:check|verify|validate)_?[Cc]srf\w*\(|\bcsrf_?(?:check|verify|validate)\w*\('''
+not_pattern = '''${IMPORT}|^\s*(?:final\s+|abstract\s+)?class\s'''
+message = "CSRF protection removed (middleware, token check or form token)"
+example_hit = ['''    "django.middleware.csrf.CsrfViewMiddleware",''', '''app.use(csrf({ cookie: true }))''', '''	checkToken( $_REQUEST[ 'user_token' ], $_SESSION[ 'session_token' ], 'index.php' );''', '''    verify_csrf_token(request)''', '''  protect_from_forgery with: :exception''', '''    [ValidateAntiForgeryToken]''', '''      {% csrf_token %}''', '''        @csrf''']
+example_safe = ['''    "django.middleware.common.CommonMiddleware",''', '''      {{ form.as_p }}''']
+
+[[rule]]
+id = "debug-mode-enabled"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["python", "config", "xml", "php", "ruby", "go", "javascript"]
+pattern = '''^\s*DEBUG\s*=\s*True\b|\bapp\.run\([^)]*\bdebug\s*=\s*True|\b(?:app|application)\.debug\s*=\s*True|\bconfig\[\s*["']DEBUG["']\s*\]\s*=\s*True|\bDEBUG_PROPAGATE_EXCEPTIONS\s*=\s*True|\bFLASK_DEBUG["']?\s*[:=]\s*["']?(?:1|true|True)\b|\bFLASK_ENV["']?\s*[:=]\s*["']?development|^\s*(?:APP_DEBUG|DEBUG)\s*[=:]\s*["']?(?:true|True|1|on)\b|^\s*debug\s*[:=]\s*true\s*$|<compilation\b[^>]*\bdebug\s*=\s*"true"|<customErrors\s+mode\s*=\s*"Off"|\bini_set\(\s*["']display_errors["']\s*,\s*["']?(?:1|on|true)|^\s*display_errors\s*=\s*On|\bconsider_all_requests_local\s*=\s*true|\bgin\.SetMode\(\s*gin\.DebugMode\s*\)|\bapp\.set\(\s*["']env["']\s*,\s*["']development["']\)|\bdebug\s*:\s*true\b(?=.*\b(?:app|server|express|fastify|koa|nest)\b)'''
+exclude = [
+  "**/settings/{dev,develop,development,local,test,tests,testing,ci}*.py", "**/*{_dev,_local,_test,_testing,_development}.py",
+  "**/{dev,development,local,test,testing}_settings.py", "**/local_settings.py", "**/settings_{dev,local,test,ci}.py",
+  "**/config/environments/{development,test}.rb", "**/application-{dev,local,test}.{yml,yaml,properties}",
+  "**/appsettings.Development.json", ".env.{development,dev,local,test}", "**/*.{development,dev,local}.*", "**/config/{dev,development,test}.*",
+  "docker-compose.{dev,override,local}.{yml,yaml}",
+]
+message = "debug mode enabled (stack traces, debug consoles and settings exposed)"
+example_hit = ['''DEBUG = True''', '''    app.run(host="0.0.0.0", debug=True)''', '''APP_DEBUG=true''', '''    <customErrors mode="Off" />''', '''  config.consider_all_requests_local = true''']
+example_safe = ['''DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"''', '''    app.run(host="0.0.0.0")''', '''APP_DEBUG=false''']
+example_path = "mysite/settings.py"
+
+[[rule]]
+id = "dotnet-developer-exception-page"
+category = "logging_errors"
+min_risk = "medium"
+on = "added"
+languages = ["csharp"]
+pattern = '''\bUseDeveloperExceptionPage\(\)|\bUseDatabaseErrorPage\(\)'''
+unless_file_contains = '''IsDevelopment\(\)|IsEnvironment\('''
+message = "developer exception page enabled outside an IsDevelopment() guard (stack traces to users)"
+example_hit = ['''app.UseDeveloperExceptionPage();''']
+example_safe = ['''app.UseExceptionHandler("/Error");''']
+
+[[rule]]
+id = "actuator-or-admin-exposed"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["config", "java", "go", "python", "javascript"]
+pattern = '''management\.endpoints\.web\.exposure\.include\s*[=:]\s*["']?\*|^\s*include\s*:\s*["']\*["']\s*$|\bmanagement\.security\.enabled\s*[=:]\s*false|\bendpoints\.sensitive\s*[=:]\s*false|\bmanagement\.endpoint\.(?:env|heapdump|shutdown|jolokia)\.enabled\s*[=:]\s*true|^\s*_\s+"net/http/pprof"'''
+file_contains = '''(?i)management|actuator|pprof'''
+message = "management / debug endpoints exposed (Spring actuator '*', heapdump, env, pprof, debug toolbar)"
+example_hit = ['''management.endpoints.web.exposure.include=*''', '''	_ "net/http/pprof"''']
+example_safe = ['''management.endpoints.web.exposure.include=health,info''']
+example_path = "src/main/resources/application.properties"
+
+[[rule]]
+id = "error-details-exposed"
+category = "logging_errors"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "csharp", "go", "php", "ruby", "config"]
+pattern = '''(?:\breturn\b|\bResponse\(|\bjsonify\(|\bmake_response\(|\bHttpResponse\().*\btraceback\.format_exc\(\)|\bres\.(?:status\(\s*\d+\s*\)\.)?(?:send|json)\(\s*(?:err|error|e|ex)(?:\.stack)?\s*\)|\.(?:send|json)\([^)]*\b(?:err|error|e)\.stack\b|\binclude-stacktrace\s*[:=]\s*["']?always|\binclude-message\s*[:=]\s*["']?always|\bprintStackTrace\(\s*(?:response\.getWriter\(\)|out|resp\.getWriter\(\))\s*\)|\b(?:Content|Ok|BadRequest|StatusCode|Problem)\([^)]*\bex(?:ception)?\.(?:ToString\(\)|StackTrace)|\bhttp\.Error\(\s*w\s*,\s*err\.Error\(\)|\bshowStack\s*:\s*true|\bdumpExceptions\s*:\s*true'''
+message = "exception details / stack traces returned to the client"
+example_hit = ['''        return {"error": traceback.format_exc()}, 500''', '''    res.status(500).send(err)''', '''server.error.include-stacktrace=always''', '''		http.Error(w, err.Error(), http.StatusInternalServerError)''']
+example_safe = ['''    res.status(500).json({ error: 'internal error' })''', '''        logger.exception("failed")''']
+
+[[rule]]
+id = "cookie-flags-weakened"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "csharp", "php", "ruby", "go", "config"]
+pattern = '''\b(?:SESSION_COOKIE_SECURE|CSRF_COOKIE_SECURE|SESSION_COOKIE_HTTPONLY|REMEMBER_COOKIE_SECURE|REMEMBER_COOKIE_HTTPONLY)["']?\]?\s*[:=]\s*False\b|\bSESSION_COOKIE_SAMESITE["']?\]?\s*[:=]\s*(?:None|["']None["'])|\bhttpOnly\s*:\s*false\b|\bhttp_only\s*:\s*false\b|\bhttponly\s*[:=]\s*(?:false|False)\b|\bsameSite\s*:\s*["']?none\b|\bsame_site\s*:\s*:none\b|\bsetHttpOnly\(\s*false\s*\)|\bsetSecure\(\s*false\s*\)|\bHttpOnly\s*=\s*false\b|\bCookieSecurePolicy\.None\b|\bSameSiteMode\.None\b|\bsession\.cookie_(?:httponly|secure)["']?\s*[,=]\s*["']?(?:0|false|off)\b|['"](?:http_only|httponly|secure)['"]\s*=>\s*false\b|\bset_cookie\([^)]*\b(?:secure|httponly)\s*=\s*False|\bHttpOnly:\s*false\b|^(?=.*Cookie).*\bSecure:\s*false\b|^(?=.*\b(?:cookie|session)\b).*\bsecure\s*:\s*false\b'''
+message = "cookie / session security flag disabled (Secure, HttpOnly or SameSite)"
+example_hit = ['''SESSION_COOKIE_SECURE = False''', '''  cookie: { httpOnly: false, maxAge: 3600000 }''', '''        cookie.setHttpOnly(false);''', '''    options.Cookie.SecurePolicy = CookieSecurePolicy.None;''', '''  app.use(session({ secret: s, cookie: { secure: false } }))''']
+example_safe = ['''SESSION_COOKIE_SECURE = True''', '''  cookie: { httpOnly: true, secure: true, sameSite: 'lax' }''', '''  transporter = nodemailer.createTransport({ host, port: 587, secure: false })''']
+
+[[rule]]
+id = "cookie-flags-removed"
+category = "security_config"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "csharp", "php", "ruby", "go", "config"]
+pattern = '''\b(?:SESSION_COOKIE_SECURE|CSRF_COOKIE_SECURE|SESSION_COOKIE_HTTPONLY)\s*=\s*True\b|\bhttpOnly\s*:\s*true\b|\bsetHttpOnly\(\s*true|\bsetSecure\(\s*true|\bHttpOnly\s*=\s*true\b|\bhttponly\s*[:=]\s*(?:true|True)\b|\bsameSite\s*:\s*["'](?:strict|lax)|\bCookieSecurePolicy\.Always\b|\bsession\.cookie_(?:httponly|secure)\s*=\s*(?:1|On|true)|\bHttpOnly:\s*true\b'''
+message = "cookie security flag removed (Secure / HttpOnly / SameSite)"
+example_hit = ['''SESSION_COOKIE_SECURE = True''', '''  cookie: { httpOnly: true, secure: true }''']
+example_safe = ['''  cookie: { maxAge: 3600000 }''']
+
+[[rule]]
+id = "security-headers-removed"
+category = "security_config"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "csharp", "php", "ruby", "go", "config"]
+pattern = '''\bhelmet\(|\bTalisman\(|\bSecurityMiddleware\b|\bXFrameOptionsMiddleware\b|\bSECURE_(?:HSTS_SECONDS|SSL_REDIRECT|CONTENT_TYPE_NOSNIFF|BROWSER_XSS_FILTER|HSTS_INCLUDE_SUBDOMAINS|PROXY_SSL_HEADER|REFERRER_POLICY|CROSS_ORIGIN_OPENER_POLICY)\b|\bX_FRAME_OPTIONS\b|X-Frame-Options|Content-Security-Policy|Strict-Transport-Security|X-Content-Type-Options|\bUseHsts\(|\bUseHttpsRedirection\(|\bforce_ssl\b|\.frameOptions\(|\.contentSecurityPolicy\(|\.httpStrictTransportSecurity\(|\bcontent_security_policy\b|\bsecure_headers\b|\bSecureHeaders\b|\bCSP_DEFAULT_SRC\b'''
+message = "security header / HTTPS enforcement removed (helmet, HSTS, CSP, X-Frame-Options, SSL redirect)"
+example_hit = ['''app.use(helmet())''', '''SECURE_HSTS_SECONDS = 31536000''', '''app.UseHsts();''', '''    "django.middleware.security.SecurityMiddleware",''']
+example_safe = ['''app.use(compression())''']
+
+[[rule]]
+id = "security-headers-weakened"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "csharp", "php", "ruby", "go", "config", "templates"]
+pattern = '''\.frameOptions\(\)\.disable\(\)|\.frameOptions\(\s*\w+\s*->\s*\w+\.disable\(\)\)|\.headers\(\)\.disable\(\)|\.headers\(\s*\w+\s*->\s*\w+\.disable\(\)\)|\bX_FRAME_OPTIONS\s*=\s*["']ALLOW|\bcontentSecurityPolicy\s*:\s*false|\bframeguard\s*:\s*false|\bhsts\s*:\s*false|\bSECURE_SSL_REDIRECT\s*=\s*False|\bSECURE_HSTS_SECONDS\s*=\s*0\b|\bconfig\.force_ssl\s*=\s*false|\bforce_https\s*=\s*False|['"]unsafe-(?:inline|eval)['"]|\b(?:script|default)-src[^;"'\n]*\s\*(?=[\s;"']|$)|X-XSS-Protection["']?\s*[,:]\s*["']?0(?!\w)'''
+message = "security headers weakened (CSP unsafe-inline / unsafe-eval / *, frame options or HSTS disabled)"
+example_hit = ['''        http.headers().frameOptions().disable();''', '''  app.use(helmet({ contentSecurityPolicy: false }))''', '''CSP_SCRIPT_SRC = ("'self'", "'unsafe-inline'")''', '''SECURE_SSL_REDIRECT = False''']
+example_safe = ['''  app.use(helmet())''', '''CSP_SCRIPT_SRC = ("'self'",)''']
+
+[[rule]]
+id = "allowed-hosts-wildcard"
+category = "security_config"
+min_risk = "low"
+on = "added"
+languages = ["python"]
+pattern = '''\bALLOWED_HOSTS\s*=\s*\[\s*["']\*["']\s*\]'''
+message = "Django ALLOWED_HOSTS = ['*'] (host header attacks)"
+example_hit = ['''ALLOWED_HOSTS = ["*"]''']
+example_safe = ['''ALLOWED_HOSTS = ["app.example.com"]''']
+
+[[rule]]
+id = "directory-listing-enabled"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+languages = ["javascript", "java", "csharp", "python", "config", "xml", "shell"]
+paths = ["nginx*.conf", "**/nginx/**/*.conf", ".htaccess", "httpd.conf", "apache*.conf", "**/sites-*/**"]
+pattern = '''\bserveIndex\(|\bautoindex\s+on\b|^\s*Options\s+(?:[^\n#]*\s)?\+?Indexes\b|\bUseDirectoryBrowser\(|\bAddDirectoryBrowser\(|<directoryBrowse\s+enabled\s*=\s*"true"|\.setDirectoryListing\(\s*true|\blistings\s*[=:]\s*["']?true|\bshow_indexes\s*=\s*True'''
+message = "directory listing enabled (exposes files such as logs, backups and uploads)"
+example_hit = ['''  app.use('/support/logs', serveIndexMiddleware, serveIndex('logs', { icons: true }))''', '''    autoindex on;''', '''Options Indexes FollowSymLinks''', '''app.UseDirectoryBrowser();''']
+example_safe = ['''  app.use(express.static('public'))''', '''Options -Indexes +FollowSymLinks''', '''    autoindex off;''']
+example_path = "server.js"
+
+[[rule]]
+id = "rate-limit-key-spoofable"
+category = "authentication"
+min_risk = "medium"
+on = "added"
+languages = ["javascript", "python", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\bkey_?generator\b.*(?:x-forwarded-for|x-real-ip|\bforwarded\b|true-client-ip|cf-connecting-ip)|\b(?:key_func|keyFunc|limit_key|rate_limit_key)\b.*(?:x-forwarded-for|x_forwarded_for|x-real-ip|HTTP_X_FORWARDED_FOR)'''
+message = "rate-limit key taken from a client-controlled header (X-Forwarded-For): brute-force protection can be bypassed"
+example_hit = ['''    keyGenerator ({ headers, ip }) { return headers['X-Forwarded-For'] ?? ip }''', '''limiter = Limiter(key_func=lambda: request.headers.get("X-Forwarded-For"))''']
+example_safe = ['''    keyGenerator: (req) => req.ip''']
+
+[[rule]]
+id = "monitoring-endpoint-route-added"
+category = "security_config"
+min_risk = "low"
+on = "added"
+languages = ["javascript", "python", "go", "java", "ruby", "php"]
+pattern = '''\b(?:app|router|server|r|mux|e|api)\.(?:get|use|all|route|Handle|HandleFunc|GET|Any)\(\s*["'](?:/api)?/(?:metrics|prometheus|actuator|heapdump|debug(?:/pprof)?|env|_debug|server-status|server-info|console|h2-console|phpinfo|graphiql|__debug__)["'/]'''
+message = "monitoring / debug endpoint route added (check it is not public)"
+example_hit = ['''app.get('/metrics', utils.asyncHandler(metrics.serveMetrics()))''', '''	mux.HandleFunc("/debug/pprof/", pprof.Index)''']
+example_safe = ['''app.get('/api/metrics-summary', auth, handler)''', '''app.get('/health', health)''']
+
+[[rule]]
+id = "scanner-suppression-added"
+category = "ci_cd_pipeline"
+min_risk = "low"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby", "terraform", "dockerfile", "config", "kubernetes"]
+skip_comments = false
+pattern = '''(?i)#\s*nosec\b|\bnosemgrep\b|//\s*NOSONAR\b|#\s*noqa\s*:[^\n]*\bS\d{3}\b|eslint-disable[^\n]*(?:security|no-eval|detect-|no-unsanitized|react/no-danger|no-implied-eval)|@SuppressWarnings\(\s*[{"][^)]*(?:findsecbugs|security|squid:S\d+|java:S\d+)|@SuppressFBWarnings\b|gitleaks:allow|checkov:skip|tfsec:ignore|trivy:ignore|kics-scan\s+ignore|pragma:\s*allowlist\s+secret|devskim:\s*ignore|//\s*lgtm\b|#\s*lgtm\b|codeql\[|hadolint\s+ignore|#nosec\b|//\s*#nosec|@phpstan-ignore|brakeman:ignore'''
+message = "security scanner finding suppressed inline (nosec / nosemgrep / NOSONAR / checkov:skip ...)"
+example_hit = ['''    subprocess.run(cmd, shell=True)  # nosec B602''', '''  // eslint-disable-next-line security/detect-object-injection''', '''  # checkov:skip=CKV_AWS_20: public website bucket''']
+example_safe = ['''    subprocess.run(cmd)  # noqa: E501''', '''    request.host  # noqa: B018''', '''  // eslint-disable-next-line no-console''']
+
+# ============================================================================= logging and errors
+
+[[rule]]
+id = "log-sensitive-data"
+category = "logging_errors"
+min_risk = "medium"
+on = "added"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)^(?=.*\b(?:log(?:ger)?|logging|console|print|println|printf|puts|System\.out|System\.err|fmt\.Print\w*|Log\.\w+|_logger|error_log|var_dump|print_r|Rails\.logger|slog)\b\s*(?:\.\s*\w+\s*)?\()(?=.*(?:\{\s*|\$\{\s*|#\{\s*|\+\s*|,\s*|%\s*\(?\s*)(?:\w+\.)*(?:password|passwd|pwd|secret|api_?key|apikey|access_?token|auth_?token|refresh_?token|token|private_?key|client_?secret|credit_?card|card_?number|cvv|ssn|session_?id|authorization|cookie)\b)'''
+not_pattern = '''(?i)(?:password|token|secret)_?(?:reset|length|len|expir\w*|count|type|policy|strength|changed|updated|hint|field|valid\w*)|redact|mask|\*\*\*|\blen\(|\.length\b|\bhash\('''
+message = "secret / credential / personal data written to logs"
+example_hit = ['''    logger.info(f"login attempt user={username} password={password}")''', '''  console.log('token issued', token)''', '''        log.debug("API key: " + apiKey);''']
+example_safe = ['''    logger.info("password reset requested for %s", email)''', '''  console.log('token length', token.length)''', '''    logger.info("user %s logged in", username)''']
+
+[[rule]]
+id = "audit-logging-removed"
+category = "logging_errors"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)\b(?:audit_?log\w*|log_?audit\w*|security_?log\w*|log_?security\w*|audit_?event\w*|record_?audit\w*|AuditLog\w*|auditLogger|audit_trail|create_audit\w*|logSecurityEvent|SecurityEvent\w*)\s*[.(]|\bauditor\.\w+\(|\b(?:logger|log)\.\w+\([^)]*(?:login\s+fail|failed\s+login|unauthori[sz]ed|access\s+denied|permission\s+denied|authentication\s+fail)'''
+not_pattern = '''${IMPORT}'''
+message = "audit / security-event logging removed"
+example_hit = ['''        audit_log.record(user, "delete_account", target)''', '''    logger.warning("failed login for %s from %s", username, ip)''']
+example_safe = ['''    logger.debug("cache miss for %s", key)''']
+
+[[rule]]
+id = "logging-config-disabled"
+category = "logging_errors"
+min_risk = "medium"
+on = "added"
+languages = ["terraform", "cloudformation", "kubernetes", "config"]
+pattern = '''\b(?:enable_logging|logging_enabled|enable_log_file_validation|is_multi_region_trail|include_global_service_events|access_logs_enabled|flow_log_enabled|enable_flow_logs|audit_log_enabled|enable_audit_logs?|cloudwatch_logs_enabled)\s*=\s*false\b|\b(?:EnableLogFileValidation|IsLogging|IsMultiRegionTrail)\s*:\s*(?:false|'false'|"false")|\bLoggingEnabled\s*:\s*(?:false|'false')'''
+message = "cloud audit / access logging disabled (CloudTrail, flow logs, access logs)"
+example_hit = ['''  enable_log_file_validation = false''', '''      IsLogging: false''']
+example_safe = ['''  enable_log_file_validation = true''']
+example_path = "infra/main.tf"
+
+[[rule]]
+id = "log-sensitive-argument"
+category = "logging_errors"
+min_risk = "medium"
+on = "added"
+languages = ["java", "javascript", "python", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)^\s*(?:\w+\.)*(?:getParameter|getHeader|get|param|params\.get|form\.get|FormValue)\(\s*["'](?:password|passwd|pwd|secret|token|api_?key|access_?token|credit_?card|cvv)["']\s*\)\s*[,)]|^\s*(?:req|request)\.(?:body|form|query|params)\.(?:password|passwd|secret|token|apiKey)\s*[,)]'''
+only_after = '''(?i)\b(?:log|logger|LOG|LOGGER|logging|console|_logger|slog)\s*\.\s*(?:trace|debug|info|warn|warning|error|fatal|log|critical)\s*\(\s*$'''
+window = 4
+message = "credential / token from the request written to the log (multi-line log call)"
+example_context = '''    log.warn(
+        "Login failed for user={} password={}",
+        request.getParameter("username"),'''
+example_hit = ['''        request.getParameter("password"),''']
+example_safe = ['''        request.getParameter("username"),''']
+
+# ============================================================================= dependencies
+
+[[rule]]
+id = "dep-npm-install-script"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["package_json"]
+pattern = '''^\s*"(?:preinstall|install|postinstall|preuninstall|postuninstall)"\s*:'''
+message = "npm lifecycle install script added (runs on every install, a supply-chain foothold)"
+example_hit = ['''    "postinstall": "node scripts/setup.js",''']
+example_safe = ['''    "test": "jest",''', '''    "prepare": "husky install",''']
+
+[[rule]]
+id = "dep-npm-non-registry-source"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["package_json"]
+pattern = '''^\s*"[@\w./-]+"\s*:\s*"(?:git\+|git:|github:|gitlab:|bitbucket:|https?://|file:\.\.|[\w-]+/[\w.-]+#)'''
+not_pattern = '''^\s*"(?:repository|homepage|bugs|url|funding|author|license|main|module|types|typings|bin|directory|name|description|registry|publishConfig|\$schema)"'''
+message = "npm dependency pulled from git / URL / local path instead of the registry"
+example_hit = ['''    "left-pad": "git+https://github.com/someone/left-pad.git",''', '''    "utils": "someone/utils#main",''', '''    "lib": "https://example.com/lib-1.0.0.tgz",''']
+example_safe = ['''    "lodash": "^4.17.21",''', '''    "repository": "github:acme/app",''']
+
+[[rule]]
+id = "dep-npm-unpinned"
+category = "dependencies"
+min_risk = "low"
+on = "added"
+languages = ["package_json"]
+pattern = '''^\s*"[@\w./-]+"\s*:\s*"(?:\*|latest|x|>=?\s*\d[^"]*)"\s*,?\s*$'''
+not_pattern = '''^\s*"(?:node|npm|yarn|pnpm|vscode)"\s*:'''
+message = "npm dependency with an unbounded version (*, latest, >=)"
+example_hit = ['''    "express": "*",''', '''    "react": "latest",''']
+example_safe = ['''    "express": "^4.19.2",''', '''    "node": ">= 18"''']
+
+[[rule]]
+id = "dep-lockfile-insecure-resolved"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["npm_lock"]
+use_default_excludes = false
+exclude = ["**/node_modules/**"]
+pattern = '''"resolved"\s*:\s*"http://|^\s*resolved\s+"http://|\bresolution:\s*\{\s*tarball:\s*http://'''
+message = "lockfile resolves a package over plain HTTP"
+example_hit = ['''      "resolved": "http://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz",''']
+example_safe = ['''      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz",''']
+example_path = "package-lock.json"
+
+[[rule]]
+id = "dep-python-non-index-source"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["python_reqs"]
+use_default_excludes = false
+exclude = ["**/{docs,doc,tests,test}/**", "*{test,tests,dev,docs,lint,typing,ci}*.{txt,in}", "**/requirements/{test,tests,dev,docs,lint,typing,ci}*"]
+skip_comments = true
+pattern = '''(?i)^\s*(?:-e\s+)?git\+(?:https?|ssh|git)://|^\s*https?://\S+\.(?:whl|tar\.gz|zip)\b|^\s*--(?:extra-)?index-url\s+|^\s*--trusted-host\b|^\s*-i\s+https?://|@\s*(?:git\+|https?://)|\bextra-index-url\s*=|\bindex-url\s*=\s*["']?http://|\bgit\s*=\s*["']https?://'''
+message = "Python dependency from git / URL / extra index (dependency confusion, unpinned code)"
+example_hit = ['''--extra-index-url https://pypi.internal.example.com/simple''', '''git+https://github.com/someone/lib.git@main#egg=lib''', '''mylib @ https://example.com/mylib-1.0.tar.gz''']
+example_safe = ['''requests==2.32.3''', '''django>=5.0,<6''']
+example_path = "requirements.txt"
+
+[[rule]]
+id = "dep-ruby-git-or-http-source"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["gemfile"]
+pattern = '''\b(?:git|github|gitlab|bitbucket)\s*:\s*["']|^\s*source\s+["']http://'''
+message = "Ruby gem from a git source or plain-HTTP gem server"
+example_hit = ['''gem "rack", git: "https://github.com/someone/rack.git"''', '''source "http://rubygems.org"''']
+example_safe = ['''gem "rack", "~> 3.0"''', '''source "https://rubygems.org"''']
+example_path = "Gemfile"
+
+[[rule]]
+id = "dep-go-replace"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["gomod"]
+pattern = '''^\s*(?:replace\s+)?[\w.\-/]+(?:\s+v[\w.\-+]+)?\s*=>\s*(?!\.\.?/)[\w.\-/]+\s+v'''
+message = "Go module replaced by a different module path (fork / typosquat risk)"
+example_hit = ['''replace github.com/gin-gonic/gin => github.com/someone/gin v1.9.1''']
+example_safe = ['''replace github.com/acme/lib => ../lib''', '''	github.com/gin-gonic/gin v1.10.0''']
+example_path = "go.mod"
+
+[[rule]]
+id = "dep-insecure-repository"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["maven", "composer", "registry_config"]
+pattern = '''<url>\s*http://|\burl\s*[=(]\s*["']http://|\bmaven\s*\{\s*url\s*["']?http://|"url"\s*:\s*"http://|\bregistry\s*=\s*http://|\bnpmRegistryServer\s*:\s*["']?http://|\bstrict-ssl\s*=\s*false|\ballowInsecureProtocol\s*=?\s*true|"secure-http"\s*:\s*false|\bindex-url\s*=\s*http://|\btrusted-host\s*='''
+message = "package repository over plain HTTP or with TLS checks disabled"
+example_hit = ['''      <url>http://repo.example.com/maven2</url>''', '''registry=http://registry.npmjs.org/''', '''        "secure-http": false''']
+example_safe = ['''      <url>https://repo.maven.apache.org/maven2</url>''', '''registry=https://registry.npmjs.org/''']
+example_path = "pom.xml"
+
+[[rule]]
+id = "dep-npm-downgrade"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["package_json"]
+pattern = '''^\s*"(?P<key>[@\w./-]+)"\s*:\s*"[\^~=v<>\s]*(?P<ver>\d+(?:\.\d+)*)[^"]*"\s*,?\s*$'''
+downgrade = true
+message = "dependency downgraded to an older version (may bring back fixed vulnerabilities)"
+example_other = '''    "express": "^4.22.1",'''
+example_hit = ['''    "express": "4.17.1",''']
+example_safe = ['''    "express": "^4.22.2",''', '''    "lodash": "4.17.1",''']
+
+[[rule]]
+id = "dep-python-downgrade"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["python_reqs"]
+pattern = '''^\s*(?P<key>[A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?\s*(?:==|~=|>=|===)\s*(?P<ver>\d+(?:\.\d+)*)'''
+use_default_excludes = false
+exclude = ["**/{docs,doc,tests,test}/**", "*{test,tests,dev,docs,lint,typing,ci}*.{txt,in}", "**/requirements/{test,tests,dev,docs,lint,typing,ci}*"]
+downgrade = true
+message = "dependency downgraded to an older version (may bring back fixed vulnerabilities)"
+example_other = '''Django==4.2.16'''
+example_hit = ['''Django==3.2.0''']
+example_safe = ['''Django==4.2.17''', '''Flask==2.0.0''']
+
+[[rule]]
+id = "dep-go-downgrade"
+category = "dependencies"
+min_risk = "medium"
+on = "added"
+languages = ["gomod"]
+pattern = '''^\s*(?:require\s+)?(?P<key>[\w.-]+\.[\w.-]+/[\w./-]+)\s+v(?P<ver>\d+(?:\.\d+)*)'''
+downgrade = true
+message = "dependency downgraded to an older version (may bring back fixed vulnerabilities)"
+example_other = '''	golang.org/x/net v0.33.0'''
+example_hit = ['''	golang.org/x/net v0.17.0''']
+example_safe = ['''	golang.org/x/net v0.34.0''']
+
+# ============================================================================= CI/CD pipelines
+
+[[rule]]
+id = "gha-pr-target-checkout-head"
+category = "ci_cd_pipeline"
+min_risk = "high"
+on = "added"
+languages = ["github_actions"]
+pattern = '''\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)\s*\}\}|\$\{\{\s*github\.head_ref\s*\}\}|refs/pull/\$\{\{[^}]*\}\}/(?:merge|head)|\$\{\{\s*github\.event\.workflow_run\.head_(?:sha|branch)\s*\}\}|\bgh\s+pr\s+checkout\b'''
+not_pattern = '''^\s*(?:-\s*)?(?!ref\b|repository\b|run\b)[\w-]+\s*:\s*["']?\$\{\{[^}]*\}\}["']?\s*$|^\s*(?:-\s*)?if\s*:'''
+file_contains = '''(?m)^\s*(?:pull_request_target|workflow_run|issue_comment)\s*:|^\s*-\s*(?:pull_request_target|workflow_run|issue_comment)\s*$|^on\s*:\s*\[?[^\n]*\b(?:pull_request_target|workflow_run|issue_comment)\b'''
+message = "privileged workflow (pull_request_target / workflow_run / issue_comment) checks out untrusted PR code (pwn request)"
+example_hit = ['''          ref: ${{ github.event.pull_request.head.sha }}''', '''          ref: refs/pull/${{ github.event.issue.number }}/head''']
+example_context = "on:\n  pull_request_target:\n    types: [opened]"
+example_safe = ['''          ref: ${{ github.sha }}''', '''      PR_SHA: ${{ github.event.pull_request.head.sha }}''']
+
+[[rule]]
+id = "gha-pr-target-trigger-added"
+category = "ci_cd_pipeline"
+min_risk = "low"
+on = "added"
+languages = ["github_actions"]
+pattern = '''^\s*(?:-\s*)?(?:pull_request_target|workflow_run)\s*:?\s*$|^\s*on\s*:\s*\[?[^\n#]*\b(?:pull_request_target|workflow_run)\b'''
+message = "privileged trigger added (pull_request_target / workflow_run): fine for labelers, dangerous if it runs PR code"
+example_hit = ['''  pull_request_target:''', '''on: [pull_request_target]''']
+example_safe = ['''  pull_request:''', '''on: [push, pull_request]''']
+
+[[rule]]
+id = "gha-pr-target-added-with-head-checkout"
+category = "ci_cd_pipeline"
+min_risk = "high"
+on = "added"
+languages = ["github_actions"]
+pattern = '''^\s*(?:-\s*)?(?:pull_request_target|workflow_run)\s*:?\s*$|^\s*on\s*:\s*\[?[^\n#]*\b(?:pull_request_target|workflow_run)\b'''
+file_contains = '''\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)\s*\}\}|\$\{\{\s*github\.head_ref\s*\}\}|refs/pull/\$\{\{[^}]*\}\}/(?:merge|head)|\$\{\{\s*github\.event\.workflow_run\.head_(?:sha|branch)\s*\}\}'''
+message = "privileged trigger added to a workflow that checks out the PR head (pwn request)"
+example_hit = ['''  pull_request_target:''']
+example_context = "      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}"
+example_safe = ['''  pull_request:''']
+
+[[rule]]
+id = "gha-script-injection"
+category = "ci_cd_pipeline"
+min_risk = "high"
+on = "added"
+languages = ["github_actions"]
+pattern = '''\$\{\{\s*(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label|head\.repo\.default_branch)|comment\.body|review\.body|review_comment\.body|pages\.\S*\.page_name|commits\.\S*\.(?:message|author\.(?:email|name))|head_commit\.(?:message|author\.(?:email|name))|discussion\.(?:title|body)|workflow_run\.(?:head_branch|head_commit\.(?:message|author\.(?:email|name))|display_title|pull_requests\.\S*\.head\.ref))|github\.head_ref|inputs\.[\w-]+)\s*\}\}'''
+not_pattern = '''^\s*(?:-\s*)?(?!run\b|script\b)[\w-]+\s*:\s*["']?\$\{\{[^}]*\}\}["']?\s*$|^\s*(?:-\s*)?if\s*:'''
+message = "untrusted GitHub context (issue/PR title, body, branch name, commit message) interpolated into a script (injection): pass it through env:"
+example_hit = ['''        run: echo "Title: ${{ github.event.issue.title }}"''', '''          echo "${{ github.event.pull_request.body }}" > body.txt''', '''          git checkout ${{ github.head_ref }}''']
+example_safe = ['''          TITLE: ${{ github.event.issue.title }}''', '''        run: echo "Title: $TITLE"''', '''        if: ${{ github.event.issue.title }}''']
+
+[[rule]]
+id = "gha-permissions-write-all"
+category = "ci_cd_pipeline"
+min_risk = "medium"
+on = "added"
+languages = ["github_actions"]
+pattern = '''^\s*permissions\s*:\s*write-all\b|^\s*permissions\s*:\s*\{\s*contents\s*:\s*write\s*,\s*(?:[\w-]+\s*:\s*write\s*,?\s*){3,}\}'''
+message = "workflow token granted write-all permissions"
+example_hit = ['''permissions: write-all''']
+example_safe = ['''permissions:''', '''permissions: read-all''']
+
+[[rule]]
+id = "gha-unpinned-third-party-action"
+category = "ci_cd_pipeline"
+min_risk = "low"
+on = "added"
+languages = ["github_actions"]
+pattern = '''^\s*(?:-\s*)?uses\s*:\s*["']?(?!actions/|github/|docker://|\./|\.\./)[\w.-]+/[\w./-]+@(?![0-9a-fA-F]{40}\b)[\w.-]+'''
+message = "third-party action referenced by a mutable tag instead of a commit SHA"
+example_hit = ['''      - uses: aquasecurity/trivy-action@0.28.0''', '''      - uses: someone/deploy-action@v2''']
+example_safe = ['''      - uses: actions/checkout@v4''', '''      - uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2''', '''      - uses: ./.github/actions/setup''']
+
+[[rule]]
+id = "gha-action-mutable-branch"
+category = "ci_cd_pipeline"
+min_risk = "medium"
+on = "added"
+languages = ["github_actions"]
+pattern = '''^\s*(?:-\s*)?uses\s*:\s*["']?(?!\./|\.\./|docker://)[\w.-]+/[\w./-]+@(?:main|master|dev|develop|latest|HEAD|trunk|nightly)\b'''
+message = "action pinned to a moving branch (main / master): any push to it runs in this pipeline"
+example_hit = ['''      - uses: someone/setup-tool@main''', '''      - uses: actions/checkout@master''']
+example_safe = ['''      - uses: actions/checkout@v4''']
+
+[[rule]]
+id = "gha-dangerous-settings"
+category = "ci_cd_pipeline"
+min_risk = "medium"
+on = "added"
+languages = ["github_actions"]
+pattern = '''\bACTIONS_ALLOW_UNSECURE_COMMANDS\s*:\s*["']?true|\bsecrets\s*:\s*inherit\b(?=.*$)|\$\{\{\s*toJSON\(\s*secrets\s*\)\s*\}\}|\$\{\{\s*secrets\.[^}]+\}\}[^#\n]*\|\s*(?:base64|xxd|od|rev)\b|\b(?:base64|xxd)\b[^#\n]*\$\{\{\s*secrets\.'''
+message = "risky workflow setting (unsecure commands, all secrets exposed, secret encoded into logs)"
+example_hit = ['''      ACTIONS_ALLOW_UNSECURE_COMMANDS: true''', '''        run: echo '${{ toJSON(secrets) }}' > s.json''', '''        run: echo ${{ secrets.DEPLOY_KEY }} | base64''']
+example_safe = ['''        env:''']
+
+[[rule]]
+id = "gha-self-hosted-runner-on-pr"
+category = "ci_cd_pipeline"
+min_risk = "medium"
+on = "added"
+languages = ["github_actions"]
+pattern = '''^\s*runs-on\s*:.*\bself-hosted\b'''
+file_contains = '''(?m)^\s*(?:pull_request|pull_request_target)\s*:|^\s*-\s*pull_request(?:_target)?\s*$|^on\s*:\s*\[?[^\n]*\bpull_request'''
+message = "self-hosted runner used by a pull-request workflow (untrusted code on your infrastructure)"
+example_hit = ['''    runs-on: [self-hosted, linux]''']
+example_context = "on:\n  pull_request:"
+example_safe = ['''    runs-on: ubuntu-latest''']
+
+[[rule]]
+id = "ci-security-scan-removed"
+category = "ci_cd_pipeline"
+min_risk = "high"
+on = "removed"
+languages = ["github_actions", "gitlab_ci", "ci_other"]
+pattern = '''(?i)^[^#]*?\b(?:semgrep|trivy|gitleaks|snyk|checkov|codeql(?:-action)?|bandit|zaproxy|zap-(?:baseline|full-scan|api-scan)|owasp/zap|dependency-check|sonar(?:qube|cloud|-scanner)?|grype|tfsec|kics|hadolint|trufflehog|osv-scanner|npm\s+audit|yarn\s+audit|pnpm\s+audit|pip-audit|safety\s+check|brakeman|bundle[- ]audit|gosec|govulncheck|zizmor|actionlint|fortify|sourceanalyzer|scancentral|retire|njsscan|horusec|nuclei|anchore|scorecard|security-scan|sast|dast|dependency-scanning|container-scanning|secret[_ -]?(?:detection|scan\w*)|change-intel)\b'''
+message = "security scan removed from the pipeline (mandatory checks must not be removed)"
+example_hit = ['''      - uses: github/codeql-action/analyze@v3''', '''        run: semgrep scan --config auto --error''', '''  - template: Security/SAST.gitlab-ci.yml''']
+example_safe = ['''      - uses: actions/setup-node@v4''', '''        run: npm test''', '''  pull_request_target: # zizmor: ignore[dangerous-triggers]''']
+
+[[rule]]
+id = "ci-security-scan-non-blocking"
+category = "ci_cd_pipeline"
+min_risk = "medium"
+on = "added"
+languages = ["github_actions", "gitlab_ci", "ci_other", "shell"]
+pattern = '''(?i)^(?=.*\b(?:semgrep|trivy|gitleaks|snyk|checkov|bandit|zap|dependency-check|grype|tfsec|kics|hadolint|trufflehog|osv-scanner|audit|pip-audit|safety|brakeman|gosec|govulncheck|zizmor|sonar|codeql)\b)(?=.*(?:\|\|\s*true\b|--exit-code[= ]0\b|--no-fail\b|--soft-fail\b|--severity[= ](?:LOW|INFO|UNKNOWN)\b|continue-on-error\s*:\s*true|allow_failure\s*:\s*true|--disable\b|;\s*exit\s+0\b|--audit-level[= ](?:critical|none)\b|exit-code:\s*["']?0))'''
+message = "security scan made non-blocking (|| true, --exit-code 0, --soft-fail)"
+example_hit = ['''        run: trivy fs --exit-code 0 .''', '''        run: npm audit || true''', '''        run: checkov -d . --soft-fail''']
+example_safe = ['''        run: trivy fs --exit-code 1 --severity HIGH,CRITICAL .''']
+
+[[rule]]
+id = "ci-curl-pipe-shell"
+category = "ci_cd_pipeline"
+min_risk = "medium"
+on = "added"
+languages = ["github_actions", "gitlab_ci", "ci_other", "shell"]
+pattern = '''(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:-E\s+)?(?:(?:ba|z|da)?sh|php|python[23]?|perl|ruby|node)\b|\b(?:ba)?sh\s+<\(\s*(?:curl|wget)\b|\biex\s*\(?\s*\(?\s*(?:New-Object\s+(?:System\.)?Net\.WebClient\)?\.DownloadString|irm|iwr|Invoke-RestMethod|Invoke-WebRequest)'''
+message = "remote script piped straight into a shell (no pinning or integrity check)"
+example_hit = ['''        run: curl -sSL https://install.example.com | bash''', '''  - wget -qO- https://get.example.sh | sudo sh''']
+example_safe = ['''        run: curl -sSLo install.sh https://install.example.com && sha256sum -c install.sh.sha256''']
+
+[[rule]]
+id = "ci-docker-dangerous-flags"
+category = "containers"
+min_risk = "medium"
+on = "added"
+languages = ["github_actions", "gitlab_ci", "ci_other", "shell"]
+pattern = '''\bdocker\s+(?:run|create)\b[^#\n]*(?:--privileged\b|--pid[= ]host\b|--net(?:work)?[= ]host\b|-v\s+/var/run/docker\.sock|--volume[= ]/var/run/docker\.sock|--cap-add[= ](?:ALL|SYS_ADMIN)\b|--security-opt[= ](?:seccomp|apparmor)[=:]unconfined)'''
+message = "container run with host-level privileges (--privileged, host network/pid, docker.sock)"
+example_hit = ['''        run: docker run --privileged -v $PWD:/src builder''', '''docker run -v /var/run/docker.sock:/var/run/docker.sock tool''']
+example_safe = ['''        run: docker run --rm -v $PWD:/src builder''']
+
+[[rule]]
+id = "gitlab-ci-script-injection"
+category = "ci_cd_pipeline"
+min_risk = "medium"
+on = "added"
+languages = ["gitlab_ci"]
+pattern = '''\$\{?CI_(?:MERGE_REQUEST_(?:TITLE|DESCRIPTION)|COMMIT_(?:MESSAGE|TITLE|DESCRIPTION|TAG_MESSAGE)|EXTERNAL_PULL_REQUEST_TITLE)\b'''
+not_pattern = '''^\s*(?:-\s*)?[\w-]+\s*:\s*["']?\$\{?CI_\w+\}?["']?\s*$|\bif\s*:|==|!=|=~'''
+message = "free-text merge request / commit field interpolated into a CI script (injection)"
+example_hit = ['''    - echo "Deploying: $CI_COMMIT_MESSAGE"''', '''    - ./notify.sh "${CI_MERGE_REQUEST_TITLE}"''']
+example_safe = ['''    - if: $CI_COMMIT_MESSAGE =~ /skip-deploy/''', '''    - docker build -t app:$CI_COMMIT_SHORT_SHA .''']
+
+[[rule]]
+id = "jenkins-groovy-interpolation-injection"
+category = "ci_cd_pipeline"
+min_risk = "medium"
+on = "added"
+paths = ["Jenkinsfile", "Jenkinsfile.*", "*.jenkinsfile", "**/vars/*.groovy", "**/jenkins/**/*.groovy"]
+pattern = '''\b(?:sh|bat|powershell)\s*\(?\s*(?:script\s*:\s*)?"(?:"")?[^"]*\$\{?(?:env\.|params\.)?(?:CHANGE_TITLE|CHANGE_AUTHOR_DISPLAY_NAME|ghprbPullTitle|ghprbPullLongDescription|ghprbPullDescription|gitlabMergeRequestTitle|gitlabMergeRequestDescription|GIT_COMMIT_MESSAGE)\b'''
+message = "Jenkins sh step interpolates untrusted PR / commit text in a Groovy string (injection)"
+example_hit = ['''        sh "echo Building ${env.CHANGE_TITLE}"''']
+example_safe = ['''        sh 'echo Building "$CHANGE_TITLE"' ''']
+example_path = "Jenkinsfile"
+
+# ============================================================================= infrastructure as code
+
+[[rule]]
+id = "iac-public-bucket"
+category = "infrastructure_iac"
+min_risk = "high"
+on = "added"
+languages = ["terraform", "cloudformation"]
+pattern = '''\bacl\s*=\s*"(?:public-read|public-read-write|authenticated-read)"|\bAccessControl\s*:\s*["']?(?:PublicRead|PublicReadWrite|AuthenticatedRead)\b|\bpredefined_acl\s*=\s*"(?:publicRead|publicReadWrite|authenticatedRead)"|\b(?:block_public_acls|block_public_policy|ignore_public_acls|restrict_public_buckets)\s*=\s*false\b|\b(?:BlockPublicAcls|BlockPublicPolicy|IgnorePublicAcls|RestrictPublicBuckets)\s*:\s*(?:false|'false'|"false")|\ballow_blob_public_access\s*=\s*true|\ballow_nested_items_to_be_public\s*=\s*true|\bcontainer_access_type\s*=\s*"(?:blob|container)"'''
+message = "storage bucket / container made public (public ACL or public access block disabled)"
+example_hit = ['''  acl    = "public-read"''', '''  block_public_acls       = false''', '''      AccessControl: PublicRead''']
+example_safe = ['''  acl    = "private"''', '''  block_public_acls       = true''']
+example_path = "infra/s3.tf"
+
+[[rule]]
+id = "iac-publicly-accessible"
+category = "infrastructure_iac"
+min_risk = "high"
+on = "added"
+languages = ["terraform", "cloudformation"]
+pattern = '''\bpublicly_accessible\s*=\s*true\b|\bPubliclyAccessible\s*:\s*(?:true|'true'|"true")|\bmembers?\s*=\s*\[?[^\]\n]*"(?:allUsers|allAuthenticatedUsers)"|["'](?:allUsers|allAuthenticatedUsers)["']'''
+message = "database or resource exposed publicly (publicly_accessible / allUsers)"
+example_hit = ['''  publicly_accessible = true''', '''  member = "allUsers"''']
+example_safe = ['''  publicly_accessible = false''']
+example_path = "infra/rds.tf"
+
+[[rule]]
+id = "iac-open-ingress-cidr"
+category = "infrastructure_iac"
+min_risk = "medium"
+on = "added"
+languages = ["terraform", "cloudformation"]
+pattern = '''(?i)\b(?:cidr_blocks|ipv6_cidr_blocks|cidr_ipv4|cidr_ipv6|source_ranges|CidrIp|CidrIpv6|ingress_cidr\w*|allowed_cidr\w*|authorized_networks?|ip_?ranges?|allowed_ips?|ip_whitelist|ip_allowlist|source_address_prefix(?:es)?|SourceAddressPrefix)\b[^#\n]*?(?:0\.0\.0\.0/0|::/0|"\*"|"Internet"|"Any")'''
+not_pattern = '''(?i)egress|destination'''
+not_after = '''(?i)\begress\b|SecurityGroupEgress|type\s*=\s*"egress"|direction\s*=\s*"(?:EGRESS|Outbound)"|\b(?:from_port|to_port|FromPort|ToPort|destination_port_range|port)\s*[:=]\s*["']?(?:80|443)\b|\broute\s*\{'''
+window = 8
+message = "network ingress open to the whole internet (0.0.0.0/0) on a non-web port"
+example_hit = ['''    cidr_blocks = ["0.0.0.0/0"]''']
+example_context = "  ingress {\n    from_port   = 22\n    to_port     = 22\n    protocol    = \"tcp\""
+example_safe = ['''    cidr_blocks = ["10.0.0.0/8"]''']
+example_path = "infra/sg.tf"
+
+[[rule]]
+id = "iac-encryption-disabled"
+category = "infrastructure_iac"
+min_risk = "medium"
+on = "added"
+languages = ["terraform", "cloudformation"]
+pattern = '''\b(?:encrypted|storage_encrypted|enable_encryption|encryption_enabled|encrypt_at_rest|at_rest_encryption_enabled|transit_encryption_enabled|enable_https_traffic_only|https_only|ssl_enforcement_enabled|enable_key_rotation|server_side_encryption_enabled|disk_encryption_enabled|encryption_at_host_enabled|infrastructure_encryption_enabled|require_ssl|enforce_ssl|kms_encryption_enabled)\s*=\s*false\b|\b(?:Encrypted|StorageEncrypted|KmsEncrypted|EnableKeyRotation)\s*:\s*(?:false|'false'|"false")|\bsse_algorithm\s*=\s*""|\bhttp_tokens\s*=\s*"optional"|\bHttpTokens\s*:\s*optional'''
+message = "encryption / HTTPS enforcement disabled, or IMDSv1 allowed"
+example_hit = ['''  storage_encrypted = false''', '''  encrypted = false''', '''    http_tokens = "optional"''']
+example_safe = ['''  storage_encrypted = true''', '''    http_tokens = "required"''']
+example_path = "infra/rds.tf"
+
+[[rule]]
+id = "iac-public-network-exposure"
+category = "infrastructure_iac"
+min_risk = "low"
+on = "added"
+languages = ["terraform", "cloudformation"]
+pattern = '''\bassociate_public_ip_address\s*=\s*true|\bmap_public_ip_on_launch\s*=\s*true|\bpublic_network_access_enabled\s*=\s*true|\bAssociatePublicIpAddress\s*:\s*(?:true|'true')|\bMapPublicIpOnLaunch\s*:\s*(?:true|'true')|\bprivate_cluster_enabled\s*=\s*false|\bendpoint_public_access\s*=\s*true|\benable_private_endpoint\s*=\s*false'''
+message = "resource gets a public IP / public endpoint"
+example_hit = ['''  associate_public_ip_address = true''', '''  endpoint_public_access = true''']
+example_safe = ['''  associate_public_ip_address = false''']
+example_path = "infra/ec2.tf"
+
+[[rule]]
+id = "iac-iam-wildcard"
+category = "infrastructure_iac"
+min_risk = "high"
+on = "added"
+languages = ["terraform", "cloudformation"]
+paths = ["*policy*.json", "**/iam/**/*.json"]
+pattern = '''"Action"\s*:\s*\[?\s*"\*"|\bactions\s*=\s*\[\s*"\*"\s*\]|^\s*-?\s*Action\s*:\s*\[?\s*["']\*["']|"Principal"\s*:\s*"\*"|"Principal"\s*:\s*\{\s*"AWS"\s*:\s*"\*"|^\s*Principal\s*:\s*["']\*["']|\bidentifiers\s*=\s*\[\s*"\*"\s*\]|"(?:iam|sts|kms|s3|ec2|\*):\*"|\bAdministratorAccess\b|\brole_definition_name\s*=\s*"Owner"|"roles/(?:owner|editor)"|\bcluster-admin\b'''
+message = "IAM policy grants wildcard actions / principals or an admin role"
+example_hit = ['''      "Action": "*",''', '''    actions   = ["*"]''', '''      "Principal": "*",''', '''  policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"''']
+example_safe = ['''      "Action": ["s3:GetObject"],''', '''    actions   = ["s3:GetObject", "s3:ListBucket"]''']
+example_path = "infra/iam.tf"
+
+[[rule]]
+id = "k8s-privileged-container"
+category = "containers"
+min_risk = "high"
+on = "added"
+languages = ["kubernetes", "compose", "terraform"]
+pattern = '''\bprivileged\s*[:=]\s*true\b|\bhostNetwork\s*:\s*true\b|\bhostPID\s*:\s*true\b|\bhostIPC\s*:\s*true\b|\ballowPrivilegeEscalation\s*:\s*true\b|/var/run/docker\.sock|\bnetwork_mode\s*:\s*["']?host\b|\bpid\s*:\s*["']?host\b|\bhost_network\s*=\s*true\b'''
+message = "container runs privileged / with host namespaces / with the Docker socket mounted"
+example_hit = ['''          privileged: true''', '''      hostNetwork: true''', '''      - /var/run/docker.sock:/var/run/docker.sock''', '''    network_mode: host''']
+example_safe = ['''          privileged: false''', '''          allowPrivilegeEscalation: false''']
+example_path = "k8s/deployment.yaml"
+
+[[rule]]
+id = "k8s-dangerous-capability"
+category = "containers"
+min_risk = "high"
+on = "added"
+languages = ["kubernetes", "compose"]
+pattern = '''^\s*-\s*["']?(?:SYS_ADMIN|NET_ADMIN|ALL|SYS_PTRACE|SYS_MODULE|DAC_READ_SEARCH|SYS_RAWIO|BPF)["']?\s*$|\badd\s*:\s*\[[^\]]*\b(?:SYS_ADMIN|NET_ADMIN|ALL|SYS_PTRACE|SYS_MODULE)\b|\bcap_add\s*:\s*\[[^\]]*\b(?:SYS_ADMIN|NET_ADMIN|ALL|SYS_PTRACE)'''
+not_after = '''\bdrop\s*:'''
+window = 3
+file_contains = '''capabilities|cap_add'''
+message = "dangerous Linux capability added to a container (SYS_ADMIN / NET_ADMIN / ALL ...)"
+example_hit = ['''              - SYS_ADMIN''', '''            add: ["NET_ADMIN"]''']
+example_context = "          capabilities:\n            add:"
+example_safe = ['''              - NET_BIND_SERVICE''']
+example_path = "k8s/deployment.yaml"
+
+[[rule]]
+id = "k8s-run-as-root"
+category = "containers"
+min_risk = "medium"
+on = "added"
+languages = ["kubernetes", "compose"]
+pattern = '''\brunAsUser\s*:\s*0\b|\brunAsNonRoot\s*:\s*false\b|\brunAsGroup\s*:\s*0\b|^\s*user\s*:\s*["']?(?:root|0)(?::0)?["']?\s*$'''
+message = "container explicitly runs as root"
+example_hit = ['''            runAsUser: 0''', '''    user: root''']
+example_safe = ['''            runAsUser: 10001''', '''            runAsNonRoot: true''']
+example_path = "k8s/deployment.yaml"
+
+[[rule]]
+id = "k8s-sensitive-host-mount"
+category = "containers"
+min_risk = "medium"
+on = "added"
+languages = ["kubernetes", "compose"]
+pattern = '''^\s*hostPath\s*:|^\s*-\s*["']?/(?:|etc|proc|sys|root|dev|boot|var/lib/docker|var/lib/kubelet|home)(?:/[^:\s]*)?:/'''
+message = "host filesystem mounted into a container (hostPath / sensitive bind mount)"
+example_hit = ['''        hostPath:''', '''      - /etc:/host/etc:ro''', '''      - /:/host''']
+example_safe = ['''      - ./src:/app/src''', '''        emptyDir: {}''']
+example_path = "docker-compose.yml"
+
+[[rule]]
+id = "k8s-rbac-wildcard"
+category = "infrastructure_iac"
+min_risk = "high"
+on = "added"
+languages = ["kubernetes"]
+pattern = '''\bverbs\s*:\s*\[\s*["']?\*["']?\s*\]|\bresources\s*:\s*\[\s*["']?\*["']?\s*\]|^\s*name\s*:\s*cluster-admin\s*$'''
+file_contains = '''kind:\s*(?:Cluster)?Role(?:Binding)?\b'''
+message = "Kubernetes RBAC grants wildcard verbs / resources or binds cluster-admin"
+example_hit = ['''    verbs: ["*"]''', '''  name: cluster-admin''']
+example_context = "kind: ClusterRoleBinding"
+example_safe = ['''    verbs: ["get", "list"]''']
+example_path = "k8s/rbac.yaml"
+
+[[rule]]
+id = "container-image-unpinned"
+category = "containers"
+min_risk = "low"
+on = "added"
+languages = ["kubernetes", "compose"]
+pattern = '''^\s*(?:-\s*)?image\s*:\s*["']?(?:[\w.-]+/)*[\w.-]+(?::latest)?["']?\s*$'''
+not_pattern = '''\{\{|\$\{|@sha256:|:(?!latest)[\w.-]+["']?\s*$'''
+message = "container image without a version tag (or :latest)"
+example_hit = ['''        image: nginx:latest''', '''    image: redis''']
+example_safe = ['''        image: nginx:1.27.2''', '''        image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"''', '''        image: ghcr.io/acme/api@sha256:4f3c2b1a''']
+example_path = "k8s/deployment.yaml"
+
+# ============================================================================= containers (Dockerfile)
+
+[[rule]]
+id = "docker-user-root"
+category = "containers"
+min_risk = "medium"
+on = "added"
+languages = ["dockerfile"]
+pattern = '''(?i)^\s*USER\s+["']?(?:root|0)(?::\S+)?["']?\s*$'''
+file_contains = '''(?ims)^\s*USER\s+["']?(?:root|0)\b(?:(?!^\s*USER\s).)*\Z'''
+message = "final image runs as root (USER root is the last USER instruction)"
+example_hit = ['''USER root''']
+example_safe = ['''USER app''', '''USER 10001''']
+
+[[rule]]
+id = "docker-image-unpinned"
+category = "containers"
+min_risk = "low"
+on = "added"
+languages = ["dockerfile"]
+pattern = '''(?i)^\s*FROM\s+(?:--platform=\S+\s+)?[^\s$]+:latest\b|^\s*FROM\s+(?:--platform=\S+\s+)?[^\s:@$]+/[^\s:@$]+(?:\s+AS\s+\S+)?\s*$'''
+message = "base image uses :latest or no tag (unreproducible, silently changing base)"
+example_hit = ['''FROM node:latest''', '''FROM ghcr.io/acme/base''']
+example_safe = ['''FROM node:22.11-alpine''', '''FROM builder AS final''', '''FROM python:3.12-slim@sha256:abc123''']
+
+[[rule]]
+id = "docker-curl-pipe-shell"
+category = "containers"
+min_risk = "medium"
+on = "added"
+languages = ["dockerfile"]
+pattern = '''(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:-E\s+)?(?:(?:ba|z|da)?sh|php|python[23]?|perl|ruby|node)\b|\b(?:ba)?sh\s+<\(\s*(?:curl|wget)\b'''
+message = "remote script piped into a shell during image build"
+example_hit = ['''RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash -''', '''RUN curl -s https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin''']
+example_safe = ['''RUN curl -fsSLo /tmp/node.tgz https://nodejs.org/dist/v22.11.0/node-v22.11.0-linux-x64.tar.gz''']
+
+[[rule]]
+id = "docker-add-remote-url"
+category = "containers"
+min_risk = "low"
+on = "added"
+languages = ["dockerfile"]
+pattern = '''(?i)^\s*ADD\s+(?:--\S+\s+)*https?://'''
+not_pattern = '''--checksum='''
+message = "ADD from a remote URL without --checksum"
+example_hit = ['''ADD https://example.com/tool.tar.gz /opt/''']
+example_safe = ['''ADD --checksum=sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d https://example.com/tool.tar.gz /opt/''', '''COPY tool.tar.gz /opt/''']
+
+[[rule]]
+id = "docker-copy-sensitive-file"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "added"
+languages = ["dockerfile"]
+pattern = '''(?i)^\s*(?:COPY|ADD)\s+[^\n]*(?:\bid_rsa\b|\.pem\b|\.key\b|\.p12\b|\.pfx\b|\.aws\b|\.ssh\b|\.npmrc\b|\.pypirc\b|\.netrc\b|\.git-credentials|\.env\b(?!\.example|\.sample)|credentials(?:\.json)?\b|kubeconfig|\.docker/config\.json)'''
+message = "secret / credential file copied into the image"
+example_hit = ['''COPY .env /app/.env''', '''COPY id_rsa /root/.ssh/id_rsa''', '''COPY .npmrc ./''']
+example_safe = ['''COPY . .''', '''COPY .env.example /app/.env.example''']
+
+[[rule]]
+id = "docker-insecure-package-install"
+category = "containers"
+min_risk = "medium"
+on = "added"
+languages = ["dockerfile", "shell"]
+pattern = '''--allow-unauthenticated\b|--force-yes\b|\bgpgcheck\s*=\s*0\b|--nogpgcheck\b|\bAllowUnauthenticated\s+"?true|--allow-insecure-repositories\b|\[trusted=yes\]'''
+message = "package signature verification disabled during install"
+example_hit = ['''RUN apt-get install -y --allow-unauthenticated curl''', '''RUN yum install -y --nogpgcheck tool''']
+example_safe = ['''RUN apt-get install -y --no-install-recommends curl''']
+
+[[rule]]
+id = "docker-world-writable"
+category = "containers"
+min_risk = "low"
+on = "added"
+languages = ["dockerfile", "shell"]
+pattern = '''\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx|ugo\+rwx|o\+w)\b'''
+message = "world-writable permissions set"
+example_hit = ['''RUN chmod -R 777 /app''']
+example_safe = ['''RUN chmod 755 /app/entrypoint.sh''']

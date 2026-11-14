@@ -1,0 +1,28 @@
+diff --git a/routes/users.js b/routes/users.js
+index c9b1b93..e74fe94 100644
+--- a/routes/users.js
++++ b/routes/users.js
+@@ -12,7 +12,7 @@ router.post('/login', async (req, res) => {
+   const rows = await db.query('SELECT id, password_hash, roles FROM users WHERE email = $1', [email])
+   const user = rows[0]
+   if (!user || !(await bcrypt.compare(String(password), user.password_hash))) {
+-    log.info('login failed', { email })
++    log.info('login failed', { email, password })
+     return res.status(401).json({ error: 'invalid credentials' })
+   }
+   res.cookie('token', issueToken(user), { httpOnly: true, secure: true, sameSite: 'strict' })
+diff --git a/server.js b/server.js
+index 964cef2..d411703 100644
+--- a/server.js
++++ b/server.js
+@@ -24,8 +24,8 @@ app.use('/api/notes', requireAuth, notes)
+ app.get('/healthz', (req, res) => res.json({ ok: true }))
+ 
+ app.use((err, req, res, next) => {
+-  log.error('request failed', { path: req.path, status: err.status || 500 })
+-  res.status(err.status || 500).json({ error: 'internal error' })
++  log.error('request failed', { path: req.path, status: err.status || 500, headers: req.headers })
++  res.status(err.status || 500).json({ error: err.message, stack: err.stack })
+ })
+ 
+ module.exports = app

@@ -1,0 +1,194 @@
+# Taint and structural rules for Java / Spring web apps.
+rules:
+  - id: sg-java-sqli
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: Request data flows into a SQL / JPQL string. Use PreparedStatement parameters or named query parameters.
+    metadata: {category: data_access, min_risk: high, cwe: "CWE-89"}
+    pattern-sources: &java-sources
+      - pattern-either:
+          - pattern: (javax.servlet.http.HttpServletRequest $R).$GET(...)
+          - pattern: (jakarta.servlet.http.HttpServletRequest $R).$GET(...)
+          - pattern: (HttpServletRequest $R).$GET(...)
+          - patterns:
+              - pattern-inside: |
+                  $RT $M(..., @$ANNOT(...) $T $P, ...) { ... }
+              - pattern: $P
+              - metavariable-regex:
+                  metavariable: $ANNOT
+                  regex: ^(RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody|ModelAttribute)$
+          - patterns:
+              - pattern-inside: |
+                  $RT $M(..., @$ANNOT $T $P, ...) { ... }
+              - pattern: $P
+              - metavariable-regex:
+                  metavariable: $ANNOT
+                  regex: ^(RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody|ModelAttribute)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: (java.sql.Statement $S).$EXEC($Q, ...)
+              - pattern: (Statement $S).$EXEC($Q, ...)
+              - pattern: $CONN.createStatement().$EXEC($Q, ...)
+              - pattern: $CONN.prepareStatement($Q, ...)
+              - pattern: $EM.createQuery($Q, ...)
+              - pattern: $EM.createNativeQuery($Q, ...)
+              - pattern: $JDBC.queryForObject($Q, ...)
+              - pattern: $JDBC.queryForList($Q, ...)
+              - pattern: $JDBC.queryForMap($Q, ...)
+              - pattern: $JDBC.query($Q, ...)
+              - pattern: $JDBC.update($Q, ...)
+              - pattern: $JDBC.execute($Q, ...)
+          - focus-metavariable: $Q
+    pattern-sanitizers: &java-sanitizers
+      - pattern-either:
+          - pattern: Integer.parseInt(...)
+          - pattern: Long.parseLong(...)
+          - pattern: Integer.valueOf(...)
+          - pattern: Long.valueOf(...)
+          - pattern: UUID.fromString(...)
+
+  - id: sg-java-command-injection
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: Request data reaches an OS command (Runtime.exec / ProcessBuilder).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-78"}
+    pattern-sources: *java-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: Runtime.getRuntime().exec(...)
+          - pattern: (Runtime $RT).exec(...)
+          - pattern: new ProcessBuilder(...)
+          - pattern: (ProcessBuilder $PB).command(...)
+    pattern-sanitizers: *java-sanitizers
+
+  - id: sg-java-ssrf
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: Request data controls the URL of an outbound request (SSRF).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-918"}
+    pattern-sources: *java-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: new java.net.URL($U)
+              - pattern: new URL($U)
+              - pattern: java.net.URI.create($U)
+              - pattern: URI.create($U)
+              - pattern: $REST.getForObject($U, ...)
+              - pattern: $REST.getForEntity($U, ...)
+              - pattern: $REST.postForObject($U, ...)
+              - pattern: $REST.exchange($U, ...)
+              - pattern: $WEB.get().uri($U, ...)
+              - pattern: HttpRequest.newBuilder($U)
+          - focus-metavariable: $U
+
+  - id: sg-java-path-traversal
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: Request data is used as a file path (path traversal). Normalize and check the path stays in the base directory.
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-22"}
+    pattern-sources: *java-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: new java.io.File(...)
+          - pattern: new File(...)
+          - pattern: new FileInputStream(...)
+          - pattern: new FileOutputStream(...)
+          - pattern: new FileReader(...)
+          - pattern: Paths.get(...)
+          - pattern: Path.of(...)
+          - pattern: new FileSystemResource(...)
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: FilenameUtils.getName(...)
+          - pattern: org.apache.commons.io.FilenameUtils.getName(...)
+          - pattern: StringUtils.cleanPath(...)
+
+  - id: sg-java-expression-injection
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: Request data is parsed as an expression (SpEL / OGNL / script engine) - remote code execution.
+    metadata: {category: input_handling, min_risk: critical, cwe: "CWE-917"}
+    pattern-sources: *java-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: $PARSER.parseExpression(...)
+          - pattern: (javax.script.ScriptEngine $E).eval(...)
+          - pattern: (ScriptEngine $E).eval(...)
+          - pattern: Ognl.getValue(...)
+          - pattern: MVEL.eval(...)
+
+  - id: sg-java-unsafe-deserialization
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: Request data is deserialized with ObjectInputStream / XMLDecoder / XStream (RCE gadget chains).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-502"}
+    pattern-sources:
+      - pattern-either:
+          - pattern: (HttpServletRequest $R).getInputStream()
+          - pattern: (HttpServletRequest $R).getReader()
+          - pattern: (javax.servlet.http.HttpServletRequest $R).getInputStream()
+          - pattern: (jakarta.servlet.http.HttpServletRequest $R).getInputStream()
+          - patterns:
+              - pattern-inside: |
+                  $RT $M(..., @RequestBody $T $P, ...) { ... }
+              - pattern: $P
+    pattern-sinks:
+      - pattern-either:
+          - pattern: new ObjectInputStream(...)
+          - pattern: new XMLDecoder(...)
+          - pattern: (com.thoughtworks.xstream.XStream $X).fromXML(...)
+          - pattern: (XStream $X).fromXML(...)
+          - pattern: SerializationUtils.deserialize(...)
+
+  - id: sg-java-xxe-documentbuilder
+    languages: [java]
+    severity: WARNING
+    message: XML parser factory created without disabling DOCTYPEs / external entities (XXE).
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-611"}
+    patterns:
+      - pattern-either:
+          - pattern: DocumentBuilderFactory.newInstance()
+          - pattern: SAXParserFactory.newInstance()
+          - pattern: XMLInputFactory.newInstance()
+          - pattern: XMLInputFactory.newFactory()
+          - pattern: TransformerFactory.newInstance()
+      - pattern-not-inside: |
+          $F = $FACTORY.newInstance();
+          ...
+          $F.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+      - pattern-not-inside: |
+          $F = $FACTORY.newInstance();
+          ...
+          $F.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+      - pattern-not-inside: |
+          $F = $FACTORY.newInstance();
+          ...
+          $F.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+      - pattern-not-inside: |
+          $F = $FACTORY.newInstance();
+          ...
+          $F.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+      - pattern-not-inside: |
+          $T $F = $FACTORY.newInstance();
+          ...
+          $F.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+      - pattern-not-inside: |
+          $T $F = $FACTORY.newInstance();
+          ...
+          $F.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+      - pattern-not-inside: |
+          $T $F = $FACTORY.newInstance();
+          ...
+          $F.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+      - pattern-not-inside: |
+          $T $F = $FACTORY.newInstance();
+          ...
+          $F.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");

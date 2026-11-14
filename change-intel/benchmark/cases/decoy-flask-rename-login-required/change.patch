@@ -1,0 +1,53 @@
+diff --git a/shop/app.py b/shop/app.py
+index 6ee51b9..821547c 100644
+--- a/shop/app.py
++++ b/shop/app.py
+@@ -5,7 +5,7 @@ import subprocess
+ from flask import Flask, abort, g, jsonify, request, send_file, session
+ 
+ from shop import db
+-from shop.auth import admin_required, check_password, hash_password, login_required
++from shop.auth import admin_required, check_password, hash_password, require_login
+ from shop.settings import Settings
+ 
+ app = Flask(__name__)
+@@ -37,7 +37,7 @@ def register():
+ 
+ 
+ @app.get("/orders/<int:order_id>")
+-@login_required
++@require_login
+ def get_order(order_id):
+     order = db.get_order(order_id)
+     if order is None or order["user_id"] != g.user["id"]:
+@@ -46,7 +46,7 @@ def get_order(order_id):
+ 
+ 
+ @app.get("/orders")
+-@login_required
++@require_login
+ def list_orders():
+     status = request.args.get("status", "open")
+     return jsonify(db.list_orders(g.user["id"], status))
+diff --git a/shop/auth.py b/shop/auth.py
+index ab9d0f1..7b5125c 100644
+--- a/shop/auth.py
++++ b/shop/auth.py
+@@ -15,7 +15,7 @@ def check_password(password: str, password_hash: str) -> bool:
+     return bcrypt.checkpw(password.encode(), password_hash.encode())
+ 
+ 
+-def login_required(view):
++def require_login(view):
+     @functools.wraps(view)
+     def wrapper(*args, **kwargs):
+         user_id = session.get("user_id")
+@@ -30,7 +30,7 @@ def login_required(view):
+ 
+ def admin_required(view):
+     @functools.wraps(view)
+-    @login_required
++    @require_login
+     def wrapper(*args, **kwargs):
+         if not g.user["is_admin"]:
+             abort(403)

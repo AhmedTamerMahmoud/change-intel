@@ -1,0 +1,101 @@
+From 77eea99b455396145188305c31284720751df6f5
+Subject: Fixed #37438 -- Fixed join promotion for XOR conditions.
+
+
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index effe2d4..4633756 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -42,7 +42,7 @@ from django.db.models.query_utils import (
+ )
+ from django.db.models.sql.constants import INNER, LOUTER, ORDER_DIR, SINGLE
+ from django.db.models.sql.datastructures import BaseTable, Empty, Join, MultiJoin
+-from django.db.models.sql.where import AND, OR, ExtraWhere, NothingNode, WhereNode
++from django.db.models.sql.where import AND, OR, XOR, ExtraWhere, NothingNode, WhereNode
+ from django.utils.deprecation import RemovedInDjango2028Warning
+ from django.utils.regex_helper import _lazy_re_compile
+ from django.utils.tree import Node
+@@ -2827,13 +2827,24 @@ class JoinPromoter:
+     def __init__(self, connector, num_children, negated):
+         self.connector = connector
+         self.negated = negated
+-        if self.negated:
+-            if connector == AND:
++        if connector == AND:
++            if negated:
+                 self.effective_connector = OR
+             else:
+                 self.effective_connector = AND
+-        else:
+-            self.effective_connector = self.connector
++        elif connector == OR:
++            if negated:
++                self.effective_connector = AND
++            else:
++                self.effective_connector = OR
++        elif connector == XOR:
++            # Non-negated XOR follows OR's join promotion rules.
++            # Negated XOR promotes joins to LOUTER because an INNER JOIN
++            # could remove matching rows too early.
++            if negated:
++                self.effective_connector = XOR
++            else:
++                self.effective_connector = OR
+         self.num_children = num_children
+         # Maps of table alias to how many times it is seen as required for
+         # inner and/or outer joins.
+@@ -2864,6 +2875,9 @@ class JoinPromoter:
+         # The effective_connector is used so that NOT (a AND b) is treated
+         # similarly to (a OR b) for join promotion.
+         for table, votes in self.votes.items():
++            if self.effective_connector == XOR:
++                to_promote.add(table)
++                continue
+             # We must use outer joins in OR case when the join isn't contained
+             # in all of the joins. Otherwise the INNER JOIN itself could remove
+             # valid results. Consider the case where a model with rel_a and
+diff --git a/tests/queries/tests.py b/tests/queries/tests.py
+index b73275c..af79b96 100644
+--- a/tests/queries/tests.py
++++ b/tests/queries/tests.py
+@@ -3753,6 +3753,40 @@ class NullJoinPromotionOrTest(TestCase):
+         self.assertEqual(str(qs.query).count("INNER JOIN"), 1)
+         self.assertEqual(list(qs), [self.a2])
+ 
++    def test_xor_promotion(self):
++        fk1 = FK1.objects.create(f1="match", f2="value")
++        with_relation = BaseA.objects.create(a=fk1)
++        without_relation = BaseA.objects.create()
++
++        queryset = BaseA.objects.filter(
++            Q(a__f1__isnull=False) ^ Q(pk=without_relation.pk)
++        ).order_by("pk")
++        self.assertEqual(str(queryset.query).count(" LEFT OUTER JOIN "), 1)
++        self.assertSequenceEqual(queryset, [with_relation, without_relation])
++
++        queryset = BaseA.objects.filter(Q(a__f1="match") ^ Q(a__f2="other")).order_by(
++            "pk"
++        )
++        self.assertEqual(str(queryset.query).count(" INNER JOIN "), 1)
++        self.assertSequenceEqual(queryset, [with_relation])
++
++    def test_negated_xor_promotion(self):
++        fk1 = FK1.objects.create(f1="match", f2="value")
++        with_relation = BaseA.objects.create(a=fk1)
++        without_relation = BaseA.objects.create()
++
++        queryset = BaseA.objects.filter(
++            ~(Q(a__f1__isnull=True) ^ Q(pk=without_relation.pk))
++        ).order_by("pk")
++        self.assertEqual(str(queryset.query).count(" LEFT OUTER JOIN "), 1)
++        self.assertSequenceEqual(queryset, [with_relation, without_relation])
++
++        queryset = BaseA.objects.filter(
++            ~(~Q(a__f1__isnull=False) ^ Q(pk=without_relation.pk))
++        ).order_by("pk")
++        self.assertEqual(str(queryset.query).count(" LEFT OUTER JOIN "), 1)
++        self.assertSequenceEqual(queryset, [with_relation, without_relation])
++
+     def test_null_join_demotion(self):
+         qs = ModelA.objects.filter(Q(b__name__isnull=False) & Q(b__name__isnull=True))
+         self.assertIn(" INNER JOIN ", str(qs.query))

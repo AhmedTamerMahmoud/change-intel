@@ -1,0 +1,33 @@
+diff --git a/shop/app.py b/shop/app.py
+index 6ee51b9..1382571 100644
+--- a/shop/app.py
++++ b/shop/app.py
+@@ -49,7 +49,8 @@ def get_order(order_id):
+ @login_required
+ def list_orders():
+     status = request.args.get("status", "open")
+-    return jsonify(db.list_orders(g.user["id"], status))
++    page = max(1, request.args.get("page", 1, type=int))
++    return jsonify(db.list_orders(g.user["id"], status, page))
+ 
+ 
+ @app.get("/products/search")
+diff --git a/shop/db.py b/shop/db.py
+index 30981ef..9049b48 100644
+--- a/shop/db.py
++++ b/shop/db.py
+@@ -41,10 +41,11 @@ def get_order(order_id):
+     return dict(row) if row else None
+ 
+ 
+-def list_orders(user_id, status):
++def list_orders(user_id, status, page=1, per_page=20):
+     with connect() as conn:
+-        rows = conn.execute("SELECT id, total, status FROM orders WHERE user_id = ? AND status = ?",
+-                            (user_id, status))
++        rows = conn.execute("SELECT id, total, status FROM orders WHERE user_id = ? AND status = ? "
++                            "ORDER BY id DESC LIMIT ? OFFSET ?",
++                            (user_id, status, per_page, (page - 1) * per_page))
+         return [dict(r) for r in rows]
+ 
+ 

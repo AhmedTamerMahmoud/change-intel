@@ -1,0 +1,218 @@
+# Taint rules for Node.js web apps (Express, Koa, Nest controllers, Next API routes).
+rules:
+  - id: sg-js-sqli
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data flows into a SQL string. Use placeholders / tagged templates (sql``), never string building.
+    metadata: {category: data_access, min_risk: high, cwe: "CWE-89"}
+    pattern-sources: &js-sources
+      - pattern-either:
+          - pattern: $REQ.query
+          - pattern: $REQ.body
+          - pattern: $REQ.params
+          - pattern: $REQ.headers
+          - pattern: $REQ.cookies
+          - pattern: $CTX.request.body
+          - pattern: $CTX.request.query
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.query($Q, ...)
+              - pattern: $DB.execute($Q, ...)
+              - pattern: $DB.raw($Q, ...)
+              - pattern: $DB.$queryRawUnsafe($Q, ...)
+              - pattern: $DB.$executeRawUnsafe($Q, ...)
+              - pattern: $DB.whereRaw($Q, ...)
+              - pattern: $DB.orderByRaw($Q, ...)
+              - pattern: $SEQ.literal($Q)
+          - focus-metavariable: $Q
+    pattern-sanitizers: &js-sanitizers
+      - pattern-either:
+          - pattern: parseInt(...)
+          - pattern: Number(...)
+          - pattern: Number.parseInt(...)
+
+  - id: sg-js-command-injection
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data reaches a shell command (child_process.exec / execSync / shell:true).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-78"}
+    pattern-sources: *js-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: child_process.exec($CMD, ...)
+              - pattern: child_process.execSync($CMD, ...)
+              - pattern: require('child_process').exec($CMD, ...)
+              - pattern: require('child_process').execSync($CMD, ...)
+              - pattern: 'child_process.spawn($CMD, ..., {..., shell: true, ...})'
+              - pattern: 'child_process.spawnSync($CMD, ..., {..., shell: true, ...})'
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CP.exec($CMD, ...)
+                      - pattern: $CP.execSync($CMD, ...)
+                  - metavariable-regex:
+                      metavariable: $CP
+                      regex: ^(cp|childProcess|child_process|proc|shell)$
+          - focus-metavariable: $CMD
+    pattern-sanitizers: *js-sanitizers
+
+  - id: sg-js-code-injection
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data is evaluated as code (eval / Function / vm).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-94"}
+    pattern-sources: *js-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: new Function(...)
+          - pattern: Function(...)
+          - pattern: vm.runInNewContext(...)
+          - pattern: vm.runInThisContext(...)
+          - pattern: vm.runInContext(...)
+          - pattern: new vm.Script(...)
+          - pattern: setTimeout($CODE, ...)
+          - pattern: setInterval($CODE, ...)
+
+  - id: sg-js-ssrf
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data controls the URL of an outbound request (SSRF).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-918"}
+    pattern-sources: *js-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($URL, ...)
+              - pattern: axios($URL, ...)
+              - pattern: axios.$M($URL, ...)
+              - pattern: got($URL, ...)
+              - pattern: got.$M($URL, ...)
+              - pattern: http.get($URL, ...)
+              - pattern: https.get($URL, ...)
+              - pattern: http.request($URL, ...)
+              - pattern: https.request($URL, ...)
+              - pattern: request($URL, ...)
+              - pattern: needle.$M($URL, ...)
+              - pattern: superagent.$M($URL, ...)
+          - focus-metavariable: $URL
+    pattern-sanitizers:
+      - patterns:
+          - pattern: "`$PREFIX${...}...`"
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: ^https?://[^/$]+/
+      - patterns:
+          - pattern: |
+              "$PREFIX" + $X
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: ^https?://[^/]+/
+
+  - id: sg-js-path-traversal
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data is used as a file path (path traversal). Use path.basename and check the resolved path stays in the base directory.
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-22"}
+    pattern-sources: *js-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.$F($P, ...)
+              - pattern: fsPromises.$F($P, ...)
+              - pattern: fs.promises.$F($P, ...)
+              - pattern: $RES.sendFile($P, ...)
+              - pattern: $RES.download($P, ...)
+              - pattern: require($P)
+          - focus-metavariable: $P
+    pattern-sanitizers:
+      - pattern: path.basename(...)
+
+  - id: sg-js-open-redirect
+    mode: taint
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Request data is used as a redirect target (open redirect).
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-601"}
+    pattern-sources: *js-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.redirect($URL)
+              - pattern: $RES.redirect($STATUS, $URL)
+              - pattern: $CTX.redirect($URL)
+          - focus-metavariable: $URL
+
+  - id: sg-js-reflected-xss
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Request data is written into an HTML response without escaping (reflected XSS).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-79"}
+    pattern-sources: *js-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.send($BODY)
+              - pattern: $RES.write($BODY)
+              - pattern: $RES.end($BODY)
+          - focus-metavariable: $BODY
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: escape(...)
+          - pattern: escapeHtml(...)
+          - pattern: encodeURIComponent(...)
+          - pattern: DOMPurify.sanitize(...)
+          - pattern: sanitizeHtml(...)
+          - pattern: xss(...)
+          - pattern: JSON.stringify(...)
+
+  - id: sg-js-nosql-injection
+    mode: taint
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Request data is used as a MongoDB filter / $where (operator injection). Cast fields to strings.
+    metadata: {category: data_access, min_risk: medium, cwe: "CWE-943"}
+    pattern-sources: *js-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $M.find($Q, ...)
+              - pattern: $M.findOne($Q, ...)
+              - pattern: $M.findOneAndUpdate($Q, ...)
+              - pattern: $M.updateOne($Q, ...)
+              - pattern: $M.deleteOne($Q, ...)
+              - pattern: $M.deleteMany($Q, ...)
+              - pattern: $M.countDocuments($Q, ...)
+          - focus-metavariable: $Q
+          - pattern-not-inside: $ARR.find(($X) => ...)
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: String(...)
+          - pattern: Number(...)
+          - pattern: parseInt(...)
+          - pattern: mongoSanitize(...)
+          - pattern: sanitize(...)
+
+  - id: sg-js-prototype-pollution
+    mode: taint
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Request data is deep-merged into an object (prototype pollution).
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-1321"}
+    pattern-sources: *js-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: _.merge(...)
+          - pattern: _.mergeWith(...)
+          - pattern: _.defaultsDeep(...)
+          - pattern: _.set($OBJ, ...)
+          - pattern: merge(...)
+          - pattern: deepmerge(...)
+          - pattern: $.extend(true, ...)

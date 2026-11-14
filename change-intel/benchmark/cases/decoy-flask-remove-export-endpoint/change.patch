@@ -1,0 +1,41 @@
+diff --git a/shop/app.py b/shop/app.py
+index 6ee51b9..f789834 100644
+--- a/shop/app.py
++++ b/shop/app.py
+@@ -1,8 +1,7 @@
+ """Small demo shop used by the change-intel benchmark (synthetic, not a real product)."""
+ import os
+-import subprocess
+ 
+-from flask import Flask, abort, g, jsonify, request, send_file, session
++from flask import Flask, abort, g, jsonify, request, session
+ 
+ from shop import db
+ from shop.auth import admin_required, check_password, hash_password, login_required
+@@ -15,9 +14,6 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True
+ app.config["SESSION_COOKIE_SECURE"] = True
+ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+ 
+-EXPORT_DIR = os.path.join(os.path.dirname(__file__), "exports")
+-
+-
+ @app.post("/login")
+ def login():
+     data = request.get_json(force=True)
+@@ -65,16 +61,6 @@ def admin_users():
+     return jsonify(db.list_users())
+ 
+ 
+-@app.post("/admin/reports/export")
+-@admin_required
+-def export_report():
+-    name = request.get_json(force=True).get("name", "daily")
+-    if not name.isalnum():
+-        abort(400)
+-    subprocess.run(["python", "-m", "shop.reports", "--name", name], check=True, timeout=60)
+-    return send_file(os.path.join(EXPORT_DIR, f"{name}.csv"))
+-
+-
+ @app.get("/health")
+ def health():
+     return jsonify({"status": "ok", "version": settings.version})

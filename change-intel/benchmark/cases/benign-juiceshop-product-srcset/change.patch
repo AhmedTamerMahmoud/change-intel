@@ -1,0 +1,134 @@
+From 7265d4df4c1d448e0b59e112e4833ba2767403f9
+Subject: Also set the background image via a source set to have the browser really only load one format
+
+
+diff --git a/frontend/src/app/product/product.component.html b/frontend/src/app/product/product.component.html
+index 3e3a9376..d7c24900 100644
+--- a/frontend/src/app/product/product.component.html
++++ b/frontend/src/app/product/product.component.html
+@@ -29,12 +29,7 @@
+       matTooltip="Click for more information"
+       matTooltipPosition="above"
+     >
+-      <div
+-        class="image-container"
+-        [style.background-image]="
+-          'url(\'assets/public/images/products/' + product.image + '\')'
+-        "
+-      >
++      <div class="image-container" [style.background-image]="backgroundImage()">
+         <app-product-image [alternateImages]="product.alternateImages">
+           <img
+             mat-card-image
+diff --git a/frontend/src/app/product/product.component.spec.ts b/frontend/src/app/product/product.component.spec.ts
+index 9ff3a2c0..bf24d563 100644
+--- a/frontend/src/app/product/product.component.spec.ts
++++ b/frontend/src/app/product/product.component.spec.ts
+@@ -11,7 +11,7 @@ import { provideZoneChangeDetection } from '@angular/core'
+ 
+ import { ProductComponent } from './product.component'
+ import { ProductDetailsComponent } from '../product-details/product-details.component'
+-import { type Product, type ProductTableEntry } from '../Models/product.model'
++import { type AlternateImage, type Product, type ProductTableEntry } from '../Models/product.model'
+ import { ProductService } from '../Services/product.service'
+ import { BasketService } from '../Services/basket.service'
+ import { SnackBarHelperService } from '../Services/snack-bar-helper.service'
+@@ -355,4 +355,53 @@ describe('ProductComponent', () => {
+             expect(compiled.querySelector('aside.ribbon-sold')).toBeTruthy()
+         })
+     })
++
++    describe('backgroundImage', () => {
++        const avifCandidates = [
++            { file: 'apple_juice-1x.avif', format: 'image/avif', density: '1x' },
++            { file: 'apple_juice-2x.avif', format: 'image/avif', density: '2x' },
++            { file: 'apple_juice-3x.avif', format: 'image/avif', density: '3x' }
++        ] as AlternateImage[]
++
++        it('should fall back to a plain url when the product has no alternate images', () => {
++            expect(component.backgroundImage()).toBe('url("assets/public/images/products/apple_juice.jpg")')
++        })
++
++        it('should offer every alternate image ahead of the original as an image-set', () => {
++            fixture.componentRef.setInput('item', { ...testProduct, alternateImages: avifCandidates })
++            expect(component.backgroundImage()).toBe(
++                'image-set(' +
++                'url("assets/public/images/products/apple_juice-1x.avif") type("image/avif") 1x, ' +
++                'url("assets/public/images/products/apple_juice-2x.avif") type("image/avif") 2x, ' +
++                'url("assets/public/images/products/apple_juice-3x.avif") type("image/avif") 3x, ' +
++                'url("assets/public/images/products/apple_juice.jpg") 1x)'
++            )
++        })
++
++        it('should pick the same candidates as the picture element so neither triggers an extra download', () => {
++            fixture.componentRef.setInput('item', { ...testProduct, alternateImages: avifCandidates })
++            fixture.detectChanges()
++            const compiled: HTMLElement = fixture.nativeElement
++            const srcset = compiled.querySelector('picture source[type="image/avif"]')?.getAttribute('srcset')
++            for (const candidate of avifCandidates) {
++                expect(srcset).toContain(`assets/public/images/products/${candidate.file} ${candidate.density}`)
++                expect(component.backgroundImage()).toContain(`url("assets/public/images/products/${candidate.file}")`)
++            }
++        })
++
++        it('should skip width-based candidates that image-set cannot express', () => {
++            fixture.componentRef.setInput('item', {
++                ...testProduct,
++                alternateImages: [
++                    { file: 'apple_juice-2x.avif', format: 'image/avif', density: '2x' },
++                    { file: 'apple_juice-800.avif', format: 'image/avif', width: '800w' }
++                ] as AlternateImage[]
++            })
++            expect(component.backgroundImage()).toBe(
++                'image-set(' +
++                'url("assets/public/images/products/apple_juice-2x.avif") type("image/avif") 2x, ' +
++                'url("assets/public/images/products/apple_juice.jpg") 1x)'
++            )
++        })
++    })
+ })
+diff --git a/frontend/src/app/product/product.component.ts b/frontend/src/app/product/product.component.ts
+index e92be9c0..5045be70 100644
+--- a/frontend/src/app/product/product.component.ts
++++ b/frontend/src/app/product/product.component.ts
+@@ -4,7 +4,7 @@
+  */
+ 
+ /* eslint-disable @typescript-eslint/prefer-for-of */
+-import { Component, inject, input, ChangeDetectionStrategy } from '@angular/core'
++import { Component, computed, inject, input, ChangeDetectionStrategy } from '@angular/core'
+ import { BasketService } from '../Services/basket.service'
+ import { ProductService } from '../Services/product.service'
+ import { SnackBarHelperService } from '../Services/snack-bar-helper.service'
+@@ -18,6 +18,8 @@ import { ProductDetailsComponent } from '../product-details/product-details.comp
+ import { ProductImageComponent } from '../product-image/product-image.component'
+ import { MatDialog } from '@angular/material/dialog'
+ 
++const IMAGE_BASE_PATH = 'assets/public/images/products/'
++
+ @Component({
+   changeDetection: ChangeDetectionStrategy.Eager,
+   selector: 'app-product',
+@@ -37,6 +39,22 @@ export class ProductComponent {
+   isLoggedIn = input.required<boolean>()
+   isDeluxe = input.required<boolean>()
+ 
++  /* Mirrors the candidates of <app-product-image> so the blurred backdrop reuses the image
++     already fetched by the <picture> instead of downloading the fallback on top of it */
++  readonly backgroundImage = computed(() => {
++    const product = this.item()
++    const fallback = `url("${IMAGE_BASE_PATH}${product.image}")`
++    /* image-set() only understands resolution descriptors, so width-based candidates are left out */
++    const candidates = (product.alternateImages ?? []).filter((image) => image.density)
++    if (candidates.length === 0) {
++      return fallback
++    }
++    return `image-set(${[
++      ...candidates.map((image) => `url("${IMAGE_BASE_PATH}${image.file}") type("${image.format}") ${image.density}`),
++      `${fallback} 1x`
++    ].join(', ')})`
++  })
++
+   addToBasket(id?: number) {
+     if (id == null) {
+       return

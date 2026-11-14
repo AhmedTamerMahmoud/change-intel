@@ -1,0 +1,134 @@
+# Taint rules for Go web apps (net/http, gin, echo, chi, gorilla/mux).
+rules:
+  - id: sg-go-sqli
+    mode: taint
+    languages: [go]
+    severity: ERROR
+    message: Request data flows into a SQL string. Use placeholders ($1 / ?) with arguments.
+    metadata: {category: data_access, min_risk: high, cwe: "CWE-89"}
+    pattern-sources: &go-sources
+      - pattern-either:
+          - pattern: $R.URL.Query().Get(...)
+          - pattern: $R.URL.Query()
+          - pattern: $R.FormValue(...)
+          - pattern: $R.PostFormValue(...)
+          - pattern: $R.Header.Get(...)
+          - pattern: $R.URL.Path
+          - pattern: $R.Body
+          - pattern: mux.Vars(...)
+          - pattern: chi.URLParam(...)
+          - patterns:  # gin / echo handlers: the context is conventionally c / ctx
+              - pattern-either:
+                  - pattern: $C.Query(...)
+                  - pattern: $C.DefaultQuery(...)
+                  - pattern: $C.Param(...)
+                  - pattern: $C.PostForm(...)
+                  - pattern: $C.GetHeader(...)
+                  - pattern: $C.QueryParam(...)
+                  - pattern: $C.QueryParams()
+              - metavariable-regex:
+                  metavariable: $C
+                  regex: ^(c|ctx|gc|ec)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.Query($Q, ...)
+              - pattern: $DB.QueryRow($Q, ...)
+              - pattern: $DB.Exec($Q, ...)
+              - pattern: $DB.QueryContext($CTX, $Q, ...)
+              - pattern: $DB.QueryRowContext($CTX, $Q, ...)
+              - pattern: $DB.ExecContext($CTX, $Q, ...)
+              - pattern: $DB.Raw($Q, ...)
+              - pattern: $DB.Where($Q, ...)
+              - pattern: $DB.Order($Q)
+              - pattern: $DB.Select($DEST, $Q, ...)
+              - pattern: $DB.Get($DEST, $Q, ...)
+          - metavariable-regex:  # not the request/context objects (c.Query("x") is a source)
+              metavariable: $DB
+              regex: ^(?!(?:c|ctx|gc|ec|r|req|u|url)$)
+          - focus-metavariable: $Q
+    pattern-sanitizers: &go-sanitizers
+      - pattern-either:
+          - pattern: strconv.Atoi(...)
+          - pattern: strconv.ParseInt(...)
+          - pattern: uuid.Parse(...)
+
+  - id: sg-go-command-injection
+    mode: taint
+    languages: [go]
+    severity: ERROR
+    message: Request data reaches an OS command (exec.Command).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-78"}
+    pattern-sources: *go-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: exec.Command(...)
+          - pattern: exec.CommandContext(...)
+          - pattern: syscall.Exec(...)
+    pattern-sanitizers: *go-sanitizers
+
+  - id: sg-go-ssrf
+    mode: taint
+    languages: [go]
+    severity: ERROR
+    message: Request data controls the URL of an outbound request (SSRF).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-918"}
+    pattern-sources: *go-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: http.Get($U)
+              - pattern: http.Head($U)
+              - pattern: http.Post($U, ...)
+              - pattern: http.NewRequest($M, $U, ...)
+              - pattern: http.NewRequestWithContext($CTX, $M, $U, ...)
+              - patterns:
+                  - pattern: $CL.Get($U)
+                  - metavariable-regex:
+                      metavariable: $CL
+                      regex: ^(client|httpClient|hc|cl|http\.DefaultClient)$
+          - focus-metavariable: $U
+
+  - id: sg-go-path-traversal
+    mode: taint
+    languages: [go]
+    severity: ERROR
+    message: Request data is used as a file path (path traversal). Clean it and check it stays under the base directory.
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-22"}
+    pattern-sources: *go-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.Open($P)
+              - pattern: os.OpenFile($P, ...)
+              - pattern: os.ReadFile($P)
+              - pattern: os.WriteFile($P, ...)
+              - pattern: os.Create($P)
+              - pattern: os.Remove($P)
+              - pattern: os.RemoveAll($P)
+              - pattern: ioutil.ReadFile($P)
+              - pattern: ioutil.WriteFile($P, ...)
+              - pattern: http.ServeFile($W, $R, $P)
+              - patterns:
+                  - pattern: $C.File($P)
+                  - metavariable-regex:
+                      metavariable: $C
+                      regex: ^(c|ctx|gc)$
+          - focus-metavariable: $P
+    pattern-sanitizers:
+      - pattern: filepath.Base(...)
+      - pattern: path.Base(...)
+
+  - id: sg-go-open-redirect
+    mode: taint
+    languages: [go]
+    severity: WARNING
+    message: Request data is used as a redirect target (open redirect).
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-601"}
+    pattern-sources: *go-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: http.Redirect($W, $R, $U, $CODE)
+              - pattern: $C.Redirect($CODE, $U)
+          - focus-metavariable: $U

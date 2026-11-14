@@ -1,0 +1,60 @@
+From f23cd4f095676af2d17681ab447fb014802dd869
+Subject: 📝 Clarify boolean query parameter parsing (#16569)
+
+
+diff --git a/docs/en/docs/tutorial/query-params.md b/docs/en/docs/tutorial/query-params.md
+index cb89e23..a744952 100644
+--- a/docs/en/docs/tutorial/query-params.md
++++ b/docs/en/docs/tutorial/query-params.md
+@@ -107,7 +107,13 @@ or
+ http://127.0.0.1:8000/items/foo?short=yes
+ ```
+ 
+-or any other case variation (uppercase, first letter in uppercase, etc), your function will see the parameter `short` with a `bool` value of `True`. Otherwise as `False`.
++or any other case variation (uppercase, first letter in uppercase, etc), your function will see the parameter `short` with a `bool` value of `True`.
++
++Values such as `0`, `false`, `off`, and `no` (including case variations) are converted to `False`.
++
++If `short` is omitted, **FastAPI** uses its default value, which is `False` in this example.
++
++An empty value (`?short=`) or an unrecognized value (for example, `?short=maybe`) produces a `422` validation error.
+ 
+ 
+ ## Multiple path and query parameters { #multiple-path-and-query-parameters }
+diff --git a/tests/test_tutorial/test_query_params/test_tutorial003.py b/tests/test_tutorial/test_query_params/test_tutorial003.py
+index 2951f1a..151abef 100644
+--- a/tests/test_tutorial/test_query_params/test_tutorial003.py
++++ b/tests/test_tutorial/test_query_params/test_tutorial003.py
+@@ -50,6 +50,32 @@ def test_read_user_item(client: TestClient, path, expected_json):
+     assert response.json() == expected_json
+ 
+ 
++@pytest.mark.parametrize("short", ["0", "false", "off", "no", "FaLsE"])
++def test_boolean_query_false(client: TestClient, short: str):
++    response = client.get("/items/foo", params={"short": short})
++    assert response.status_code == 200
++    assert response.json() == {
++        "item_id": "foo",
++        "description": "This is an amazing item that has a long description",
++    }
++
++
++@pytest.mark.parametrize("short", ["", "maybe"])
++def test_invalid_boolean_query(client: TestClient, short: str):
++    response = client.get("/items/foo", params={"short": short})
++    assert response.status_code == 422
++    assert response.json() == {
++        "detail": [
++            {
++                "type": "bool_parsing",
++                "loc": ["query", "short"],
++                "msg": "Input should be a valid boolean, unable to interpret input",
++                "input": short,
++            }
++        ]
++    }
++
++
+ def test_openapi_schema(client: TestClient):
+     response = client.get("/openapi.json")
+     assert response.status_code == 200

@@ -1,0 +1,134 @@
+"""Policy guard: the only code that builds the final assessment.
+
+Hard rule (SPEC): the AI can only add tests or raise risk.
+  risk_level      = max(deterministic floor, model risk)
+  categories      = signal categories ∪ model categories (a signal category is never dropped)
+  tests.baseline  = the catalogue baseline, always, unchanged
+  tests.added     = catalogue tests matched by category and risk ∪ model-suggested tests that exist
+                    in the catalogue (unknown ids are dropped and reported in meta)
+  human_review    = risk_level >= high, or the model's answer was invalid
+"""
+
+from __future__ import annotations
+
+from .config import CATEGORIES, RISKS, SCHEMA_VERSION, max_risk, risk_rank
+from .policy import Catalogue
+from .signals import floor as signal_floor
+
+_CONF = {"none": 0.3, "low": 0.4, "medium": 0.6, "high": 0.8, "critical": 0.9}
+
+
+def _signal_categories(signals: list[dict]) -> dict[str, dict]:
+    cats: dict[str, dict] = {}
+    for s in signals:
+        c = cats.setdefault(s["category"], {"name": s["category"], "confidence": 0.0, "evidence": []})
+        c["confidence"] = max(c["confidence"], _CONF.get(s["min_risk"], 0.4))
+        if len(c["evidence"]) < 5:
+            loc = str(s["line"]) if s.get("line") else ""
+            c["evidence"].append({"file": s.get("file", ""), "lines": loc,
+                                  "why": f"[{s['source']}:{s['id']}] {s.get('message', '')}"[:300]})
+    return cats
+
+
+def deterministic_relevance(signals: list[dict]) -> bool:
+    """Without a model: relevant when any signal is at least medium, or a content/semgrep rule fired."""
+    return any(risk_rank(s["min_risk"]) >= risk_rank("medium") or s["source"] != "path" for s in signals)
+
+
+def template_explanation(signals: list[dict], risk: str, files: int) -> str:
+    if not signals:
+        return (f"No deterministic security signal in {files} changed file(s). "
+                "Only the mandatory baseline scans run.")
+    top = sorted(signals, key=lambda s: -risk_rank(s["min_risk"]))[:3]
+    parts = []
+    for s in top:
+        loc = f"{s['file']}:{s['line']}" if s.get("line") else s["file"]
+        parts.append(f"{s['message']} ({loc}, {s['category']}, {s['min_risk']})")
+    cats = sorted({s["category"] for s in signals})
+    return (f"Rules-only assessment: {len(signals)} signal(s) in {', '.join(cats)}; risk {risk}. "
+            f"Strongest: " + "; ".join(parts) + ".")
+
+
+def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_name: str,
+             verdict: dict | None = None, errors: list[str] | None = None,
+             files_changed: int = 0) -> tuple[dict, dict]:
+    """Build the assessment from signals and an optional (already validated) model verdict.
+
+    Returns (assessment, notes) where notes holds what the guard changed or dropped.
+    """
+    errors = list(errors or [])
+    notes: dict = {"dropped_tests": [], "raised_to_floor": False, "kept_signal_categories": []}
+    fl = signal_floor(signals)
+    cats = _signal_categories(signals)
+    model_ok = verdict is not None
+
+    if model_ok:
+        risk = verdict["risk_level"]
+        if risk_rank(risk) < risk_rank(fl):
+            notes["raised_to_floor"] = True
+        risk = max_risk(risk, fl)
+        model_cats = {c["name"] for c in verdict["categories"]}
+        for c in verdict["categories"]:
+            cur = cats.get(c["name"])
+            if cur is None:
+                cats[c["name"]] = {"name": c["name"], "confidence": c["confidence"], "evidence": c["evidence"][:5]}
+            else:
+                cur["confidence"] = max(cur["confidence"], c["confidence"])
+                cur["evidence"] = (c["evidence"] + cur["evidence"])[:6]
+        notes["kept_signal_categories"] = sorted(set(cats) - model_cats)
+        relevant = bool(verdict["security_relevant"]) or risk_rank(risk) >= risk_rank("medium")
+        explanation = verdict["explanation"].strip()
+    else:
+        risk = fl
+        relevant = deterministic_relevance(signals)
+        explanation = template_explanation(signals, risk, files_changed)
+
+    names = sorted(cats, key=CATEGORIES.index)
+    added: dict[str, dict] = {}
+    for tid in catalogue.selected_for(names, risk):
+        spec = catalogue.tests[tid]
+        hit = [c for c in names if c in spec.categories]
+        added[tid] = {"id": tid, "reason": f"policy: {', '.join(hit)} at risk {risk}", "categories": hit}
+    if model_ok:
+        for t in verdict.get("suggested_tests", []):
+            tid = t["id"]
+            if tid in catalogue.baseline or tid in added:
+                if tid in added and t.get("reason"):
+                    added[tid]["reason"] += f"; model: {t['reason']}"[:300]
+                continue
+            if tid not in catalogue.tests:
+                notes["dropped_tests"].append(tid)
+                continue
+            spec = catalogue.tests[tid]
+            added[tid] = {"id": tid, "reason": f"model: {t.get('reason', '')}"[:300],
+                          "categories": [c for c in spec.categories if c in names] or list(spec.categories)}
+
+    assessment = {
+        "schema": SCHEMA_VERSION,
+        "change_id": change_id,
+        "security_relevant": bool(relevant),
+        "risk_level": risk,
+        "deterministic_floor": fl,
+        "categories": [cats[n] for n in names],
+        "signals": signals,
+        "explanation": explanation,
+        "tests": {"baseline": list(catalogue.baseline), "added": sorted(added.values(), key=lambda t: t["id"])},
+        "human_review": risk_rank(risk) >= risk_rank("high") or (model_name != "none" and not model_ok),
+        "model": model_name,
+        "errors": errors,
+    }
+    check_invariants(assessment, catalogue)
+    return assessment, notes
+
+
+def check_invariants(a: dict, catalogue: Catalogue) -> None:
+    """Fail loudly if the guard itself is wrong (a bug here must never ship a weaker assessment)."""
+    assert a["tests"]["baseline"] == list(catalogue.baseline), "baseline changed"
+    assert a["risk_level"] in RISKS and a["deterministic_floor"] in RISKS
+    assert risk_rank(a["risk_level"]) >= risk_rank(a["deterministic_floor"]), "risk below floor"
+    assert a["deterministic_floor"] == signal_floor(a["signals"]), "floor does not match signals"
+    if risk_rank(a["risk_level"]) >= risk_rank("high"):
+        assert a["human_review"], "high risk without human review"
+    assert all(t["id"] in catalogue.tests for t in a["tests"]["added"]), "unknown test added"
+    names = {c["name"] for c in a["categories"]}
+    assert {s["category"] for s in a["signals"]} <= names, "signal category dropped"

@@ -1,0 +1,122 @@
+# Taint rules for Ruby on Rails.
+rules:
+  - id: sg-rb-sqli
+    mode: taint
+    languages: [ruby]
+    severity: ERROR
+    message: Request params flow into a SQL string (ActiveRecord where/order/find_by_sql/execute). Use hash conditions or ? placeholders.
+    metadata: {category: data_access, min_risk: high, cwe: "CWE-89"}
+    pattern-sources: &rb-sources
+      - pattern-either:
+          - pattern: params
+          - pattern: params[...]
+          - pattern: cookies[...]
+          - pattern: request.$ATTR
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $M.where($Q, ...)
+              - pattern: $M.order($Q, ...)
+              - pattern: $M.reorder($Q, ...)
+              - pattern: $M.group($Q, ...)
+              - pattern: $M.having($Q, ...)
+              - pattern: $M.select($Q, ...)
+              - pattern: $M.pluck($Q, ...)
+              - pattern: $M.joins($Q, ...)
+              - pattern: $M.find_by_sql($Q, ...)
+              - pattern: $M.count_by_sql($Q, ...)
+              - pattern: $M.exists?($Q)
+              - pattern: $M.delete_all($Q)
+              - pattern: $M.update_all($Q, ...)
+              - pattern: $CONN.execute($Q, ...)
+              - pattern: $CONN.select_all($Q, ...)
+              - pattern: $CONN.exec_query($Q, ...)
+          - focus-metavariable: $Q
+          - pattern-not: |
+              {...}
+    pattern-sanitizers: &rb-sanitizers
+      - pattern-either:
+          - pattern: $X.to_i
+          - pattern: $X.to_f
+          - pattern: Integer(...)
+          - pattern: $CONN.quote(...)
+          - pattern: sanitize_sql(...)
+          - pattern: sanitize_sql_array(...)
+
+  - id: sg-rb-command-injection
+    mode: taint
+    languages: [ruby]
+    severity: ERROR
+    message: Request params reach a shell command (system / exec / backticks / IO.popen / Open3).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-78"}
+    pattern-sources: *rb-sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: system($CMD)
+              - pattern: exec($CMD)
+              - pattern: spawn($CMD)
+              - pattern: "`...`"
+              - pattern: IO.popen($CMD, ...)
+              - pattern: Open3.$F($CMD, ...)
+              - pattern: Kernel.open($CMD, ...)
+              - pattern: open($CMD, ...)
+          - focus-metavariable: $CMD
+    pattern-sanitizers:
+      - pattern: Shellwords.escape(...)
+      - pattern: $X.shellescape
+
+  - id: sg-rb-code-injection
+    mode: taint
+    languages: [ruby]
+    severity: ERROR
+    message: Request params are evaluated, used as a class / method name, or deserialized (RCE).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-94"}
+    pattern-sources: *rb-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: instance_eval(...)
+          - pattern: class_eval(...)
+          - pattern: $X.constantize
+          - pattern: $X.safe_constantize
+          - pattern: $O.send(...)
+          - pattern: $O.public_send(...)
+          - pattern: Marshal.load(...)
+          - pattern: YAML.unsafe_load(...)
+          - pattern: 'render(inline: ...)'
+
+  - id: sg-rb-path-traversal
+    mode: taint
+    languages: [ruby]
+    severity: ERROR
+    message: Request params are used as a file path (path traversal).
+    metadata: {category: input_handling, min_risk: high, cwe: "CWE-22"}
+    pattern-sources: *rb-sources
+    pattern-sinks:
+      - pattern-either:
+          - pattern: send_file(...)
+          - pattern: File.read(...)
+          - pattern: File.open(...)
+          - pattern: File.new(...)
+          - pattern: File.delete(...)
+          - pattern: IO.read(...)
+          - pattern: Rails.root.join(...)
+          - pattern: 'render(file: ...)'
+    pattern-sanitizers:
+      - pattern: File.basename(...)
+
+  - id: sg-rb-open-redirect
+    mode: taint
+    languages: [ruby]
+    severity: WARNING
+    message: Request params are used as a redirect target (open redirect).
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-601"}
+    pattern-sources: *rb-sources
+    pattern-sinks:
+      - patterns:
+          - pattern: redirect_to($URL, ...)
+          - focus-metavariable: $URL
+    pattern-sanitizers:
+      - pattern: url_for(...)
+      - pattern: $X.to_i

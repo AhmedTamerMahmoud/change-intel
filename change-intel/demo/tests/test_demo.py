@@ -1,0 +1,111 @@
+"""The end-to-end demo: patches apply, expected assessments drive the right tests, repo setup works."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+DEMO = Path(__file__).resolve().parents[1]
+PROJECT = DEMO.parent
+sys.path.insert(0, str(PROJECT / "ci"))
+sys.path.insert(0, str(DEMO))
+
+import guard_check  # noqa: E402
+import matrix  # noqa: E402
+from ci_common import load_assessment, load_catalogue, select_tests  # noqa: E402
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+PATCHES = sorted((DEMO / "patches").glob("*.patch"))
+
+
+def test_three_patches():
+    assert [p.stem for p in PATCHES] == ["01-benign", "02-dependency-bump", "03-authz-removal"]
+
+
+def changed_files(patch: Path) -> list[str]:
+    return [line[len("+++ b/"):] for line in patch.read_text(encoding="utf-8").splitlines() if line.startswith("+++ b/")]
+
+
+def test_patch_contents():
+    assert changed_files(PATCHES[0]) == ["templates/index.html"]
+    assert changed_files(PATCHES[1]) == ["requirements.txt"]
+    assert changed_files(PATCHES[2]) == ["app.py"]
+    p3 = PATCHES[2].read_text(encoding="utf-8")
+    assert "-@login_required" in p3 and '-    if note["owner_id"] != g.user_id:' in p3
+    p2 = PATCHES[1].read_text(encoding="utf-8")
+    assert "+pyjwt==" in p2 and "+flask==" in p2
+
+
+EXPECTED = {
+    "01-benign": ("none", [], False),
+    "02-dependency-bump": ("medium", ["sca_osv_scanner", "sca_trivy_all"], False),
+    "03-authz-removal": ("high", ["authz_two_user_tests", "authn_session_tests", "sast_semgrep_deep",
+                          "dast_zap_baseline"], True),
+}
+
+
+@pytest.mark.parametrize("name", EXPECTED)
+def test_expected_assessments(name):
+    path = DEMO / "expected" / f"{name}.json"
+    a, problems = load_assessment(path)
+    assert problems == []
+    assert guard_check.main(["--assessment", str(path)]) == 0
+    risk, added, review = EXPECTED[name]
+    sel = select_tests(load_catalogue(), a)
+    assert (sel.risk, sel.added, a["human_review"]) == (risk, added, review)
+
+
+@needs_git
+def test_setup_demo_repo(tmp_path):
+    import setup_demo_repo
+    dest = tmp_path / "demo-repo"
+    branches = setup_demo_repo.build(dest, "owner/engine", "v1", "http://127.0.0.1:5000")
+    assert branches == ["demo/01-benign", "demo/02-dependency-bump", "demo/03-authz-removal"]
+    caller = (dest / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    assert "engine-repository: owner/engine" in caller and "engine-ref: v1" in caller
+    assert (dest / ".github" / "workflows" / "change-intel.yml").is_file()
+    assert (dest / ".change-intel" / "authz.toml").is_file()
+    log = subprocess.run(["git", "log", "--format=%s", "demo/03-authz-removal"], cwd=dest, capture_output=True,
+                         text=True, check=True).stdout.splitlines()
+    assert log == ["Simplify note deletion", "Notes demo app with change-intel CI"]
+    diff = subprocess.run(["git", "diff", "main", "demo/03-authz-removal"], cwd=dest, capture_output=True,
+                          text=True, check=True).stdout
+    assert "-@login_required" in diff
+    if shutil.which("actionlint"):
+        proc = subprocess.run(["actionlint", "-no-color"], cwd=dest, capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stdout
+    with pytest.raises(SystemExit):
+        setup_demo_repo.build(dest, "owner/engine", "v1", "http://x")  # not empty
+
+
+def test_setup_rejects_bad_inputs(tmp_path):
+    import setup_demo_repo
+    with pytest.raises(SystemExit):
+        setup_demo_repo.build(tmp_path / "a", "not a repo", "main", "http://x")
+    with pytest.raises(SystemExit):
+        setup_demo_repo.build(tmp_path / "b", "o/r", "main; rm -rf /", "http://x")
+
+
+@needs_git
+def test_run_demo_offline(tmp_path, capsys):
+    import run_demo
+    assert run_demo.main(["--use-expected", "--out", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "| 03-authz-removal | high | 4 | yes | - |" in out
+    assert "| 01-benign | none | 0 | no | - |" in out
+    comment = (tmp_path / "03-authz-removal" / "comment.md").read_text(encoding="utf-8")
+    assert "**HIGH** risk · human review required" in comment
+    m = json.loads((tmp_path / "02-dependency-bump" / "matrix.json").read_text(encoding="utf-8"))
+    assert [e["id"] for e in m["include"]] == ["sast_semgrep", "sca_trivy", "secrets_gitleaks",
+                                               "sca_osv_scanner", "sca_trivy_all"]
+
+
+def test_matrix_for_demo_high(tmp_path):
+    m, info = matrix.build(load_catalogue(), json.loads((DEMO / "expected" / "03-authz-removal.json").read_text()))
+    assert info["review_required"] is True
+    assert {"authz_two_user_tests", "sast_semgrep"} <= {e["id"] for e in m["include"]}

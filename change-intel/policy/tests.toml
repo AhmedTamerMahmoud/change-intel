@@ -1,0 +1,378 @@
+# Test catalogue for the Security Change Intelligence Engine (workstream C owns this file).
+#
+# Who reads it:
+#   * the engine (workstream A) picks tests from here: final = baseline ∪ tests matched by
+#     category and risk ∪ model-suggested tests that exist here (unknown ids are dropped);
+#   * ci/matrix.py turns an assessment.json into a GitHub Actions matrix of these tests;
+#   * ci/run_test.py runs one test by id; ci/install_tools.py installs the pinned tools it needs;
+#   * ci/guard_check.py fails the pipeline if any baseline test is missing.
+#
+# Hard rule: the baseline always runs. The AI can only ADD tests from this file; it can never
+# remove a baseline test or invent a test id. Read policy/README.md before editing.
+#
+# Fields of one test ([tests.<id>]):
+#   tool              tool(s) the test uses (informational; "a+b" when two tools run)
+#   categories        SPEC categories that trigger it ([] for baseline tests)
+#   min_risk          lowest assessed risk_level that triggers it (none < low < medium < high < critical)
+#   description       purpose, one line (the engine shows this to the model)
+#   runner            how ci/run_test.py runs it:
+#                       "cmd"   run each argv list in `commands` once
+#                       "each"  run `commands` once per file matching `each` ({file} = that file)
+#                       "image" build each Dockerfile matching `each`, then run `commands` ({image})
+#                       "zap"   start the app (workflow inputs), run ZAP with `zap_script` + `zap_args`
+#                       "authz" start the app, run ci/authz/two_user.py with `authz_args`
+#   commands          argv lists (no shell). Placeholders: {target} {reports} {engine} {policy}
+#                     {base} {head} {file} {image} {app_url}
+#   applies_to        globs; if no file in the checkout matches, the test is "not_applicable" (passes)
+#   findings_exit     exit codes that mean "the tool found something" (anything else non-zero = error);
+#                     one list for all commands, or one list per command
+#   needs             tools from ci/tools.lock.toml to install first
+#   pass_env          environment variables a tool may see that are otherwise removed (tokens, API keys)
+#   needs_app         true if the test needs the target app running (workflow inputs app-start / app-url)
+#   needs_history     true if the test needs full git history (fetch-depth 0)
+#   timeout_minutes   hard timeout for the matrix job
+#   expected_runtime  typical runtime on a GitHub-hosted ubuntu runner, small/medium repo
+#   docs              upstream documentation
+
+schema = 1
+baseline = ["sast_semgrep", "sca_trivy", "secrets_gitleaks"]
+
+# ---------------------------------------------------------------------------------------------
+# Baseline: mandatory on every change. Not selected by the engine; always in the matrix.
+# ---------------------------------------------------------------------------------------------
+
+[tests.sast_semgrep]
+tool = "semgrep"
+categories = []
+description = "Semgrep default rules; only findings new since the base commit are reported"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--config", "p/default", "--metrics", "off", "--error",
+  "--baseline-commit", "{base}", "--sarif", "--output", "{reports}/semgrep.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 20
+expected_runtime = "1-4 min"
+docs = "https://semgrep.dev/docs/cli-reference"
+
+[tests.sca_trivy]
+tool = "trivy"
+categories = []
+description = "Trivy filesystem scan of lock files and manifests for known-vulnerable dependencies (HIGH/CRITICAL, fixable)"
+runner = "cmd"
+commands = [[
+  "trivy", "fs", "--scanners", "vuln", "--severity", "HIGH,CRITICAL", "--ignore-unfixed",
+  "--exit-code", "1", "--format", "sarif", "--output", "{reports}/trivy-fs.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["trivy"]
+timeout_minutes = 15
+expected_runtime = "30 s - 2 min (vulnerability DB download included)"
+docs = "https://trivy.dev/latest/docs/target/filesystem/"
+
+[tests.secrets_gitleaks]
+tool = "gitleaks"
+categories = []
+description = "Gitleaks on the commits of this change (base..head), secrets redacted in the report"
+runner = "cmd"
+commands = [[
+  "gitleaks", "git", "--log-opts={base}..{head}", "--redact", "--no-banner",
+  "--report-format", "sarif", "--report-path", "{reports}/gitleaks.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["gitleaks"]
+needs_history = true
+timeout_minutes = 10
+expected_runtime = "5-30 s"
+docs = "https://github.com/gitleaks/gitleaks#usage"
+
+# ---------------------------------------------------------------------------------------------
+# Added tests: selected per change by category + risk (and by the model, from this list only).
+# Every SPEC category has at least one test (checked by ci/tests/test_catalogue.py).
+# ---------------------------------------------------------------------------------------------
+
+# --- authorization / authentication --------------------------------------------------------
+
+[tests.authz_two_user_tests]
+tool = "two-user harness"
+categories = ["authorization", "authentication"]
+min_risk = "low"
+description = "Two-user access-control harness: user B and anonymous must not read/change user A's objects (IDOR, missing auth checks)"
+runner = "authz"
+authz_args = ["--config", "{target}/.change-intel/authz.toml", "--base-url", "{app_url}", "--report", "{reports}/authz.json"]
+applies_to = [".change-intel/authz.toml"]
+findings_exit = [1]
+needs = []
+needs_app = true
+timeout_minutes = 15
+expected_runtime = "10-60 s plus app start"
+docs = "ci/authz/README.md"
+
+[tests.authn_session_tests]
+tool = "two-user harness"
+categories = ["authentication"]
+min_risk = "medium"
+description = "Login/session checks: protected routes reject anonymous users, logout kills the session, wrong passwords fail, session cookie flags"
+runner = "authz"
+authz_args = ["--config", "{target}/.change-intel/authz.toml", "--base-url", "{app_url}", "--suite", "authn", "--report", "{reports}/authn.json"]
+applies_to = [".change-intel/authz.toml"]
+findings_exit = [1]
+needs = []
+needs_app = true
+timeout_minutes = 15
+expected_runtime = "10-30 s plus app start"
+docs = "ci/authz/README.md"
+
+# --- input_handling / data_access ----------------------------------------------------------
+
+[tests.sast_semgrep_deep]
+tool = "semgrep"
+categories = ["input_handling", "data_access", "crypto_secrets", "authentication", "security_config"]
+min_risk = "low"
+description = "Semgrep taint and injection rulesets (SQLi, command injection, XSS, OWASP Top 10) on the changed code, new findings only"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "p/owasp-top-ten", "--config", "p/sql-injection", "--config", "p/command-injection",
+  "--config", "p/xss", "--config", "p/security-audit",
+  "--sarif", "--output", "{reports}/semgrep-deep.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 30
+expected_runtime = "2-8 min"
+docs = "https://semgrep.dev/docs/writing-rules/data-flow/taint-mode/overview"
+
+[tests.dast_zap_baseline]
+tool = "zap"
+categories = ["security_config", "input_handling", "logging_errors"]
+min_risk = "low"
+description = "OWASP ZAP baseline (spider + passive scan) of the running app: headers, cookies, CORS, error/stack-trace disclosure"
+runner = "zap"
+zap_script = "zap-baseline.py"
+zap_args = ["-t", "{app_url}", "-m", "2", "-J", "zap-baseline.json", "-r", "zap-baseline.html", "-I"]
+findings_exit = [1, 2]
+needs = ["zap"]
+needs_app = true
+timeout_minutes = 20
+expected_runtime = "2-5 min plus app start"
+docs = "https://www.zaproxy.org/docs/docker/baseline-scan/"
+
+[tests.dast_zap_full]
+tool = "zap"
+categories = ["input_handling"]
+min_risk = "high"
+description = "OWASP ZAP full scan (active attacks: injection, XSS, path traversal) against the app started in the job; never against a shared environment"
+runner = "zap"
+zap_script = "zap-full-scan.py"
+zap_args = ["-t", "{app_url}", "-m", "3", "-T", "25", "-J", "zap-full.json", "-r", "zap-full.html", "-I"]
+findings_exit = [1, 2]
+needs = ["zap"]
+needs_app = true
+timeout_minutes = 45
+expected_runtime = "10-30 min plus app start"
+docs = "https://www.zaproxy.org/docs/docker/full-scan/"
+
+# --- crypto_secrets ------------------------------------------------------------------------
+
+[tests.secrets_gitleaks_history]
+tool = "gitleaks"
+categories = ["crypto_secrets"]
+min_risk = "medium"
+description = "Gitleaks over the full git history (a secret removed in this change may still sit in an older commit)"
+runner = "cmd"
+commands = [[
+  "gitleaks", "git", "--redact", "--no-banner",
+  "--report-format", "sarif", "--report-path", "{reports}/gitleaks-history.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["gitleaks"]
+needs_history = true
+timeout_minutes = 15
+expected_runtime = "10 s - 3 min (grows with history)"
+docs = "https://github.com/gitleaks/gitleaks#usage"
+
+[tests.sast_semgrep_crypto]
+tool = "semgrep"
+categories = ["crypto_secrets"]
+min_risk = "low"
+description = "Semgrep secrets, JWT and transport rulesets (weak hashes, verify=False, hardcoded keys, alg=none)"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "p/secrets", "--config", "p/jwt", "--config", "p/insecure-transport",
+  "--sarif", "--output", "{reports}/semgrep-crypto.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 20
+expected_runtime = "1-4 min"
+docs = "https://semgrep.dev/docs/cli-reference"
+
+# --- dependencies --------------------------------------------------------------------------
+
+[tests.sca_osv_scanner]
+tool = "osv-scanner"
+categories = ["dependencies"]
+min_risk = "low"
+description = "OSV-Scanner on every lock file and manifest (all severities, second vulnerability database next to Trivy's)"
+runner = "cmd"
+commands = [[
+  "osv-scanner", "scan", "source", "--recursive", "--format", "sarif",
+  "--output-file", "{reports}/osv-scanner.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["osv-scanner"]
+timeout_minutes = 15
+expected_runtime = "20 s - 2 min"
+docs = "https://google.github.io/osv-scanner/usage/"
+
+[tests.sca_trivy_all]
+tool = "trivy"
+categories = ["dependencies"]
+min_risk = "medium"
+description = "Trivy filesystem scan at every severity including unfixed issues and licenses, so a risky upgrade shows everything it brings in"
+runner = "cmd"
+commands = [[
+  "trivy", "fs", "--scanners", "vuln,license", "--severity", "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
+  "--exit-code", "1", "--format", "sarif", "--output", "{reports}/trivy-fs-all.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["trivy"]
+timeout_minutes = 15
+expected_runtime = "30 s - 2 min"
+docs = "https://trivy.dev/latest/docs/scanner/vulnerability/"
+
+# --- infrastructure_iac --------------------------------------------------------------------
+
+[tests.iac_checkov]
+tool = "checkov"
+categories = ["infrastructure_iac"]
+min_risk = "low"
+description = "Checkov policy scan of Terraform, Kubernetes, Helm, CloudFormation and other IaC in the repo"
+runner = "cmd"
+commands = [[
+  "checkov", "--directory", "{target}", "--quiet", "--compact",
+  "--output", "cli", "--output", "sarif", "--output-file-path", "console,{reports}/checkov.sarif",
+]]
+applies_to = ["**/*.tf", "**/*.tfvars", "**/*.yaml", "**/*.yml", "**/*.json", "**/Chart.yaml", "**/*.bicep"]
+findings_exit = [1]
+needs = ["checkov"]
+timeout_minutes = 20
+expected_runtime = "1-5 min"
+docs = "https://www.checkov.io/2.Basics/CLI%20Command%20Reference.html"
+
+[tests.iac_trivy_config]
+tool = "trivy"
+categories = ["infrastructure_iac", "containers"]
+min_risk = "low"
+description = "Trivy misconfiguration scan (Terraform, Kubernetes, Helm, Dockerfile, CloudFormation), HIGH/CRITICAL"
+runner = "cmd"
+commands = [[
+  "trivy", "config", "--severity", "HIGH,CRITICAL", "--exit-code", "1",
+  "--format", "sarif", "--output", "{reports}/trivy-config.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["trivy"]
+timeout_minutes = 15
+expected_runtime = "20 s - 2 min"
+docs = "https://trivy.dev/latest/docs/scanner/misconfiguration/"
+
+# --- containers ----------------------------------------------------------------------------
+
+[tests.container_trivy_hadolint]
+tool = "hadolint"
+categories = ["containers"]
+min_risk = "low"
+description = "hadolint best-practice lint of every Dockerfile (root user, unpinned base images, curl | sh, ADD from URLs)"
+runner = "each"
+each = ["**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile", "**/Containerfile"]
+commands = [["hadolint", "--failure-threshold", "warning", "--format", "sarif", "{file}"]]
+stdout_to = "{reports}/hadolint-{n}.sarif"
+findings_exit = [1]
+needs = ["hadolint"]
+timeout_minutes = 10
+expected_runtime = "under 10 s"
+docs = "https://github.com/hadolint/hadolint#cli"
+
+[tests.container_trivy_image]
+tool = "docker+trivy"
+categories = ["containers"]
+min_risk = "medium"
+description = "Build each changed Dockerfile and scan the image with Trivy (OS packages, language packages, secrets baked into layers)"
+runner = "image"
+each = ["**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile", "**/Containerfile"]
+commands = [[
+  "trivy", "image", "--scanners", "vuln,secret", "--severity", "HIGH,CRITICAL", "--ignore-unfixed",
+  "--exit-code", "1", "--format", "sarif", "--output", "{reports}/trivy-image-{n}.sarif", "{image}",
+]]
+findings_exit = [1]
+needs = ["trivy"]
+timeout_minutes = 30
+expected_runtime = "2-10 min (image build dominates)"
+docs = "https://trivy.dev/latest/docs/target/container_image/"
+
+# --- ci_cd_pipeline ------------------------------------------------------------------------
+
+[tests.ci_actionlint_zizmor]
+tool = "actionlint+zizmor"
+categories = ["ci_cd_pipeline"]
+min_risk = "low"
+description = "actionlint (workflow syntax, expression and shell errors) and zizmor (template injection, excessive permissions, unpinned actions, dangerous triggers)"
+runner = "cmd"
+commands = [
+  ["actionlint", "-format", "{{json .}}"],
+  ["zizmor", "--format", "plain", "--persona", "regular", "{target}"],
+]
+stdout_to = "{reports}/ci-{n}.txt"
+applies_to = [".github/workflows/*.yml", ".github/workflows/*.yaml", ".github/actions/**/action.yml", ".github/actions/**/action.yaml"]
+findings_exit = [[1], [10, 11, 12, 13, 14]]  # per command: actionlint, zizmor (zizmor 1 = crash)
+needs = ["actionlint", "zizmor"]
+pass_env = ["GH_TOKEN"]  # zizmor's online audits (known-vulnerable and impostor actions); read-only token
+timeout_minutes = 10
+expected_runtime = "under 20 s"
+docs = "https://docs.zizmor.sh/audits/"
+
+# --- security_config -----------------------------------------------------------------------
+
+[tests.sast_semgrep_framework]
+tool = "semgrep"
+categories = ["security_config"]
+min_risk = "low"
+description = "Semgrep framework rulesets (Flask, Django) for debug mode, CSRF, CORS, cookie flags, plus our own security-config rules"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "p/flask", "--config", "p/django", "--config", "{policy}/semgrep/security-config.yml",
+  "--sarif", "--output", "{reports}/semgrep-framework.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 20
+expected_runtime = "1-3 min"
+docs = "https://semgrep.dev/docs/cli-reference"
+
+# --- logging_errors ------------------------------------------------------------------------
+
+[tests.sast_semgrep_logging]
+tool = "semgrep"
+categories = ["logging_errors"]
+min_risk = "low"
+description = "Our Semgrep rules for secrets/passwords in log calls, stack traces or exception text returned to users, and silenced security errors"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "{policy}/semgrep/logging-errors.yml",
+  "--sarif", "--output", "{reports}/semgrep-logging.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 15
+expected_runtime = "under 1 min"
+docs = "policy/README.md"
