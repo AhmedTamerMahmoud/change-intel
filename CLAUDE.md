@@ -47,6 +47,7 @@ change-intel/
     signals.py                runs rules/check.py + Semgrep on changed files (added lines only)
     agent.py                  system prompt, read-only tools, tool loop, verdict validation
     llm.py                    model providers: ollama, openrouter, anthropic, fake
+    facts.py                  change facts: languages, dependency changes, Docker/IaC/CI files
     guard.py                  builds the final assessment, asserts the invariants
     policy.py                 reads the test catalogue
     engine.py, cli.py         library API and `change-intel assess | check`
@@ -170,6 +171,9 @@ Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check 
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (14 Nov):** OpenRouter provider; benchmark reports model fallbacks and stops when credit runs out.
+**Phase 1 of the test selection plan (14 Nov):** change facts (`src/change_intel/facts.py`) and
+fact-triggered tests (`triggers` in `policy/tests.toml`), new `sca_new_packages` check
+(`ci/deps/new_packages.py`). Details: `docs/test-selection-plan.md`.
 
 | Dev split (107) | Rules only | Rules + qwen3:8b | Target |
 |---|---|---|---|
@@ -219,7 +223,8 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
 2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
    packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
-   [docs/test-selection-plan.md](docs/test-selection-plan.md). Phase 1 = change facts + dependency triggers.
+   [docs/test-selection-plan.md](docs/test-selection-plan.md). Phase 1 done; next is phase 2
+   (per-language SAST packs and native tools, changed files only).
 3. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
    the main selling point.
 4. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE

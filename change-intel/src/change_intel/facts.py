@@ -1,0 +1,415 @@
+"""Change facts: what a change touched, read deterministically from the diff (no model).
+
+    facts = extract(change)
+    facts["flags"]    sorted list of strings used by test triggers in policy/tests.toml, e.g.
+                      "deps.changed", "deps.added", "dockerfile", "iac", "ci.github_actions", "lang:python"
+    facts["reasons"]  flag -> short human-readable detail ("PyPI pyjwt 2.10.1 added")
+    facts["languages"], facts["deps"] {"added", "upgraded", "downgraded", "changed", "removed", "lockfiles"},
+    facts["files"]    {"dockerfiles", "compose", "iac", "ci", "openapi", "manifests"}
+
+Dependencies are compared per manifest from the diff alone: the old side is the context + removed lines,
+the new side is the context + added lines, so unchanged lines cancel out. This needs no checkout and
+works the same on a stored patch, in CI and in the benchmark. Lock files are only flagged (not parsed).
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+from pathlib import PurePosixPath
+
+from .change import Change, FilePatch
+
+FLAG_DOCS = {
+    "deps.changed": "dependency manifest or lock file changed",
+    "deps.added": "a new direct dependency was added",
+    "deps.upgraded": "a dependency version went up",
+    "deps.downgraded": "a dependency version went down",
+    "deps.removed": "a dependency was removed",
+    "deps.lockfile": "a lock file changed",
+    "dockerfile": "a Dockerfile / Containerfile changed",
+    "dockerfile.base_image": "a FROM line (base image) changed",
+    "compose": "a docker compose file changed",
+    "iac": "infrastructure as code changed (any kind)",
+    "iac.terraform": "Terraform changed",
+    "iac.kubernetes": "Kubernetes manifests changed",
+    "iac.helm": "a Helm chart changed",
+    "ci": "a CI/CD pipeline definition changed (any kind)",
+    "ci.github_actions": "a GitHub Actions workflow or action changed",
+    "ci.gitlab": "GitLab CI changed",
+    "openapi": "an OpenAPI / Swagger definition changed",
+}
+
+LANGUAGES = {
+    ".py": "python", ".pyi": "python",
+    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
+    ".ts": "typescript", ".tsx": "typescript",
+    ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala", ".groovy": "groovy",
+    ".go": "go", ".rb": "ruby", ".php": "php", ".cs": "csharp", ".rs": "rust",
+    ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".hpp": "cpp", ".swift": "swift",
+    ".html": "html", ".jinja": "html", ".j2": "html", ".ejs": "html", ".hbs": "html", ".vue": "javascript",
+    ".sql": "sql", ".sh": "shell", ".bash": "shell", ".ps1": "powershell",
+}
+
+LOCKFILES = {
+    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb",
+    "poetry.lock", "pipfile.lock", "uv.lock", "pdm.lock", "go.sum", "gemfile.lock", "cargo.lock",
+    "composer.lock", "gradle.lockfile", "packages.lock.json", "mix.lock", "pubspec.lock",
+}
+
+DOCKERFILE = ("Dockerfile", "Dockerfile.*", "*.Dockerfile", "*.dockerfile", "Containerfile", "Containerfile.*")
+COMPOSE = ("docker-compose*.yml", "docker-compose*.yaml", "compose.yml", "compose.yaml", "compose.*.yml",
+           "compose.*.yaml")
+OPENAPI = ("openapi*.yml", "openapi*.yaml", "openapi*.json", "swagger*.yml", "swagger*.yaml", "swagger*.json")
+
+ECOSYSTEM_NAMES = {"PYPI": "PyPI", "NPM": "npm", "GO": "Go", "MAVEN": "Maven", "CARGO": "crates.io",
+                   "RUBYGEMS": "RubyGems", "PACKAGIST": "Packagist"}
+
+
+# =========================================================================== dependency parsers
+# Each parser takes the lines of one side (without the +/-/space prefix) and returns {name: version}.
+# Versions are kept as written ("" when the line has none).
+
+_REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:(===?|~=|>=|<=|!=|>|<)\s*([^\s;,#]+))?")
+_PEP508_STR = re.compile(r"""^\s*["']([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*([<>=!~]=?\s*[^"';,]+)?[^"']*["']\s*,?\s*$""")
+_TOML_DEP = re.compile(r"""^\s*["']?([A-Za-z0-9][A-Za-z0-9._-]*)["']?\s*=\s*(?:["']([^"']*)["']|\{(.*)\})\s*$""")
+_TOML_VER = re.compile(r"""version\s*=\s*["']([^"']*)["']""")
+_TOML_META = {
+    "name", "version", "description", "readme", "python", "requires-python", "license", "authors",
+    "maintainers", "keywords", "classifiers", "homepage", "repository", "documentation", "packages",
+    "include", "exclude", "edition", "rust-version", "build", "publish", "workspace", "resolver",
+    "build-backend", "requires", "dynamic", "urls", "scripts", "entry-points", "default-run",
+    "line-length", "target-version", "select", "ignore", "testpaths", "addopts", "minversion", "source",
+    "branch", "omit", "strict", "profile", "path", "url", "file", "text", "email", "content-type",
+}
+_JSON_DEP = re.compile(r"""^\s*"([^"]+)"\s*:\s*"([^"]*)"\s*,?\s*$""")
+_JSON_SECTION = re.compile(r"""^\s*"([A-Za-z-]+)"\s*:\s*\{\s*$""")
+_JSON_DEP_SECTIONS = {"dependencies", "devDependencies", "peerDependencies", "optionalDependencies",
+                      "bundledDependencies", "require", "require-dev", "overrides", "resolutions"}
+_JSON_META = {"name", "version", "description", "main", "module", "types", "typings", "license", "author",
+              "homepage", "private", "type", "packageManager", "browser", "bin", "repository", "bugs",
+              "funding", "engines", "scripts", "workspaces", "files", "keywords", "minimum-stability"}
+_VERSIONISH = re.compile(r"^(?:[\^~<>=*]|v?\d|latest$|next$|workspace:|npm:|file:|link:|git|github:|https?:|\*$|x$)")
+_GO_REQ = re.compile(r"^\s*(?:require\s+)?([A-Za-z0-9.\-_~]+\.[A-Za-z]{2,}(?:/[^\s]+)?)\s+(v[0-9][^\s]*)")
+_GRADLE = re.compile(r"""(?:implementation|api|compileOnly|runtimeOnly|testImplementation|testRuntimeOnly|"""
+                     r"""annotationProcessor|kapt|classpath|compile)\s*\(?\s*["']([^:"']+):([^:"']+):([^"']+)["']""")
+_GEM = re.compile(r"""^\s*gem\s+["']([^"']+)["'](?:\s*,\s*["']([^"']+)["'])?""")
+_XML_TAG = re.compile(r"<(groupId|artifactId|version)>\s*([^<]+?)\s*</\1>")
+
+
+def _requirements(lines):
+    out = {}
+    for ln in lines:
+        s = ln.strip()
+        if not s or s.startswith(("#", "-", "git+", "http:", "https:", "file:")):
+            continue
+        m = _REQ.match(s)
+        if m:
+            out[m.group(1).lower()] = m.group(3) or ""
+    return out
+
+
+def _pyproject(lines):
+    out = {}
+    for ln in lines:
+        m = _PEP508_STR.match(ln)
+        if m:
+            out[m.group(1).lower()] = (m.group(2) or "").replace(" ", "")
+            continue
+        m = _TOML_DEP.match(ln)
+        if m and m.group(1).lower() not in _TOML_META and not ln.lstrip().startswith("["):
+            ver = m.group(2) if m.group(2) is not None else (_TOML_VER.search(m.group(3) or "") or [None, ""])[1]
+            out[m.group(1).lower()] = ver or ""
+    return out
+
+
+def _cargo(lines):
+    out = {}
+    for ln in lines:
+        m = _TOML_DEP.match(ln)
+        if m and m.group(1).lower() not in _TOML_META:
+            ver = m.group(2) if m.group(2) is not None else (_TOML_VER.search(m.group(3) or "") or [None, ""])[1]
+            out[m.group(1)] = ver or ""
+    return out
+
+
+def _package_json(lines):
+    out = {}
+    section = None  # None = unknown (hunk started mid-file), "" = known non-dependency section
+    depth = 0
+    for ln in lines:
+        m = _JSON_SECTION.match(ln)
+        if m:
+            section, depth = m.group(1), 1
+            continue
+        if section is not None and depth:
+            depth += ln.count("{") - ln.count("}")
+            if depth <= 0:
+                section, depth = "", 0
+                continue
+        m = _JSON_DEP.match(ln)
+        if not m:
+            continue
+        name, ver = m.group(1), m.group(2)
+        if section in _JSON_DEP_SECTIONS:
+            out[name] = ver
+        elif section is None and name not in _JSON_META and _VERSIONISH.match(ver):
+            out[name] = ver  # section header outside the hunk: accept version-like values only
+    return out
+
+
+def _go_mod(lines):
+    out = {}
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith(("module ", "go ", "toolchain ", "replace ", "exclude ", "retract ", "//")):
+            continue
+        m = _GO_REQ.match(s)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def _pom(lines):
+    out = {}
+    group = artifact = None
+    for ln in lines:
+        if "<dependency>" in ln or "<plugin>" in ln or "<parent>" in ln:
+            group = artifact = None
+        for tag, val in _XML_TAG.findall(ln):
+            if tag == "groupId":
+                group = val
+            elif tag == "artifactId":
+                artifact = val
+            elif tag == "version" and artifact:
+                out[f"{group}:{artifact}" if group else artifact] = val
+        if "</dependency>" in ln and artifact:
+            out.setdefault(f"{group}:{artifact}" if group else artifact, "")
+            group = artifact = None
+    return out
+
+
+def _gradle(lines):
+    out = {}
+    for ln in lines:
+        for g, a, v in _GRADLE.findall(ln):
+            out[f"{g}:{a}"] = v
+    return out
+
+
+def _gemfile(lines):
+    out = {}
+    for ln in lines:
+        m = _GEM.match(ln)
+        if m:
+            out[m.group(1)] = m.group(2) or ""
+    return out
+
+
+def manifest_kind(path: str) -> tuple[str, object] | None:
+    """(ecosystem, parser) for a dependency manifest path, else None."""
+    name = PurePosixPath(path).name.lower()
+    if (name.startswith("requirements") and name.endswith((".txt", ".in"))) or \
+            (PurePosixPath(path).parent.name.lower() == "requirements" and name.endswith((".txt", ".in"))) or \
+            name in ("constraints.txt", "requirements.pip"):
+        return "PYPI", _requirements
+    if name == "pyproject.toml" or name == "pipfile":
+        return "PYPI", _pyproject
+    if name == "package.json":
+        return "NPM", _package_json
+    if name == "composer.json":
+        return "PACKAGIST", _package_json
+    if name == "go.mod":
+        return "GO", _go_mod
+    if name == "pom.xml":
+        return "MAVEN", _pom
+    if name in ("build.gradle", "build.gradle.kts"):
+        return "MAVEN", _gradle
+    if name == "gemfile":
+        return "RUBYGEMS", _gemfile
+    if name == "cargo.toml":
+        return "CARGO", _cargo
+    return None
+
+
+def _sides(f: FilePatch) -> tuple[list[str], list[str]]:
+    """(old side, new side) of the hunks: context lines appear on both sides."""
+    old, new = [], []
+    in_hunk = False
+    for ln in f.text.split("\n"):
+        if ln.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk or ln.startswith(("\\", "diff --git")):
+            continue
+        tag, body = ln[:1], ln[1:]
+        if tag == "-":
+            old.append(body)
+        elif tag == "+":
+            new.append(body)
+        elif tag == " " or ln == "":
+            old.append(body)
+            new.append(body)
+    return old, new
+
+
+def _vkey(v: str) -> tuple | None:
+    nums = re.findall(r"\d+", v.split("+")[0])
+    return tuple(int(n) for n in nums[:4]) if nums else None
+
+
+def dependency_changes(f: FilePatch) -> list[dict]:
+    kind = manifest_kind(f.path)
+    if kind is None:
+        return []
+    eco, parse = kind
+    old_lines, new_lines = _sides(f)
+    if f.status == "added":
+        old_lines = []
+    if f.status == "deleted":
+        new_lines = []
+    old, new = parse(old_lines), parse(new_lines)
+    out = []
+    for name in sorted(set(old) | set(new)):
+        o, n = old.get(name), new.get(name)
+        if o == n:
+            continue
+        item = {"ecosystem": eco, "name": name, "file": f.path}
+        if o is None:
+            out.append({**item, "change": "added", "version": n})
+        elif n is None:
+            out.append({**item, "change": "removed", "version": o})
+        else:
+            ko, kn = _vkey(o), _vkey(n)
+            change = "changed" if ko is None or kn is None or ko == kn else ("upgraded" if kn > ko else "downgraded")
+            out.append({**item, "change": change, "version": n, "from": o})
+    return out
+
+
+# =========================================================================== facts
+
+def _match(path: str, patterns) -> bool:
+    name = PurePosixPath(path).name
+    return any(fnmatch.fnmatchcase(name, p) or fnmatch.fnmatchcase(name.lower(), p.lower()) for p in patterns)
+
+
+def _is_k8s(change: Change, f: FilePatch) -> bool:
+    if not f.path.lower().endswith((".yml", ".yaml")) or f.new_path is None:
+        return False
+    text = change.new_side(f)
+    return bool(re.search(r"^apiVersion:\s*\S+", text, re.M) and re.search(r"^kind:\s*\S+", text, re.M))
+
+
+def _in_helm_chart(change: Change, f: FilePatch) -> bool:
+    parts = f.path.split("/")
+    if "templates" not in parts[:-1] or not f.path.lower().endswith((".yaml", ".yml", ".tpl")):
+        return False
+    root = "/".join(parts[:parts.index("templates")])
+    chart = f"{root}/Chart.yaml" if root else "Chart.yaml"
+    return change.file(chart) is not None or change.read_head(chart) is not None
+
+
+def extract(change: Change) -> dict:
+    flags: set[str] = set()
+    reasons: dict[str, list[str]] = {}
+    files = {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": []}
+    deps = {"added": [], "upgraded": [], "downgraded": [], "changed": [], "removed": [], "lockfiles": []}
+    languages: set[str] = set()
+
+    def flag(name: str, why: str) -> None:
+        flags.add(name)
+        lst = reasons.setdefault(name, [])
+        if why not in lst and len(lst) < 5:
+            lst.append(why)
+
+    for f in change.files:
+        path = f.path
+        low = path.lower()
+        name = PurePosixPath(low).name
+        ext = PurePosixPath(low).suffix
+        alive = f.new_path is not None
+
+        if alive and ext in LANGUAGES:
+            lang = LANGUAGES[ext]
+            languages.add(lang)
+            flag(f"lang:{lang}", path)
+
+        if name in LOCKFILES:
+            deps["lockfiles"].append(path)
+            flag("deps.lockfile", path)
+            flag("deps.changed", f"{path} changed")
+        if manifest_kind(path):
+            files["manifests"].append(path)
+            for d in dependency_changes(f):
+                deps[d["change"]].append(d)
+                eco = ECOSYSTEM_NAMES.get(d["ecosystem"], d["ecosystem"])
+                ver = f" {d['from']} -> {d['version']}" if d.get("from") else (f" {d['version']}" if d["version"] else "")
+                flag(f"deps.{d['change']}" if d["change"] != "changed" else "deps.upgraded",
+                     f"{eco} {d['name']}{ver} {d['change']} ({d['file']})")
+                flag("deps.changed", f"{eco} {d['name']} {d['change']}")
+
+        if alive and _match(path, DOCKERFILE):
+            files["dockerfiles"].append(path)
+            flag("dockerfile", path)
+            if any(ln[1:].strip().upper().startswith("FROM ") for ln in f.text.split("\n")
+                   if ln[:1] in "+-" and not ln.startswith(("+++", "---"))):
+                flag("dockerfile.base_image", f"FROM line changed in {path}")
+        if alive and _match(path, COMPOSE):
+            files["compose"].append(path)
+            flag("compose", path)
+
+        if low.endswith((".tf", ".tfvars", ".tf.json", ".hcl")):
+            files["iac"].append(path)
+            flag("iac.terraform", path)
+            flag("iac", path)
+        elif name == "chart.yaml" or _in_helm_chart(change, f):
+            files["iac"].append(path)
+            flag("iac.helm", path)
+            flag("iac", path)
+        elif _is_k8s(change, f) and not low.startswith(".github/"):
+            files["iac"].append(path)
+            flag("iac.kubernetes", path)
+            flag("iac", path)
+
+        if low.startswith(".github/workflows/") and low.endswith((".yml", ".yaml")) or \
+                (low.startswith(".github/actions/") and name in ("action.yml", "action.yaml")):
+            files["ci"].append(path)
+            flag("ci.github_actions", path)
+            flag("ci", path)
+        elif name == ".gitlab-ci.yml" or low.startswith(".gitlab/ci/"):
+            files["ci"].append(path)
+            flag("ci.gitlab", path)
+            flag("ci", path)
+        elif name in ("jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml") or low.startswith(".circleci/"):
+            files["ci"].append(path)
+            flag("ci", path)
+
+        if alive and _match(path, OPENAPI):
+            files["openapi"].append(path)
+            flag("openapi", path)
+
+    return {
+        "flags": sorted(flags),
+        "reasons": {k: "; ".join(v) for k, v in sorted(reasons.items())},
+        "languages": sorted(languages),
+        "deps": deps,
+        "files": files,
+    }
+
+
+def summary(facts: dict, limit: int = 6) -> str:
+    """One short line per interesting fact, for the model prompt and the PR comment."""
+    lines = []
+    if facts.get("languages"):
+        lines.append("languages: " + ", ".join(facts["languages"]))
+    for key in ("added", "upgraded", "downgraded", "changed", "removed"):
+        items = facts.get("deps", {}).get(key) or []
+        if items:
+            shown = ", ".join((f"{d['name']} {d['from']} -> {d['version']}" if d.get("from")
+                               else f"{d['name']} {d.get('version') or ''}").strip() for d in items[:limit])
+            more = f" (+{len(items) - limit} more)" if len(items) > limit else ""
+            lines.append(f"dependencies {key}: {shown}{more}")
+    for f in ("deps.lockfile", "dockerfile", "dockerfile.base_image", "compose", "iac", "ci", "openapi"):
+        if f in facts.get("flags", []):
+            lines.append(f"{FLAG_DOCS[f]}: {facts['reasons'].get(f, '')}"[:200])
+    return "\n".join(lines)

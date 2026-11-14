@@ -91,9 +91,15 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
   },
   "human_review": true,
   "model": "qwen3:8b | claude-sonnet-5-5 | none",
-  "errors": []
+  "errors": [],
+  "facts": {"flags": ["deps.added", "deps.changed", "lang:python"], "reasons": {"deps.added": "PyPI pyjwt 2.15.1 added (requirements.txt)"},
+            "languages": ["python"], "deps": {"added": [], "upgraded": [], "downgraded": [], "changed": [], "removed": [], "lockfiles": []},
+            "files": {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": []}}
 }
 ```
+`facts` (optional, added 14 Nov): what the change touched, read from the diff by `src/change_intel/facts.py`.
+Catalogue tests whose `triggers` match `facts.flags` are always in `tests.added` (deterministic, like
+the baseline; the guard asserts it and CI re-applies the triggers).
 Rules: `risk_level >= deterministic_floor`; `tests.baseline` always equals the catalogue baseline;
 `human_review` is true when risk_level >= high or the model output was invalid; with `--model none`
 the engine still produces a valid assessment from signals only (categories from signals, tests

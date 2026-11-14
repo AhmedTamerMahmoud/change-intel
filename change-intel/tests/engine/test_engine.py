@@ -336,7 +336,7 @@ def test_package_api_shape(tmp_path):
     a, meta = eng.assess_with_meta({"diff": str(p), "id": "case-1"}, "none", s)
     assert a["change_id"] == "case-1"
     assert set(a) == {"schema", "change_id", "security_relevant", "risk_level", "deterministic_floor",
-                      "categories", "signals", "explanation", "tests", "human_review", "model", "errors"}
+                      "categories", "signals", "explanation", "tests", "human_review", "model", "errors", "facts"}
     assert "usage" in meta
 
 

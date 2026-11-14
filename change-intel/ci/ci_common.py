@@ -240,15 +240,34 @@ def policy_matches(cat: Catalogue, categories: list[str], risk: str) -> list[str
             and risk_rank(t.min_risk) <= risk_rank(risk)]
 
 
+def trigger_matches(cat: Catalogue, flags) -> dict[str, list[str]]:
+    """Catalogue tests whose `triggers` match the change facts' flags (same rule as the engine's policy.py)."""
+    have = {f for f in flags or [] if isinstance(f, str)}
+    out = {}
+    for t in cat.tests.values():
+        trig = t.raw.get("triggers") or []
+        hit = [f for f in trig if f in have] if isinstance(trig, list) else []
+        if hit and t.id not in cat.baseline:
+            out[t.id] = hit
+    return out
+
+
 def select_tests(cat: Catalogue, assessment: dict | None) -> Selection:
-    """Baseline always; then policy matches; then engine/model-listed tests that exist."""
+    """Baseline always; then tests triggered by the change facts; then policy matches; then
+    engine/model-listed tests that exist."""
     if not isinstance(assessment, dict):
         assessment = {}
     risk = effective_risk(assessment)
     cats = category_names(assessment)
     reasons: dict[str, str] = {}
     added: list[str] = []
+    facts = assessment.get("facts") if isinstance(assessment.get("facts"), dict) else {}
+    for tid, hit in trigger_matches(cat, facts.get("flags")).items():
+        reasons[tid] = "trigger: " + ", ".join(hit)
+        added.append(tid)
     for tid in policy_matches(cat, cats, risk):
+        if tid in added:
+            continue
         t = cat.tests[tid]
         hit = ", ".join(c for c in t.categories if c in cats)
         reasons[tid] = f"policy: {hit} at risk {risk}"

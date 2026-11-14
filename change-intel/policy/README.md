@@ -40,13 +40,14 @@ assessment, the matrix or the results.
 | `dast_zap_full` | zap | input_handling | high | running app | 10-30 min plus app start |
 | `secrets_gitleaks_history` | gitleaks | crypto_secrets | medium | git history | 10 s - 3 min (grows with history) |
 | `sast_semgrep_crypto` | semgrep | crypto_secrets | low | git history | 1-4 min |
-| `sca_osv_scanner` | osv-scanner | dependencies | low | — | 20 s - 2 min |
-| `sca_trivy_all` | trivy | dependencies | medium | — | 30 s - 2 min |
-| `iac_checkov` | checkov | infrastructure_iac | low | — | 1-5 min |
-| `iac_trivy_config` | trivy | infrastructure_iac, containers | low | — | 20 s - 2 min |
-| `container_trivy_hadolint` | hadolint | containers | low | — | under 10 s |
-| `container_trivy_image` | docker+trivy | containers | medium | — | 2-10 min (image build dominates) |
-| `ci_actionlint_zizmor` | actionlint+zizmor | ci_cd_pipeline | low | — | under 20 s |
+| `sca_osv_scanner` | osv-scanner | dependencies; facts: `deps.changed` | low | — | 20 s - 2 min |
+| `sca_trivy_all` | trivy | dependencies; facts: `deps.added`, `deps.downgraded` | medium | — | 30 s - 2 min |
+| `sca_new_packages` | deps.dev + npm registry | ; facts: `deps.added`, `deps.upgraded`, `deps.downgraded` | medium | git history | 5-30 s (one API call per package) |
+| `iac_checkov` | checkov | infrastructure_iac; facts: `iac` | low | — | 1-5 min |
+| `iac_trivy_config` | trivy | infrastructure_iac, containers; facts: `iac`, `dockerfile` | low | — | 20 s - 2 min |
+| `container_trivy_hadolint` | hadolint | containers; facts: `dockerfile` | low | — | under 10 s |
+| `container_trivy_image` | docker+trivy | containers; facts: `dockerfile`, `deps.changed` | medium | — | 2-10 min (image build dominates) |
+| `ci_actionlint_zizmor` | actionlint+zizmor | ci_cd_pipeline; facts: `ci.github_actions` | low | — | under 20 s |
 | `sast_semgrep_framework` | semgrep | security_config | low | git history | 1-3 min |
 | `sast_semgrep_logging` | semgrep | logging_errors | low | git history | under 1 min |
 
@@ -104,6 +105,7 @@ How the choices were made:
 | `tool` | tool(s) used, informational |
 | `categories` | SPEC categories that trigger the test; `[]` for baseline tests |
 | `min_risk` | lowest assessed risk that triggers it (`none` < `low` < `medium` < `high` < `critical`) |
+| `triggers` | change facts that add the test whatever the risk (`deps.added`, `deps.changed`, `dockerfile`, `iac`, `ci.github_actions`, `lang:python`, ...; full list in `src/change_intel/facts.py` `FLAG_DOCS`). Deterministic like the baseline: the model cannot remove a triggered test |
 | `description` | purpose in one line; the engine shows it to the model |
 | `runner` | `cmd`, `each` (per matching file), `image` (build each Dockerfile, then scan), `zap`, `authz` |
 | `commands` | argv lists, run without a shell from the target checkout |
