@@ -216,14 +216,18 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
 
 1. **Model comparison on dev:** Qwen3-235B and gpt-oss-120b on OpenRouter once credit is available,
    against the qwen3:8b and rules-only numbers above. Also fix category over-listing (category F1).
-2. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
+2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
+   dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
+   packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
+   [docs/test-selection-plan.md](docs/test-selection-plan.md). Phase 1 = change facts + dependency triggers.
+3. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
    the main selling point.
-3. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE
+4. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE
    fix commits.
-4. **Safe fallback:** if the engine is unsure or fails, run all tests (already done in CI via the
+5. **Safe fallback:** if the engine is unsure or fails, run all tests (already done in CI via the
    fail-closed wrapper; keep it).
-5. **Try it on real history** of one or two open-source projects: all tests vs selected tests.
-6. **Later (M3), team lead's two capabilities, designed but not built:**
+6. **Try it on real history** of one or two open-source projects: all tests vs selected tests.
+7. **Later (M3), team lead's two capabilities, designed but not built:**
    - *Merge logic-bug check:* two branches that each pass alone but break each other when merged,
      with no git conflict (e.g. one moves auth to per-route decorators, the other adds a route).
      Plan: map what each branch changed, flag where one uses what the other changed, assess and test
