@@ -171,22 +171,30 @@ Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (14 Nov):** OpenRouter provider; benchmark reports model fallbacks and stops when credit runs out.
 
-| Dev split (107) | Rules only (now) | Rules + qwen3:8b (old rules) | Target |
+| Dev split (107) | Rules only | Rules + qwen3:8b | Target |
 |---|---|---|---|
-| Detection recall | 75.0% | 69.4% | ≥ 90% |
-| False-alarm rate | 0.0% | 5.7% | ≤ 15% |
-| Category F1 | 0.756 | 0.585 | ≥ 0.80 |
-| Risk within one | 85.0% | 86.0% | ≥ 85% |
-| Test-selection recall | 82.6% | 76.1% | ≥ 90% |
+| Detection recall | 75.0% | **84.7%** | ≥ 90% |
+| False-alarm rate | 0.0% | 0.0% | ≤ 15% |
+| Category F1 | **0.756** | 0.672 | ≥ 0.80 |
+| Risk within one | 85.0% | **92.5%** | ≥ 85% |
+| Test-selection recall | 82.6% | **90.8%** | ≥ 90% |
 | Guard invariant | 100% | 100% | 100% |
+| Time per change | 0.1 s | 25 s (median 18 s) | |
+| CVE fix commits caught | 51.3% | 70.3% | |
 
 Holdout (45), rules only: detection recall 38.7%, test recall 51.1%, false alarms 0%.
 
 **What this means:**
 - The rules overfit the dev set (75% dev vs 39% holdout recall). Most remaining detection must come
   from the model.
-- Weakest kind: real CVE fix commits (~51% caught). Precision is excellent; the guard never failed.
-- The rules-only result for comparisons is `change-intel/benchmark/results/20261114-134617_none.json`.
+- Both columns use the current rules (14 Nov, PC with RTX 2060). qwen3:8b answered on 104 of 107
+  cases (3 times it did not call submit_assessment, so the rules answered).
+- The model adds the most on real CVE fix commits (51% → 70% caught) and lifts test recall past the
+  target, with no false alarms. It lists too many categories (category precision 57%), which pulls
+  category F1 down, and it over-rates risk on 21% of cases.
+- Weakest kind is still CVE fix commits. Precision is excellent; the guard never failed.
+- Result files: `change-intel/benchmark/results/20261114-134617_none.json` (rules only) and
+  `20261114-134638_qwen3-8b.json`. The qwen3:8b holdout score is not run yet.
 
 **Hosted models (OpenRouter):** the provider works (checked on single cases with GLM-4.7 and
 Qwen3-235B, ~$0.002–0.003 per case, so ~$0.30 per full dev run). Full runs are **blocked**: the
@@ -206,8 +214,8 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
 
 ## 8. Next steps (in order)
 
-1. **Model comparison on dev:** qwen3:8b (local) with the current rules, then Qwen3-235B and
-   gpt-oss-120b on OpenRouter once credit is available. Compare against rules only.
+1. **Model comparison on dev:** Qwen3-235B and gpt-oss-120b on OpenRouter once credit is available,
+   against the qwen3:8b and rules-only numbers above. Also fix category over-listing (category F1).
 2. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
    the main selling point.
 3. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE
