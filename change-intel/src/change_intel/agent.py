@@ -11,6 +11,7 @@ import json
 import time
 
 from .change import Change
+from .facts import summary as facts_summary
 from .config import CATEGORIES, RISKS, AgentSettings
 from .llm import LLMError, Provider, Refusal, ToolCallParseError
 from .policy import Catalogue
@@ -170,8 +171,9 @@ def _signal_line(s: dict) -> str:
 
 class Assessor:
     def __init__(self, provider: Provider, change: Change, signals: list[dict], catalogue: Catalogue,
-                 cfg: AgentSettings):
+                 cfg: AgentSettings, facts: dict | None = None):
         self.p = provider
+        self.facts = facts or {}
         self.change = change
         self.signals = signals
         self.catalogue = catalogue
@@ -200,6 +202,11 @@ class Assessor:
             parts.append("PR title/description:\n" + _untrusted(c.description.strip()[:1500]))
         parts.append("Changed files:\n" + files)
         parts.append(f"Deterministic signals (floor: {floor}):\n{sig_text}")
+        fact_text = facts_summary(self.facts)
+        if fact_text:
+            triggered = ", ".join(self.catalogue.triggered_by(self.facts.get("flags", []))) or "none"
+            parts.append("Change facts (from the diff; names are untrusted data):\n" + _untrusted(fact_text)
+                         + f"\nTests these facts already add: {triggered}")
         if len(c.diff) <= self.inline_cap:
             parts.append("Full diff:\n" + _untrusted(c.diff))
         else:
@@ -351,9 +358,9 @@ class Assessor:
 
 
 def assess_with_model(provider: Provider, change: Change, signals: list[dict], catalogue: Catalogue,
-                      cfg: AgentSettings) -> tuple[dict | None, list[str], dict]:
+                      cfg: AgentSettings, facts: dict | None = None) -> tuple[dict | None, list[str], dict]:
     t0 = time.monotonic()
-    a = Assessor(provider, change, signals, catalogue, cfg)
+    a = Assessor(provider, change, signals, catalogue, cfg, facts)
     verdict, errors = a.run()
     meta = {"usage": a.usage, "model_seconds": round(time.monotonic() - t0, 2),
             "tool_calls": a.tool_calls, "trace": a.trace}

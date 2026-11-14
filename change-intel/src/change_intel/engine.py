@@ -8,6 +8,7 @@ from pathlib import Path
 from .agent import assess_with_model
 from .change import Change
 from .config import Settings, load_settings
+from .facts import extract as extract_facts
 from .guard import finalize
 from .llm import LLMError, Provider, provider_for
 from .policy import load_catalogue
@@ -22,6 +23,7 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     t0 = time.monotonic()
     catalogue = load_catalogue(s.policy_file)
     signals, notes = collect(change, s.rules_dir, s.semgrep)
+    facts = extract_facts(change)
     errors = list(notes)
     if catalogue.source.startswith("built-in"):
         errors.append(f"test catalogue not found ({s.policy_file}); using the default baseline")
@@ -35,7 +37,7 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
         except LLMError as exc:
             errors.append(str(exc))
     if provider is not None:
-        verdict, model_errors, m = assess_with_model(provider, change, signals, catalogue, s.agent)
+        verdict, model_errors, m = assess_with_model(provider, change, signals, catalogue, s.agent, facts)
         errors += model_errors
         u = m["usage"]
         cost = provider.cost(u) if hasattr(provider, "cost") else 0.0
@@ -43,7 +45,7 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
         meta.update({k: v for k, v in m.items() if k != "usage"})
     model_name = getattr(provider, "name", None) or (model if model not in ("",) else "none")
     assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
-                                       files_changed=len(change.files))
+                                       files_changed=len(change.files), facts=facts)
     meta["guard"] = guard_notes
     meta["model_verdict"] = verdict
     meta["seconds"] = round(time.monotonic() - t0, 2)

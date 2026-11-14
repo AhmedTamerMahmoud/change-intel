@@ -22,6 +22,8 @@ def table() -> str:
     rows = ["| Test | Tool | Triggered by | Min risk | Needs | Typical runtime |", "|---|---|---|---|---|---|"]
     for t in cat.tests.values():
         trig = "**baseline: always**" if t.id in cat.baseline else ", ".join(t.categories)
+        if t.raw.get("triggers"):
+            trig += "; facts: " + ", ".join(f"`{f}`" for f in t.raw["triggers"])
         needs = []
         if t.needs_app:
             needs.append("running app")

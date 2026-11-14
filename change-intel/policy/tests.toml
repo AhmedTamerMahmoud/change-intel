@@ -14,6 +14,9 @@
 #   tool              tool(s) the test uses (informational; "a+b" when two tools run)
 #   categories        SPEC categories that trigger it ([] for baseline tests)
 #   min_risk          lowest assessed risk_level that triggers it (none < low < medium < high < critical)
+#   triggers          change facts that add the test whatever the risk (src/change_intel/facts.py FLAG_DOCS),
+#                     e.g. "deps.added", "dockerfile", "iac", "ci.github_actions"; deterministic, like the
+#                     baseline: the model cannot remove a triggered test
 #   description       purpose, one line (the engine shows this to the model)
 #   runner            how ci/run_test.py runs it:
 #                       "cmd"   run each argv list in `commands` once
@@ -216,6 +219,7 @@ docs = "https://semgrep.dev/docs/cli-reference"
 # --- dependencies --------------------------------------------------------------------------
 
 [tests.sca_osv_scanner]
+triggers = ["deps.changed"]
 tool = "osv-scanner"
 categories = ["dependencies"]
 min_risk = "low"
@@ -232,6 +236,7 @@ expected_runtime = "20 s - 2 min"
 docs = "https://google.github.io/osv-scanner/usage/"
 
 [tests.sca_trivy_all]
+triggers = ["deps.added", "deps.downgraded"]
 tool = "trivy"
 categories = ["dependencies"]
 min_risk = "medium"
@@ -247,9 +252,28 @@ timeout_minutes = 15
 expected_runtime = "30 s - 2 min"
 docs = "https://trivy.dev/latest/docs/scanner/vulnerability/"
 
+[tests.sca_new_packages]
+triggers = ["deps.added", "deps.upgraded", "deps.downgraded"]
+tool = "deps.dev + npm registry"
+categories = []  # trigger-only: runs when the change facts show dependency changes
+min_risk = "medium"
+description = "Vets dependencies this change adds or moves: must exist in the registry (typosquat / dependency confusion), no known advisories on the chosen version, not a brand-new package; warns on npm install scripts, very new versions, low OpenSSF Scorecard"
+runner = "cmd"
+commands = [[
+  "uv", "run", "--project", "{engine}", "--frozen", "python", "{engine}/ci/deps/new_packages.py",
+  "--repo", "{target}", "--base", "{base}", "--head", "{head}", "--report", "{reports}/new-packages.json",
+]]
+findings_exit = [1]
+needs = []
+needs_history = true
+timeout_minutes = 10
+expected_runtime = "5-30 s (one API call per package)"
+docs = "ci/deps/new_packages.py"
+
 # --- infrastructure_iac --------------------------------------------------------------------
 
 [tests.iac_checkov]
+triggers = ["iac"]
 tool = "checkov"
 categories = ["infrastructure_iac"]
 min_risk = "low"
@@ -267,6 +291,7 @@ expected_runtime = "1-5 min"
 docs = "https://www.checkov.io/2.Basics/CLI%20Command%20Reference.html"
 
 [tests.iac_trivy_config]
+triggers = ["iac", "dockerfile"]
 tool = "trivy"
 categories = ["infrastructure_iac", "containers"]
 min_risk = "low"
@@ -285,6 +310,7 @@ docs = "https://trivy.dev/latest/docs/scanner/misconfiguration/"
 # --- containers ----------------------------------------------------------------------------
 
 [tests.container_trivy_hadolint]
+triggers = ["dockerfile"]
 tool = "hadolint"
 categories = ["containers"]
 min_risk = "low"
@@ -300,6 +326,7 @@ expected_runtime = "under 10 s"
 docs = "https://github.com/hadolint/hadolint#cli"
 
 [tests.container_trivy_image]
+triggers = ["dockerfile", "deps.changed"]
 tool = "docker+trivy"
 categories = ["containers"]
 min_risk = "medium"
@@ -319,6 +346,7 @@ docs = "https://trivy.dev/latest/docs/target/container_image/"
 # --- ci_cd_pipeline ------------------------------------------------------------------------
 
 [tests.ci_actionlint_zizmor]
+triggers = ["ci.github_actions"]
 tool = "actionlint+zizmor"
 categories = ["ci_cd_pipeline"]
 min_risk = "low"

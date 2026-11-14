@@ -4,7 +4,8 @@ Hard rule (SPEC): the AI can only add tests or raise risk.
   risk_level      = max(deterministic floor, model risk)
   categories      = signal categories ∪ model categories (a signal category is never dropped)
   tests.baseline  = the catalogue baseline, always, unchanged
-  tests.added     = catalogue tests matched by category and risk ∪ model-suggested tests that exist
+  tests.added     = catalogue tests triggered by the change facts (deterministic, like the baseline)
+                    ∪ catalogue tests matched by category and risk ∪ model-suggested tests that exist
                     in the catalogue (unknown ids are dropped and reported in meta)
   human_review    = risk_level >= high, or the model's answer was invalid
 """
@@ -51,7 +52,7 @@ def template_explanation(signals: list[dict], risk: str, files: int) -> str:
 
 def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_name: str,
              verdict: dict | None = None, errors: list[str] | None = None,
-             files_changed: int = 0) -> tuple[dict, dict]:
+             files_changed: int = 0, facts: dict | None = None) -> tuple[dict, dict]:
     """Build the assessment from signals and an optional (already validated) model verdict.
 
     Returns (assessment, notes) where notes holds what the guard changed or dropped.
@@ -85,7 +86,15 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
 
     names = sorted(cats, key=CATEGORIES.index)
     added: dict[str, dict] = {}
+    reasons = (facts or {}).get("reasons", {})
+    for tid, hit in catalogue.triggered_by((facts or {}).get("flags", [])).items():
+        spec = catalogue.tests[tid]
+        detail = "; ".join(f"{f} ({reasons[f]})" if reasons.get(f) else f for f in hit)
+        added[tid] = {"id": tid, "reason": f"trigger: {detail}"[:300], "categories": list(spec.categories)}
     for tid in catalogue.selected_for(names, risk):
+        if tid in added:
+            added[tid]["reason"] = (added[tid]["reason"] + f"; policy at risk {risk}")[:300]
+            continue
         spec = catalogue.tests[tid]
         hit = [c for c in names if c in spec.categories]
         added[tid] = {"id": tid, "reason": f"policy: {', '.join(hit)} at risk {risk}", "categories": hit}
@@ -117,6 +126,8 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
         "model": model_name,
         "errors": errors,
     }
+    if facts is not None:
+        assessment["facts"] = facts
     check_invariants(assessment, catalogue)
     return assessment, notes
 
@@ -130,5 +141,7 @@ def check_invariants(a: dict, catalogue: Catalogue) -> None:
     if risk_rank(a["risk_level"]) >= risk_rank("high"):
         assert a["human_review"], "high risk without human review"
     assert all(t["id"] in catalogue.tests for t in a["tests"]["added"]), "unknown test added"
+    triggered = set(catalogue.triggered_by((a.get("facts") or {}).get("flags", [])))
+    assert triggered <= {t["id"] for t in a["tests"]["added"]}, "a fact-triggered test is missing"
     names = {c["name"] for c in a["categories"]}
     assert {s["category"] for s in a["signals"]} <= names, "signal category dropped"

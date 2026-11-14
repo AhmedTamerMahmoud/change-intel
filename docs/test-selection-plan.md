@@ -1,6 +1,6 @@
 # Plan: precise test selection per change
 
-Status: proposed, 14 Nov 2026. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
+Status: phase 1 done (14 Nov 2026); phases 2-5 proposed. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
 labels + self-test cases), Ahmed Tamer (change facts + trigger logic in the engine).
 
 ## Goal
@@ -79,7 +79,7 @@ All tools free and open source, versions pinned in `ci/tools.lock.toml`.
 
 | Phase | Work | Done when |
 |---|---|---|
-| 1 | Change facts + dependency triggers (SCA and new-package check only when dependencies change) | facts in `assessment.json`; dependency cases select the right tests; tests + benchmark updated |
+| 1 | Change facts + dependency triggers (SCA and new-package check only when dependencies change) | **Done (14 Nov)**: `src/change_intel/facts.py`, `triggers` in `tests.toml`, `ci/deps/new_packages.py` (`sca_new_packages`) |
 | 2 | Per-language SAST packs and native tools, changed files only | Python, JS/TS, Java covered first; self-test per tool |
 | 3 | Containers and IaC: image build + Trivy image scan, Kubernetes checks | demo Dockerfile change triggers the image scan |
 | 4 | DAST variants: ZAP API scan from OpenAPI, baseline vs full by risk | demo routes change triggers the right scan |
@@ -87,3 +87,22 @@ All tools free and open source, versions pinned in `ci/tools.lock.toml`.
 
 First languages: Python, JavaScript/TypeScript, Java (best covered by the benchmark). Confirm with the
 team.
+
+## Phase 1 result (14 Nov)
+
+- **Change facts** (`src/change_intel/facts.py`): languages; dependencies added / upgraded / downgraded /
+  removed for requirements, pyproject, package.json, composer.json, go.mod, pom.xml, Gradle, Gemfile,
+  Cargo.toml; lock files; Dockerfile and base image; compose; Terraform / Kubernetes / Helm; GitHub
+  Actions / GitLab / other CI; OpenAPI. Stored in `assessment.json` as `facts` and shown to the model.
+- **Triggers** in `policy/tests.toml`: `sca_osv_scanner` (deps.changed), `sca_trivy_all` (deps.added,
+  deps.downgraded), `sca_new_packages` (deps.added/upgraded/downgraded), hadolint + image scan
+  (dockerfile; image scan also on deps.changed), IaC scanners (iac), actionlint + zizmor
+  (ci.github_actions). Triggered tests are deterministic: the guard asserts them and CI re-applies them.
+- **New test `sca_new_packages`** (`ci/deps/new_packages.py`, deps.dev + npm registry, no key): fails on
+  packages missing from the registry (typosquat / dependency confusion), known advisories on the chosen
+  version, packages first published < 30 days ago; warns on npm install scripts, versions < 7 days old,
+  deprecated versions, no source repo, OpenSSF Scorecard < 4.
+- **Benchmark (dev, rules only):** unchanged scores (test recall 82.6%, false alarms 0%); triggers fired
+  on 43 tests in planted / CVE / decoy cases and never on benign commits. The remaining missed tests are
+  code-level (`sast_semgrep_deep`, `dast_zap_baseline`, `authz_two_user_tests` on CVE fixes): phase 2
+  (per-language triggers) and the model address those.

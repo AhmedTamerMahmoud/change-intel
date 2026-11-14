@@ -19,6 +19,7 @@ class TestSpec:
     categories: tuple[str, ...]
     min_risk: str
     description: str = ""
+    triggers: tuple[str, ...] = ()   # change facts (facts.py flags) that add this test whatever the risk
 
 
 @dataclass
@@ -34,6 +35,16 @@ class Catalogue:
                       if t.id not in self.baseline and cats & set(t.categories)
                       and risk_rank(t.min_risk) <= risk_rank(risk))
 
+    def triggered_by(self, flags) -> dict[str, list[str]]:
+        """{test id: [matching flags]} for tests whose triggers match the change facts (baseline excluded)."""
+        have = set(flags)
+        out = {}
+        for t in self.tests.values():
+            hit = [f for f in t.triggers if f in have]
+            if hit and t.id not in self.baseline:
+                out[t.id] = hit
+        return dict(sorted(out.items()))
+
     def addable(self) -> list[TestSpec]:
         return [t for t in self.tests.values() if t.id not in self.baseline]
 
@@ -47,7 +58,7 @@ def load_catalogue(path: Path) -> Catalogue:
     for tid, spec in (data.get("tests") or {}).items():
         mr = spec.get("min_risk", "none")
         tests[tid] = TestSpec(tid, tuple(spec.get("categories", ())), mr if mr in RISKS else "none",
-                              str(spec.get("description", "")))
+                              str(spec.get("description", "")), tuple(spec.get("triggers", ())))
     baseline = tuple(data.get("baseline", DEFAULT_BASELINE))
     for b in baseline:
         tests.setdefault(b, TestSpec(b, (), "none"))
