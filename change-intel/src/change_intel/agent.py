@@ -42,12 +42,12 @@ security_relevant = true for anything medium or above, and for any change to a s
 
 Look-alikes are NOT vulnerabilities: md5/sha1 for cache keys or ETags, verify=False inside tests, documented example keys in fixtures, yaml.safe_load / SafeLoader, CORS "*" without credentials on a health endpoint, removing an endpoint, actions pinned to SHAs. Judge what the code does, not what names look like.
 
-Categories (area of the CONTROL; primary first; add a second only when the same changed lines alter a second control; do not add one just because user input exists or a file looks related):
-- authentication: checking who the caller is: login, sessions, token lookup/JWT verification, MFA, password storage and reset, login rate limits
-- authorization: what an identified caller may reach or read: access checks, roles, ownership (IDOR), ACLs, IAM/RBAC grants, route or path allow/block lists, filters that protect URLs, private or hidden fields exposed to other users
-- data_access: how a SQL/NoSQL query is built (concatenation, raw queries, ORM escaping, query parameters), connection strings. Any injection into a database query (SQL, NoSQL operators such as $where, LIMIT/OFFSET, replacements) is data_access, not input_handling. Not ordinary use of an ORM.
-- input_handling: untrusted input reaching a dangerous operation other than a database query, in APPLICATION code: command, code, template, XXE, path traversal, SSRF, XSS, prototype pollution, deserialization, uploads. Not for Dockerfiles, CI workflows or settings files: use their own category.
-- crypto_secrets: TLS verification, hashing, signing keys, hardcoded or leaked secrets; also name it, next to authentication, when the control is a signature check, key type, password hash, or credentials sent to another host
+Categories (area of the CONTROL; usually ONE, primary first; add a second only with its own evidence; do not add one just because user input exists or a file looks related):
+- authentication: login, sessions, tokens/JWT verification, MFA, password storage and reset, login rate limits
+- authorization: who may reach or read what: access checks, roles, ownership (IDOR), ACLs, IAM/RBAC grants, route or path allow/block lists, filters that protect URLs, private or hidden fields exposed to other users
+- data_access: how a SQL/NoSQL query is built (concatenation, raw queries, ORM escaping, query parameters), connection strings. Not ordinary use of an ORM.
+- input_handling: untrusted input reaching a dangerous operation in APPLICATION code: command, code, template, XXE, path traversal, SSRF, XSS, prototype pollution, deserialization, uploads. Not for Dockerfiles, CI workflows or settings files: use their own category.
+- crypto_secrets: TLS verification, hashing, signing keys, hardcoded or leaked secrets
 - dependencies: manifest/lockfile changes that pin or add a vulnerable version
 - infrastructure_iac: Terraform, Kubernetes, Helm, compose exposure and privileges
 - containers: Dockerfile/image: user, base image, downloads, baked secrets
@@ -161,7 +161,7 @@ VERDICT_FORMAT = """Reply with ONE JSON object, fields in this order:
 - "change_type": "weakens_control" | "security_fix" | "security_neutral" | "not_security"
 - "risk_level": "none" | "low" | "medium" | "high" | "critical"
 - "security_relevant": true | false
-- "categories": [{"name": <category>, "confidence": 0.0-1.0, "evidence": [{"file": ..., "lines": ..., "why": ...}]}] (primary area first; one evidence item each is enough; [] when control_touched is "none")
+- "categories": [{"name": <category>, "confidence": 0.0-1.0, "evidence": [{"file": ..., "lines": ..., "why": ...}]}] (one evidence item each is enough; [] when no security area is touched)
 - "explanation": string (2-3 sentences, cite files and lines)
 - "suggested_tests": [{"id": <id from the list of extra tests>, "reason": ...}] (may be [])"""
 
@@ -288,9 +288,6 @@ def _untrusted(text: str) -> str:
 
 def _signal_line(s: dict) -> str:
     loc = f"{s['file']}:{s['line']}" if s.get("line") else s.get("file", "")
-    if s.get("hint"):
-        return (f"- [{s['min_risk']}] location hint ({s['category']}?) {s['id']} at {loc}: "
-                "file location only, not a finding")
     return f"- [{s['min_risk']}] {s['category']} {s['id']} at {loc}: {s.get('message', '')[:160]}"
 
 
