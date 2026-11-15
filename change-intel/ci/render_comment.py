@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import (  # noqa: E402
-    Catalogue, load_assessment, load_catalogue, risk_rank, select_tests,
+    Catalogue, load_assessment, load_catalogue, risk_rank, select_tests, unconfirmed_names,
 )
 
 MARKER = "<!-- change-intel:pr-comment -->"
@@ -126,6 +126,10 @@ def render(a: dict | None, cat: Catalogue, *, problems: list[str] | None = None,
             conf_s = f"{conf:.2f}" if isinstance(conf, (int, float)) and not isinstance(conf, bool) else "—"
             out.append(f"| {esc(c.get('name'), 40)} | {conf_s} | {'<br>'.join(ev) or '—'} |")
         out.append("")
+    unc = unconfirmed_names(a)
+    if unc:
+        out += ["Also checked (unconfirmed): " + ", ".join(esc(u, 40) for u in unc)
+                + " (precaution: their tests run, the area is not asserted).", ""]
 
     out += ["### Security tests for this change", ""]
     out.append("**Baseline (always run, cannot be removed):** " + ", ".join(code(t) for t in sel.baseline))

@@ -68,6 +68,9 @@ Signal object:
  "file": "app/views.py", "line": 42, "message": "login_required removed", "category": "authorization",
  "min_risk": "high"}
 ```
+Path signals of structural-role rules (`hint = true` in `rules/paths.toml`: routes, app bootstrap, settings,
+middleware dir, ORM/models, migrations) also carry `"hint": true` (only present when true). A hint signal
+counts for the floor like any other, but its category is only a hint (see the guard paragraph and `unconfirmed_areas`).
 The **deterministic floor** = max(min_risk) over all signals (`none` if no signals).
 
 ## Output: assessment.json (engine → CI, benchmark scorer)
@@ -85,6 +88,7 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
   ],
   "signals": [ /* signal objects */ ],
   "explanation": "2-6 sentences, plain language, cites files/lines",
+  "unconfirmed_areas": [ {"name": "data_access", "source": "model|path", "confidence": 0.6, "evidence": []} ],
   "tests": {
     "baseline": ["sast_semgrep", "sca_trivy", "secrets_gitleaks"],
     "added": [{"id": "authz_two_user_tests", "reason": "...", "categories": ["authorization"]}]
@@ -103,6 +107,18 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
 and its tests re-run). Categories that only the model names (no signal behind them) are kept when the model's
 confidence is at least `agent.min_model_category_confidence` (default 0.8), or when the change is medium risk
 or more and it would otherwise have no category; signal categories are always kept.
+**Contract change (15 Nov, schema version stays 1): `unconfirmed_areas` and signal `hint`.**
+`categories` now means the areas the engine *asserts*; `unconfirmed_areas` (optional, written only when
+non-empty; `{name, source: "model"|"path", confidence, evidence}`) are areas checked as a precaution. They select
+policy tests exactly like categories (test reason `precaution: <area> (unconfirmed, model|path) at risk X`), so
+no test is lost by being unconfirmed. Rules of the guard: a category of a firm signal (no `hint`) is always in
+`categories`; a category of a hint signal is in `categories` only when a firm signal has the same category or the
+model names it with a review `change_type` (or without any `change_type`), otherwise it is in `unconfirmed_areas`
+(source `path`); a model-only category is in `categories` only when `change_type` is `weakens_control` or
+`security_fix` and no firm signal category exists (or when the verdict has no `change_type`, or it is the best
+category kept on a medium+ change that has none), otherwise it is in `unconfirmed_areas` (source `model`).
+The model can promote a hint, never demote a firm category. Risk, floor and tests do not depend on this split.
+Consumers must read `categories ∪ unconfirmed_areas` where they need "every area checked" (CI selection does).
 `facts` (optional, added 14 Nov): what the change touched, read from the diff by `src/change_intel/facts.py`.
 Catalogue tests whose `triggers` match `facts.flags` are always in `tests.added` (deterministic, like
 the baseline; the guard asserts it and CI re-applies the triggers).

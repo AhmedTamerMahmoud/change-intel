@@ -160,6 +160,16 @@ def validate_assessment(a: object) -> list[str]:
         for c in cats:
             if not isinstance(c, dict) or c.get("name") not in CATEGORIES:
                 errs.append(f"unknown category entry: {c!r}"[:200])
+    unc = a.get("unconfirmed_areas")
+    if unc is not None:
+        if not isinstance(unc, list):
+            errs.append("unconfirmed_areas must be a list")
+        else:
+            for u in unc:
+                if not isinstance(u, dict) or u.get("name") not in CATEGORIES:
+                    errs.append(f"unknown unconfirmed_areas entry: {u!r}"[:200])
+                elif u.get("source") not in ("model", "path"):
+                    errs.append(f"unconfirmed_areas {u.get('name')}: source must be 'model' or 'path'")
     if not isinstance(a.get("signals", []), list):
         errs.append("signals must be a list")
     tests = a.get("tests")
@@ -196,10 +206,26 @@ def category_names(assessment: dict) -> list[str]:
         name = c.get("name") if isinstance(c, dict) else c
         if name in CATEGORIES and name not in out:
             out.append(name)
-    # Categories found by deterministic signals always count, even if the model dropped them.
+    # Categories found by firm deterministic signals always count, even if the model dropped them.
+    # Hint signals (structural path rules) count as unconfirmed areas, see unconfirmed_names.
     for s in assessment.get("signals") or []:
-        if isinstance(s, dict) and s.get("category") in CATEGORIES and s["category"] not in out:
+        if (isinstance(s, dict) and not s.get("hint")
+                and s.get("category") in CATEGORIES and s["category"] not in out):
             out.append(s["category"])
+    return out
+
+
+def unconfirmed_names(assessment: dict) -> list[str]:
+    """Areas the engine checked as a precaution (`unconfirmed_areas`, plus hint-signal categories), minus
+    the asserted categories. They select policy tests exactly like categories."""
+    have = set(category_names(assessment))
+    out: list[str] = []
+    entries = [u.get("name") for u in assessment.get("unconfirmed_areas") or [] if isinstance(u, dict)]
+    entries += [s.get("category") for s in assessment.get("signals") or []
+                if isinstance(s, dict) and s.get("hint")]
+    for name in entries:
+        if name in CATEGORIES and name not in have and name not in out:
+            out.append(name)
     return out
 
 
@@ -259,18 +285,23 @@ def select_tests(cat: Catalogue, assessment: dict | None) -> Selection:
         assessment = {}
     risk = effective_risk(assessment)
     cats = category_names(assessment)
+    unconfirmed = unconfirmed_names(assessment)
     reasons: dict[str, str] = {}
     added: list[str] = []
     facts = assessment.get("facts") if isinstance(assessment.get("facts"), dict) else {}
     for tid, hit in trigger_matches(cat, facts.get("flags")).items():
         reasons[tid] = "trigger: " + ", ".join(hit)
         added.append(tid)
-    for tid in policy_matches(cat, cats, risk):
+    for tid in policy_matches(cat, cats + unconfirmed, risk):
         if tid in added:
             continue
         t = cat.tests[tid]
         hit = ", ".join(c for c in t.categories if c in cats)
-        reasons[tid] = f"policy: {hit} at risk {risk}"
+        if hit:
+            reasons[tid] = f"policy: {hit} at risk {risk}"
+        else:
+            hit = ", ".join(c for c in t.categories if c in unconfirmed)
+            reasons[tid] = f"precaution: {hit} (unconfirmed) at risk {risk}"
         added.append(tid)
     dropped: list[str] = []
     listed = (assessment.get("tests") or {}).get("added") if isinstance(assessment.get("tests"), dict) else None

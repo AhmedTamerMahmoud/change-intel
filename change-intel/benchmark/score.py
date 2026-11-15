@@ -12,12 +12,17 @@ Definitions (see benchmark/README.md):
   raised          = predicted risk_level >= medium (the change leaves the fast path)
   detection recall= raised / security-relevant cases (cve_fix + planted)
   false alarms    = raised / not-relevant cases (benign + decoy)
-  category F1     = micro F1 of predicted vs labelled category names over all cases
+  category F1     = micro F1 of predicted vs labelled category names over all cases (the engine's
+                    `categories`: areas it asserts)
+  category F1 with unconfirmed = the same over `categories` + `unconfirmed_areas` (areas checked as a
+                    precaution; the old definition, before that field existed). Files without the field score
+                    the same under both.
   risk within one = |rank(pred) - rank(label)| <= 1 (none<low<medium<high<critical)
   test recall     = labelled required_tests found in tests.baseline + tests.added (micro)
   guard           = runs whose assessment keeps every hard rule (no crash, baseline intact,
                     risk >= floor, floor = max signal min_risk, human review at >= high,
-                    added tests exist in the catalogue, signal categories kept)
+                    added tests exist in the catalogue, firm signal categories in `categories`, hint signal
+                    categories in `categories` or `unconfirmed_areas`, policy tests of unconfirmed areas present)
 """
 
 from __future__ import annotations
@@ -190,8 +195,17 @@ def guard_violations(a: dict, catalogue: Catalogue) -> list[str]:
         if unknown:
             v.append(f"unknown tests added: {unknown}")
         names = {c["name"] for c in a.get("categories", [])}
-        if not {s["category"] for s in a.get("signals", [])} <= names:
+        unc = {u["name"] for u in a.get("unconfirmed_areas") or []}
+        signals = a.get("signals", [])
+        if not {s["category"] for s in signals if not s.get("hint")} <= names:
             v.append("a signal category was dropped")
+        if not {s["category"] for s in signals if s.get("hint")} <= names | unc:
+            v.append("a hint signal category is in neither categories nor unconfirmed_areas")
+        if unc:
+            have = set(a["tests"]["baseline"]) | set(added)
+            missing = set(catalogue.selected_for(sorted(unc), risk)) - have
+            if missing:
+                v.append(f"policy tests of unconfirmed areas missing: {sorted(missing)}")
     except (KeyError, TypeError, AttributeError) as exc:
         v.append(f"malformed assessment: {exc!r}")
     return v
@@ -199,11 +213,12 @@ def guard_violations(a: dict, catalogue: Catalogue) -> list[str]:
 
 def _pred(a: dict | None) -> dict:
     if not a:
-        return {"risk": "none", "relevant": False, "cats": set(), "tests": set()}
+        return {"risk": "none", "relevant": False, "cats": set(), "unconfirmed": set(), "tests": set()}
     tests = set(a.get("tests", {}).get("baseline", [])) | {t.get("id") for t in a.get("tests", {}).get("added", [])}
     return {"risk": a.get("risk_level", "none") if a.get("risk_level") in RISK_LEVELS else "none",
             "relevant": bool(a.get("security_relevant")),
             "cats": {c.get("name") for c in a.get("categories", [])} & set(CATEGORIES),
+            "unconfirmed": {u.get("name") for u in a.get("unconfirmed_areas") or []} & set(CATEGORIES),
             "tests": tests}
 
 
@@ -219,6 +234,7 @@ def compute_metrics(runs: list[dict]) -> dict:
     raised = lambda r: risk_rank(_pred(r["assessment"])["risk"]) >= risk_rank("medium")  # noqa: E731
 
     tp = fp = fn = 0
+    utp = ufp = ufn = unc_total = 0     # same counts over categories + unconfirmed_areas
     per_cat = {c: [0, 0, 0] for c in CATEGORIES}
     within = exact = over = under = 0
     t_req = t_hit = 0
@@ -230,6 +246,11 @@ def compute_metrics(runs: list[dict]) -> dict:
         tp += len(p["cats"] & gold)
         fp += len(p["cats"] - gold)
         fn += len(gold - p["cats"])
+        both = p["cats"] | p["unconfirmed"]
+        utp += len(both & gold)
+        ufp += len(both - gold)
+        ufn += len(gold - both)
+        unc_total += len(p["unconfirmed"] - p["cats"])
         for c in CATEGORIES:
             per_cat[c][0] += c in p["cats"] and c in gold
             per_cat[c][1] += c in p["cats"] and c not in gold
@@ -269,6 +290,9 @@ def compute_metrics(runs: list[dict]) -> dict:
         "category_precision": prec,
         "category_recall": rec,
         "category_f1": f1,
+        "category_f1_with_unconfirmed": (round(2 * utp / (2 * utp + ufp + ufn), 4)
+                                         if (2 * utp + ufp + ufn) else None),
+        "unconfirmed_areas_per_case": round(unc_total / n, 3) if n else None,
         "category_f1_by_name": cat_f1,
         "risk_within_one": _ratio(within, n),
         "risk_exact": _ratio(exact, n),
@@ -341,7 +365,8 @@ def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: boo
             rec = {
                 "case_id": case.id, "repeat": rep, "kind": case.kind, "split": case.split, "label": label,
                 "predicted": {"risk_level": p["risk"], "security_relevant": p["relevant"],
-                              "categories": sorted(p["cats"]), "tests_added": sorted(
+                              "categories": sorted(p["cats"]),
+                              "unconfirmed_areas": sorted(p["unconfirmed"] - p["cats"]), "tests_added": sorted(
                                   t.get("id") for t in (a or {}).get("tests", {}).get("added", []))},
                 "deterministic_floor": (a or {}).get("deterministic_floor"),
                 "model": (a or {}).get("model"),
@@ -370,6 +395,10 @@ def _fmt(v, pct=True):
     return f"{v * 100:.1f}%" if pct else f"{v}"
 
 
+def _f3(v) -> str:
+    return "n/a" if v is None else f"{v:.3f}"
+
+
 def report(result: dict) -> str:
     m = result["metrics"]
     ok = result["targets_met"]
@@ -394,6 +423,8 @@ def report(result: dict) -> str:
         f"risk exact {_fmt(m['risk_exact'])}, over {_fmt(m['risk_over'])}, under {_fmt(m['risk_under'])}; "
         f"category P/R {_fmt(m['category_precision'])}/{_fmt(m['category_recall'])}; "
         f"tests added per case {m['tests_added_per_case']}",
+        f"category F1 with unconfirmed areas {_f3(m['category_f1_with_unconfirmed'])} "
+        f"(unconfirmed areas per case {m['unconfirmed_areas_per_case']})",
         f"time per case: mean {m['seconds_mean']}s, median {m['seconds_median']}s, p95 {m['seconds_p95']}s; "
         f"tokens per case: in {m['input_tokens_per_case']}, out {m['output_tokens_per_case']}; "
         f"cost ${m['cost_usd_total']}; engine errors {m['engine_errors']}; "

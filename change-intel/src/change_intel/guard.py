@@ -3,12 +3,25 @@
 Hard rule (SPEC): the AI can only add tests or raise risk.
   risk_level      = max(deterministic floor, model risk), and at least medium when the model says the change
                     weakens a control or is a security fix (change_type)
-  categories      = signal categories ∪ model categories (a signal category is never dropped; a category only
-                    the model names needs confidence >= min_model_confidence, unless it is the only one left
-                    on a change of medium risk or more)
+  categories      = the areas the engine asserts: categories of firm signals (never dropped), plus model
+                    categories that pass the rules below
+  unconfirmed_areas = areas checked as a precaution, not asserted (optional field, written when non-empty).
+                    They select policy tests exactly like categories, so no test is lost by being unconfirmed.
+                    Three sources of areas, and what decides where they land:
+                      - firm signal (file type or control name, `hint` absent): always in `categories`;
+                      - hint signal (structural path rule, `hint: true`): in `categories` only when a firm
+                        signal has the same category, or the model names it with a review change_type
+                        (weakens_control / security_fix; also when change_type is absent, as before);
+                        otherwise in `unconfirmed_areas` (source "path");
+                      - model-only (no signal; confidence >= min_model_confidence, or the best one on a change
+                        of medium risk or more that has no category): in `categories` only when change_type is a
+                        review type and no firm signal category exists; otherwise `unconfirmed_areas`
+                        (source "model"). Without change_type (older / hosted verdicts) the confidence rule
+                        alone decides, as before.
+                    The model can promote a hint, never demote a firm category.
   tests.baseline  = the catalogue baseline, always, unchanged
   tests.added     = catalogue tests triggered by the change facts (deterministic, like the baseline)
-                    ∪ catalogue tests matched by category and risk ∪ model-suggested tests that exist
+                    ∪ catalogue tests matched by category (reported or unconfirmed) and risk ∪ model-suggested tests that exist
                     in the catalogue (unknown ids are dropped and reported in meta)
   human_review    = risk_level >= high, or the model's answer was invalid
 """
@@ -23,9 +36,14 @@ _CONF = {"none": 0.3, "low": 0.4, "medium": 0.6, "high": 0.8, "critical": 0.9}
 
 
 def _signal_categories(signals: list[dict]) -> dict[str, dict]:
+    """Categories named by signals. A category backed only by hint signals gets `"hint": True`
+    (internal marker, removed before the assessment is built)."""
     cats: dict[str, dict] = {}
     for s in signals:
-        c = cats.setdefault(s["category"], {"name": s["category"], "confidence": 0.0, "evidence": []})
+        c = cats.setdefault(s["category"], {"name": s["category"], "confidence": 0.0, "evidence": [],
+                                            "hint": True})
+        if not s.get("hint"):
+            c["hint"] = False
         c["confidence"] = max(c["confidence"], _CONF.get(s["min_risk"], 0.4))
         if len(c["evidence"]) < 5:
             loc = str(s["line"]) if s.get("line") else ""
@@ -76,7 +94,13 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
     notes: dict = {"dropped_tests": [], "raised_to_floor": False, "kept_signal_categories": [],
                    "dropped_model_categories": [], "raised_by_change_type": None, "fix_label_dropped": None}
     fl = signal_floor(signals)
-    cats = _signal_categories(signals)
+    sig_cats = _signal_categories(signals)
+    hints = {n: c for n, c in sig_cats.items() if c.pop("hint")}      # backed only by hint signals
+    for c in sig_cats.values():
+        c.pop("hint", None)
+    cats = {n: c for n, c in sig_cats.items() if n not in hints}     # firm: asserted
+    firm = bool(cats)
+    unconfirmed: dict[str, dict] = {}
     model_ok = verdict is not None
     change_type = verdict.get("change_type") if model_ok else None
     if model_ok and verdict.get("fix_label_dropped"):
@@ -90,16 +114,30 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
         if change_type in REVIEW_CHANGE_TYPES and risk_rank(risk) < risk_rank("medium"):
             notes["raised_by_change_type"] = change_type
             risk = "medium"
-        model_list = _kept_model_categories(verdict["categories"], set(cats), min_model_confidence, risk)
+        model_list = _kept_model_categories(verdict["categories"], set(sig_cats), min_model_confidence, risk)
         notes["dropped_model_categories"] = [c["name"] for c in verdict["categories"] if c not in model_list]
-        model_cats = {c["name"] for c in model_list}
+        promote = change_type is None or change_type in REVIEW_CHANGE_TYPES
+        forced = (len(model_list) == 1 and model_list[0]["name"] not in sig_cats
+                  and model_list[0]["confidence"] < min_model_confidence)  # "best one on a risky change"
+        model_only_ok = change_type is None or forced or (change_type in REVIEW_CHANGE_TYPES and not firm)
+        model_cats: set[str] = set()
         for c in model_list:
-            cur = cats.get(c["name"])
-            if cur is None:
-                cats[c["name"]] = {"name": c["name"], "confidence": c["confidence"], "evidence": c["evidence"][:5]}
-            else:
+            name = c["name"]
+            if name in model_cats:
+                continue
+            model_cats.add(name)
+            if name in sig_cats and (name in cats or promote):
+                if name not in cats:
+                    cats[name] = hints.pop(name)           # a hint the model confirms is promoted
+                cur = cats[name]
                 cur["confidence"] = max(cur["confidence"], c["confidence"])
                 cur["evidence"] = (c["evidence"] + cur["evidence"])[:6]
+            elif name not in sig_cats:
+                entry = {"name": name, "confidence": c["confidence"], "evidence": c["evidence"][:5]}
+                if model_only_ok:
+                    cats[name] = entry
+                else:
+                    unconfirmed[name] = {**entry, "source": "model"}
         notes["kept_signal_categories"] = sorted(set(cats) - model_cats)
         relevant = bool(verdict["security_relevant"]) or risk_rank(risk) >= risk_rank("medium")
         explanation = verdict["explanation"].strip()
@@ -108,20 +146,31 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
         relevant = deterministic_relevance(signals)
         explanation = template_explanation(signals, risk, files_changed)
 
+    for n, c in hints.items():                       # hint categories nothing confirmed
+        unconfirmed[n] = {**c, "source": "path"}
     names = sorted(cats, key=CATEGORIES.index)
+    unc_names = sorted(unconfirmed, key=CATEGORIES.index)
+    all_names = sorted(set(names) | set(unc_names), key=CATEGORIES.index)
     added: dict[str, dict] = {}
     reasons = (facts or {}).get("reasons", {})
     for tid, hit in catalogue.triggered_by((facts or {}).get("flags", [])).items():
         spec = catalogue.tests[tid]
         detail = "; ".join(f"{f} ({reasons[f]})" if reasons.get(f) else f for f in hit)
         added[tid] = {"id": tid, "reason": f"trigger: {detail}"[:300], "categories": list(spec.categories)}
-    for tid in catalogue.selected_for(names, risk):
-        if tid in added:
-            added[tid]["reason"] = (added[tid]["reason"] + f"; policy at risk {risk}")[:300]
-            continue
+    for tid in catalogue.selected_for(all_names, risk):
         spec = catalogue.tests[tid]
         hit = [c for c in names if c in spec.categories]
-        added[tid] = {"id": tid, "reason": f"policy: {', '.join(hit)} at risk {risk}", "categories": hit}
+        precaution = [c for c in unc_names if c in spec.categories]
+        if hit:
+            why = f"policy: {', '.join(hit)} at risk {risk}"
+        else:
+            why = "; ".join(f"precaution: {c} (unconfirmed, {unconfirmed[c]['source']}) at risk {risk}"
+                            for c in precaution)
+        if tid in added:
+            tail = f"policy at risk {risk}" if hit else why
+            added[tid]["reason"] = (added[tid]["reason"] + "; " + tail)[:300]
+            continue
+        added[tid] = {"id": tid, "reason": why[:300], "categories": hit or precaution}
     if model_ok:
         for t in verdict.get("suggested_tests", []):
             tid = t["id"]
@@ -134,7 +183,7 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
                 continue
             spec = catalogue.tests[tid]
             added[tid] = {"id": tid, "reason": f"model: {t.get('reason', '')}"[:300],
-                          "categories": [c for c in spec.categories if c in names] or list(spec.categories)}
+                          "categories": [c for c in spec.categories if c in all_names] or list(spec.categories)}
 
     assessment = {
         "schema": SCHEMA_VERSION,
@@ -150,6 +199,8 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
         "model": model_name,
         "errors": errors,
     }
+    if unconfirmed:
+        assessment["unconfirmed_areas"] = [unconfirmed[n] for n in unc_names]
     if change_type:
         assessment["change_type"] = change_type
     if facts is not None:
@@ -172,4 +223,9 @@ def check_invariants(a: dict, catalogue: Catalogue) -> None:
     triggered = set(catalogue.triggered_by((a.get("facts") or {}).get("flags", [])))
     assert triggered <= {t["id"] for t in a["tests"]["added"]}, "a fact-triggered test is missing"
     names = {c["name"] for c in a["categories"]}
-    assert {s["category"] for s in a["signals"]} <= names, "signal category dropped"
+    unc = {u["name"] for u in a.get("unconfirmed_areas") or []}
+    assert not names & unc, "a category is also listed as unconfirmed"
+    assert {s["category"] for s in a["signals"] if not s.get("hint")} <= names, "firm signal category dropped"
+    assert {s["category"] for s in a["signals"] if s.get("hint")} <= names | unc, "hint category dropped"
+    wanted = set(catalogue.selected_for(names | unc, a["risk_level"]))
+    assert wanted <= {t["id"] for t in a["tests"]["added"]}, "a policy test (reported or unconfirmed area) is missing"

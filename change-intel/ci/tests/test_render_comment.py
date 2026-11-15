@@ -131,3 +131,11 @@ def test_cli(tmp_path):
     assert rc.main(["--assessment", str(FIXTURES / "medium.json"), "--out", str(out)]) == 0
     text = out.read_text(encoding="utf-8")
     assert "`sca_osv_scanner`" in text and "**MEDIUM** risk" in text
+
+
+def test_unconfirmed_areas_line():
+    a = load_fixture("none.json")
+    assert "Also checked" not in rc.render(a, CAT)
+    a["unconfirmed_areas"] = [{"name": "data_access", "source": "model", "confidence": 0.7, "evidence": []}]
+    text = rc.render(a, CAT)
+    assert "Also checked (unconfirmed): data" in text and "access" in text

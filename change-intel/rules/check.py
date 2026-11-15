@@ -295,6 +295,7 @@ class PathRule:
     exclude: list[str]
     example_hit: list[str]
     example_safe: list[str]
+    hint: bool = False   # structural-role rule: the file location alone is not evidence of the category
 
     def matches(self, path: str) -> bool:
         return path_matches(path, self.patterns) and not path_matches(path, self.exclude)
@@ -399,6 +400,8 @@ def load_rules(rules_dir: str | Path = RULES_DIR) -> Rules:
         _check_common(r, "paths.toml")
         if not _as_list(r.get("patterns")):
             raise RuleError(f"paths.toml {r['id']}: no patterns")
+        if not isinstance(r.get("hint", False), bool):
+            raise RuleError(f"paths.toml {r['id']}: 'hint' must be true or false")
         ex = _expand_vars(_as_list(r.get("exclude")), pvars, f"paths.toml {r['id']}")
         if r.get("use_default_excludes", True):
             ex = p_default_ex + ex
@@ -412,6 +415,7 @@ def load_rules(rules_dir: str | Path = RULES_DIR) -> Rules:
                 exclude=ex,
                 example_hit=_as_list(r.get("example_hit")),
                 example_safe=_as_list(r.get("example_safe")),
+                hint=bool(r.get("hint", False)),
             )
         )
 
@@ -519,7 +523,7 @@ def _missing(rid: str):
 
 
 def _signal(source, rule, file, line) -> dict:
-    return {
+    sig = {
         "source": source,
         "id": rule.id,
         "file": file,
@@ -528,6 +532,9 @@ def _signal(source, rule, file, line) -> dict:
         "category": rule.category,
         "min_risk": rule.min_risk,
     }
+    if getattr(rule, "hint", False):
+        sig["hint"] = True
+    return sig
 
 
 def _norm(text: str) -> str:
