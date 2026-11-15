@@ -91,6 +91,7 @@ def _norm_args(args: Any) -> tuple[dict, str | None]:
 
 class OllamaProvider:
     small = True  # small context: the agent sends less
+    direct = True  # can force JSON output: the agent asks for the verdict directly, without a tool loop
 
     def __init__(self, model: str, cfg: OllamaSettings, client: httpx.Client | None = None):
         self.model = model
@@ -157,6 +158,26 @@ class OllamaProvider:
             calls.append(call)
         usage = {"input_tokens": data.get("prompt_eval_count") or 0, "output_tokens": data.get("eval_count") or 0}
         return Reply(text, calls, usage, None, "tool_use" if calls else "end_turn")
+
+    def structured(self, system: str, messages: list[dict], schema: dict) -> Reply:
+        """One reply with no tools, constrained to JSON matching `schema` (Ollama `format`).
+        Used as a last resort when a small model will not call submit_assessment."""
+        options: dict = {"num_ctx": self.cfg.num_ctx, "temperature": self.cfg.temperature,
+                         "num_predict": self.cfg.num_predict}
+        if self.cfg.num_gpu is not None:
+            options["num_gpu"] = self.cfg.num_gpu
+        payload = {"model": self.model, "messages": self._convert(system, messages), "stream": False,
+                   "think": self.cfg.think, "options": options, "format": schema}
+        try:
+            resp = self.client.post(f"{self.base}/api/chat", json=payload)
+        except httpx.HTTPError as exc:
+            raise LLMError(f"cannot reach Ollama at {self.base} ({exc}). Is Ollama running?") from None
+        if resp.status_code != 200:
+            raise LLMError(f"Ollama returned HTTP {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+        text = _THINK.sub("", (data.get("message") or {}).get("content") or "").strip()
+        usage = {"input_tokens": data.get("prompt_eval_count") or 0, "output_tokens": data.get("eval_count") or 0}
+        return Reply(text, [], usage, None, "end_turn")
 
 
 # =========================================================================== Claude API
@@ -375,6 +396,7 @@ class FakeProvider:
     """Replays scripted replies. Each item: a Reply, a dict {"text", "tool_calls"}, or an Exception."""
 
     small = False
+    direct = False  # tests of the direct mode set this
 
     def __init__(self, replies: list, name: str = "fake"):
         self.replies = list(replies)
@@ -399,3 +421,9 @@ class FakeProvider:
             calls.append(call)
         return Reply(r.get("text", ""), calls, r.get("usage", {"input_tokens": 10, "output_tokens": 5}),
                      None, "tool_use" if calls else "end_turn")
+
+    def structured(self, system: str, messages: list[dict], schema: dict) -> Reply:
+        """Scripted JSON reply (the next item's "text"), like OllamaProvider.structured."""
+        r = self.chat(system, messages, [])
+        self.requests[-1]["format"] = schema
+        return r

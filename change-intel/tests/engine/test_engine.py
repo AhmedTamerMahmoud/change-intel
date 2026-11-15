@@ -262,7 +262,88 @@ def test_step_limit(settings):
     loop = [{"tool_calls": [{"name": "search_repo", "arguments": {"query": f"q{i}"}}]} for i in range(10)]
     fake = FakeProvider(loop)
     a, _ = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
-    assert a["human_review"] and len(fake.requests) <= 4
+    # 4 tool-loop turns + 1 forced JSON request, whose (non-JSON) answer is rejected
+    assert a["human_review"] and len(fake.requests) <= 5
+    assert "format" in fake.requests[-1] and fake.requests[-1]["tools"] == []
+    assert any("forced JSON verdict invalid" in e for e in a["errors"])
+
+
+def test_forced_json_verdict_when_model_never_calls_the_tool(settings):
+    answer = json.dumps(SUBMIT["arguments"] | {"change_type": "weakens_control"})
+    fake = FakeProvider([{"text": "Looks risky."}, {"text": "Still thinking."}, {"text": answer}])
+    a, meta = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
+    assert a["risk_level"] == "critical" and a["errors"] == [] and a["change_type"] == "weakens_control"
+    assert fake.requests[-1]["format"]["required"][:3] == ["what_changed", "control_touched", "change_type"]
+    assert meta["trace"][-1]["step"] == "forced_json"
+
+
+def test_ollama_structured_sends_schema_and_no_tools():
+    import httpx
+
+    from change_intel.config import OllamaSettings
+    from change_intel.llm import OllamaProvider
+
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"content": '{"a": 1}'}, "prompt_eval_count": 7,
+                                         "eval_count": 3})
+
+    p = OllamaProvider("qwen3:8b", OllamaSettings(), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    r = p.structured("sys", [{"role": "user", "content": "hi"}], {"type": "object"})
+    assert r.text == '{"a": 1}' and r.tool_calls == [] and r.usage["input_tokens"] == 7
+    assert seen["format"] == {"type": "object"} and "tools" not in seen
+
+
+# ------------------------------------------------------------------ change_type and model category filter
+
+def test_security_fix_raises_risk_to_medium():
+    a, notes = finalize("c", [], catalogue(), "fake", verdict(risk_level="low", change_type="security_fix"))
+    assert a["risk_level"] == "medium" and a["security_relevant"] is True
+    assert notes["raised_by_change_type"] == "security_fix" and a["change_type"] == "security_fix"
+    b, notes_b = finalize("c", [], catalogue(), "fake", verdict(risk_level="low", change_type="not_security"))
+    assert b["risk_level"] == "low" and notes_b["raised_by_change_type"] is None
+    c, _ = finalize("c", [], catalogue(), "fake", verdict(risk_level="high", change_type="security_fix"))
+    assert c["risk_level"] == "high"  # never lowers
+
+
+def test_validate_verdict_change_type():
+    base = {"security_relevant": True, "risk_level": "low", "categories": [], "explanation": "x"}
+    assert validate_verdict(base | {"change_type": "Security-Fix"})["change_type"] == "security_fix"
+    assert validate_verdict(base | {"change_type": "patch"})["change_type"] is None
+    assert validate_verdict(base)["change_type"] is None
+
+
+def _cat(name, conf):
+    return {"name": name, "confidence": conf, "evidence": [{"file": "a.py", "lines": "1", "why": "w"}]}
+
+
+def test_low_confidence_model_only_category_dropped():
+    v = verdict(risk_level="medium", categories=[_cat("data_access", 0.9), _cat("security_config", 0.6)])
+    a, notes = finalize("c", [], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert [c["name"] for c in a["categories"]] == ["data_access"]
+    assert notes["dropped_model_categories"] == ["security_config"]
+    # without a cutoff (old behaviour) both stay
+    b, _ = finalize("c", [], catalogue(), "fake", v)
+    assert {c["name"] for c in b["categories"]} == {"data_access", "security_config"}
+
+
+def test_signal_category_kept_even_at_low_model_confidence():
+    v = verdict(risk_level="high", categories=[_cat("authorization", 0.3)])
+    a, notes = finalize("c", [SIG_AUTHZ], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert "authorization" in {c["name"] for c in a["categories"]}
+    assert notes["dropped_model_categories"] == []
+
+
+def test_risky_change_keeps_its_best_category():
+    v = verdict(risk_level="high", categories=[_cat("input_handling", 0.5), _cat("data_access", 0.7)])
+    a, notes = finalize("c", [], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert [c["name"] for c in a["categories"]] == ["data_access"]
+    assert "sast_semgrep_deep" in {t["id"] for t in a["tests"]["added"]}
+    low = verdict(risk_level="low", categories=[_cat("input_handling", 0.5)])
+    b, _ = finalize("c", [], catalogue(), "fake", low, min_model_confidence=0.8)
+    assert b["categories"] == []
 
 
 def test_repeated_call_is_not_rerun(settings):
@@ -432,3 +513,178 @@ def test_openrouter_key_from_env_file(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "envkey")
     p = provider_for("openrouter:qwen/qwen3-235b-a22b-2507", OllamaSettings(), AnthropicSettings())
     assert p.name == "openrouter:qwen/qwen3-235b-a22b-2507" and p.key == "envkey" and not p.small
+
+
+# ------------------------------------------------------------------ direct mode (JSON verdict, no tool loop)
+
+def _direct(replies):
+    fake = FakeProvider(replies)
+    fake.direct = True
+    return fake
+
+
+def _long_patch(files=4, lines=120):
+    out = []
+    for n in range(files):
+        body = "\n".join(f"+    value_{n}_{i} = compute({i})  # filler line to make the diff long" for i in range(lines))
+        out.append(f"diff --git a/src/mod{n}.py b/src/mod{n}.py\n--- a/src/mod{n}.py\n+++ b/src/mod{n}.py\n"
+                   f"@@ -1,2 +1,{lines + 2} @@ def f{n}():\n context line\n{body}\n context line\n")
+    lock = "\n".join(f"+pkg{i}@1.0.{i}:" for i in range(300))
+    out.append(f"diff --git a/yarn.lock b/yarn.lock\n--- a/yarn.lock\n+++ b/yarn.lock\n@@ -1,1 +1,301 @@\n ctx\n{lock}\n")
+    return "".join(out)
+
+
+def test_direct_mode_one_json_request_no_tools(settings):
+    answer = json.dumps(SUBMIT["arguments"] | {"change_type": "weakens_control", "what_changed": "check removed",
+                                               "control_touched": "login check removed"})
+    fake = _direct([{"text": answer}])
+    a, meta = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
+    assert a["risk_level"] == "critical" and a["errors"] == [] and a["change_type"] == "weakens_control"
+    assert len(fake.requests) == 1 and fake.requests[0]["tools"] == [] and "format" in fake.requests[0]
+    first = fake.requests[0]["messages"][0]["content"]
+    assert "Full diff:" in first and '"control_touched"' in first and meta["trace"][0]["step"] == "verdict_1"
+    assert meta["model_verdict"]["control_touched"] == "login check removed"
+
+
+def test_direct_mode_off_by_setting_uses_tool_loop(settings):
+    settings.agent.direct_verdict = False
+    fake = _direct([{"tool_calls": [SUBMIT]}])
+    a, _ = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
+    assert a["errors"] == [] and fake.requests[0]["tools"]
+
+
+def test_direct_mode_invalid_json_retry_then_fallback(settings):
+    fake = _direct([{"text": "not json"}, {"text": "{}"}])
+    a, _ = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
+    assert a["human_review"] and len(fake.requests) == 2
+    assert "model output invalid after one retry" in a["errors"]
+    assert "rejected" in fake.requests[1]["messages"][-1]["content"]
+    fake2 = _direct([LLMError("boom")])
+    b, _ = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake2)
+    assert b["human_review"] and b["errors"] == ["boom"] and b["risk_level"] == b["deterministic_floor"]
+
+
+def test_direct_mode_long_diff_is_read_in_parts(settings):
+    settings.agent.inline_diff_chars = 3000          # FakeProvider is not "small": this is its direct budget
+    note = json.dumps({"what_changed": "filler added", "control_touched": "none", "security_effect": "none",
+                       "area": "none"})
+    risky = json.dumps({"what_changed": "check dropped in mod2", "control_touched": "permission check removed",
+                        "security_effect": "weakens", "area": "authorization"})
+    answer = json.dumps(SUBMIT["arguments"])
+    change = Change.from_text(_long_patch(files=3, lines=60), "long")
+    from change_intel.agent import diff_parts
+    parts, hidden = diff_parts(change, [], 3000)
+    assert hidden == ["yarn.lock"] and len(parts) > 2 and all(len(p) <= 3000 for p in parts)
+    assert not any(ln.startswith(" context") for p in parts for ln in p.split("\n"))
+    replies = [{"text": risky if i == 2 else note} for i in range(len(parts))] + [{"text": answer}]
+    fake = _direct(replies)
+    a, meta = eng.assess_change(change, "fake", settings, provider=fake)
+    assert a["errors"] == [] and len(fake.requests) == len(parts) + 1
+    assert "ONE PART" in fake.requests[0]["system"] and "part 1 of" in fake.requests[0]["messages"][0]["content"]
+    final = fake.requests[-1]["messages"][0]["content"]
+    assert "part 3 [weakens; area authorization]" in final and "yarn.lock" in final
+    # the part flagged as weakening is the one shown in full
+    assert final.index("[part 3]") < final.index("</untrusted>", final.index("The parts that matter most"))
+    assert [t["step"] for t in meta["trace"]][-1] == "verdict_1"
+
+
+def test_diff_parts_puts_signal_files_first_and_tests_last():
+    from change_intel.agent import diff_parts
+    def one(path):
+        return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,2 @@\n ctx\n+new line in {path}\n"
+    change = Change.from_text(one("tests/test_auth.py") + one("src/util.py") + one("src/auth.py"), "o")
+    sig = {"source": "content", "id": "r", "file": "src/auth.py", "line": 2, "message": "m",
+           "category": "authentication", "min_risk": "high"}
+    parts, hidden = diff_parts(change, [sig], 4000)
+    assert hidden == [] and len(parts) == 1
+    order = [parts[0].index(f"### {p}") for p in ("src/auth.py", "src/util.py", "tests/test_auth.py")]
+    assert order == sorted(order)
+
+
+def test_security_fix_that_touches_no_control_is_not_a_fix():
+    base = {"security_relevant": True, "risk_level": "low", "categories": [], "explanation": "e"}
+    for gain in ("none", "None: it only adds pagination.", "No security control is touched.", "data_access",
+                 "Input_handling."):
+        assert validate_verdict(base | {"change_type": "security_fix", "control_touched": gain})["change_type"] \
+            == "security_neutral"
+    v = validate_verdict(base | {"change_type": "security_fix", "control_touched": "Non-admin users are now rejected by a new role check"})
+    assert v["change_type"] == "security_fix"
+    assert validate_verdict(base | {"change_type": "security_fix"})["change_type"] == "security_fix"   # no answer
+    # a weakening is never talked down by this check
+    assert validate_verdict(base | {"change_type": "weakens_control", "control_touched": "none"})["change_type"] \
+        == "weakens_control"
+
+
+def test_get_diff_returns_long_file_in_parts(settings):
+    from change_intel.agent import Assessor
+    settings.agent.tool_output_chars = 1500
+    change = Change.from_text(_long_patch(files=1), "long")
+    a = Assessor(FakeProvider([]), change, [], load_catalogue(settings.policy_file), settings.agent)
+    one = a.run_tool("get_diff", {"file": "src/mod0.py"})
+    two = a.run_tool("get_diff", {"file": "src/mod0.py", "part": 2})
+    assert "[part 1 of" in one and "part=2" in one and "[part 2 of" in two and one != two
+    assert len(one) <= 1500 + 100 and "value_0_0 " in one and "value_0_0 " not in two
+
+
+# ------------------------------------------------------------------ second look at a "security fix" label
+
+BENIGN_PATCH = """diff --git a/shop/report.py b/shop/report.py
+--- a/shop/report.py
++++ b/shop/report.py
+@@ -1,3 +1,3 @@
+ def page_of(items, page):
+-    return items[page * 20:]
++    return items[page * 20:(page + 1) * 20]
+"""
+
+
+@pytest.fixture
+def no_signals(settings, monkeypatch):
+    """Like `settings`, but the rules find nothing: only the model can raise the risk."""
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([], []))
+    return settings
+
+
+def _fix_verdict(**kw):
+    return json.dumps({"what_changed": "w", "control_touched": "adds a limit check on the orders query",
+                       "change_type": "security_fix", "risk_level": "low", "security_relevant": True,
+                       "categories": [], "explanation": "e"} | kw)
+
+
+def test_fix_label_dropped_when_second_look_says_no(no_signals):
+    no = json.dumps({"changed_line": "", "what_it_blocks": "nothing", "is_security_control": False})
+    fake = _direct([{"text": _fix_verdict()}, {"text": no}])
+    a, meta = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", no_signals, provider=fake)
+    assert a["risk_level"] == "low" and a["change_type"] == "security_neutral" and a["errors"] == []
+    assert len(fake.requests) == 2 and "SECURITY FIX" in fake.requests[1]["system"]
+    assert "adds a limit check" in fake.requests[1]["messages"][0]["content"]
+    assert meta["model_verdict"]["fix_confirmed"] is False and meta["trace"][-1]["step"] == "confirm_fix"
+
+
+def test_fix_label_kept_when_confirmed_or_unclear(no_signals):
+    yes = json.dumps({"changed_line": "+    return items[page * 20:(page + 1) * 20]", "what_it_blocks": "x",
+                      "is_security_control": True})
+    new_code = json.dumps({"changed_line": "x", "what_it_blocks": "x", "is_security_control": True,
+                           "old_code_allowed_it": False})
+    fake = _direct([{"text": _fix_verdict()}, {"text": new_code}])     # a control, but nothing was weak before
+    a, _ = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", no_signals, provider=fake)
+    assert a["risk_level"] == "low" and a["change_type"] == "security_neutral"
+    for second in ({"text": yes}, {"text": "not json"}, LLMError("down")):
+        fake = _direct([{"text": _fix_verdict()}, second])
+        a, _ = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", no_signals, provider=fake)
+        assert a["risk_level"] == "medium" and a["change_type"] == "security_fix" and a["errors"] == []
+
+
+def test_no_second_look_when_rules_or_model_risk_already_say_medium(no_signals, settings, monkeypatch):
+    fake = _direct([{"text": _fix_verdict(risk_level="medium")}])
+    a, _ = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", settings, provider=fake)
+    assert a["risk_level"] == "medium" and len(fake.requests) == 1
+    settings.agent.confirm_fix_label = False
+    fake = _direct([{"text": _fix_verdict()}])
+    a, _ = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", settings, provider=fake)
+    assert a["risk_level"] == "medium" and len(fake.requests) == 1
+    settings.agent.confirm_fix_label = True
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([dict(SIG_AUTHZ)], []))   # the floor decides
+    fake = _direct([{"text": _fix_verdict()}])
+    a, _ = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
+    assert len(fake.requests) == 1 and risk_rank(a["risk_level"]) >= risk_rank("high")

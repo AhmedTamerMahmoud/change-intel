@@ -16,8 +16,12 @@ change (git base..head, or a .patch)
   ├─ deterministic signals ── rules/paths.toml, rules/content.toml (rules/check.py), rules/semgrep on changed files
   │        └─ floor = highest min_risk of any signal
   │
-  ├─ AI risk assessor (optional) ── read-only tools: list_changed_files, get_diff, read_file,
-  │        search_repo, get_signals → submit_assessment (validated; invalid → one retry → rules-only fallback)
+  ├─ AI risk assessor (optional) ── verdict validated; invalid → one retry → rules-only fallback
+  │        local models (Ollama), direct mode: the engine feeds the diff (ranked, in parts when long) and the
+  │          model answers once in JSON forced to the verdict schema; a "security fix" label that alone
+  │          would raise the risk gets one narrow second question before it counts
+  │        hosted models, tool loop: list_changed_files, get_diff, read_file, search_repo, get_signals
+  │          → submit_assessment
   │
   └─ policy guard ── risk = max(floor, model) · categories = signals ∪ model · tests = baseline ∪ catalogue
            matches ∪ known model suggestions · human_review at high+ or when the model failed
@@ -29,7 +33,7 @@ change (git base..head, or a .patch)
 | `src/change_intel/change.py` | Change input: diff split per file, added-line numbers, read-only head-revision access (`git show`, or a checkout on disk; no path traversal) |
 | `signals.py` | Loads `rules/check.py` as a library (one implementation for CLI and engine); runs Semgrep on changed files and keeps findings on added lines only |
 | `policy.py` | Reads the test catalogue `policy/tests.toml` |
-| `agent.py` | System prompt, read-only tools, tool loop, verdict validation; diff, file contents and PR text are wrapped as `<untrusted>` data |
+| `agent.py` | System prompt, direct mode (ranked diff parts, JSON verdict), read-only tools and tool loop, second look at fix labels, verdict validation; diff, file contents and PR text are wrapped as `<untrusted>` data |
 | `llm.py` | Providers: `ollama` (local), `openrouter` (hosted open-weight models such as GLM-4.7 / Qwen3-235B), `anthropic` (Claude API via the official SDK), `fake` (tests) |
 | `guard.py` | Builds the final assessment; asserts the invariants before anything is written |
 | `cli.py` | `change-intel assess` / `change-intel check` |
@@ -55,7 +59,7 @@ Models (`--model`):
 | Value | Runs | Notes |
 |---|---|---|
 | `none` (default) | rules only | deterministic, free, no network |
-| `qwen3:8b` (any Ollama name, or `ollama:<name>`) | local Ollama | settings in `config.toml` `[ollama]`; 4K context on a 6 GB GPU, so the agent sends less |
+| `qwen3:8b` (any Ollama name, or `ollama:<name>`) | local Ollama | settings in `config.toml` `[ollama]`; 4K context on a 6 GB GPU; direct mode (no tool loop), see SPEC.md |
 | `openrouter:<vendor/model>` e.g. `openrouter:z-ai/glm-4.7` | OpenRouter | key from `OPENROUTER_API_KEY` or `change-intel/.env` (git-ignored); reasoning off; exact USD cost per case in the results |
 | `claude-sonnet-5-5` (any `claude-*`) | Claude API | `uv sync --extra anthropic`; key from `ANTHROPIC_API_KEY`; tokens and USD cost in `meta.json` |
 
@@ -66,6 +70,10 @@ Optional `config.toml` (next to this README) overrides any setting in `src/chang
 ```toml
 [ollama]
 num_ctx = 8192
+
+[agent]
+direct_verdict = false      # local models: use the tool loop instead of direct mode
+confirm_fix_label = false   # skip the second question on "security fix" labels
 
 [anthropic]
 effort = "high"

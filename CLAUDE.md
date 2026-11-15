@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 14 Nov 2026.
+Last updated: 15 Nov 2026.
 
 ## 1. What this is
 
@@ -167,31 +167,61 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (14 Nov 2026)
+## 6. Status (15 Nov 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (14 Nov):** OpenRouter provider; benchmark reports model fallbacks and stops when credit runs out.
 **Phase 1 of the test selection plan (14 Nov):** change facts (`src/change_intel/facts.py`) and
 fact-triggered tests (`triggers` in `policy/tests.toml`), new `sca_new_packages` check
 (`ci/deps/new_packages.py`). Details: `docs/test-selection-plan.md`.
+**New (15 Nov, branch `model-precision-and-fix-detection`):** the model reports a `change_type`
+(`weakens_control | security_fix | security_neutral | not_security`); the guard raises
+`weakens_control` and `security_fix` to at least medium. Categories only the model names need
+confidence ≥ 0.8 (`agent.min_model_category_confidence`; signal categories always kept). If the model
+never calls `submit_assessment`, Ollama is asked once for schema-forced JSON before the rules fallback.
+Narrower category definitions and a stricter `security_fix` definition in the prompt. See SPEC.md.
 
-| Dev split (107) | Rules only | Rules + qwen3:8b | Target |
-|---|---|---|---|
-| Detection recall | 75.0% | **84.7%** | ≥ 90% |
-| False-alarm rate | 0.0% | 0.0% | ≤ 15% |
-| Category F1 | **0.756** | 0.672 | ≥ 0.80 |
-| Risk within one | 85.0% | **92.5%** | ≥ 85% |
-| Test-selection recall | 82.6% | **90.8%** | ≥ 90% |
-| Guard invariant | 100% | 100% | 100% |
-| Time per change | 0.1 s | 25 s (median 18 s) | |
-| CVE fix commits caught | 51.3% | 70.3% | |
+| Dev split (107) | Rules only | qwen3:8b, 14 Nov | qwen3:8b, 15 Nov (3 runs) | Target |
+|---|---|---|---|---|
+| Detection recall | 75.0% | 84.7% | **96.3%** | ≥ 90% |
+| False-alarm rate | 0.0% | 0.0% | 12.4% | ≤ 15% |
+| Category F1 | 0.756 | 0.672 | 0.747 | ≥ 0.80 |
+| Risk within one | 85.0% | 92.5% | **93.5%** | ≥ 85% |
+| Test-selection recall | 82.6% | **90.8%** | 88.4% | ≥ 90% |
+| Guard invariant | 100% | 100% | 100% | 100% |
+| Time per change | 0.1 s | 25 s (median 18 s) | 11 s (median 9 s) | |
+| CVE fix commits caught | 51.3% | 70.3% | **92.8%** | |
+| Model fallbacks | | 3 | 1 (of 321) | 0 |
+
+15 Nov qwen3:8b results: `change-intel/benchmark/results/20261115-092201_qwen3-8b.json` (laptop with
+RTX 4050 6 GB; rules column unchanged). Remaining gaps: the false alarms are 4–5 ordinary bug fixes
+or decoys the model still calls `security_fix` (pagination, private bucket, healthz CORS); the missed
+tests are mostly CVE fixes filed under the wrong area (e.g. `input_handling` for access-control
+CVEs, so `authz_two_user_tests` is not selected) and catalogue gaps (`dast_zap_baseline` does not map
+`data_access`). Replaying the saved answers, adding `data_access` to `dast_zap_baseline` would give
+91.1% test recall: a test-policy decision, not made yet.
+
+**Later on 15 Nov, same branch (NOT fully benchmarked yet):** the agent for local models was rebuilt.
+*Direct mode* (`agent.direct_verdict`): no tool loop for Ollama; the engine feeds the diff (ranked, changed
+lines only, in parts with one short note per part when long) and the model answers once in JSON forced to
+the verdict schema. The verdict starts with `what_changed` and `control_touched`; a `security_fix` that
+names no concrete control is not counted as a fix. *Second look* (`agent.confirm_fix_label`): when only
+the fix label would raise a change to medium, one narrow question must confirm it. See SPEC.md.
+The table above is the earlier code of 15 Nov, not this one. What was measured with the new code:
+on the 72 dev cve_fix + benign + decoy cases (1 pass): 37/37 CVE fixes raised, 4/35 false alarms (11.4%).
+The full 3-repeat dev run was stopped at 160 of 321 cases (no result file): first repeat (107 cases)
+1 miss of 72, 3 false alarms of 35 (8.6%), 14 s per change (slower than the 11 s above). Category F1,
+risk and test-selection recall are not measured for this code. **Next: rerun
+`benchmark/score.py --model qwen3:8b --split dev --repeat 3` and replace the column.**
+Known small issues left: in direct mode the prompt still mentions tools; notes on a very long diff are
+not capped to the context budget; `OllamaProvider.chat` and `.structured` repeat the request code.
 
 Holdout (45), rules only: detection recall 38.7%, test recall 51.1%, false alarms 0%.
 
-**What this means:**
+**What the 14 Nov numbers meant:**
 - The rules overfit the dev set (75% dev vs 39% holdout recall). Most remaining detection must come
   from the model.
-- Both columns use the current rules (14 Nov, PC with RTX 2060). qwen3:8b answered on 104 of 107
+- The 14 Nov columns use the rules of 14 Nov (PC with RTX 2060). qwen3:8b answered on 104 of 107
   cases (3 times it did not call submit_assessment, so the rules answered).
 - The model adds the most on real CVE fix commits (51% → 70% caught) and lifts test recall past the
   target, with no false alarms. It lists too many categories (category precision 57%), which pulls

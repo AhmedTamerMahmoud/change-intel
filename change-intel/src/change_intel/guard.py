@@ -1,8 +1,11 @@
 """Policy guard: the only code that builds the final assessment.
 
 Hard rule (SPEC): the AI can only add tests or raise risk.
-  risk_level      = max(deterministic floor, model risk)
-  categories      = signal categories ∪ model categories (a signal category is never dropped)
+  risk_level      = max(deterministic floor, model risk), and at least medium when the model says the change
+                    weakens a control or is a security fix (change_type)
+  categories      = signal categories ∪ model categories (a signal category is never dropped; a category only
+                    the model names needs confidence >= min_model_confidence, unless it is the only one left
+                    on a change of medium risk or more)
   tests.baseline  = the catalogue baseline, always, unchanged
   tests.added     = catalogue tests triggered by the change facts (deterministic, like the baseline)
                     ∪ catalogue tests matched by category and risk ∪ model-suggested tests that exist
@@ -12,7 +15,7 @@ Hard rule (SPEC): the AI can only add tests or raise risk.
 
 from __future__ import annotations
 
-from .config import CATEGORIES, RISKS, SCHEMA_VERSION, max_risk, risk_rank
+from .config import CATEGORIES, REVIEW_CHANGE_TYPES, RISKS, SCHEMA_VERSION, max_risk, risk_rank
 from .policy import Catalogue
 from .signals import floor as signal_floor
 
@@ -29,6 +32,17 @@ def _signal_categories(signals: list[dict]) -> dict[str, dict]:
             c["evidence"].append({"file": s.get("file", ""), "lines": loc,
                                   "why": f"[{s['source']}:{s['id']}] {s.get('message', '')}"[:300]})
     return cats
+
+
+def _kept_model_categories(model_cats: list[dict], signal_names: set[str], min_conf: float,
+                           risk: str) -> list[dict]:
+    """Model categories to keep: those a signal also names, and model-only ones with enough confidence.
+    When that leaves no category at all on a change of medium risk or more, keep the model's most
+    confident one, so a risky change still selects tests for its area."""
+    kept = [c for c in model_cats if c["name"] in signal_names or c["confidence"] >= min_conf]
+    if model_cats and not kept and not signal_names and risk_rank(risk) >= risk_rank("medium"):
+        kept = [max(model_cats, key=lambda c: c["confidence"])]
+    return kept
 
 
 def deterministic_relevance(signals: list[dict]) -> bool:
@@ -52,24 +66,32 @@ def template_explanation(signals: list[dict], risk: str, files: int) -> str:
 
 def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_name: str,
              verdict: dict | None = None, errors: list[str] | None = None,
-             files_changed: int = 0, facts: dict | None = None) -> tuple[dict, dict]:
+             files_changed: int = 0, facts: dict | None = None,
+             min_model_confidence: float = 0.0) -> tuple[dict, dict]:
     """Build the assessment from signals and an optional (already validated) model verdict.
 
     Returns (assessment, notes) where notes holds what the guard changed or dropped.
     """
     errors = list(errors or [])
-    notes: dict = {"dropped_tests": [], "raised_to_floor": False, "kept_signal_categories": []}
+    notes: dict = {"dropped_tests": [], "raised_to_floor": False, "kept_signal_categories": [],
+                   "dropped_model_categories": [], "raised_by_change_type": None}
     fl = signal_floor(signals)
     cats = _signal_categories(signals)
     model_ok = verdict is not None
+    change_type = verdict.get("change_type") if model_ok else None
 
     if model_ok:
         risk = verdict["risk_level"]
         if risk_rank(risk) < risk_rank(fl):
             notes["raised_to_floor"] = True
         risk = max_risk(risk, fl)
-        model_cats = {c["name"] for c in verdict["categories"]}
-        for c in verdict["categories"]:
+        if change_type in REVIEW_CHANGE_TYPES and risk_rank(risk) < risk_rank("medium"):
+            notes["raised_by_change_type"] = change_type
+            risk = "medium"
+        model_list = _kept_model_categories(verdict["categories"], set(cats), min_model_confidence, risk)
+        notes["dropped_model_categories"] = [c["name"] for c in verdict["categories"] if c not in model_list]
+        model_cats = {c["name"] for c in model_list}
+        for c in model_list:
             cur = cats.get(c["name"])
             if cur is None:
                 cats[c["name"]] = {"name": c["name"], "confidence": c["confidence"], "evidence": c["evidence"][:5]}
@@ -126,6 +148,8 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
         "model": model_name,
         "errors": errors,
     }
+    if change_type:
+        assessment["change_type"] = change_type
     if facts is not None:
         assessment["facts"] = facts
     check_invariants(assessment, catalogue)

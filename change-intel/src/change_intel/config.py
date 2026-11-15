@@ -18,6 +18,10 @@ CATEGORIES = (
     "logging_errors",
 )
 SCHEMA_VERSION = 1
+# What the change does to security, as the model reports it (submit_assessment.change_type).
+CHANGE_TYPES = ("weakens_control", "security_fix", "security_neutral", "not_security")
+# Change types that set the risk to at least medium (a security fix must be reviewed and its tests re-run).
+REVIEW_CHANGE_TYPES = ("weakens_control", "security_fix")
 
 
 def risk_rank(level: str) -> int:
@@ -75,6 +79,19 @@ class OpenRouterSettings:
 @dataclass
 class AgentSettings:
     max_steps: int = 8                # model turns before it must submit
+    # A category only the model names (no rule signal behind it) is kept when the model's confidence is at
+    # least this. Signal categories are always kept. 0 keeps every model category.
+    min_model_category_confidence: float = 0.8
+    # Providers that can force JSON output (Ollama): the engine feeds the diff, the model answers once in JSON
+    # constrained to the verdict schema, with no tool loop. Long diffs are read in parts first (one short note
+    # per part). False = always use the tool loop.
+    direct_verdict: bool = True
+    small_direct_diff_chars: int = 5000   # diff budget of one direct request (no tool schemas in the prompt)
+    max_diff_parts: int = 8               # parts read of a long diff; later files (tests, docs) are left out
+    # When only the model's "security fix" label would raise a change to medium (no rule signal, and the model's
+    # own risk is below medium), ask one narrow second question: does the diff show a security control being
+    # added or corrected? "No" drops the label. Needs a provider that can force JSON output.
+    confirm_fix_label: bool = True
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     max_signals_in_prompt: int = 40

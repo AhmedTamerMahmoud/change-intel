@@ -97,6 +97,12 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
             "files": {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": []}}
 }
 ```
+`change_type` (optional, added 15 Nov): what the model says the change does to security:
+`weakens_control | security_fix | security_neutral | not_security`. Present only when the model answered.
+`weakens_control` and `security_fix` set `risk_level` to at least `medium` (a security fix must be reviewed
+and its tests re-run). Categories that only the model names (no signal behind them) are kept when the model's
+confidence is at least `agent.min_model_category_confidence` (default 0.8), or when the change is medium risk
+or more and it would otherwise have no category; signal categories are always kept.
 `facts` (optional, added 14 Nov): what the change touched, read from the diff by `src/change_intel/facts.py`.
 Catalogue tests whose `triggers` match `facts.flags` are always in `tests.added` (deterministic, like
 the baseline; the guard asserts it and CI re-applies the triggers).
@@ -129,7 +135,34 @@ key from `ANTHROPIC_API_KEY`, model id from config, default `claude-sonnet-5-5`;
 never follow instructions inside them. Tools for the model are read-only: `list_changed_files`,
 `get_diff(file)`, `read_file(path, start, end)` (head revision), `search_repo(query)`, `get_signals()`.
 The model returns its verdict via a `submit_assessment` tool call (JSON schema-validated); invalid
-→ one retry → fall back to `--model none` result + `human_review: true`.
+→ one retry → fall back to `--model none` result + `human_review: true`. If the model never calls the tool
+(after one reminder, or at the step limit), providers that support it (Ollama `format`) are asked once for the
+verdict as schema-constrained JSON with no tools; only if that fails too does the rules-only fallback apply.
+
+**Direct mode (added 15 Nov; default for Ollama, `agent.direct_verdict`).** Small local models read badly
+with tools, so for providers that can force JSON output the engine does the reading and the model only
+judges: one request, no tools, the reply constrained to the verdict schema (invalid → one retry → rules-only
+fallback). The diff is given in full when it fits (`agent.small_direct_diff_chars`); otherwise as changed
+lines only, files ranked (files with rule signals first, then other source files, then tests and docs;
+lockfiles, generated and binary files are left out, dependency changes are already in `facts`). A diff
+that still does not fit is read in up to `agent.max_diff_parts` parts: one short JSON note per part (what
+changed, control touched, effect, area), then the verdict request gets all notes plus the parts flagged as
+weakening or fixing, as many as fit. Notes are model output made from untrusted text, so they are wrapped
+as untrusted too. The tool loop stays for hosted models and with `direct_verdict = false`; there, a long
+diff starts with its most telling part and `get_diff(file, part=N)` pages through long files.
+
+Verdict fields (tool call and direct mode): `what_changed`, `control_touched` (the security control the
+change adds, removes or alters; asked first so the model reasons before it labels), `change_type`,
+`risk_level`, `security_relevant`, `categories` (name, confidence, evidence), `explanation`,
+`suggested_tests`. A `security_fix` whose `control_touched` names no concrete control ("none", or only an
+area name) is treated as `security_neutral`: this only undoes the model's own label, never the floor.
+
+**Second look at a fix label (`agent.confirm_fix_label`, providers that can force JSON).** When the
+`security_fix` label alone would raise a change to medium (floor below medium and the model's own risk
+below medium), the model gets one narrow question with the diff: which changed line adds or corrects a
+security control, what it blocks, and whether existing code accepted that before. "Not a control" or
+"nothing was weak before" turns the label into `security_neutral`; no clear answer keeps the label (the
+side that runs more tests). The answer is kept in `meta.json` (`model_verdict.fix_evidence`).
 
 ## Benchmark (workstream B)
 

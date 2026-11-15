@@ -45,7 +45,8 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
         meta.update({k: v for k, v in m.items() if k != "usage"})
     model_name = getattr(provider, "name", None) or (model if model not in ("",) else "none")
     assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
-                                       files_changed=len(change.files), facts=facts)
+                                       files_changed=len(change.files), facts=facts,
+                                       min_model_confidence=s.agent.min_model_category_confidence)
     meta["guard"] = guard_notes
     meta["model_verdict"] = verdict
     meta["seconds"] = round(time.monotonic() - t0, 2)
