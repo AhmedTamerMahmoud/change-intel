@@ -445,6 +445,15 @@ def test_hint_not_named_by_model_stays_unconfirmed_with_model_present():
     assert _names(a) == ["authorization"] and _names(a, "unconfirmed_areas") == ["data_access"]
 
 
+def test_hint_signal_line_does_not_present_the_category_as_a_finding():
+    from change_intel.agent import _signal_line
+    line = _signal_line(HINT_DATA)
+    assert "location hint (data_access?)" in line and "file location only, not a finding" in line
+    assert "ORM model changed" not in line
+    firm = _signal_line(CONTENT_DATA)
+    assert "data_access sqli-x" in firm and "hint" not in firm
+
+
 def test_repeated_call_is_not_rerun(settings):
     same = {"tool_calls": [{"name": "get_diff", "arguments": {"file": "README.md"}}]}
     fake = FakeProvider([same, same, {"tool_calls": [SUBMIT]}])
