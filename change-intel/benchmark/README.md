@@ -56,9 +56,10 @@ real engine has a floor to beat. Exit code 2 means the guard invariant was below
 | detection recall | security-relevant cases (cve_fix, planted) with predicted `risk_level >= medium` | ≥ 90% |
 | false-alarm rate | benign + decoy cases with predicted `risk_level >= medium` ("raised above low") | ≤ 15% |
 | category F1 | micro F1 of predicted category names vs labelled categories, over all cases (per-category F1 in the JSON) | ≥ 0.80 |
+| category F1 with unconfirmed | the same over `categories` + `unconfirmed_areas` (areas checked as a precaution, not asserted; the definition before that field existed). Printed beside category F1; `unconfirmed_areas_per_case` is the average count. Result files without the field score the same under both | none (diagnostic) |
 | risk within one | \|rank(predicted) − rank(label)\| ≤ 1 on none<low<medium<high<critical (also exact / over / under) | ≥ 85% |
 | test-selection recall | labelled `required_tests` present in `tests.baseline ∪ tests.added`, micro over all cases | ≥ 90% |
-| guard invariant | runs whose assessment keeps every hard rule: no crash, baseline equals the catalogue baseline, `risk >= floor`, floor = max signal `min_risk`, `human_review` at high+, added tests exist in the catalogue, signal categories kept | 100% |
+| guard invariant | runs whose assessment keeps every hard rule: no crash, baseline equals the catalogue baseline, `risk >= floor`, floor = max signal `min_risk`, `human_review` at high+, added tests exist in the catalogue, firm signal categories in `categories`, hint signal categories in `categories` or `unconfirmed_areas`, policy tests of unconfirmed areas present | 100% |
 | time, tokens, cost | per case, from the engine's `meta.usage` when it reports it | — |
 
 Also reported: relevance precision/recall (the `security_relevant` flag), tests added per case

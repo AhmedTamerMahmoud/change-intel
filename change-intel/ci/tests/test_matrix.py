@@ -165,3 +165,38 @@ def test_every_category_risk_pair_is_stable(catalogue):
     for cat_name, risk in itertools.product(CATEGORIES, RISKS):
         a = {"risk_level": risk, "categories": [{"name": cat_name}]}
         assert matrix.build(catalogue, a)[0] == matrix.build(catalogue, a)[0]
+
+
+def test_unconfirmed_areas_still_select_their_policy_tests(catalogue):
+    a = load_fixture("high.json")
+    a["categories"] = []
+    a["signals"] = []
+    a["deterministic_floor"] = "none"
+    a["tests"]["added"] = []
+    assert "authz_two_user_tests" not in select_tests(catalogue, a).added
+    a["unconfirmed_areas"] = [{"name": "authorization", "source": "model", "confidence": 0.7, "evidence": []}]
+    sel = select_tests(catalogue, a)
+    assert "authz_two_user_tests" in sel.added
+    assert sel.reasons["authz_two_user_tests"].startswith("precaution: authorization (unconfirmed)")
+    assert "authorization" not in sel.categories          # not asserted
+
+
+def test_hint_signal_category_is_a_precaution_not_a_category(catalogue):
+    a = load_fixture("high.json")
+    a["categories"] = []
+    a["signals"] = [dict(a["signals"][0], hint=True)]
+    sel = select_tests(catalogue, a)
+    assert "authorization" not in sel.categories
+    assert "authz_two_user_tests" in sel.added
+
+
+def test_validate_assessment_accepts_and_checks_unconfirmed_areas():
+    from ci_common import validate_assessment
+    a = load_fixture("high.json")
+    assert validate_assessment(a) == []
+    a["unconfirmed_areas"] = [{"name": "data_access", "source": "path", "confidence": 0.4, "evidence": []}]
+    assert validate_assessment(a) == []
+    a["unconfirmed_areas"] = [{"name": "nope", "source": "path"}, {"name": "data_access", "source": "x"}]
+    assert len(validate_assessment(a)) == 2
+    a["unconfirmed_areas"] = "x"
+    assert any("unconfirmed_areas" in e for e in validate_assessment(a))

@@ -16,7 +16,14 @@ def label(relevant, cats, risk, tests=(), kind=None):
             "categories": list(cats), "risk_level": risk, "required_tests": list(tests)}
 
 
-def assessment(risk, cats=(), added=(), relevant=None, floor="none", signals=(), human=None):
+def assessment(risk, cats=(), added=(), relevant=None, floor="none", signals=(), human=None, unconfirmed=()):
+    a = _assessment(risk, cats, added, relevant, floor, signals, human)
+    if unconfirmed:
+        a["unconfirmed_areas"] = [{"name": c, "source": "path", "confidence": 0.4, "evidence": []} for c in unconfirmed]
+    return a
+
+
+def _assessment(risk, cats=(), added=(), relevant=None, floor="none", signals=(), human=None):
     return {"schema": 1, "change_id": "x", "security_relevant": bool(cats) if relevant is None else relevant,
             "risk_level": risk, "deterministic_floor": floor,
             "categories": [{"name": c, "confidence": 0.9, "evidence": []} for c in cats],
@@ -213,3 +220,53 @@ def test_cli_guard_failure_exit_code(tmp_path, monkeypatch):
 def test_safe_name():
     assert score.safe_name("qwen3:8b") == "qwen3-8b"
     assert score.safe_name("claude-sonnet-5-5") == "claude-sonnet-5-5"
+
+
+# ---------------------------------------------------------------- unconfirmed areas
+
+SIG_HINT = {"source": "path", "id": "path-data-access", "file": "m.py", "line": None, "message": "m",
+            "category": "data_access", "min_risk": "low", "hint": True}
+
+
+def test_category_f1_ignores_unconfirmed_and_with_unconfirmed_counts_them():
+    runs = [
+        run(label(True, ["data_access"], "high"), assessment("high", ["authorization"], unconfirmed=["data_access"])),
+        run(label(False, [], "none"), assessment("low", [], unconfirmed=["containers"])),
+    ]
+    m = compute_metrics(runs)
+    # categories only: tp 0, fp 1 (authorization), fn 1 (data_access)
+    assert m["category_f1"] == 0.0
+    # with unconfirmed: tp 1 (data_access), fp 2 (authorization, containers), fn 0
+    assert m["category_f1_with_unconfirmed"] == round(2 / 4, 4)
+    assert m["unconfirmed_areas_per_case"] == 1.0
+
+
+def test_old_results_without_the_field_score_the_same_under_both():
+    runs = [run(label(True, ["authorization"], "high"), assessment("high", ["authorization", "containers"]))]
+    m = compute_metrics(runs)
+    assert m["category_f1"] == m["category_f1_with_unconfirmed"] == round(2 / 3, 4)
+    assert m["unconfirmed_areas_per_case"] == 0.0
+
+
+def test_guard_hint_category_only_in_unconfirmed_is_accepted():
+    a = assessment("low", [], floor="low", signals=[SIG_HINT], unconfirmed=["data_access"])
+    assert guard_violations(a, CAT) == []
+    b = assessment("low", ["data_access"], floor="low", signals=[SIG_HINT])
+    assert guard_violations(b, CAT) == []
+
+
+def test_guard_flags_hint_missing_from_both_and_dropped_firm_category():
+    a = assessment("low", [], floor="low", signals=[SIG_HINT])
+    assert any("hint signal category" in x for x in guard_violations(a, CAT))
+    firm = dict(SIG_HINT)
+    firm.pop("hint")
+    b = assessment("low", [], floor="low", signals=[firm], unconfirmed=["data_access"])
+    assert any("signal category was dropped" in x for x in guard_violations(b, CAT))
+
+
+def test_guard_flags_missing_policy_test_of_unconfirmed_area():
+    a = assessment("medium", [], floor="low", signals=[SIG_HINT], unconfirmed=["data_access"])
+    assert any("policy tests of unconfirmed areas" in x for x in guard_violations(a, CAT))
+    a = assessment("medium", [], added=["sast_semgrep_deep"], floor="low", signals=[SIG_HINT],
+                   unconfirmed=["data_access"])
+    assert guard_violations(a, CAT) == []

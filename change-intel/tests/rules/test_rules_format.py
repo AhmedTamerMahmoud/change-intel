@@ -116,3 +116,45 @@ def test_rule_files_are_ascii():
         text = path.read_text(encoding="utf-8")
         bad = [i for i, ln in enumerate(text.splitlines(), 1) if not ln.isascii()]
         assert not bad, f"{path.name}: non-ASCII on lines {bad}"
+
+
+HINT_IDS = {"path-routes", "path-config-node", "path-config-python-web", "path-config-jvm", "path-config-dotnet",
+            "path-config-php-ruby", "path-middleware", "path-data-access", "path-db-migration"}
+
+
+def test_hint_is_a_bool_on_every_path_rule(rules):
+    assert all(isinstance(r.hint, bool) for r in rules.path_rules)
+
+
+def test_exactly_the_structural_path_rules_are_hints(rules):
+    assert {r.id for r in rules.path_rules if r.hint} == HINT_IDS
+
+
+def test_no_content_rule_is_a_hint(rules):
+    assert not any(getattr(r, "hint", False) for r in rules.content_rules)
+
+
+def test_hint_rules_stay_low(rules):
+    assert all(r.min_risk == "low" for r in rules.path_rules if r.hint)
+
+
+def test_hint_flag_on_signals_only_when_set(rules, check):
+    hit = check.scan_path_rules([_file("app/routes.py")], rules)
+    assert hit and all(s.get("hint") is True for s in hit if s["id"] == "path-routes")
+    firm = check.scan_path_rules([_file("requirements.txt")], rules)
+    assert firm and all("hint" not in s for s in firm)
+
+
+def _file(path):
+    return check_module.parse_diff(f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n")[0]
+
+
+def test_hint_must_be_bool(check, tmp_path):
+    import shutil
+    for f in ("paths.toml", "content.toml"):
+        shutil.copy(RULES_DIR / f, tmp_path / f)
+    (tmp_path / "paths.toml").write_text((RULES_DIR / "paths.toml").read_text(encoding="utf-8")
+                                         + '\n[[rule]]\nid = "x-hint"\ncategory = "dependencies"\nmin_risk = "low"\n'
+                                           'hint = "yes"\nmessage = "m"\npatterns = ["*.x"]\n', encoding="utf-8")
+    with pytest.raises(check.RuleError, match="x-hint"):
+        check.load_rules(tmp_path)

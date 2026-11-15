@@ -58,6 +58,11 @@ The Semgrep tests are skipped unless `semgrep` is on PATH (`uv tool install semg
 ```
 
 - `source` is `path`, `content` or `semgrep`.
+- `hint` (optional, only `true` when present; path signals only): the rule matched on the file's
+  structural role (routes, settings, middleware dir, ORM/models, migrations), so the location alone
+  does not prove the category. `min_risk` still counts toward the floor. The guard reports the
+  category only when a firm signal or the model's review verdict backs it; otherwise it goes to
+  `unconfirmed_areas` (its tests still run).
 - `line` is the line in the **new** file for `added` rules and in the **old** file for `removed` rules.
   For path signals it is `null` (a path rule is about the whole file).
 - `file` is the new path, or the old path for a deleted file.
@@ -313,4 +318,7 @@ also matches `child_process.exec(...)`.
 - `check.load_rules()` validates everything (unknown category/risk/language/variable, bad regex,
   duplicate id) and raises `RuleError` with the rule id.
 - Path signals have `line: null`.
+- `paths.toml` rules may set `hint = true` (bool, validated). See the header of `paths.toml` for the
+  three classes (file type is the surface / named after the control / structural role = hint).
+  Only path rules can be hints; keep them at `low`.
 - Binary files are skipped by content rules. Path rules still apply.

@@ -346,6 +346,105 @@ def test_risky_change_keeps_its_best_category():
     assert b["categories"] == []
 
 
+# ------------------------------------------------------------------ unconfirmed areas and hint signals
+
+HINT_DEPS = dict(SIG_PATH, id="path-hint-deps", hint=True)                 # low, dependencies (sca_osv at low)
+HINT_DATA = {"source": "path", "id": "path-data-access", "file": "app/models.py", "line": None,
+             "message": "ORM model changed", "category": "data_access", "min_risk": "low", "hint": True}
+CONTENT_DATA = {"source": "content", "id": "sqli-x", "file": "app/q.py", "line": 3, "message": "string-built query",
+                "category": "data_access", "min_risk": "medium"}
+
+
+def _names(a, key="categories"):
+    return [c["name"] for c in a.get(key, [])]
+
+
+def _added(a):
+    return {t["id"]: t for t in a["tests"]["added"]}
+
+
+def test_model_only_category_on_neutral_change_is_unconfirmed_but_still_tests():
+    v = verdict(risk_level="medium", change_type="security_neutral", categories=[_cat("data_access", 0.9)])
+    a, _ = finalize("c", [], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert a["categories"] == []
+    assert [(u["name"], u["source"]) for u in a["unconfirmed_areas"]] == [("data_access", "model")]
+    t = _added(a)["sast_semgrep_deep"]
+    assert t["reason"].startswith("precaution: data_access (unconfirmed, model) at risk medium")
+    assert t["categories"] == ["data_access"]
+    # same tests as when the category was reported (change_type absent = old behaviour)
+    old, _ = finalize("c", [], catalogue(), "fake", verdict(risk_level="medium", categories=[_cat("data_access", 0.9)]),
+                      min_model_confidence=0.8)
+    assert _names(old) == ["data_access"] and "unconfirmed_areas" not in old
+    assert set(_added(old)) == set(_added(a))
+
+
+def test_model_only_category_on_review_type_without_firm_signal_is_reported():
+    v = verdict(risk_level="medium", change_type="weakens_control", categories=[_cat("data_access", 0.9)])
+    a, _ = finalize("c", [], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert _names(a) == ["data_access"] and "unconfirmed_areas" not in a
+
+
+def test_model_only_category_on_review_type_with_firm_signal_is_unconfirmed():
+    v = verdict(risk_level="high", change_type="security_fix",
+                categories=[_cat("data_access", 0.9), _cat("authorization", 0.9)])
+    a, _ = finalize("c", [SIG_AUTHZ], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert _names(a) == ["authorization"]
+    assert _names(a, "unconfirmed_areas") == ["data_access"]
+    assert "sast_semgrep_deep" in _added(a)
+
+
+def test_low_confidence_model_only_category_still_dropped_with_change_type():
+    v = verdict(risk_level="medium", change_type="weakens_control",
+                categories=[_cat("data_access", 0.9), _cat("security_config", 0.6)])
+    a, notes = finalize("c", [], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert notes["dropped_model_categories"] == ["security_config"]
+    assert "security_config" not in _names(a) + _names(a, "unconfirmed_areas")
+
+
+def test_best_category_exception_is_reported_even_on_neutral_change():
+    v = verdict(risk_level="high", change_type="security_neutral", categories=[_cat("data_access", 0.7)])
+    a, _ = finalize("c", [], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert _names(a) == ["data_access"]
+
+
+def test_hint_signal_alone_is_unconfirmed_floor_and_tests_unchanged():
+    a, _ = finalize("c", [HINT_DEPS], catalogue(), "none")
+    assert a["categories"] == []
+    assert [(u["name"], u["source"]) for u in a["unconfirmed_areas"]] == [("dependencies", "path")]
+    assert a["deterministic_floor"] == "low" and a["risk_level"] == "low"
+    firm, _ = finalize("c", [SIG_PATH], catalogue(), "none")
+    assert _names(firm) == ["dependencies"] and "unconfirmed_areas" not in firm
+    assert set(_added(a)) == set(_added(firm)) == {"sca_osv"}
+    assert _added(a)["sca_osv"]["reason"] == "precaution: dependencies (unconfirmed, path) at risk low"
+    assert a["signals"][0]["hint"] is True
+
+
+def test_hint_plus_firm_signal_same_category_is_reported():
+    a, _ = finalize("c", [HINT_DATA, CONTENT_DATA], catalogue(), "none")
+    assert _names(a) == ["data_access"] and "unconfirmed_areas" not in a
+
+
+@pytest.mark.parametrize("ctype,expected", [("weakens_control", "reported"), ("security_fix", "reported"),
+                                            (None, "reported"), ("security_neutral", "unconfirmed"),
+                                            ("not_security", "unconfirmed")])
+def test_model_naming_a_hint_promotes_it_only_with_review_type(ctype, expected):
+    v = verdict(risk_level="medium", categories=[_cat("data_access", 0.3)])
+    if ctype:
+        v["change_type"] = ctype
+    a, _ = finalize("c", [HINT_DATA], catalogue(), "fake", v, min_model_confidence=0.8)
+    if expected == "reported":
+        assert _names(a) == ["data_access"] and "unconfirmed_areas" not in a
+    else:
+        assert a["categories"] == [] and _names(a, "unconfirmed_areas") == ["data_access"]
+    assert "sast_semgrep_deep" in _added(a)      # tests are the same either way
+
+
+def test_hint_not_named_by_model_stays_unconfirmed_with_model_present():
+    v = verdict(risk_level="medium", change_type="weakens_control", categories=[_cat("authorization", 0.9)])
+    a, _ = finalize("c", [HINT_DATA], catalogue(), "fake", v, min_model_confidence=0.8)
+    assert _names(a) == ["authorization"] and _names(a, "unconfirmed_areas") == ["data_access"]
+
+
 def test_repeated_call_is_not_rerun(settings):
     same = {"tool_calls": [{"name": "get_diff", "arguments": {"file": "README.md"}}]}
     fake = FakeProvider([same, same, {"tool_calls": [SUBMIT]}])
@@ -907,7 +1006,8 @@ def test_randomized_guard_properties():
     import random
     rnd = random.Random(7)
     cat = catalogue()
-    sig_pool = [SIG_AUTHZ, SIG_PATH, dict(SIG_AUTHZ, id="x", category="input_handling", min_risk="medium")]
+    sig_pool = [SIG_AUTHZ, SIG_PATH, dict(SIG_AUTHZ, id="x", category="input_handling", min_risk="medium"),
+                HINT_DEPS, HINT_DATA, dict(HINT_DATA, id="h2", category="authorization")]
     for _ in range(300):
         sigs = [dict(s) for s in rnd.sample(sig_pool, rnd.randint(0, 3))]
         raw = {"risk_level": rnd.choice(RISKS), "security_relevant": rnd.choice([True, False]),
@@ -923,6 +1023,11 @@ def test_randomized_guard_properties():
                         min_model_confidence=rnd.choice([0.0, 0.5, 0.95]))
         assert risk_rank(a["risk_level"]) >= risk_rank(a["deterministic_floor"])
         assert a["tests"]["baseline"] == list(cat.baseline)
-        assert {s["category"] for s in sigs} <= {c["name"] for c in a["categories"]}
+        cats_ = {c["name"] for c in a["categories"]}
+        unc_ = {u["name"] for u in a.get("unconfirmed_areas", [])}
+        assert {s["category"] for s in sigs if not s.get("hint")} <= cats_
+        assert {s["category"] for s in sigs if s.get("hint")} <= cats_ | unc_
+        assert not cats_ & unc_
+        assert set(cat.selected_for(cats_ | unc_, a["risk_level"])) <= {t["id"] for t in a["tests"]["added"]}
         assert all(len(t["reason"]) <= 300 for t in a["tests"]["added"])
         assert len({t["id"] for t in a["tests"]["added"]}) == len(a["tests"]["added"])

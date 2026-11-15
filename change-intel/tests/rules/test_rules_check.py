@@ -11,6 +11,7 @@ from rules_helpers import DATA_DIR, RULES_DIR
 
 CASES = tomllib.loads((DATA_DIR / "cases.toml").read_text(encoding="utf-8"))
 SIGNAL_KEYS = {"source", "id", "file", "line", "message", "category", "min_risk"}
+OPTIONAL_SIGNAL_KEYS = {"hint"}   # only on signals of hint path rules
 
 
 def _scan_patch(check, rules, text):
@@ -26,7 +27,7 @@ def test_case(name, check, rules):
     assert not missing, f"{name}: expected {missing}, got {sorted(fired)}"
     assert check.deterministic_floor(signals) == CASES[name]["floor"]
     for s in signals:
-        assert set(s) == SIGNAL_KEYS
+        assert set(s) - OPTIONAL_SIGNAL_KEYS == SIGNAL_KEYS
         assert s["source"] in ("path", "content")
         assert (s["line"] is None) == (s["source"] == "path")
 
@@ -125,7 +126,7 @@ def test_cli_json_and_text():
     out = json.loads(_run_cli(str(patch)))
     assert out["deterministic_floor"] == "high"
     assert {s["id"] for s in out["signals"]} >= {"sqli-string-built-query"}
-    assert all(set(s) == SIGNAL_KEYS for s in out["signals"])
+    assert all(set(s) - OPTIONAL_SIGNAL_KEYS == SIGNAL_KEYS for s in out["signals"])
     text = _run_cli(str(patch), "--text")
     assert "sqli-string-built-query" in text and "deterministic floor: high" in text
     stdin = json.loads(_run_cli("-", "--no-path", stdin=patch.read_text(encoding="utf-8")))
