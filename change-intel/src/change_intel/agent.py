@@ -134,9 +134,15 @@ def tool_specs() -> list[dict]:
     ]
 
 
-# control_touched answers that mean "no security control": "none", "nothing", "n/a", "no security control ..."
-_NOTHING = re.compile(r"^\W*(none\b|nothing\b|n/?a\b|no (security |such |real |direct )*(control|check|impact|effect|change)s?\b)",
-                      re.IGNORECASE)
+# control_touched answers that mean "no security control", as WHOLE answers: "none", "nothing", "n/a" (alone or
+# followed by punctuation and an explanation: "None: it only adds pagination."), or "no (security) control is
+# touched". A longer sentence that merely starts with those words ("No check existed before; the token is now
+# verified", "None of the callers validated X; adds validation") is a real answer and goes to the second look.
+_NOTHING = re.compile(
+    r"^\W*(?:(?:none|nothing|n/?a)(?=\W*$|[.:;,(\-\u2013\u2014])"
+    r"|no\s+(?:(?:security|such|real|direct)\s+)*(?:control|check|impact|effect|change)s?"
+    r"(?:\s+(?:is|was|are|were)(?:\s+(?:touched|changed|affected|involved|present))?)?\W*$)",
+    re.IGNORECASE)
 
 
 

@@ -607,6 +607,14 @@ def test_security_fix_that_touches_no_control_is_not_a_fix():
                  "Input_handling."):
         assert validate_verdict(base | {"change_type": "security_fix", "control_touched": gain})["change_type"] \
             == "security_neutral"
+    for real in ("No check existed before; the token is now verified.",
+                 "None of the callers validated X; this adds validation.",
+                 "Nothing stopped a non-admin from deleting a user; a role check now does."):
+        assert validate_verdict(base | {"change_type": "security_fix", "control_touched": real})["change_type"] \
+            == "security_fix", real
+    for none_like in ("N/A", "n/a.", "Nothing", "No control is touched", "no security check was changed."):
+        assert validate_verdict(base | {"change_type": "security_fix", "control_touched": none_like})["change_type"] \
+            == "security_neutral", none_like
     v = validate_verdict(base | {"change_type": "security_fix", "control_touched": "Non-admin users are now rejected by a new role check"})
     assert v["change_type"] == "security_fix"
     assert validate_verdict(base | {"change_type": "security_fix"})["change_type"] == "security_fix"   # no answer
