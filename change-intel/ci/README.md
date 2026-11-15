@@ -32,6 +32,8 @@ pull_request
 | `install_tools.py` + `tools.lock.toml` | installs pinned scanners; binaries are SHA-256 checked before they run |
 | `authz/two_user.py` | two-user access-control harness ([authz/README.md](authz/README.md)) |
 | `ci_common.py` | shared: catalogue loader, assessment checks, the selection rule |
+| `sast/changed_scan.py` | runs a SAST tool on the files a change touched and keeps only findings on added lines (used by `sast_bandit`; tokens `@FILES@ @DIRS@ @OUT@`; exit 0 clean, 1 new findings, 2 tool/input error). A finding reported on an unchanged line is missed: the whole-repo run belongs to the nightly job |
+| `selftest/<test_id>/{base,head}/` | planted-line cases for the language SAST tests; `tests/test_selftest.py` builds a two-commit repo, runs the real tool through `run_test.py` and checks the planted line is reported and the old one is not (skipped if the tool is not installed; Semgrep packs need `CHANGE_INTEL_SELFTEST_NET=1`) |
 | `catalogue_doc.py` | regenerates the table in `policy/README.md` |
 | `fixtures/` | sample assessments: `none`, `low`, `medium`, `high`, `invalid_model_fallback`, `hostile_text`, and `bad/` ones the guard must reject |
 | `tests/` | pytest for all of the above, plus actionlint and zizmor on the workflows. In this repo they run on Ubuntu and Windows via `.github/workflows/change-intel-ci.yml` |
@@ -108,7 +110,10 @@ Optional tools make more tests run (otherwise they are skipped):
 python ci/install_tools.py --dest ~/.local/bin actionlint
 uv tool install zizmor==1.32.0
 uv tool install semgrep==1.183.0
+python ci/install_tools.py --dest ~/.local/bin bandit   # bandit[sarif], pinned
+CHANGE_INTEL_SELFTEST_NET=1 uv run --no-project --with pytest --with pyyaml python -m pytest ci/tests/test_selftest.py
 ```
+(On Windows set `PYTHONUTF8=1` when running Semgrep by hand: it writes SARIF with the console encoding.)
 
 Once the engine's `pyproject.toml` is on `main`, `uv run pytest ci/tests demo/tests` works too.
 

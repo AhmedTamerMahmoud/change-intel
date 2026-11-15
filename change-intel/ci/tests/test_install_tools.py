@@ -18,7 +18,7 @@ def file_url(p) -> str:
 
 def test_lock_entries_are_pinned():
     lock = it.load_lock()
-    assert {"gitleaks", "trivy", "actionlint", "osv-scanner", "hadolint", "semgrep", "checkov", "zizmor", "zap"} <= set(lock)
+    assert {"gitleaks", "trivy", "actionlint", "osv-scanner", "hadolint", "semgrep", "checkov", "zizmor", "zap", "bandit"} <= set(lock)
     for name, spec in lock.items():
         kind = spec["kind"]
         if kind == "binary":
@@ -132,3 +132,12 @@ def test_cli_nothing_to_install_writes_path(tmp_path, capsys):
 def test_cli_list(capsys):
     assert it.main(["--list"]) == 0
     assert "trivy" in capsys.readouterr().out
+
+
+def test_bandit_is_pinned_with_the_sarif_extra():
+    spec = it.load_lock()["bandit"]
+    assert spec["kind"] == "pypi" and spec["package"] == "bandit[sarif]"
+    calls = []
+    it.install_pypi("bandit", spec, runner=lambda c, check: calls.append(c))
+    assert calls == [["uv", "tool", "install", "--force", f"bandit[sarif]=={spec['version']}"]]
+    assert it.tools_for_tests(["sast_bandit"]) == ["bandit"]

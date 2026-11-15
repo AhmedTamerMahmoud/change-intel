@@ -41,9 +41,11 @@ jobs:
       - name: Install linters (Linux)
         if: runner.os == 'Linux'
         run: |
-          python ci/install_tools.py --dest "$RUNNER_TEMP/ci-tools" --github-path "$GITHUB_PATH" actionlint
+          python ci/install_tools.py --dest "$RUNNER_TEMP/ci-tools" --github-path "$GITHUB_PATH" actionlint bandit
           uv tool install zizmor==1.32.0
           uv tool install semgrep==1.183.0
           uv tool install shellcheck-py==0.11.0.1
       - name: Tests
+        env:
+          CHANGE_INTEL_SELFTEST_NET: "1" # self-tests fetch Semgrep registry packs
         run: uv run --no-project --with pytest --with pyyaml --with flask==3.1.2 python -m pytest ci/tests demo/tests -q

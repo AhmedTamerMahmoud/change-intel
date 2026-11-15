@@ -1,6 +1,6 @@
 # Plan: precise test selection per change
 
-Status: phase 1 done (14 Nov 2026); phases 2-5 proposed. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
+Status: phases 1 (14 Nov 2026) and 2 (15 Nov 2026) done; phases 3-5 proposed. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
 labels + self-test cases), Ahmed Tamer (change facts + trigger logic in the engine).
 
 ## Goal
@@ -80,7 +80,7 @@ All tools free and open source, versions pinned in `ci/tools.lock.toml`.
 | Phase | Work | Done when |
 |---|---|---|
 | 1 | Change facts + dependency triggers (SCA and new-package check only when dependencies change) | **Done (14 Nov)**: `src/change_intel/facts.py`, `triggers` in `tests.toml`, `ci/deps/new_packages.py` (`sca_new_packages`) |
-| 2 | Per-language SAST packs and native tools, changed files only | Python, JS/TS, Java covered first; self-test per tool |
+| 2 | Per-language SAST packs and native tools, changed files only | **Done (15 Nov)**: Semgrep packs for Python, JS/TS, Java/Kotlin, Go, PHP + Bandit; self-test per test (`ci/selftest/`) |
 | 3 | Containers and IaC: image build + Trivy image scan, Kubernetes checks | demo Dockerfile change triggers the image scan |
 | 4 | DAST variants: ZAP API scan from OpenAPI, baseline vs full by risk | demo routes change triggers the right scan |
 | 5 | Minutes-saved metric, `not_needed_tests` labels, nightly full scan workflow | metric in the benchmark report |
@@ -106,3 +106,26 @@ team.
   on 43 tests in planted / CVE / decoy cases and never on benign commits. The remaining missed tests are
   code-level (`sast_semgrep_deep`, `dast_zap_baseline`, `authz_two_user_tests` on CVE fixes): phase 2
   (per-language triggers) and the model address those.
+
+## Phase 2 result (15 Nov)
+
+- **Six new trigger-only tests** in `policy/tests.toml` (`categories = []`, `min_risk = "low"`, git history):
+  `sast_lang_python` (`lang:python`), `sast_lang_javascript` (`lang:javascript`, `lang:typescript`),
+  `sast_lang_java` (`lang:java`, `lang:kotlin`), `sast_lang_go`, `sast_lang_php`, and `sast_bandit`
+  (`lang:python`). They are deterministic like the phase 1 triggers: the guard asserts them and CI re-applies
+  them, the model cannot remove them. They never come from a category, so the category/risk fixtures
+  and the benchmark's category-based labels are unaffected.
+- **New findings only.** The Semgrep tests use `--baseline-commit {base}` (same shape as `sast_semgrep_deep`).
+  Bandit has no baseline mode, so `ci/sast/changed_scan.py` passes only the changed files and keeps SARIF
+  results that overlap added lines. Limitation: a finding reported on an unchanged line is missed.
+- **Packs verified** against the registry (HTTP 200 and rules present; `semgrep --validate` on `p/python`):
+  p/python p/flask p/django p/javascript p/typescript p/nodejsscan p/react p/expressjs p/java p/findsecbugs
+  p/kotlin p/golang p/gosec p/php. Bandit 1.9.4 (`bandit[sarif]`), pinned in `tools.lock.toml`.
+- **Self-tests** (`ci/selftest/`, `ci/tests/test_selftest.py`): each test has a base commit with an old
+  vulnerable line and a head commit with one planted line; the real tool must report the planted line and
+  not the old one. Go note: the registry packs flag `exec.Cmd{...}` struct literals, not `exec.Command(...)`
+  calls, so the Go case plants the former.
+- **Deferred:** gosec, njsscan, eslint-plugin-security (their rules are in the Semgrep packs above),
+  SpotBugs + FindSecBugs (needs a compiled build: nightly or high risk later). Ruby, C#, Rust, C/C++ have
+  no per-language test yet (facts already emit `lang:ruby` etc.).
+- **Not changed:** the `data_access` to `dast_zap_baseline` policy question stays open.

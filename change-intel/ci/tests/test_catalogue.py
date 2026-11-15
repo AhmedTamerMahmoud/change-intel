@@ -47,7 +47,7 @@ def test_engine_seed_ids_are_kept(catalogue):
 def test_requested_tools_are_in_the_catalogue(catalogue):
     tools = " ".join(t.tool for t in catalogue.tests.values())
     for tool in ["semgrep", "trivy", "gitleaks", "zap", "checkov", "hadolint", "actionlint", "zizmor",
-                 "osv-scanner", "two-user harness"]:
+                 "osv-scanner", "two-user harness", "bandit"]:
         assert tool in tools, tool
 
 
@@ -174,3 +174,38 @@ def test_findings_exit_shape(catalogue):
             assert len(spec) == len(t.raw.get("commands", [])), f"{t.id}: one findings_exit list per command"
         else:
             assert all(isinstance(x, int) and x > 0 for x in spec), t.id
+
+
+def test_language_sast_tests_are_trigger_only(catalogue):
+    """Past lesson: category-matched new tests broke the demo / matrix / gate fixtures. Language tests are
+    deterministic fact triggers, scoped to the change, and never selected by category or risk."""
+    from ci_common import policy_matches
+    lang_tests = {t.id: t for t in catalogue.tests.values() if any(f.startswith("lang:") for f in t.raw.get("triggers", []))}
+    assert {"sast_bandit", "sast_lang_python", "sast_lang_javascript", "sast_lang_java", "sast_lang_go",
+            "sast_lang_php"} <= set(lang_tests)
+    for t in lang_tests.values():
+        assert t.id not in catalogue.baseline
+        assert t.categories == [] and t.min_risk == "low", t.id
+        assert t.needs_history, t.id
+        assert all(f.startswith("lang:") for f in t.raw["triggers"]), t.id
+    selected = set(policy_matches(catalogue, CATEGORIES, "critical"))
+    assert not selected & set(lang_tests)
+
+
+def test_semgrep_language_tests_follow_the_deep_command_shape(catalogue):
+    for t in catalogue.tests.values():
+        if t.id.startswith("sast_lang_"):
+            argv = t.raw["commands"][0]
+            assert argv[:6] == ["semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit"], t.id
+            assert argv[6] == "{base}" and t.raw["findings_exit"] == [1] and t.needs == ["semgrep"], t.id
+            packs = [argv[i + 1] for i, a in enumerate(argv) if a == "--config"]
+            assert packs and all(re.fullmatch(r"p/[a-z]+", p) for p in packs), t.id
+
+
+def test_bandit_goes_through_the_changed_files_wrapper(catalogue):
+    t = catalogue.tests["sast_bandit"]
+    argv = t.raw["commands"][0]
+    assert "{engine}/ci/sast/changed_scan.py" in argv and "--" in argv
+    tool = argv[argv.index("--") + 1:]
+    assert tool[0] == "bandit" and "@OUT@" in tool and "@FILES@" in tool
+    assert t.needs == ["bandit"] and t.needs_history and t.categories == []

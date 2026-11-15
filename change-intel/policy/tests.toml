@@ -270,6 +270,123 @@ timeout_minutes = 10
 expected_runtime = "5-30 s (one API call per package)"
 docs = "ci/deps/new_packages.py"
 
+# --- SAST per language (phase 2): trigger-only, new findings only ---------------------------
+# categories = [] on purpose: they run when the change facts show code in that language, not by category.
+
+[tests.sast_lang_python]
+triggers = ["lang:python"]
+tool = "semgrep"
+categories = []  # trigger-only
+min_risk = "low"
+description = "Semgrep Python rulesets (p/python, p/flask, p/django) for the languages this change touches, new findings only"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "p/python", "--config", "p/flask", "--config", "p/django",
+  "--sarif", "--output", "{reports}/semgrep-python.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 20
+expected_runtime = "1-4 min"
+docs = "https://semgrep.dev/explore"
+
+[tests.sast_lang_javascript]
+triggers = ["lang:javascript", "lang:typescript"]
+tool = "semgrep"
+categories = []  # trigger-only
+min_risk = "low"
+description = "Semgrep JavaScript / TypeScript rulesets (p/javascript, p/typescript, p/nodejsscan, p/react, p/expressjs) for the languages this change touches, new findings only"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "p/javascript", "--config", "p/typescript", "--config", "p/nodejsscan", "--config", "p/react", "--config", "p/expressjs",
+  "--sarif", "--output", "{reports}/semgrep-javascript.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 20
+expected_runtime = "1-5 min"
+docs = "https://semgrep.dev/explore"
+
+[tests.sast_lang_java]
+triggers = ["lang:java", "lang:kotlin"]
+tool = "semgrep"
+categories = []  # trigger-only
+min_risk = "low"
+description = "Semgrep Java / Kotlin rulesets (p/java, p/findsecbugs, p/kotlin) for the languages this change touches, new findings only"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "p/java", "--config", "p/findsecbugs", "--config", "p/kotlin",
+  "--sarif", "--output", "{reports}/semgrep-java.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 20
+expected_runtime = "1-5 min"
+docs = "https://semgrep.dev/explore"
+
+[tests.sast_lang_go]
+triggers = ["lang:go"]
+tool = "semgrep"
+categories = []  # trigger-only
+min_risk = "low"
+description = "Semgrep Go rulesets (p/golang, p/gosec) for the languages this change touches, new findings only"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "p/golang", "--config", "p/gosec",
+  "--sarif", "--output", "{reports}/semgrep-go.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 20
+expected_runtime = "1-3 min"
+docs = "https://semgrep.dev/explore"
+
+[tests.sast_lang_php]
+triggers = ["lang:php"]
+tool = "semgrep"
+categories = []  # trigger-only
+min_risk = "low"
+description = "Semgrep PHP rulesets (p/php) for the languages this change touches, new findings only"
+runner = "cmd"
+commands = [[
+  "semgrep", "scan", "--metrics", "off", "--error", "--baseline-commit", "{base}",
+  "--config", "p/php",
+  "--sarif", "--output", "{reports}/semgrep-php.sarif", "{target}",
+]]
+findings_exit = [1]
+needs = ["semgrep"]
+needs_history = true
+timeout_minutes = 20
+expected_runtime = "1-3 min"
+docs = "https://semgrep.dev/explore"
+
+[tests.sast_bandit]
+triggers = ["lang:python"]
+tool = "bandit"
+categories = []  # trigger-only
+min_risk = "low"
+description = "Bandit (Python security linter) on the Python files this change touches; only findings on added lines count"
+runner = "cmd"
+commands = [[
+  "uv", "run", "--project", "{engine}", "--frozen", "python", "{engine}/ci/sast/changed_scan.py", "--repo", "{target}", "--base", "{base}", "--head", "{head}",
+  "--include", "**/*.py", "--report", "{reports}/bandit.sarif",
+  "--", "bandit", "-q", "-f", "sarif", "-o", "@OUT@", "@FILES@",
+]]
+findings_exit = [1]
+needs = ["bandit"]
+needs_history = true
+timeout_minutes = 10
+expected_runtime = "under 1 min"
+docs = "ci/sast/changed_scan.py"
+
 # --- infrastructure_iac --------------------------------------------------------------------
 
 [tests.iac_checkov]
