@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 15 Nov 2026.
+Last updated: 16 Nov 2026.
 
 ## 1. What this is
 
@@ -167,7 +167,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (15 Nov 2026)
+## 6. Status (16 Nov 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (14 Nov):** OpenRouter provider; benchmark reports model fallbacks and stops when credit runs out.
@@ -181,18 +181,18 @@ confidence ≥ 0.8 (`agent.min_model_category_confidence`; signal categories alw
 never calls `submit_assessment`, Ollama is asked once for schema-forced JSON before the rules fallback.
 Narrower category definitions and a stricter `security_fix` definition in the prompt. See SPEC.md.
 
-| Dev split (107) | Rules only | qwen3:8b 14 Nov | qwen3:8b 15 Nov, PR #2 code | qwen3:8b 15 Nov, PR #2 + fixes | Target |
-|---|---|---|---|---|---|
-| Detection recall | 75.0% | 84.7% | 96.8% | **97.2%** | ≥ 90% |
-| False-alarm rate | 0.0% | 0.0% | 7.6% | 6.7% | ≤ 15% |
-| Category F1 | **0.756** | 0.672 | 0.739 | 0.723 | ≥ 0.80 |
-| Risk within one | 85.0% | 92.5% | 95.3% | **96.0%** | ≥ 85% |
-| Test-selection recall | 82.6% | 90.8% | 93.6% | **95.1%** | ≥ 90% |
-| Guard invariant | 100% | 100% | 100% | 100% | 100% |
-| Time per change | 0.1 s | 25 s (median 18 s) | 12.0 s (median 10.7 s) | 14.7 s (median 11.5 s) | |
-| CVE fix commits caught | 51.3% | 70.3% | 93.7% | **94.6%** | |
-| Same risk in all 3 runs | | | 93.5% | **98.1%** | |
-| Model fallbacks | | 3 | 0 (of 321) | 0 (of 321) | 0 |
+| Dev split (107) | Rules only | qwen3:8b 14 Nov | qwen3:8b 15 Nov, PR #2 code | qwen3:8b 15 Nov, PR #2 + fixes | qwen3:8b 16 Nov, category fix | Target |
+|---|---|---|---|---|---|---|
+| Detection recall | 75.0% | 84.7% | 96.8% | **97.2%** | 96.8% | ≥ 90% |
+| False-alarm rate | 0.0% | 0.0% | 7.6% | 6.7% | 8.6% | ≤ 15% |
+| Category F1 | 0.756 (0.827 with hints) | 0.672 | 0.739 | 0.723 | **0.835** | ≥ 0.80 |
+| Risk within one | 85.0% | 92.5% | 95.3% | **96.0%** | 95.6% | ≥ 85% |
+| Test-selection recall | 82.6% | 90.8% | 93.6% | **95.1%** | 95.4% | ≥ 90% |
+| Guard invariant | 100% | 100% | 100% | 100% | 100% | 100% |
+| Time per change | 0.1 s | 25 s (median 18 s) | 12.0 s (median 10.7 s) | 14.7 s (median 11.5 s) | 19.4 s (median 14.4 s) | |
+| CVE fix commits caught | 51.3% | 70.3% | 93.7% | **94.6%** | 93.7% | |
+| Same risk in all 3 runs | | | 93.5% | **98.1%** | 97.2% | |
+| Model fallbacks | | 3 | 0 (of 321) | 0 (of 321) | 0 (of 321) | 0 |
 
 All 15 Nov runs: 3 repeats, laptop RTX 4050 6 GB, direct mode (below). Result files in
 `change-intel/benchmark/results/`: `20261115-134221_qwen3-8b.json` (PR #2 code as pushed) and
@@ -216,8 +216,23 @@ change is at least medium); reasons capped and duplicate suggested tests removed
 longer crash; a dropped fix label is recorded (`fix_label_dropped`); the "names no control" check no
 longer drops real fixes like "No check existed before; now verified" (own commit, revertable).
 
-**Remaining gaps:** category F1 (0.72, target 0.80): the model still lists extra categories (precision
-63%). False alarms are a few ordinary bug fixes / decoys labelled `security_fix`. Open test-policy
+**Category fix (16 Nov, branch `category-precision`):** the engine now reports only categories it can back.
+A category only the model names is reported when the model also says the change fixes or weakens a control
+(and no rule category exists); 9 structural path rules (routes, app bootstrap, settings, middleware, ORM /
+models, migrations) are *hints* (`hint = true` in `rules/paths.toml`). Everything else goes to a new
+`unconfirmed_areas` field, which **still selects the same tests** (reason `precaution: ...`), so no test is
+lost and the floor is unchanged. Category F1 0.723 → 0.835 (precision 63% → 85%); the old definition
+(categories + unconfirmed) is printed as `category F1 with unconfirmed areas` (0.720). Tests added per case
+4.58 (3.32 before) is mostly phase 2 language triggers. A prompt change tried with it (clearer category
+definitions) was reverted: qwen3:8b then called 25 more CVE fixes neutral (detection 85.7%, file
+`20261115-195227_qwen3-8b.json`). Result file of the kept code: `20261115-211734_qwen3-8b.json`.
+
+**Remaining gaps:** false alarms are a few ordinary bug fixes / decoys labelled `security_fix`; CVE fixes
+have the lowest category F1 (0.75).
+Labels flagged for review by the benchmark owner (not changed): ghost-private-fields, nodebb-api-token,
+webgoat-admin-permitall, webgoat-log-credentials, flask-ci-secrets-on-pr, parse-server-proto-pollution,
+struts-csrf, sequelize-replacements, label-studio-secret-key, flask-md5-passwords (dependencies not labelled),
+decoy-flask-rename-login-required, decoy-express-healthz-cors. Open test-policy
 decision: add `data_access` to `dast_zap_baseline` (not made). Holdout not scored with the model yet.
 
 Holdout (45), rules only: detection recall 38.7%, test recall 51.1%, false alarms 0%.
@@ -254,7 +269,7 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
 
 1. **Model comparison on dev:** Qwen3-235B and gpt-oss-120b on OpenRouter once credit is available,
    against the qwen3:8b and rules-only numbers above. Until then only qwen3:8b is used. Also fix
-   category over-listing (category F1 0.72, target 0.80), then score the holdout once with qwen3:8b.
+   score the holdout once with qwen3:8b (category F1 target reached on dev, 16 Nov).
 2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
    packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
