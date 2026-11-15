@@ -178,6 +178,8 @@ live `policy/tests.toml`.
 | ci_actionlint_zizmor | ci_cd_pipeline | low |
 | sca_trivy (baseline) | dependencies | — |
 
+Tests added by change facts (`sast_lang_*`, `sast_bandit`, deps / container / IaC / CI triggers) have no category, so they are not part of `required_tests`; they raise "tests added per case" but not test recall, and the benchmark has no label for them yet (phase 5 adds `not_needed_tests`).
+
 **notes** — what the change does to security and why the label is what it is, in plain words.
 Say when a case is a reversed fix, when a patch was trimmed (tests/docs dropped to stay under 400
 lines) and what a decoy is designed to trip.
