@@ -74,11 +74,13 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
     """
     errors = list(errors or [])
     notes: dict = {"dropped_tests": [], "raised_to_floor": False, "kept_signal_categories": [],
-                   "dropped_model_categories": [], "raised_by_change_type": None}
+                   "dropped_model_categories": [], "raised_by_change_type": None, "fix_label_dropped": None}
     fl = signal_floor(signals)
     cats = _signal_categories(signals)
     model_ok = verdict is not None
     change_type = verdict.get("change_type") if model_ok else None
+    if model_ok and verdict.get("fix_label_dropped"):
+        notes["fix_label_dropped"] = verdict["fix_label_dropped"]
 
     if model_ok:
         risk = verdict["risk_level"]
@@ -125,7 +127,7 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
             tid = t["id"]
             if tid in catalogue.baseline or tid in added:
                 if tid in added and t.get("reason"):
-                    added[tid]["reason"] += f"; model: {t['reason']}"[:300]
+                    added[tid]["reason"] = (added[tid]["reason"] + f"; model: {t['reason']}")[:300]
                 continue
             if tid not in catalogue.tests:
                 notes["dropped_tests"].append(tid)
@@ -165,6 +167,8 @@ def check_invariants(a: dict, catalogue: Catalogue) -> None:
     if risk_rank(a["risk_level"]) >= risk_rank("high"):
         assert a["human_review"], "high risk without human review"
     assert all(t["id"] in catalogue.tests for t in a["tests"]["added"]), "unknown test added"
+    if a.get("change_type") in REVIEW_CHANGE_TYPES:
+        assert risk_rank(a["risk_level"]) >= risk_rank("medium"), "review change type below medium"
     triggered = set(catalogue.triggered_by((a.get("facts") or {}).get("flags", [])))
     assert triggered <= {t["id"] for t in a["tests"]["added"]}, "a fact-triggered test is missing"
     names = {c["name"] for c in a["categories"]}

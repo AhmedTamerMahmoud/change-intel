@@ -181,40 +181,44 @@ confidence ≥ 0.8 (`agent.min_model_category_confidence`; signal categories alw
 never calls `submit_assessment`, Ollama is asked once for schema-forced JSON before the rules fallback.
 Narrower category definitions and a stricter `security_fix` definition in the prompt. See SPEC.md.
 
-| Dev split (107) | Rules only | qwen3:8b, 14 Nov | qwen3:8b, 15 Nov (3 runs) | Target |
-|---|---|---|---|---|
-| Detection recall | 75.0% | 84.7% | **96.3%** | ≥ 90% |
-| False-alarm rate | 0.0% | 0.0% | 12.4% | ≤ 15% |
-| Category F1 | 0.756 | 0.672 | 0.747 | ≥ 0.80 |
-| Risk within one | 85.0% | 92.5% | **93.5%** | ≥ 85% |
-| Test-selection recall | 82.6% | **90.8%** | 88.4% | ≥ 90% |
-| Guard invariant | 100% | 100% | 100% | 100% |
-| Time per change | 0.1 s | 25 s (median 18 s) | 11 s (median 9 s) | |
-| CVE fix commits caught | 51.3% | 70.3% | **92.8%** | |
-| Model fallbacks | | 3 | 1 (of 321) | 0 |
+| Dev split (107) | Rules only | qwen3:8b 14 Nov | qwen3:8b 15 Nov, PR #2 code | qwen3:8b 15 Nov, PR #2 + fixes | Target |
+|---|---|---|---|---|---|
+| Detection recall | 75.0% | 84.7% | 96.8% | **97.2%** | ≥ 90% |
+| False-alarm rate | 0.0% | 0.0% | 7.6% | 6.7% | ≤ 15% |
+| Category F1 | **0.756** | 0.672 | 0.739 | 0.723 | ≥ 0.80 |
+| Risk within one | 85.0% | 92.5% | 95.3% | **96.0%** | ≥ 85% |
+| Test-selection recall | 82.6% | 90.8% | 93.6% | **95.1%** | ≥ 90% |
+| Guard invariant | 100% | 100% | 100% | 100% | 100% |
+| Time per change | 0.1 s | 25 s (median 18 s) | 12.0 s (median 10.7 s) | 14.7 s (median 11.5 s) | |
+| CVE fix commits caught | 51.3% | 70.3% | 93.7% | **94.6%** | |
+| Same risk in all 3 runs | | | 93.5% | **98.1%** | |
+| Model fallbacks | | 3 | 0 (of 321) | 0 (of 321) | 0 |
 
-15 Nov qwen3:8b results: `change-intel/benchmark/results/20261115-092201_qwen3-8b.json` (laptop with
-RTX 4050 6 GB; rules column unchanged). Remaining gaps: the false alarms are 4–5 ordinary bug fixes
-or decoys the model still calls `security_fix` (pagination, private bucket, healthz CORS); the missed
-tests are mostly CVE fixes filed under the wrong area (e.g. `input_handling` for access-control
-CVEs, so `authz_two_user_tests` is not selected) and catalogue gaps (`dast_zap_baseline` does not map
-`data_access`). Replaying the saved answers, adding `data_access` to `dast_zap_baseline` would give
-91.1% test recall: a test-policy decision, not made yet.
+All 15 Nov runs: 3 repeats, laptop RTX 4050 6 GB, direct mode (below). Result files in
+`change-intel/benchmark/results/`: `20261115-134221_qwen3-8b.json` (PR #2 code as pushed) and
+`20261115-144659_qwen3-8b.json` (PR #2 + fixes). Earlier 15 Nov files (`074557`, `081825`, `092201`) are
+from code before direct mode.
 
-**Later on 15 Nov, same branch (NOT fully benchmarked yet):** the agent for local models was rebuilt.
-*Direct mode* (`agent.direct_verdict`): no tool loop for Ollama; the engine feeds the diff (ranked, changed
-lines only, in parts with one short note per part when long) and the model answers once in JSON forced to
-the verdict schema. The verdict starts with `what_changed` and `control_touched`; a `security_fix` that
-names no concrete control is not counted as a fix. *Second look* (`agent.confirm_fix_label`): when only
-the fix label would raise a change to medium, one narrow question must confirm it. See SPEC.md.
-The table above is the earlier code of 15 Nov, not this one. What was measured with the new code:
-on the 72 dev cve_fix + benign + decoy cases (1 pass): 37/37 CVE fixes raised, 4/35 false alarms (11.4%).
-The full 3-repeat dev run was stopped at 160 of 321 cases (no result file): first repeat (107 cases)
-1 miss of 72, 3 false alarms of 35 (8.6%), 14 s per change (slower than the 11 s above). Category F1,
-risk and test-selection recall are not measured for this code. **Next: rerun
-`benchmark/score.py --model qwen3:8b --split dev --repeat 3` and replace the column.**
-Known small issues left: in direct mode the prompt still mentions tools; notes on a very long diff are
-not capped to the context budget; `OllamaProvider.chat` and `.structured` repeat the request code.
+**What PR #2 added (15 Nov, Abdelrahman):** the model reports a `change_type`
+(`weakens_control | security_fix | security_neutral | not_security`); the guard raises
+`weakens_control` and `security_fix` to at least medium. Categories only the model names need
+confidence ≥ 0.8 (`agent.min_model_category_confidence`; signal categories always kept).
+*Direct mode* (`agent.direct_verdict`, default for Ollama): no tool loop; the engine feeds the diff
+(ranked, changed lines only, in parts with one short note per part when long) and the model answers once
+in JSON forced to the verdict schema, starting with `what_changed` and `control_touched`.
+*Second look* (`agent.confirm_fix_label`): when only the fix label would raise a change to medium, one
+narrow question must confirm it. See SPEC.md.
+
+**Fixes on top (15 Nov, branch `pr2-finish`):** direct mode has its own prompt with no tool wording and a
+context budget (diff + notes + file list fit `num_ctx`); `OllamaProvider` request code de-duplicated;
+the reviewer's claim in the second look is wrapped as untrusted; new guard invariant (a fix or weakening
+change is at least medium); reasons capped and duplicate suggested tests removed; unknown risk levels no
+longer crash; a dropped fix label is recorded (`fix_label_dropped`); the "names no control" check no
+longer drops real fixes like "No check existed before; now verified" (own commit, revertable).
+
+**Remaining gaps:** category F1 (0.72, target 0.80): the model still lists extra categories (precision
+63%). False alarms are a few ordinary bug fixes / decoys labelled `security_fix`. Open test-policy
+decision: add `data_access` to `dast_zap_baseline` (not made). Holdout not scored with the model yet.
 
 Holdout (45), rules only: detection recall 38.7%, test recall 51.1%, false alarms 0%.
 
@@ -249,12 +253,13 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
 ## 8. Next steps (in order)
 
 1. **Model comparison on dev:** Qwen3-235B and gpt-oss-120b on OpenRouter once credit is available,
-   against the qwen3:8b and rules-only numbers above. Also fix category over-listing (category F1).
+   against the qwen3:8b and rules-only numbers above. Until then only qwen3:8b is used. Also fix
+   category over-listing (category F1 0.72, target 0.80), then score the holdout once with qwen3:8b.
 2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
    packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
-   [docs/test-selection-plan.md](docs/test-selection-plan.md). Phase 1 done; next is phase 2
-   (per-language SAST packs and native tools, changed files only).
+   [docs/test-selection-plan.md](docs/test-selection-plan.md). Phase 1 done; phase 2 (per-language
+   SAST on changed files) on branch `phase2-lang-sast`; next is phase 3 (containers and IaC).
 3. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
    the main selling point.
 4. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE

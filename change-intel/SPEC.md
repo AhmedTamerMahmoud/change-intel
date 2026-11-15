@@ -148,14 +148,21 @@ lockfiles, generated and binary files are left out, dependency changes are alrea
 that still does not fit is read in up to `agent.max_diff_parts` parts: one short JSON note per part (what
 changed, control touched, effect, area), then the verdict request gets all notes plus the parts flagged as
 weakening or fixing, as many as fit. Notes are model output made from untrusted text, so they are wrapped
-as untrusted too. The tool loop stays for hosted models and with `direct_verdict = false`; there, a long
+as untrusted too. Direct mode has its own system prompt (no tools mentioned; the tool loop keeps the
+tool wording) and, for a small context, a character budget: `num_ctx * 3` minus the system prompt, the head
+(files, signals, facts), the tests hint, the answer format and ~1500 characters for the answer, never below
+1500 and never above `agent.small_direct_diff_chars`. The notes get at most ~40% of it (each note at least
+120 characters), the file list is cut to 20 and the best part is always shown, cut short if need be. The
+model's tests hint lists only catalogue tests that have categories (trigger-only tests come from the change
+facts); the guard still accepts any catalogue id. The tool loop stays for hosted models and with `direct_verdict = false`; there, a long
 diff starts with its most telling part and `get_diff(file, part=N)` pages through long files.
 
 Verdict fields (tool call and direct mode): `what_changed`, `control_touched` (the security control the
 change adds, removes or alters; asked first so the model reasons before it labels), `change_type`,
 `risk_level`, `security_relevant`, `categories` (name, confidence, evidence), `explanation`,
 `suggested_tests`. A `security_fix` whose `control_touched` names no concrete control ("none", or only an
-area name) is treated as `security_neutral`: this only undoes the model's own label, never the floor.
+area name) is treated as `security_neutral`: this only undoes the model's own label, never the floor. A dropped label
+leaves a trace: `fix_label_dropped` in the model verdict and in the guard notes (`meta.guard`).
 
 **Second look at a fix label (`agent.confirm_fix_label`, providers that can force JSON).** When the
 `security_fix` label alone would raise a change to medium (floor below medium and the model's own risk
