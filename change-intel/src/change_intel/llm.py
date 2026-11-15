@@ -91,6 +91,7 @@ def _norm_args(args: Any) -> tuple[dict, str | None]:
 
 class OllamaProvider:
     small = True  # small context: the agent sends less
+    direct = True  # can force JSON output: the agent asks for the verdict directly, without a tool loop
 
     def __init__(self, model: str, cfg: OllamaSettings, client: httpx.Client | None = None):
         self.model = model
@@ -101,6 +102,7 @@ class OllamaProvider:
         # chars left for the conversation: ~3 chars/token, minus system prompt + tool schemas (~1.5K tokens)
         # and room for the answer
         self.context_chars = max(2000, (cfg.num_ctx - 1500 - 600) * 3)
+        self.num_ctx = cfg.num_ctx
 
     def _convert(self, system: str, messages: list[dict]) -> list[dict]:
         out = [{"role": "system", "content": system}]
@@ -120,23 +122,30 @@ class OllamaProvider:
                     out.append({"role": "user", "content": m["note"]})
         return out
 
-    def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+    def _post(self, system: str, messages: list[dict], **extra) -> dict:
+        """One /api/chat request (`extra`: tools or format); the decoded JSON answer."""
         options: dict = {"num_ctx": self.cfg.num_ctx, "temperature": self.cfg.temperature,
                          "num_predict": self.cfg.num_predict}
         if self.cfg.num_gpu is not None:
             options["num_gpu"] = self.cfg.num_gpu
         payload = {"model": self.model, "messages": self._convert(system, messages), "stream": False,
-                   "think": self.cfg.think, "options": options,
-                   "tools": [{"type": "function", "function": t} for t in tools]}
+                   "think": self.cfg.think, "options": options, **extra}
         try:
             resp = self.client.post(f"{self.base}/api/chat", json=payload)
         except httpx.HTTPError as exc:
             raise LLMError(f"cannot reach Ollama at {self.base} ({exc}). Is Ollama running?") from None
         if resp.status_code != 200:
-            if "error parsing tool call" in resp.text:
+            if "tools" in extra and "error parsing tool call" in resp.text:
                 raise ToolCallParseError(f"Ollama could not parse the model's tool call: {resp.text[:300]}")
             raise LLMError(f"Ollama returned HTTP {resp.status_code}: {resp.text[:300]}")
-        data = resp.json()
+        return resp.json()
+
+    @staticmethod
+    def _usage(data: dict) -> dict:
+        return {"input_tokens": data.get("prompt_eval_count") or 0, "output_tokens": data.get("eval_count") or 0}
+
+    def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        data = self._post(system, messages, tools=[{"type": "function", "function": t} for t in tools])
         msg = data.get("message") or {}
         text = _THINK.sub("", msg.get("content") or "").strip()
         raw_calls = msg.get("tool_calls") or []
@@ -155,8 +164,14 @@ class OllamaProvider:
             if err:
                 call["error"] = err
             calls.append(call)
-        usage = {"input_tokens": data.get("prompt_eval_count") or 0, "output_tokens": data.get("eval_count") or 0}
-        return Reply(text, calls, usage, None, "tool_use" if calls else "end_turn")
+        return Reply(text, calls, self._usage(data), None, "tool_use" if calls else "end_turn")
+
+    def structured(self, system: str, messages: list[dict], schema: dict) -> Reply:
+        """One reply with no tools, constrained to JSON matching `schema` (Ollama `format`).
+        Used as a last resort when a small model will not call submit_assessment."""
+        data = self._post(system, messages, format=schema)
+        text = _THINK.sub("", (data.get("message") or {}).get("content") or "").strip()
+        return Reply(text, [], self._usage(data), None, "end_turn")
 
 
 # =========================================================================== Claude API
@@ -375,6 +390,7 @@ class FakeProvider:
     """Replays scripted replies. Each item: a Reply, a dict {"text", "tool_calls"}, or an Exception."""
 
     small = False
+    direct = False  # tests of the direct mode set this
 
     def __init__(self, replies: list, name: str = "fake"):
         self.replies = list(replies)
@@ -399,3 +415,9 @@ class FakeProvider:
             calls.append(call)
         return Reply(r.get("text", ""), calls, r.get("usage", {"input_tokens": 10, "output_tokens": 5}),
                      None, "tool_use" if calls else "end_turn")
+
+    def structured(self, system: str, messages: list[dict], schema: dict) -> Reply:
+        """Scripted JSON reply (the next item's "text"), like OllamaProvider.structured."""
+        r = self.chat(system, messages, [])
+        self.requests[-1]["format"] = schema
+        return r
