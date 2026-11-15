@@ -130,5 +130,46 @@ def test_real_catalogue_triggers():
     assert {"sca_new_packages", "sca_osv_scanner", "sca_trivy_all"} <= set(hits)
     assert "container_trivy_image" in cat.triggered_by(["dockerfile"])
     assert "ci_actionlint_zizmor" in cat.triggered_by(["ci.github_actions"])
-    assert cat.triggered_by(["lang:python"]) == {}
+    assert set(cat.triggered_by(["lang:python"])) == {"sast_bandit", "sast_lang_python"}
+    assert set(cat.triggered_by(["lang:typescript"])) == {"sast_lang_javascript"}
+    assert set(cat.triggered_by(["lang:kotlin"])) == {"sast_lang_java"}
+    assert set(cat.triggered_by(["lang:go"])) == {"sast_lang_go"}
+    assert set(cat.triggered_by(["lang:php"])) == {"sast_lang_php"}
+    assert cat.triggered_by(["lang:ruby", "lang:html", "lang:shell"]) == {}
     assert not set(cat.baseline) & set(cat.triggered_by(["deps.changed", "dockerfile", "iac", "ci.github_actions"]))
+
+
+def _real_assess(path: str, body: str, new: bool = True):
+    cat = load_catalogue(POLICY_FILE)
+    facts = extract(Change.from_text(diff(path, body, new=new)))
+    return finalize("c", [], cat, "none", facts=facts)[0]
+
+
+@pytest.mark.parametrize("path,body,expected", [
+    ("api/server.ts", "@@ -0,0 +1 @@\n+export const x = 1;\n", {"sast_lang_javascript"}),
+    ("cmd/main.go", "@@ -0,0 +1 @@\n+package main\n", {"sast_lang_go"}),
+    ("app/Main.kt", "@@ -0,0 +1 @@\n+fun main() {}\n", {"sast_lang_java"}),
+    ("app/util.py", "@@ -0,0 +1 @@\n+x = 1\n", {"sast_lang_python", "sast_bandit"}),
+])
+def test_code_change_triggers_language_tests_at_risk_none(path, body, expected):
+    a = _real_assess(path, body)
+    assert a["risk_level"] == "none"
+    assert {t["id"] for t in a["tests"]["added"]} == expected
+
+
+def test_readme_only_diff_triggers_nothing():
+    a = _real_assess("README.md", "@@ -1 +1 @@\n-a\n+b\n", new=False)
+    assert a["tests"]["added"] == []
+
+
+def test_every_catalogue_trigger_is_a_known_flag():
+    """Catches typos: a trigger that facts.py can never emit would silently never fire."""
+    from change_intel.facts import FLAG_DOCS, LANGUAGES
+    langs = set(LANGUAGES.values())
+    cat = load_catalogue(POLICY_FILE)
+    for t in cat.tests.values():
+        for trig in t.triggers:
+            if trig.startswith("lang:"):
+                assert trig[5:] in langs, f"{t.id}: {trig} is not a language facts.py can emit"
+            else:
+                assert trig in FLAG_DOCS, f"{t.id}: unknown trigger {trig}"

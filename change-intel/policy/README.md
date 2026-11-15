@@ -43,6 +43,12 @@ assessment, the matrix or the results.
 | `sca_osv_scanner` | osv-scanner | dependencies; facts: `deps.changed` | low | — | 20 s - 2 min |
 | `sca_trivy_all` | trivy | dependencies; facts: `deps.added`, `deps.downgraded` | medium | — | 30 s - 2 min |
 | `sca_new_packages` | deps.dev + npm registry | ; facts: `deps.added`, `deps.upgraded`, `deps.downgraded` | medium | git history | 5-30 s (one API call per package) |
+| `sast_lang_python` | semgrep | ; facts: `lang:python` | low | git history | 1-4 min |
+| `sast_lang_javascript` | semgrep | ; facts: `lang:javascript`, `lang:typescript` | low | git history | 1-5 min |
+| `sast_lang_java` | semgrep | ; facts: `lang:java`, `lang:kotlin` | low | git history | 1-5 min |
+| `sast_lang_go` | semgrep | ; facts: `lang:go` | low | git history | 1-3 min |
+| `sast_lang_php` | semgrep | ; facts: `lang:php` | low | git history | 1-3 min |
+| `sast_bandit` | bandit | ; facts: `lang:python` | low | git history | under 1 min |
 | `iac_checkov` | checkov | infrastructure_iac; facts: `iac` | low | — | 1-5 min |
 | `iac_trivy_config` | trivy | infrastructure_iac, containers; facts: `iac`, `dockerfile` | low | — | 20 s - 2 min |
 | `container_trivy_hadolint` | hadolint | containers; facts: `dockerfile` | low | — | under 10 s |
@@ -71,6 +77,19 @@ Coverage by category (added tests, lowest trigger first):
 The table is generated: `python ci/catalogue_doc.py --write` (a test fails if it is stale).
 
 How the choices were made:
+
+* **Per-language SAST (phase 2) is trigger-only.** `sast_lang_python|javascript|java|go|php` and
+  `sast_bandit` have `categories = []`, so they never come from a category or the risk level, only from
+  the `lang:<x>` change facts (a changed `.py`, `.ts`, `.go`, ... file). Category-matched new tests
+  broke the demo, matrix and gate fixtures earlier, and a language fact is the more exact signal anyway.
+  Each Semgrep test runs registry packs with `--baseline-commit {base}` (new findings only);
+  `sast_bandit` runs through `ci/sast/changed_scan.py` (changed files, findings on added lines only).
+  Packs (all resolve on the registry, checked 15 Nov 2026): Python `p/python p/flask p/django`;
+  JS/TS `p/javascript p/typescript p/nodejsscan p/react p/expressjs`; Java/Kotlin `p/java p/findsecbugs
+  p/kotlin`; Go `p/golang p/gosec`; PHP `p/php`. Each has a planted-line self-test in `ci/selftest/`.
+  Deferred: `gosec` (the Semgrep pack `p/gosec` covers its main rules), `njsscan` and
+  `eslint-plugin-security` (`p/nodejsscan` and `p/javascript` cover them), SpotBugs + FindSecBugs (needs a
+  build; `p/findsecbugs` covers the source patterns; a build-based run fits the nightly or high-risk job).
 
 * **Cheap and precise first.** Each category gets a fast static test at `low` (seconds to a few
   minutes). Slower tests that need a running app or an image build start at `medium`; the ZAP
