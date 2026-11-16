@@ -153,6 +153,7 @@ expected_runtime = "2-8 min"
 docs = "https://semgrep.dev/docs/writing-rules/data-flow/taint-mode/overview"
 
 [tests.dast_zap_baseline]
+triggers = ["routes", "templates", "openapi"]  # what users can reach changed
 tool = "zap"
 categories = ["security_config", "input_handling", "logging_errors"]
 min_risk = "low"
@@ -181,6 +182,25 @@ needs_app = true
 timeout_minutes = 45
 expected_runtime = "10-30 min plus app start"
 docs = "https://www.zaproxy.org/docs/docker/full-scan/"
+
+[tests.dast_zap_api]
+triggers = ["openapi", "routes"]  # trigger-only; not_applicable when the repo has no API definition
+tool = "zap"
+categories = []
+min_risk = "low"
+description = "OWASP ZAP API scan driven by the repository's OpenAPI / Swagger definition: every documented endpoint is called directly (no crawling), with ZAP's API scan rules, against the app started in the job"
+runner = "zap"
+zap_script = "zap-api-scan.py"
+# One scan per API definition. No definition = not_applicable, decided before the app is started (unlike
+# applies_to on app tests, which means "configuration the repository must add" and is skipped when missing).
+each = ["**/openapi*.yml", "**/openapi*.yaml", "**/openapi*.json", "**/swagger*.yml", "**/swagger*.yaml", "**/swagger*.json"]
+zap_args = ["-t", "{spec}", "-f", "openapi", "-O", "{app_url}", "-J", "zap-api-{n}.json", "-r", "zap-api-{n}.html", "-I"]
+findings_exit = [1, 2]
+needs = ["zap"]
+needs_app = true
+timeout_minutes = 30
+expected_runtime = "2-10 min plus app start (grows with the number of endpoints)"
+docs = "https://www.zaproxy.org/docs/docker/api-scan/"
 
 # --- crypto_secrets ------------------------------------------------------------------------
 

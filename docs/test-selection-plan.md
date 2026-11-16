@@ -1,6 +1,6 @@
 # Plan: precise test selection per change
 
-Status: phases 1 (14 Nov 2026), 2 (15 Nov 2026) and 3 (16 Nov 2026, PR pending) done; phases 4-5 proposed. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
+Status: phases 1 (14 Nov 2026), 2 (15 Nov 2026), 3 and 4 (16 Nov 2026, PRs pending) done; phase 5 proposed. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
 labels + self-test cases), Ahmed Tamer (change facts + trigger logic in the engine).
 
 ## Goal
@@ -82,7 +82,7 @@ All tools free and open source, versions pinned in `ci/tools.lock.toml`.
 | 1 | Change facts + dependency triggers (SCA and new-package check only when dependencies change) | **Done (14 Nov)**: `src/change_intel/facts.py`, `triggers` in `tests.toml`, `ci/deps/new_packages.py` (`sca_new_packages`) |
 | 2 | Per-language SAST packs and native tools, changed files only | **Done (15 Nov)**: Semgrep packs for Python, JS/TS, Java/Kotlin, Go, PHP + Bandit; self-test per test (`ci/selftest/`) |
 | 3 | Containers and IaC: image build + Trivy image scan, Kubernetes checks | **Done (16 Nov)**: demo patch `04-dockerfile-change` triggers the image scan; image builds scoped to changed build contexts; `iac_kube_linter`; self-test per container/IaC test |
-| 4 | DAST variants: ZAP API scan from OpenAPI, baseline vs full by risk | demo routes change triggers the right scan |
+| 4 | DAST variants: ZAP API scan from OpenAPI, baseline vs full by risk | **Done (16 Nov)**: demo patch `05-new-endpoint` triggers the ZAP baseline and the ZAP API scan from the `routes` / `openapi` facts; full scan stays high-risk only |
 | 5 | Minutes-saved metric, `not_needed_tests` labels, nightly full scan workflow | metric in the benchmark report |
 
 First languages: Python, JavaScript/TypeScript, Java (best covered by the benchmark). Confirm with the
@@ -156,3 +156,40 @@ team.
   belongs in its own PR with the dev score.
 - **Deferred:** scoping Checkov and Trivy config to changed files (Kubernetes / Helm checks need neighbouring
   files), kubescape (heavier, overlaps kube-linter and Checkov), `.dockerignore`-aware build contexts.
+
+## Phase 4 result (16 Nov)
+
+- **New change facts** (`src/change_intel/facts.py`, added/removed lines only, test/docs/example files and
+  comments excluded):
+  - `routes`: an HTTP route was added, removed or changed. Flask / FastAPI / aiohttp decorators and
+    `add_url_rule`, Django `path()` in `urls.py`, Express / Koa / Fastify / Hono `x.get('/...')` and mounted
+    routers, NestJS decorators, Spring `@*Mapping` and route matchers, JAX-RS `@Path`, Go muxes
+    (`HandleFunc`, gin/echo `GET("/...")`), Laravel / Symfony, Rails `routes.rb`, ASP.NET attributes and
+    minimal APIs. A path string or framework decorator is required, so `cache.get(key)` is not a route.
+  - `templates`: changed template lines that render data (`{{ }}`, `{% %}`, `<%= %>`), output raw HTML
+    (`|safe`, `v-html`, `dangerouslySetInnerHTML`), run script or take input (forms, inputs, event handlers,
+    templated `href`/`src`). A text-only edit (demo patch 01) does not count, so it keeps the fast path.
+  - On the dev cases (holdout not read): `routes` fires on 1 of 22 benign commits (one that adds a real
+    `/tags` endpoint), 2 of 13 decoys (both real route changes), 3 of 35 planted; `templates` on 1 benign,
+    1 CVE fix.
+- **Triggers:** `routes`, `templates`, `openapi` add the passive `dast_zap_baseline`. New trigger-only
+  `dast_zap_api` (`openapi`, `routes`) runs `zap-api-scan.py` once per OpenAPI / Swagger file (the `zap` runner
+  copies each file into the ZAP work folder and passes it as `{spec}`). The active `dast_zap_full` keeps no
+  trigger: high risk only.
+- **Gate behaviour (team decision, 16 Nov: fail closed):** no API definition = `not_applicable`, decided before
+  the app starts, so a route change in a repo without one never blocks; a definition but no app configured =
+  `skipped`, which fails the gate unless `allow-skipped`, like every app test.
+- **Demo:** `app/openapi.yaml` documents the Notes API; patch `05-new-endpoint` adds `GET /api/notes/search`
+  and its OpenAPI entry. Rules-only engine: risk low, adds `dast_zap_baseline` + `dast_zap_api` from the facts.
+  **Real run** (pinned ZAP image, app started by `run_test.py`, patch applied): API scan 21 s, called
+  `/api/notes/search?q=q` and every other documented endpoint, 1 medium (no anti-CSRF token on the login form)
+  + 6 low (missing security headers, Server version) + 3 informational, no FAIL rule, `passed`; baseline 38 s,
+  62 passive rules passed, 6 warnings, `passed`.
+- **Dev benchmark (rules only):** detection, false alarms, category F1, risk, test recall and guard unchanged;
+  tests added per case 3.17 -> 3.27.
+- **Found, not changed here:** content rule `sqli-string-built-query` flags a bound-parameter query when an
+  f-string builds a parameter value on the same line (`execute("... LIKE ?", (f"%{q}%",))`): a false positive;
+  a rule change needs its own PR with the dev score. `count_findings` does not read ZAP's JSON reports, so ZAP
+  results show `findings: null` (warnings are in the HTML/JSON reports).
+- **Deferred:** a ZAP self-test in CI (3.8 GB image + running app), pointing the baseline at only the changed
+  routes, a `routes` + high-risk trigger for the full scan.

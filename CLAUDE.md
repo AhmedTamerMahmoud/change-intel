@@ -179,6 +179,12 @@ context the change touched (`scope = "changed"`, fail closed); new trigger-only 
 (Kubernetes / Helm); self-tests for hadolint, image scan, Checkov, Trivy config, kube-linter (run in Linux
 CI); demo patch `04-dockerfile-change` triggers the image scan. Rules rate it `low` (label `medium`): no
 rule sees a removed `USER` line yet.
+**Phase 4 (16 Nov, branch `phase4-dast-variants`, stacked on phase 3):** new change facts `routes` (HTTP route
+added/removed/changed, 9 framework families) and `templates` (template lines that render data, raw output,
+scripts or forms; text-only edits do not count). They trigger the ZAP baseline; new trigger-only
+`dast_zap_api` scans each OpenAPI file (not_applicable without one; skipped and fail closed when there is one
+but no app). Full active scan unchanged (high risk only). Demo patch `05-new-endpoint`. Dev rules-only scores
+unchanged; tests added per case 3.17 -> 3.27.
 **New (15 Nov, branch `model-precision-and-fix-detection`):** the model reports a `change_type`
 (`weakens_control | security_fix | security_neutral | not_security`); the guard raises
 `weakens_control` and `security_fix` to at least medium. Categories only the model names need
@@ -298,7 +304,8 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
    packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
    [docs/test-selection-plan.md](docs/test-selection-plan.md). Phases 1 and 2 done; phase 3 (containers
-   and IaC) on branch `phase3-containers-iac`; next is phase 4 (DAST variants).
+   and IaC) and phase 4 (DAST variants) on branches `phase3-containers-iac` / `phase4-dast-variants`; next
+   is phase 5 (minutes saved, `not_needed_tests`, nightly full scan).
 3. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
    the main selling point.
 4. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE

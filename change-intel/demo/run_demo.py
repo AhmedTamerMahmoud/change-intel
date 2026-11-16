@@ -1,8 +1,9 @@
-"""Local end-to-end demo: the four demo pull requests through the whole CI pipeline, offline.
+"""Local end-to-end demo: the five demo pull requests through the whole CI pipeline, offline.
 
     uv run --no-project python demo/run_demo.py [--run-tests] [--model none] [--keep]
 
-For each patch in demo/patches/ (01 benign, 02 dependency bump, 03 authorization removal, 04 Dockerfile change):
+For each patch in demo/patches/ (01 benign, 02 dependency bump, 03 authorization removal, 04 Dockerfile change,
+05 new endpoint):
   1. build a throwaway git repo from demo/app/ (commit = the PR base), apply the patch with
      `git am` (commit = the PR head);
   2. run `change-intel assess` through ci/run_assess.py (same wrapper as CI: fail-closed fallback).

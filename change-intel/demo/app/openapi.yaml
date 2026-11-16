@@ -1,0 +1,127 @@
+openapi: 3.0.3
+info:
+  title: Notes demo API
+  version: "1.0"
+  description: >
+    The JSON API of the change-intel demo Notes app. ZAP's API scan (catalogue test dast_zap_api) calls every
+    path listed here against the app started in the CI job.
+servers:
+  - url: http://127.0.0.1:5000
+paths:
+  /healthz:
+    get:
+      summary: Liveness check
+      responses:
+        "200":
+          description: OK
+  /login:
+    post:
+      summary: Log in (sets the session cookie)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "200":
+          description: Logged in
+        "401":
+          description: Invalid credentials
+  /logout:
+    post:
+      summary: Log out (clears the session)
+      responses:
+        "200":
+          description: Logged out
+  /api/notes:
+    get:
+      summary: List your notes
+      security:
+        - session: []
+      responses:
+        "200":
+          description: Your notes
+        "401":
+          description: Login required
+    post:
+      summary: Create a note
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NoteInput"
+      responses:
+        "201":
+          description: Created
+        "400":
+          description: Title required
+        "401":
+          description: Login required
+  /api/notes/{note_id}:
+    parameters:
+      - name: note_id
+        in: path
+        required: true
+        schema:
+          type: integer
+    get:
+      summary: Read one of your notes
+      security:
+        - session: []
+      responses:
+        "200":
+          description: The note
+        "404":
+          description: Not found (or not yours)
+    put:
+      summary: Update one of your notes
+      security:
+        - session: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NoteInput"
+      responses:
+        "200":
+          description: Updated
+        "404":
+          description: Not found (or not yours)
+    delete:
+      summary: Delete one of your notes
+      security:
+        - session: []
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          description: Not found (or not yours)
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: sid
+  schemas:
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+    NoteInput:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        body:
+          type: string
+          maxLength: 5000

@@ -242,6 +242,52 @@ def test_image_without_scope_builds_everything(tmp_path, monkeypatch):
     assert built(calls) == ["api", "web"] and result["detail"] == ""
 
 
+ZAP_API_TEST = '''[tests.api]
+runner = "zap"
+zap_script = "zap-api-scan.py"
+each = ["**/openapi*.yaml"]
+needs_app = true
+zap_args = ["-t", "{spec}", "-f", "openapi", "-O", "{app_url}", "-J", "zap-api-{n}.json"]
+'''
+
+
+def test_zap_api_scan_copies_each_spec_and_passes_it(tmp_path, monkeypatch):
+    port = free_port()
+    t = tmp_path / "target"
+    (t / "svc").mkdir(parents=True)
+    (t / "openapi.yaml").write_text("openapi: 3.0.3\n")
+    (t / "svc" / "openapi.v2.yaml").write_text("openapi: 3.0.3\n")
+    calls = record_image_runs(monkeypatch)
+    monkeypatch.setattr(run_test, "zap_image", lambda lock: "zap@sha256:" + "a" * 64)
+    start = f'"{PY}" -m http.server {port} --bind 127.0.0.1'
+    rc, result = run(tmp_path, write_catalogue(tmp_path, ZAP_API_TEST), "api", "--app-start", start,
+                     "--app-url", f"http://127.0.0.1:{port}/", "--app-timeout", "20")
+    assert result["status"] == "passed", result
+    zap = [c for c in calls if c[:2] == ["docker", "run"]]
+    assert len(zap) == 2
+    for n, c in enumerate(zap):
+        assert c[c.index("-t") + 1] == f"/zap/wrk/spec-{n}.yaml"
+        assert c[c.index("-O") + 1] == f"http://127.0.0.1:{port}/" and f"zap-api-{n}.json" in c
+        assert c[c.index("-v") + 1].endswith(":/zap/wrk/:rw")
+    reports = tmp_path / "reports" / "api"
+    assert (reports / "spec-0.yaml").is_file() and (reports / "spec-1.yaml").is_file()
+
+
+def test_zap_api_scan_without_a_spec_is_not_applicable_before_the_app_starts(tmp_path, monkeypatch):
+    """A routes change in a repo with no API definition: nothing to scan, so it passes without needing an app."""
+    calls = record_image_runs(monkeypatch)
+    rc, result = run(tmp_path, write_catalogue(tmp_path, ZAP_API_TEST), "api")
+    assert result["status"] == "not_applicable" and rc == 0 and calls == []
+
+
+def test_zap_api_scan_with_a_spec_but_no_app_fails_closed(tmp_path, monkeypatch):
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "openapi.yaml").write_text("openapi: 3.0.3\n")
+    record_image_runs(monkeypatch)
+    rc, result = run(tmp_path, write_catalogue(tmp_path, ZAP_API_TEST), "api")
+    assert result["status"] == "skipped" and rc == 1
+
+
 def test_needs_app_without_url_is_skipped(tmp_path):
     cat = write_catalogue(tmp_path, f'[tests.dast]\nrunner = "authz"\nneeds_app = true\nauthz_args = ["{{app_url}}"]\n')
     rc, result = run(tmp_path, cat, "dast")
@@ -320,7 +366,8 @@ def test_step_summary(tmp_path, monkeypatch):
 def test_real_catalogue_commands_resolve(catalogue, tmp_path):
     """Every command in the shipped catalogue substitutes cleanly with full values."""
     values = {"target": "/t", "reports": "/r", "engine": "/e", "policy": "/p", "base": "b" * 40, "head": "c" * 40,
-              "file": "Dockerfile", "image": "img:0", "app_url": "http://127.0.0.1:5000", "n": "0"}
+              "file": "Dockerfile", "image": "img:0", "app_url": "http://127.0.0.1:5000", "spec": "/zap/wrk/spec-0.yaml",
+              "n": "0"}
     for t in catalogue.tests.values():
         for argv in t.raw.get("commands", []) + [t.raw.get("zap_args", []), t.raw.get("authz_args", [])]:
             for a in argv:
