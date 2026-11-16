@@ -23,8 +23,9 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not inst
 PATCHES = sorted((DEMO / "patches").glob("*.patch"))
 
 
-def test_three_patches():
-    assert [p.stem for p in PATCHES] == ["01-benign", "02-dependency-bump", "03-authz-removal"]
+def test_four_patches():
+    assert [p.stem for p in PATCHES] == ["01-benign", "02-dependency-bump", "03-authz-removal",
+                                         "04-dockerfile-change"]
 
 
 def changed_files(patch: Path) -> list[str]:
@@ -39,6 +40,9 @@ def test_patch_contents():
     assert "-@login_required" in p3 and '-    if note["owner_id"] != g.user_id:' in p3
     p2 = PATCHES[1].read_text(encoding="utf-8")
     assert "+pyjwt==" in p2 and "+flask==" in p2
+    assert changed_files(PATCHES[3]) == ["Dockerfile"]
+    p4 = PATCHES[3].read_text(encoding="utf-8")
+    assert "-USER 10001" in p4 and "+FROM python:3.12\n" in p4
 
 
 EXPECTED = {
@@ -46,7 +50,18 @@ EXPECTED = {
     "02-dependency-bump": ("medium", ["sca_osv_scanner", "sca_trivy_all"], False),
     "03-authz-removal": ("high", ["authz_two_user_tests", "authn_session_tests", "sast_semgrep_deep",
                           "dast_zap_baseline"], True),
+    "04-dockerfile-change": ("medium", ["iac_trivy_config", "container_trivy_hadolint", "container_trivy_image"],
+                             False),
 }
+
+
+def test_dockerfile_change_triggers_the_image_scan():
+    """Phase 3 done-when: a demo Dockerfile change triggers the image scan, from the change facts alone (no
+    category or risk needed), so the rules-only engine and every model selects it too."""
+    a = json.loads((DEMO / "expected" / "04-dockerfile-change.json").read_text(encoding="utf-8"))
+    assert {"dockerfile", "dockerfile.base_image"} <= set(a["facts"]["flags"])
+    sel = select_tests(load_catalogue(), {"facts": a["facts"]})
+    assert "container_trivy_image" in sel.added and sel.reasons["container_trivy_image"] == "trigger: dockerfile"
 
 
 @pytest.mark.parametrize("name", EXPECTED)
@@ -65,7 +80,8 @@ def test_setup_demo_repo(tmp_path):
     import setup_demo_repo
     dest = tmp_path / "demo-repo"
     branches = setup_demo_repo.build(dest, "owner/engine", "v1", "http://127.0.0.1:5000")
-    assert branches == ["demo/01-benign", "demo/02-dependency-bump", "demo/03-authz-removal"]
+    assert branches == ["demo/01-benign", "demo/02-dependency-bump", "demo/03-authz-removal",
+                        "demo/04-dockerfile-change"]
     caller = (dest / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
     assert "engine-repository: owner/engine" in caller and "engine-ref: v1" in caller
     assert (dest / ".github" / "workflows" / "change-intel.yml").is_file()
@@ -98,6 +114,7 @@ def test_run_demo_offline(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "| 03-authz-removal | high | 4 | yes | - |" in out
     assert "| 01-benign | none | 0 | no | - |" in out
+    assert "| 04-dockerfile-change | medium | 3 | no | - |" in out
     comment = (tmp_path / "03-authz-removal" / "comment.md").read_text(encoding="utf-8")
     assert "**HIGH** risk · human review required" in comment
     m = json.loads((tmp_path / "02-dependency-bump" / "matrix.json").read_text(encoding="utf-8"))

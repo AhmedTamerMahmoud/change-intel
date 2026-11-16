@@ -26,6 +26,9 @@
 #                       "authz" start the app, run ci/authz/two_user.py with `authz_args`
 #   commands          argv lists (no shell). Placeholders: {target} {reports} {engine} {policy}
 #                     {base} {head} {file} {image} {app_url}
+#   scope             "image" runner only: "changed" builds just the Dockerfiles whose build context (the
+#                     Dockerfile's folder) the change touched (git diff base...head, so needs_history = true);
+#                     when git cannot tell, every Dockerfile is built (fail closed). Default: every Dockerfile
 #   applies_to        globs; if no file in the checkout matches, the test is "not_applicable" (passes)
 #   findings_exit     exit codes that mean "the tool found something" (anything else non-zero = error);
 #                     one list for all commands, or one list per command
@@ -424,6 +427,22 @@ timeout_minutes = 15
 expected_runtime = "20 s - 2 min"
 docs = "https://trivy.dev/latest/docs/scanner/misconfiguration/"
 
+[tests.iac_kube_linter]
+triggers = ["iac.kubernetes", "iac.helm"]  # trigger-only, like the per-language SAST tests
+tool = "kube-linter"
+categories = []
+min_risk = "low"
+description = "kube-linter default checks on Kubernetes manifests and Helm charts (privileged or root containers, host network/PID, writable root filesystem, missing resource limits, secrets in env vars)"
+runner = "cmd"
+commands = [["kube-linter", "lint", "--format", "sarif", "{target}"]]
+stdout_to = "{reports}/kube-linter.sarif"
+applies_to = ["**/*.yaml", "**/*.yml", "**/Chart.yaml"]
+findings_exit = [1]
+needs = ["kube-linter"]
+timeout_minutes = 10
+expected_runtime = "under 20 s"
+docs = "https://docs.kubelinter.io/#/generated/checks"
+
 # --- containers ----------------------------------------------------------------------------
 
 [tests.container_trivy_hadolint]
@@ -447,8 +466,9 @@ triggers = ["dockerfile", "deps.changed"]
 tool = "docker+trivy"
 categories = ["containers"]
 min_risk = "medium"
-description = "Build each changed Dockerfile and scan the image with Trivy (OS packages, language packages, secrets baked into layers)"
+description = "Build each Dockerfile whose build context the change touched and scan the image with Trivy (OS packages, language packages, secrets baked into layers)"
 runner = "image"
+scope = "changed"
 each = ["**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile", "**/Containerfile"]
 commands = [[
   "trivy", "image", "--scanners", "vuln,secret", "--severity", "HIGH,CRITICAL", "--ignore-unfixed",
@@ -456,6 +476,7 @@ commands = [[
 ]]
 findings_exit = [1]
 needs = ["trivy"]
+needs_history = true  # scope = "changed" diffs base...head
 timeout_minutes = 30
 expected_runtime = "2-10 min (image build dominates)"
 docs = "https://trivy.dev/latest/docs/target/container_image/"

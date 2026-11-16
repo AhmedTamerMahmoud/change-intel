@@ -11,9 +11,9 @@ DEST must not exist (or be empty). Result:
       .github/workflows/change-intel.yml                   reusable workflow (from ci/github/)
       .github/workflows/security.yml                       caller (from ci/github/example-caller.yml)
       README.md
-    branches: main, demo/01-benign, demo/02-dependency-bump, demo/03-authz-removal
+    branches: main, demo/01-benign, demo/02-dependency-bump, demo/03-authz-removal, demo/04-dockerfile-change
 
-Nothing is pushed: the script prints the commands to publish the repo and open the 3 PRs.
+Nothing is pushed: the script prints the commands to publish the repo and open the 4 PRs.
 Public code only (this is our own demo app), so a public GitHub repo is fine.
 """
 
@@ -44,6 +44,7 @@ Demo pull requests (branches):
 | `demo/01-benign` | page title and empty-state text | risk none, baseline only, fast path |
 | `demo/02-dependency-bump` | Flask/Werkzeug/MarkupSafe bump, new PyJWT | dependencies: OSV-Scanner + full Trivy SCA |
 | `demo/03-authz-removal` | removes `@login_required` and the owner check from delete | high: two-user authz harness fails (IDOR), human review |
+| `demo/04-dockerfile-change` | full Python base image, curl, non-root user removed | containers: image rebuilt + Trivy image scan, hadolint, Trivy config |
 
 Run locally: `pip install -r requirements.txt && python app.py` (users alice / bob, see
 `.change-intel/authz.toml`).

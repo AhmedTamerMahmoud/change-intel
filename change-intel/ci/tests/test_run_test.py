@@ -122,6 +122,126 @@ def test_glob(pattern, path, hit):
     assert bool(run_test.glob_regex(pattern).match(path)) is hit
 
 
+@pytest.mark.parametrize("dockerfiles,changed,want", [
+    (["Dockerfile"], ["README.md"], ["Dockerfile"]),                       # root context = the whole repo
+    (["api/Dockerfile", "web/Dockerfile"], ["api/requirements.txt"], ["api/Dockerfile"]),
+    (["api/Dockerfile", "web/Dockerfile"], ["web/Dockerfile"], ["web/Dockerfile"]),
+    (["api/Dockerfile", "web/Dockerfile"], ["docs/index.md"], []),
+    (["api/Dockerfile"], ["api-old/app.py"], []),                          # a prefix of the folder name is not inside it
+    (["svc/a/Dockerfile.prod"], ["svc/a/src/main.go"], ["svc/a/Dockerfile.prod"]),
+])
+def test_affected_dockerfiles(dockerfiles, changed, want):
+    assert run_test.affected_dockerfiles(dockerfiles, changed) == want
+
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+
+def git(repo: Path, *args: str) -> str:
+    import os
+    import subprocess
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
+                          env={**os.environ, **GIT_ENV}).stdout.strip()
+
+
+def two_dockerfile_repo(t: Path) -> tuple[str, str]:
+    """api/ and web/ each with a Dockerfile; the head commit changes only api/requirements.txt."""
+    for svc in ("api", "web"):
+        (t / svc).mkdir(parents=True)
+        (t / svc / "Dockerfile").write_text("FROM scratch\n")
+        (t / svc / "requirements.txt").write_text("flask==3.1.2\n")
+    git(t, "init", "-q")
+    git(t, "add", "-A")
+    git(t, "commit", "-q", "-m", "base")
+    base = git(t, "rev-parse", "HEAD")
+    (t / "api" / "requirements.txt").write_text("flask==3.1.3\n")
+    git(t, "commit", "-q", "-am", "head")
+    return base, git(t, "rev-parse", "HEAD")
+
+
+def test_changed_paths(tmp_path):
+    t = tmp_path / "target"
+    t.mkdir()
+    base, head = two_dockerfile_repo(t)
+    assert run_test.changed_paths(t, base, head) == ["api/requirements.txt"]
+    assert run_test.changed_paths(t, "", head) is None
+    assert run_test.changed_paths(t, "0" * 40, head) is None  # unknown commit: git fails
+
+
+IMAGE_TEST = '''[tests.img]
+runner = "image"
+scope = "changed"
+each = ["**/Dockerfile"]
+commands = [["scanner", "{image}"]]
+'''
+
+
+def record_image_runs(monkeypatch) -> list[list[str]]:
+    """Replace process execution in the runner: docker and the scanner only record their argv."""
+    calls: list[list[str]] = []
+
+    def fake_run(self, argv, stdout_to=None, cwd=None, idx=-1):
+        calls.append(argv)
+        self.codes.append(0)
+        self.cmd_index.append(idx)
+        return 0
+    monkeypatch.setattr(run_test.Runner, "run", fake_run)
+    return calls
+
+
+def built(calls: list[list[str]]) -> list[str]:
+    return [Path(c[c.index("-f") + 1]).parent.name for c in calls if c[:2] == ["docker", "build"]]
+
+
+def test_image_scope_builds_only_affected_dockerfiles(tmp_path, monkeypatch):
+    t = tmp_path / "target"
+    t.mkdir()
+    base, head = two_dockerfile_repo(t)
+    calls = record_image_runs(monkeypatch)
+    cat = write_catalogue(tmp_path, IMAGE_TEST)
+    rc, result = run(tmp_path, cat, "img", "--base", base, "--head", head)
+    assert built(calls) == ["api"]
+    assert result["status"] == "passed" and "built 1 of 2 Dockerfiles" in result["detail"]
+
+
+def test_image_scope_without_refs_builds_everything(tmp_path, monkeypatch):
+    """Fail closed: when the changed files are unknown, every Dockerfile is built."""
+    t = tmp_path / "target"
+    t.mkdir()
+    two_dockerfile_repo(t)
+    calls = record_image_runs(monkeypatch)
+    rc, result = run(tmp_path, cat := write_catalogue(tmp_path, IMAGE_TEST), "img")
+    assert built(calls) == ["api", "web"] and "built every Dockerfile" in result["detail"]
+    calls.clear()
+    rc, result = run(tmp_path, cat, "img", "--base", "0" * 40, "--head", "1" * 40)
+    assert built(calls) == ["api", "web"]
+
+
+def test_image_scope_nothing_affected_is_not_applicable(tmp_path, monkeypatch):
+    t = tmp_path / "target"
+    t.mkdir()
+    base, _ = two_dockerfile_repo(t)
+    (t / "docs").mkdir()
+    (t / "docs" / "index.md").write_text("hi\n")
+    git(t, "add", "-A")
+    git(t, "commit", "-q", "-m", "docs")
+    head = git(t, "rev-parse", "HEAD")
+    calls = record_image_runs(monkeypatch)
+    rc, result = run(tmp_path, write_catalogue(tmp_path, IMAGE_TEST), "img", "--base", f"{head}~1", "--head", head)
+    assert result["status"] == "not_applicable" and rc == 0 and calls == []
+
+
+def test_image_without_scope_builds_everything(tmp_path, monkeypatch):
+    t = tmp_path / "target"
+    t.mkdir()
+    base, head = two_dockerfile_repo(t)
+    calls = record_image_runs(monkeypatch)
+    rc, result = run(tmp_path, write_catalogue(tmp_path, IMAGE_TEST.replace('scope = "changed"\n', "")), "img",
+                     "--base", base, "--head", head)
+    assert built(calls) == ["api", "web"] and result["detail"] == ""
+
+
 def test_needs_app_without_url_is_skipped(tmp_path):
     cat = write_catalogue(tmp_path, f'[tests.dast]\nrunner = "authz"\nneeds_app = true\nauthz_args = ["{{app_url}}"]\n')
     rc, result = run(tmp_path, cat, "dast")

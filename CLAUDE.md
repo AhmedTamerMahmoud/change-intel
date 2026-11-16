@@ -54,7 +54,7 @@ change-intel/
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
                               semgrep/ (48 rules), check.py (rule runner, also a CLI)
-  policy/tests.toml           test catalogue: 3 baseline + 16 added tests, by category and risk
+  policy/tests.toml           test catalogue: 3 baseline + 24 added tests, by category, risk and change facts
   ci/                         GitHub Actions templates, gate/guard scripts, two-user authz tester
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
   benchmark/                  152 labelled cases, scorer, labelling guide, results/
@@ -174,6 +174,11 @@ Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check 
 **Phase 1 of the test selection plan (14 Nov):** change facts (`src/change_intel/facts.py`) and
 fact-triggered tests (`triggers` in `policy/tests.toml`), new `sca_new_packages` check
 (`ci/deps/new_packages.py`). Details: `docs/test-selection-plan.md`.
+**Phase 3 (16 Nov, branch `phase3-containers-iac`):** the image scan builds only Dockerfiles whose build
+context the change touched (`scope = "changed"`, fail closed); new trigger-only `iac_kube_linter`
+(Kubernetes / Helm); self-tests for hadolint, image scan, Checkov, Trivy config, kube-linter (run in Linux
+CI); demo patch `04-dockerfile-change` triggers the image scan. Rules rate it `low` (label `medium`): no
+rule sees a removed `USER` line yet.
 **New (15 Nov, branch `model-precision-and-fix-detection`):** the model reports a `change_type`
 (`weakens_control | security_fix | security_neutral | not_security`); the guard raises
 `weakens_control` and `security_fix` to at least medium. Categories only the model names need
@@ -273,8 +278,8 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
 2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
    packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
-   [docs/test-selection-plan.md](docs/test-selection-plan.md). Phase 1 done; phase 2 (per-language
-   SAST on changed files) on branch `phase2-lang-sast`; next is phase 3 (containers and IaC).
+   [docs/test-selection-plan.md](docs/test-selection-plan.md). Phases 1 and 2 done; phase 3 (containers
+   and IaC) on branch `phase3-containers-iac`; next is phase 4 (DAST variants).
 3. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
    the main selling point.
 4. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE

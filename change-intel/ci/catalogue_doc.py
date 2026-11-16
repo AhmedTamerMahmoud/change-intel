@@ -23,7 +23,8 @@ def table() -> str:
     for t in cat.tests.values():
         trig = "**baseline: always**" if t.id in cat.baseline else ", ".join(t.categories)
         if t.raw.get("triggers"):
-            trig += "; facts: " + ", ".join(f"`{f}`" for f in t.raw["triggers"])
+            facts = ", ".join(f"`{f}`" for f in t.raw["triggers"])
+            trig = f"{trig}; facts: {facts}" if trig else f"facts only: {facts}"
         needs = []
         if t.needs_app:
             needs.append("running app")
