@@ -4,6 +4,7 @@
                         [--out assessment.json] [--summary summary.md] [--meta meta.json]
     change-intel assess --diff change.patch [--repo PATH] ...
     change-intel check --model qwen3:8b       # is the model reachable?
+    change-intel serve [--port 8000] [--models qwen3:8b,...]   # web platform (needs the [web] extra)
 """
 
 from __future__ import annotations
@@ -116,6 +117,17 @@ def cmd_check(args) -> int:
         return 1
 
 
+def cmd_serve(args) -> int:
+    try:
+        from .web.app import serve
+    except ImportError:
+        print("the web platform needs its extra: uv sync --extra web  (or pip install 'change-intel[web]')", file=sys.stderr)
+        return 2
+    models = [m.strip() for m in (args.models or "").split(",") if m.strip()]
+    serve(args.host, args.port, models, args.db)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="change-intel", description="Security Change Intelligence Engine")
     ap.add_argument("--version", action="version", version=f"change-intel {__version__}")
@@ -145,6 +157,13 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--model", required=True)
     c.add_argument("--config")
     c.set_defaults(fn=cmd_check)
+
+    w = sub.add_parser("serve", help="run the web platform")
+    w.add_argument("--host", default="127.0.0.1", help="default 127.0.0.1 (this machine only)")
+    w.add_argument("--port", type=int, default=8000)
+    w.add_argument("--models", default="", help="comma-separated models users may pick, besides rules only")
+    w.add_argument("--db", help="SQLite file (default .web/changes.db)")
+    w.set_defaults(fn=cmd_serve)
 
     args = ap.parse_args(argv)
     return args.fn(args)

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon, risk, squares %}
+{% block content %}
+<div class="head"><div>
+  <div class="kick"><i></i>{{ rows|length }} change{{ 's' if rows|length != 1 }}{% if q %} matching “{{ q }}”{% endif %}</div>
+  <h1>Changes</h1></div>
+  <a class="btn btn-y" href="/assess">{{ icon("zap", 16, "#000") }}Assess a change</a>
+</div>
+<div class="filters">
+  <div class="chips">
+    {% for key, label in (("all", "All"), ("review", "Waiting for review"), ("targeted", "Targeted tests"), ("fast", "Fast path")) %}
+    <a href="/changes?show={{ key }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if risk %}&risk={{ risk }}{% endif %}" class="{{ 'on' if show == key }}">{{ label }}</a>{% endfor %}
+  </div>
+  <form method="get" action="/changes" style="display:flex;gap:8px;margin-left:auto">
+    <input type="hidden" name="show" value="{{ show }}">
+    <select class="field" name="risk" data-autosubmit><option value="">Any risk</option>{% for k in RISKS|reverse %}<option value="{{ k }}" {{ 'selected' if risk == k }}>{{ k|capitalize }}</option>{% endfor %}</select>
+    <input class="field" name="q" value="{{ q }}" placeholder="Title, project or area" style="width:240px">
+    <button class="btn btn-out btn-sm" type="submit">Filter</button>
+  </form>
+</div>
+<section class="sec" style="margin-top:24px">
+  {% if rows %}
+  <table>
+    <tr><th style="width:30%">Change</th><th>Risk</th><th>Why</th><th>Security areas</th><th>Tests</th><th>Review</th><th>When</th></tr>
+    {% for r in rows %}
+    <tr class="link" data-href="/changes/{{ r.rec.id }}">
+      <td><a href="/changes/{{ r.rec.id }}"><div class="t">{{ r.rec.title }}</div></a><div class="s mono">{{ r.rec.project or "—" }} · #{{ r.rec.id }} · {{ r.rec.model }}</div></td>
+      <td>{{ risk(r.rec.risk) }}</td>
+      <td><div class="why" style="max-width:280px">{{ r.why }}</div></td>
+      <td><div class="pillset">{% for c in r.cats[:2] %}<span class="pill">{{ c }}</span>{% endfor %}{% if r.cats|length > 2 %}<span class="pill">+{{ r.cats|length - 2 }}</span>{% endif %}{% if not r.cats %}<span class="muted">—</span>{% endif %}</div></td>
+      <td>{{ squares(r.n_base, r.n_added) }}</td>
+      <td><span class="st {{ r.rec.decision }}"><i></i>{{ DECISION_LABEL[r.rec.decision] }}</span></td>
+      <td class="muted" style="font-size:12.5px;white-space:nowrap">{{ r.rec.created|ago }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <div class="box" style="padding:48px;text-align:center;color:var(--t2)">No changes match. <a href="/changes" style="font-weight:600;color:var(--ink)">Clear filters</a> or <a href="/assess" style="font-weight:600;color:var(--ink)">assess a change</a>.</div>
+  {% endif %}
+</section>
+{% endblock %}

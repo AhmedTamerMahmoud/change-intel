@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Test policy{% endblock %}
+{% block content %}
+<div class="kick"><i></i>{{ pv.baseline|length }} baseline scans · {{ pv.all|length }} tests the agent can add · from policy/tests.toml</div>
+<h1>Which tests run, and <em>why</em>.<br><span class="soft">Baseline always. The rest when needed.</span></h1>
+
+<section class="sec">
+  <div class="sh"><h2>What would run?</h2><p>Pick what a change touches and how risky it is</p></div>
+  <div class="sim">
+    <form method="get" action="/policy">
+      <span class="lab">Security areas</span>
+      <div class="catgrid">{% for c in pv.categories %}<label><input type="checkbox" name="cats" value="{{ c }}" {{ 'checked' if c in sim.categories }} data-autosubmit>{{ c }}</label>{% endfor %}</div>
+      <span class="lab" style="margin-top:18px">Risk</span>
+      <div class="riskseg">{% for r in pv.risks %}<label><input type="radio" name="risk" value="{{ r }}" {{ 'checked' if r == sim.risk }} data-autosubmit>{{ r }}</label>{% endfor %}</div>
+      <label class="lab" style="margin-top:18px" for="flags">Change facts <span class="muted" style="font-weight:400">(comma-separated)</span></label>
+      <input class="field" id="flags" name="flags" value="{{ flags }}" placeholder="lang:python, docker" style="width:100%">
+      <div class="hint">Known: {{ known_flags|join(", ") }}</div>
+      <button class="btn btn-dark btn-sm" type="submit" style="margin-top:14px">Update</button>
+    </form>
+    <div class="res">
+      <div style="display:flex;align-items:baseline;gap:16px">
+        <div style="font-size:44px;font-weight:800;letter-spacing:-.03em">{{ sim.baseline|length + sim.added|length }}<small style="font-size:18px;color:var(--t3);font-weight:600"> tests</small></div>
+        <div class="muted">≈ {{ "%.0f"|format(sim_min) }} min of {{ "%.0f"|format(all_min) }} if every test ran (est.)</div>
+        {% if sim.human_review %}<span class="pill y" style="margin-left:auto">{{ icon("shield", 13, "#6B4A00") }} reviewer required</span>{% endif %}
+      </div>
+      <div class="tst" style="margin-top:16px">
+        <div class="tg">{{ icon("lock", 12, "#8A8A8A") }}Baseline · always on<em>{{ sim.baseline|length }}</em></div>
+        {% for t in sim.baseline %}<div class="tr"><i></i><div><div class="nm">{{ t }}</div></div></div>{% endfor %}
+        <div class="tg y">Added<em>{{ sim.added|length }}</em></div>
+        {% for t in sim.added %}<div class="tr a"><i></i><div><div class="nm">{{ t.id }}</div></div><div class="why" style="max-width:220px">{{ t.why }}</div></div>
+        {% else %}<div class="tr"><div class="ds" style="max-width:none">Nothing added: fast path.</div></div>{% endfor %}
+        <div style="height:12px"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="sh"><h2>Area × test</h2><p>A yellow square: the test is added when that area is touched at its minimum risk or above</p></div>
+  <div class="box" style="padding:8px 20px 4px;overflow-x:auto">
+  <table class="matrix">
+    <tr><th>Test</th><th>Min risk</th><th>Est. min</th>{% for c in pv.categories %}<th class="rot">{{ c }}</th>{% endfor %}<th>Triggers</th></tr>
+    {% for t in pv.all %}
+    <tr><td class="mono" style="font-size:12.5px;font-weight:500" title="{{ t.description }}">{{ t.id }}</td><td>{{ t.min_risk }}</td><td>{{ pv.mins.get(t.id, 3)|int }}</td>
+      {% for c in pv.categories %}{% if c in t.categories %}<td class="yes"><i></i></td>{% else %}<td class="no">·</td>{% endif %}{% endfor %}
+      <td class="mono" style="font-size:11.5px;text-align:left;color:var(--t2)">{{ t.triggers|join(", ") or "—" }}</td></tr>
+    {% endfor %}
+  </table>
+  </div>
+</section>
+{% endblock %}

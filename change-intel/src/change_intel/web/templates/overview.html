@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon, risk, squares %}
+{% block content %}
+{% if empty %}
+<div class="kick"><i></i>Rules engine ready · {{ models|length }} model option{{ 's' if models|length != 1 }}</div>
+<h1>Smaller, smarter security pipelines.<br><span class="soft">Start by assessing a change.</span></h1>
+<div class="empty-hero">
+  <div style="flex:1;position:relative">
+    <h2>See the agent work on <span>real changes</span>.</h2>
+    <p>Load the demo app patches and a slice of the labelled benchmark (real CVE fixes, planted risky changes, ordinary commits and decoys). Each one is assessed by the real engine, right now, on this server.</p>
+    <div class="acts">
+      <form method="post" action="/seed"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-y" type="submit">{{ icon("zap", 16, "#000") }}Load 30 sample changes</button></form>
+      <a class="btn btn-out" href="/assess">Paste your own diff</a>
+    </div>
+  </div>
+  <div class="steps3">
+    <div><b>1</b><span><strong>Read the change</strong>Rules and Semgrep on the changed lines, then the AI if enabled.</span></div>
+    <div><b>2</b><span><strong>Pick the tests</strong>Baseline always runs. The agent adds only what the change needs.</span></div>
+    <div><b>3</b><span><strong>Route the risk</strong>High and critical changes wait for a security reviewer.</span></div>
+  </div>
+</div>
+{% else %}
+<div class="head"><div>
+  <div class="kick"><i></i>{{ ov.n }} change{{ 's' if ov.n != 1 }} assessed in the last {{ ov.days }} days · guard checked on every one</div>
+  {% if ov.n %}
+  <h1>Security test time down <em>{{ "%.0f"|format(ov.cut_pct) }}%</em>.<br><span class="soft">{% if ov.violations %}{{ ov.violations }} guard problem{{ 's' if ov.violations != 1 }} to look at.{% else %}Not one baseline scan removed.{% endif %}</span></h1>
+  {% else %}
+  <h1>No changes in this period.<br><span class="soft">Pick a longer period or assess a change.</span></h1>
+  {% endif %}
+</div>
+  <div class="seg">{% for d in (7, 30, 90) %}<a href="/?days={{ d }}" class="{{ 'on' if ov.days == d }}">{{ d }}d</a>{% endfor %}</div>
+</div>
+
+<div class="nums">
+  <div class="n"><div class="l">Changes assessed</div><div class="v">{{ "{:,}".format(ov.n) }}</div><div class="d">last {{ ov.days }} days</div></div>
+  <div class="n hl"><div class="l">Kept on the fast path</div><div class="v">{{ "%.1f"|format(ov.fast_pct) }}<small>%</small></div><div class="d">baseline scans only</div></div>
+  <div class="n"><div class="l">Pipeline time saved</div><div class="v">{{ "%.1f"|format(ov.saved_h) }}<small>h</small></div><div class="d">estimated, vs running every test</div></div>
+  <div class="n"><div class="l">Sent to a reviewer</div><div class="v">{{ ov.review }}</div><div class="d">{{ ov.pending|length }} still waiting</div></div>
+  <div class="n"><div class="l">Guard violations</div><div class="v">{{ ov.violations }}</div><div class="d">{% if ov.violations %}<span style="color:var(--cr)">needs attention</span>{% else %}re-checked on every change{% endif %}</div></div>
+</div>
+
+{% if ov.n %}
+<section class="sec">
+  <div class="sh"><h2>Where every change went</h2><p>The agent reads each change and picks the tests it needs</p></div>
+  <div class="flowbox">
+    <div style="flex:1;min-width:0">{{ flow }}</div>
+    <div class="side">
+      <div class="cmp-l">Security test time per change</div>
+      <div class="bar2"><div class="r"><span>Run every test</span><b>{{ "%.0f"|format(ov.all_min) }} min</b></div><div class="tk"><i style="width:100%;background:#D4D4D4"></i></div></div>
+      <div class="bar2"><div class="r"><span>With the agent</span><b>{{ "%.1f"|format(ov.avg_sel) }} min</b></div><div class="tk"><i style="width:{{ (100 * ov.avg_sel / ov.all_min)|round(1) if ov.all_min else 0 }}%;background:var(--y)"></i></div></div>
+      <div class="big2">−{{ "%.0f"|format(ov.cut_pct) }}<small>%</small></div>
+      <div class="cap">less time in security test stages, while every risky change got more tests.</div>
+      <div class="est">Minutes are estimates per test; set <code>minutes</code> in policy/tests.toml for your pipeline.</div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<section class="sec cols">
+  <div class="c-main">
+    <div class="sh"><h2>Recent changes</h2><p>Newest first</p><a class="more" href="/changes">View all {{ icon("arrow", 14) }}</a></div>
+    <table>
+      <tr><th style="width:36%">Change</th><th>Risk</th><th>Why</th><th>Tests</th></tr>
+      {% for r in rows %}
+      <tr class="link" data-href="/changes/{{ r.rec.id }}">
+        <td><a href="/changes/{{ r.rec.id }}"><div class="t">{{ r.rec.title }}</div></a><div class="s mono">{{ r.rec.project or "—" }} · {{ r.rec.created|ago }}</div></td>
+        <td>{{ risk(r.rec.risk) }}</td>
+        <td><div class="why">{{ r.why }}</div></td>
+        <td>{{ squares(r.n_base, r.n_added) }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    <div class="legend"><span><i style="background:#DADADA"></i>baseline scan, always on</span><span><i style="background:var(--y)"></i>added by the agent</span></div>
+
+    <div class="sec" style="margin-top:44px">
+      <div class="sh"><h2>Risk per day</h2><p>Final risk after the guard, last 14 days</p></div>
+      <div class="box" style="padding:20px 24px 12px">{{ bars }}
+        <div class="legend" style="margin-top:8px">{% for k in RISKS %}<span><i class="r-{{ k }}"></i>{{ k|capitalize }}</span>{% endfor %}</div></div>
+    </div>
+  </div>
+
+  <div class="c-side">
+    <div class="sh"><h2>Needs a decision</h2></div>
+    <div class="rq">
+      <div class="hd">{{ icon("shield", 18, "#FFCD57") }}<b>Waiting for a security reviewer</b><span>{{ ov.pending|length }}</span></div>
+      {% for r in ov.pending[:4] %}
+      <div class="it"><span class="bar r-{{ r.risk }}"></span><div style="flex:1;min-width:0"><div class="t">{{ r.title }}</div>
+        <div class="s">{{ r.assessment|reason }}</div>
+        <div class="m">{{ risk(r.risk) }}<span>{{ r.project }}</span><a class="go" href="/changes/{{ r.id }}">Review</a></div></div></div>
+      {% else %}
+      <div class="it empty">{{ icon("check", 16, "#12A150") }} Nothing waiting. Every high-risk change has a decision.</div>
+      {% endfor %}
+    </div>
+    <div class="guard"><div class="gi">{{ icon("lock", 18, "#FFCD57") }}</div><div><b>The AI can only add, never remove</b>
+      <p>It can add tests and raise risk. Baseline scans and the rules' risk floor are enforced in code, and re-checked here on every stored assessment.</p>
+      {% if ov.violations %}<span class="bad">{{ icon("alert", 14, "#D92D20") }}{{ ov.violations }} of {{ ov.n }} fail the check</span>
+      {% else %}<span class="ok">{{ icon("check", 14, "#12A150") }}{{ ov.n }} of {{ ov.n }} changes pass</span>{% endif %}</div></div>
+    {% if ov.areas %}
+    <div class="sec" style="margin-top:36px">
+      <div class="sh"><h2>Security areas</h2><p>How often each was touched</p></div>
+      <div class="areas">{% set top = ov.areas[0][1] %}{% for name, c in ov.areas %}
+        <a class="a" href="/changes?q={{ name }}"><span class="mono">{{ name }}</span><div class="tk"><i style="width:{{ (100 * c / top)|round(1) }}%"></i></div><b>{{ c }}</b></a>{% endfor %}</div>
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}

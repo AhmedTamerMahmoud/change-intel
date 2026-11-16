@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Assess a change{% endblock %}
+{% block content %}
+<div class="kick"><i></i>Rules + Semgrep in about 0.1 s{% if models|length > 1 %} · AI assessment in about 15 s{% endif %}</div>
+<h1>Assess a change.<br><span class="soft">Get the risk, the evidence and the tests it needs.</span></h1>
+
+<form class="form" method="post" action="/assess" enctype="multipart/form-data" id="assess-form">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="main">
+    <div class="tabs" role="tablist">
+      <label><input type="radio" name="mode" value="sample" checked data-pane="pane-sample"><span>Try a sample</span></label>
+      <label><input type="radio" name="mode" value="paste" data-pane="pane-paste"><span>Paste a diff</span></label>
+      <label><input type="radio" name="mode" value="upload" data-pane="pane-upload"><span>Upload a .patch</span></label>
+    </div>
+
+    <div class="pane on" id="pane-sample">
+      <div class="sample-list">
+      {% set first_id = (groups.values()|first|first).id %}{% set pick = sample or first_id %}
+      {% for group, items in groups.items() %}
+        <div class="g">{{ group }} · {{ items|length }}</div>
+        {% for x in items %}
+        <label><input type="radio" name="sample" value="{{ x.id }}" {{ 'checked' if pick == x.id }}>
+          <div><div class="t">{{ x.title }}</div><div class="s">{{ x.project }} · {{ x.id.split(":", 1)[1] }}</div></div></label>
+        {% endfor %}
+      {% endfor %}
+      </div>
+      <div class="hint">Public open-source code and intentionally vulnerable apps from the labelled benchmark.</div>
+    </div>
+
+    <div class="pane" id="pane-paste">
+      <textarea class="diffin" name="diff" placeholder="diff --git a/app.py b/app.py&#10;--- a/app.py&#10;+++ b/app.py&#10;@@ -159,11 +159,9 @@&#10;..." spellcheck="false"></textarea>
+      <div class="hint">Output of <code>git diff main...feature</code> or <code>git format-patch</code>. Up to {{ max_mb }} MB. The diff is treated as untrusted data.</div>
+    </div>
+
+    <div class="pane" id="pane-upload">
+      <div class="drop">{{ icon("upload", 28, "#8A8A8A") }}<b>Choose a .patch or .diff file</b><input type="file" name="upload" accept=".patch,.diff,text/plain"></div>
+    </div>
+  </div>
+
+  <div class="side-form">
+    <div><label class="lab" for="title">Title</label><input class="field" id="title" name="title" maxlength="200" placeholder="Taken from the sample or file if empty"></div>
+    <div><label class="lab" for="project">Project</label><input class="field" id="project" name="project" maxlength="100" placeholder="e.g. payments-api"></div>
+    <div><label class="lab" for="description">PR description <span class="muted" style="font-weight:400">(optional)</span></label><textarea class="field" id="description" name="description" maxlength="5000" style="height:80px;padding:10px 12px;resize:vertical"></textarea></div>
+    <div><label class="lab" for="model">Assessor</label>
+      <select class="field" id="model" name="model">{% for m in models %}<option value="{{ m }}">{{ "Rules + Semgrep only (free, 0.1 s)" if m == "none" else m }}</option>{% endfor %}</select>
+      {% if models|length == 1 %}<div class="hint">Start the server with <code>--models qwen3:8b</code> to enable the AI assessor.</div>{% endif %}</div>
+    <div class="runbox">
+      <b>{{ icon("lock", 15, "#FFCD57") }} Guarded by design</b>
+      <p>The AI can only add tests or raise risk. Baseline scans always run, and high-risk changes always get a reviewer.</p>
+      <button class="btn btn-y" type="submit" id="run-btn">{{ icon("zap", 16, "#000") }}<span>Assess change</span></button>
+    </div>
+    <div class="apibox"><b style="font-size:14px">From CI</b><div class="hint" style="margin-top:2px">POST a diff, get the assessment back.</div>
+<pre>curl -s localhost:8000/api/assess \
+  -H 'Content-Type: application/json' \
+  -d "$(jq -n --rawfile d change.patch \
+     '{diff:$d,title:"PR 42",project:"api"}')"</pre></div>
+  </div>
+</form>
+{% endblock %}
