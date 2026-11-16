@@ -82,6 +82,24 @@ effort = "high"
 max_steps = 10
 ```
 
+## Web platform
+
+A local web app on top of the engine: assess a pasted, uploaded or sample diff, see the risk with the evidence
+marked on the diff and the tests that will run, approve or request changes on high-risk changes, try the test
+policy ("what would run?"), and read the benchmark results. Every number on it comes from the engine or the
+benchmark result files.
+
+```bash
+uv sync --extra web
+uv run change-intel serve                      # http://127.0.0.1:8000, rules + Semgrep only
+uv run change-intel serve --models qwen3:8b    # also offer a model as the assessor
+```
+
+Three pages: **Changes** (home, with the assess form), one **change**, and **Policy & accuracy**. Assessments are
+stored in `.web/changes.db` (git-ignored). CI can call it: `POST /api/assess` with `{"diff": "...", "title": "..."}`
+returns the assessment; set `CHANGE_INTEL_WEB_TOKEN` to require `Authorization: Bearer <token>`.
+The server binds to 127.0.0.1, forms use CSRF tokens, pages send a strict CSP, and diffs are capped at 2 MB.
+
 ## Library API (used by the benchmark scorer)
 
 ```python

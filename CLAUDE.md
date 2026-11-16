@@ -50,7 +50,8 @@ change-intel/
     facts.py                  change facts: languages, dependency changes, Docker/IaC/CI files
     guard.py                  builds the final assessment, asserts the invariants
     policy.py                 reads the test catalogue
-    engine.py, cli.py         library API and `change-intel assess | check`
+    engine.py, cli.py         library API and `change-intel assess | check | serve`
+    web/                      web platform (FastAPI): changes, one change + review, policy & accuracy
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
                               semgrep/ (48 rules), check.py (rule runner, also a CLI)
@@ -146,6 +147,7 @@ failed and the rules answered. **If it is not 0, the run does not measure the mo
 by itself if the API reports no credit (HTTP 402) three cases in a row.
 
 Demo: see `change-intel/demo/README.md`. CI integration: `change-intel/ci/README.md`.
+Web platform: `uv sync --extra web` then `uv run change-intel serve` (http://127.0.0.1:8000; see the README).
 
 ## 5. Benchmark and metrics
 

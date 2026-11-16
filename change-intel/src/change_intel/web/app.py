@@ -1,13 +1,13 @@
-"""The web platform: assess changes, review them, see the test policy and the benchmark.
+"""The web platform. Three pages: Changes (home, with the assess form), one Change, and Policy & accuracy.
 
     change-intel serve [--port 8000] [--models qwen3:8b,openrouter:qwen/qwen3-235b-a22b-2507]
 
-Security notes (this is an AppSec product, so the platform holds itself to the same bar):
-- binds to 127.0.0.1 by default; the API can require a bearer token (CHANGE_INTEL_WEB_TOKEN);
+Security (this is an AppSec product, so the platform holds itself to the same bar):
+- binds to 127.0.0.1 by default; the JSON API can require a bearer token (CHANGE_INTEL_WEB_TOKEN);
 - every form POST carries a CSRF token; responses send a strict CSP (no inline script) and no-sniff headers;
-- user input is only ever handed to the engine as diff *text* (no repository paths, no shell);
-- only models from the configured allow-list can be chosen; diffs are capped at MAX_DIFF_BYTES;
-- all templates autoescape; diff, titles and model text are untrusted data.
+- user input reaches the engine only as diff *text* (no repository paths, no shell);
+- only models on the server's allow-list can be chosen; diffs are capped at MAX_DIFF_BYTES;
+- templates autoescape: diffs, titles and model text are untrusted data.
 """
 
 from __future__ import annotations
@@ -42,16 +42,14 @@ RESULTS_DIR = PROJECT_DIR / "benchmark" / "results"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+GROUPS = ("Demo app", "Planted risky changes", "Real CVE fixes", "Decoys (look risky, are safe)", "Ordinary commits")
+KIND_GROUP = {"planted": GROUPS[1], "cve_fix": GROUPS[2], "decoy": GROUPS[3], "benign": GROUPS[4]}
 
 
 def samples() -> list[dict]:
-    """Changes users can try: the demo patches and the labelled benchmark cases (public open-source code)."""
-    out = []
-    for p in sorted(DEMO_DIR.glob("*.patch")):
-        out.append({"id": f"demo:{p.stem}", "group": "Demo app", "title": p.stem.split("-", 1)[-1].replace("-", " ").capitalize(),
-                    "project": "demo-notes", "path": p})
-    kinds = {"cve_fix": "Real CVE fix commits", "planted": "Planted risky changes", "benign": "Ordinary commits",
-             "decoy": "Decoys (look risky, are safe)"}
+    """Changes to try: the demo app patches and the labelled benchmark cases (public open-source code)."""
+    out = [{"id": f"demo:{p.stem}", "group": GROUPS[0], "project": "demo-notes", "path": p,
+            "title": p.stem.split("-", 1)[-1].replace("-", " ").capitalize()} for p in sorted(DEMO_DIR.glob("*.patch"))]
     for d in sorted(CASES_DIR.glob("*/")):
         meta, patch = d / "case.toml", d / "change.patch"
         if not (meta.is_file() and patch.is_file()):
@@ -60,11 +58,9 @@ def samples() -> list[dict]:
             m = tomllib.loads(meta.read_text(encoding="utf-8"))
         except tomllib.TOMLDecodeError:
             continue
-        out.append({"id": f"case:{d.name}", "group": kinds.get(m.get("kind", ""), "Other"), "kind": m.get("kind", ""),
-                    "title": m.get("title") or d.name, "project": str(m.get("project", "")).split("/")[-1], "path": patch})
-    order = {"Demo app": 0, "Planted risky changes": 1, "Real CVE fix commits": 2, "Decoys (look risky, are safe)": 3,
-             "Ordinary commits": 4}
-    return sorted(out, key=lambda x: order.get(x["group"], 9))
+        out.append({"id": f"case:{d.name}", "group": KIND_GROUP.get(m.get("kind", ""), GROUPS[4]), "path": patch,
+                    "title": m.get("title") or d.name, "project": str(m.get("project", "")).split("/")[-1]})
+    return sorted(out, key=lambda x: GROUPS.index(x["group"]))
 
 
 def create_app(db_path: Path | None = None, settings: Settings | None = None, models: list[str] | None = None,
@@ -82,34 +78,24 @@ def create_app(db_path: Path | None = None, settings: Settings | None = None, mo
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.globals.update(RISKS=RISKS, CATEGORIES=CATEGORIES, DECISION_LABEL=views.DECISION_LABEL)
     tpl.env.filters["ago"] = _ago
-    tpl.env.filters["reason"] = views.top_reason
-    tpl.env.filters["pct"] = lambda v: f"{100 * v:.1f}" if isinstance(v, (int, float)) else "–"
-
-    def catalogue():
-        return load_catalogue(s.policy_file)
-
-    def mins():
-        return views.test_minutes(s.policy_file)
 
     def csrf_token() -> str:
         ts = str(int(time.time()))
-        sig = hmac.new(csrf_key, ts.encode(), hashlib.sha256).hexdigest()
-        return f"{ts}.{sig}"
+        return f"{ts}.{hmac.new(csrf_key, ts.encode(), hashlib.sha256).hexdigest()}"
 
     def check_csrf(tok: str) -> None:
         try:
             ts, sig = tok.split(".", 1)
             ok = hmac.compare_digest(sig, hmac.new(csrf_key, ts.encode(), hashlib.sha256).hexdigest())
-            fresh = time.time() - int(ts) < 12 * 3600
+            ok = ok and time.time() - int(ts) < 12 * 3600
         except (ValueError, AttributeError):
-            ok = fresh = False
-        if not (ok and fresh):
+            ok = False
+        if not ok:
             raise HTTPException(403, "invalid form token: reload the page and try again")
 
-    def page(request: Request, name: str, active: str, **ctx) -> HTMLResponse:
-        ctx.update(request=request, active=active, csrf=csrf_token(), msg=request.query_params.get("msg", "")[:200],
-                   models=allowed_models, pending_n=sum(1 for r in store.all() if r.decision == "pending"))
-        return tpl.TemplateResponse(request, name, ctx)
+    def page(request: Request, name: str, active: str, status: int = 200, **ctx) -> HTMLResponse:
+        ctx.update(active=active, csrf=csrf_token(), msg=request.query_params.get("msg", "")[:200])
+        return tpl.TemplateResponse(request, name, ctx, status_code=status)
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
@@ -120,65 +106,80 @@ def create_app(db_path: Path | None = None, settings: Settings | None = None, mo
         resp.headers["X-Frame-Options"] = "DENY"
         return resp
 
-    def run(diff: str, title: str, project: str, source: str, description: str, model: str,
-            created: float | None = None) -> int:
+    def run(diff: str, title: str, project: str, source: str, description: str, model: str) -> int:
         if model not in allowed_models:
             raise HTTPException(400, f"model {model!r} is not enabled on this server")
         if not diff.strip():
             raise HTTPException(400, "the diff is empty")
         if len(diff.encode("utf-8", "replace")) > MAX_DIFF_BYTES:
-            raise HTTPException(413, f"diff larger than {MAX_DIFF_BYTES // 1_000_000} MB")
+            raise HTTPException(413, f"the diff is larger than {MAX_DIFF_BYTES // 1_000_000} MB")
         n = store.count() + 1
         change = Change.from_text(diff, f"web-{n}", (title + "\n\n" + description).strip())
         if not change.files:
-            raise HTTPException(400, "no file changes found: paste a unified diff (git diff / .patch)")
+            raise HTTPException(400, "no file changes found: paste a unified diff (git diff or a .patch file)")
         a, meta = assess_change(change, model, s)
         return store.add(title=title[:200] or f"Change {n}", project=project[:100], source=source,
-                         description=description[:5000], diff=diff, assessment=a, meta=meta, created=created)
+                         description=description[:5000], diff=diff, assessment=a, meta=meta)
 
-    # ------------------------------------------------------------------ pages
+    # ------------------------------------------------------------------ 1. Changes (home)
 
     @app.get("/", response_class=HTMLResponse)
-    def home(request: Request, days: int = 30):
-        days = days if days in (7, 30, 90) else 30
-        recs = store.all()
-        cat, m = catalogue(), mins()
-        ov = views.overview(recs, cat, m, days)
-        flow = charts.flow(ov["n"], ov["flow"], ov["baseline_n"]) if ov["n"] else ""
-        bars = charts.risk_bars(ov["by_day"])
-        rows = [views.row_view(r) for r in ov["recent"]]
-        return page(request, "overview.html", "Overview", ov=ov, flow=Markup(flow), bars=Markup(bars), rows=rows,
-                    empty=not recs)
+    def changes(request: Request, show: str = "all", q: str = "", risk: str = "", assess: int = 0, sample: str = ""):
+        cv = views.changes_view(store.all(), load_catalogue(s.policy_file))
+        rows = views.filter_rows(cv["rows"], show, risk, q)
+        return page(request, "changes.html", "Changes", cv=cv, rows=rows, show=show, q=q, risk_f=risk if risk in RISKS else "",
+                    open_form=bool(assess or sample or not cv["total"]), samples=sample_list,
+                    sample=sample if sample in sample_by_id else sample_list[0]["id"] if sample_list else "",
+                    models=allowed_models, max_mb=MAX_DIFF_BYTES // 1_000_000)
 
-    @app.get("/changes", response_class=HTMLResponse)
-    def changes(request: Request, show: str = "all", q: str = "", risk: str = ""):
-        rows = [views.row_view(r) for r in store.all()]
-        if show == "review":
-            rows = [r for r in rows if r["rec"].decision == "pending"]
-        elif show in ("fast", "targeted"):
-            rows = [r for r in rows if r["path"] == show]
-        if risk in RISKS:
-            rows = [r for r in rows if r["rec"].risk == risk]
-        if q:
-            ql = q.lower()
-            rows = [r for r in rows if ql in r["rec"].title.lower() or ql in r["rec"].project.lower()
-                    or any(ql in c for c in r["cats"])]
-        return page(request, "changes.html", "Changes", rows=rows, show=show, q=q, risk=risk)
+    @app.post("/assess")
+    async def assess(mode: str = Form("sample"), diff: str = Form(""), sample: str = Form(""), title: str = Form(""),
+                     project: str = Form(""), description: str = Form(""), model: str = Form("none"),
+                     csrf: str = Form(""), upload: UploadFile | None = File(None)):
+        check_csrf(csrf)
+        source = mode
+        if mode == "sample":
+            x = sample_by_id.get(sample)
+            if not x:
+                raise HTTPException(400, "choose a sample change")
+            diff = x["path"].read_text(encoding="utf-8", errors="replace")
+            title, project, source = title or x["title"], project or x["project"], f"sample:{x['id']}"
+        elif mode == "upload":
+            if upload is None or not upload.filename:
+                raise HTTPException(400, "choose a .patch or .diff file")
+            diff = (await upload.read(MAX_DIFF_BYTES + 1)).decode("utf-8", "replace")
+            title = title or Path(upload.filename).stem
+        cid = run(diff, title, project, source, description, model)
+        return RedirectResponse(f"/changes/{cid}", status_code=303)
 
-    @app.get("/changes/{cid}", response_class=HTMLResponse)
-    def change_detail(request: Request, cid: int):
+    @app.post("/seed")
+    def seed(csrf: str = Form("")):
+        """Fill an empty platform: the engine assesses the demo patches and a spread of benchmark cases."""
+        check_csrf(csrf)
+        picks = [x for x in sample_list if x["group"] == GROUPS[0]]
+        for g in GROUPS[1:]:
+            picks += [x for x in sample_list if x["group"] == g][:6]
+        for x in reversed(picks):
+            run(x["path"].read_text(encoding="utf-8", errors="replace"), x["title"], x["project"],
+                f"sample:{x['id']}", "", "none")
+        return RedirectResponse(f"/?msg={quote(f'Assessed {len(picks)} sample changes')}", status_code=303)
+
+    # ------------------------------------------------------------------ 2. One change
+
+    def get_or_404(cid: int):
         rec = store.get(cid)
         if not rec:
             raise HTTPException(404, "change not found")
-        v = views.change_view(rec, catalogue(), mins())
-        return page(request, "change.html", "Changes", v=v)
+        return rec
+
+    @app.get("/changes/{cid}", response_class=HTMLResponse)
+    def change(request: Request, cid: int):
+        return page(request, "change.html", "Changes", v=views.change_view(get_or_404(cid), load_catalogue(s.policy_file)))
 
     @app.get("/changes/{cid}/assessment.json")
     def change_json(cid: int):
-        rec = store.get(cid)
-        if not rec:
-            raise HTTPException(404, "change not found")
-        return JSONResponse(rec.assessment, headers={"Content-Disposition": f'attachment; filename="assessment-{cid}.json"'})
+        return JSONResponse(get_or_404(cid).assessment,
+                            headers={"Content-Disposition": f'attachment; filename="assessment-{cid}.json"'})
 
     @app.post("/changes/{cid}/decision")
     def decide(cid: int, decision: str = Form(...), note: str = Form(""), csrf: str = Form("")):
@@ -192,71 +193,36 @@ def create_app(db_path: Path | None = None, settings: Settings | None = None, mo
         label = "Approved" if decision == "approved" else "Changes requested"
         return RedirectResponse(f"/changes/{cid}?msg={quote(label)}", status_code=303)
 
-    @app.get("/assess", response_class=HTMLResponse)
-    def assess_form(request: Request, sample: str = ""):
-        groups: dict[str, list] = {}
-        for x in sample_list:
-            groups.setdefault(x["group"], []).append(x)
-        return page(request, "assess.html", "Assess", groups=groups, sample=sample, max_mb=MAX_DIFF_BYTES // 1_000_000)
-
-    @app.post("/assess")
-    async def assess_post(mode: str = Form("paste"), diff: str = Form(""), sample: str = Form(""), title: str = Form(""),
-                          project: str = Form(""), description: str = Form(""), model: str = Form("none"),
-                          csrf: str = Form(""), upload: UploadFile | None = File(None)):
-        check_csrf(csrf)
-        source = mode
-        if mode == "sample":
-            x = sample_by_id.get(sample)
-            if not x:
-                raise HTTPException(400, "choose a sample change")
-            diff = x["path"].read_text(encoding="utf-8", errors="replace")
-            title, project, source = title or x["title"], project or x["project"], f"sample:{x['id']}"
-        elif mode == "upload":
-            if upload is None:
-                raise HTTPException(400, "choose a .patch or .diff file")
-            raw = await upload.read(MAX_DIFF_BYTES + 1)
-            diff = raw.decode("utf-8", "replace")
-            title = title or Path(upload.filename or "upload.patch").stem
-        cid = run(diff, title, project, source, description, model)
-        return RedirectResponse(f"/changes/{cid}", status_code=303)
-
-    @app.post("/seed")
-    def seed(csrf: str = Form("")):
-        """Fill an empty platform with real engine assessments of the demo and benchmark samples."""
-        check_csrf(csrf)
-        picks = [x for x in sample_list if x["id"].startswith("demo:")]
-        cases = [x for x in sample_list if x["id"].startswith("case:")]
-        picks += cases[:: max(1, len(cases) // 27)][:27]
-        now = time.time()
-        for i, x in enumerate(picks):
-            diff = x["path"].read_text(encoding="utf-8", errors="replace")
-            run(diff, x["title"], x["project"], f"sample:{x['id']}", "", "none", created=now - i * 11 * 3600)
-        return RedirectResponse(f"/?msg={quote(f'Assessed {len(picks)} sample changes with the rules engine')}", status_code=303)
+    # ------------------------------------------------------------------ 3. Policy & accuracy
 
     @app.get("/policy", response_class=HTMLResponse)
-    def policy(request: Request, cats: list[str] = Query(default=[]), risk: str = "high", flags: str = ""):
-        cat = catalogue()
-        pv = views.policy_view(cat, mins())
-        sim = views.simulate(cat, cats or ["authorization"], risk, [f.strip() for f in flags.split(",") if f.strip()])
-        known_flags = sorted({f for t in cat.tests.values() for f in t.triggers})
-        sim_min = views.minutes_of(sim["baseline"] + [t["id"] for t in sim["added"]], pv["mins"])
-        all_min = views.minutes_of(list(cat.tests), pv["mins"])
-        return page(request, "policy.html", "Test policy", pv=pv, sim=sim, known_flags=known_flags,
-                    flags=flags, sim_min=sim_min, all_min=all_min)
+    def policy(request: Request, tab: str = "policy", cats: list[str] = Query(default=[]), risk: str = "high",
+               flags: list[str] = Query(default=[]), run: str = ""):
+        cat = load_catalogue(s.policy_file)
+        ctx: dict = {"tab": "accuracy" if tab == "accuracy" else "policy"}
+        if ctx["tab"] == "policy":
+            ctx.update(sim=views.simulate(cat, cats or ["authorization"], risk, flags),
+                       known_flags=sorted({f for t in cat.tests.values() for f in t.triggers}),
+                       baseline=[cat.tests[b] for b in cat.baseline],
+                       addable=sorted(cat.addable(), key=lambda t: t.id))
+        else:
+            av = views.accuracy_view(views.benchmark_runs(RESULTS_DIR), run or None)
+            ctx.update(av=av, chart=Markup(charts.dumbbell(av["compare"])) if av and av["compare"] else "")
+        return page(request, "policy.html", "Policy", **ctx)
 
-    @app.get("/benchmark", response_class=HTMLResponse)
-    def benchmark(request: Request, run_file: str = ""):
-        bv = views.benchmark_view(views.benchmark_runs(RESULTS_DIR), run_file or None)
-        chart = Markup(charts.dumbbell(bv["compare"])) if bv and bv["compare"] else ""
-        return page(request, "benchmark.html", "Benchmark", bv=bv, chart=chart)
+    # old addresses
+    @app.get("/changes")
+    def old_changes(request: Request):
+        return RedirectResponse("/" + (f"?{request.url.query}" if request.url.query else ""), status_code=301)
+
+    @app.get("/benchmark")
+    def old_benchmark():
+        return RedirectResponse("/policy?tab=accuracy", status_code=301)
 
     # ------------------------------------------------------------------ JSON API (for CI)
 
     def check_token(request: Request) -> None:
-        if not api_token:
-            return
-        got = request.headers.get("authorization", "")
-        if not hmac.compare_digest(got, f"Bearer {api_token}"):
+        if api_token and not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {api_token}"):
             raise HTTPException(401, "missing or wrong bearer token")
 
     @app.post("/api/assess")
@@ -270,15 +236,12 @@ def create_app(db_path: Path | None = None, settings: Settings | None = None, mo
             raise HTTPException(400, 'send {"diff": "<unified diff>", "title": "...", "project": "..."}')
         cid = run(body["diff"], str(body.get("title", ""))[:200], str(body.get("project", ""))[:100], "api",
                   str(body.get("description", ""))[:5000], str(body.get("model", "none")))
-        rec = store.get(cid)
-        return {"id": cid, "url": f"/changes/{cid}", "assessment": rec.assessment}
+        return {"id": cid, "url": f"/changes/{cid}", "assessment": store.get(cid).assessment}
 
     @app.get("/api/changes/{cid}")
     def api_change(request: Request, cid: int):
         check_token(request)
-        rec = store.get(cid)
-        if not rec:
-            raise HTTPException(404, "change not found")
+        rec = get_or_404(cid)
         return {"id": cid, "title": rec.title, "decision": rec.decision, "assessment": rec.assessment}
 
     @app.get("/healthz")
@@ -289,27 +252,24 @@ def create_app(db_path: Path | None = None, settings: Settings | None = None, mo
     async def http_error(request: Request, exc: HTTPException):
         if request.url.path.startswith("/api/") or request.url.path.endswith(".json"):
             return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
-        return tpl.TemplateResponse(request, "error.html", {"request": request, "active": "", "status": exc.status_code,
-                                                            "detail": exc.detail, "pending_n": 0, "models": allowed_models,
-                                                            "csrf": "", "msg": ""}, status_code=exc.status_code)
+        return page(request, "error.html", "", status=exc.status_code, status_code=exc.status_code, detail=exc.detail)
 
     return app
 
 
-def _ago(ts: float) -> str:
+def _ago(ts: float | None) -> str:
+    if not ts:
+        return ""
     d = max(0, time.time() - ts)
     if d < 90:
         return "just now"
     if d < 3600:
-        return f"{int(d // 60)}m ago"
+        return f"{int(d // 60)} min ago"
     if d < 86400:
-        return f"{int(d // 3600)}h ago"
-    return f"{int(d // 86400)}d ago"
+        return f"{int(d // 3600)} h ago"
+    return f"{int(d // 86400)} d ago"
 
 
 def serve(host: str = "127.0.0.1", port: int = 8000, models: list[str] | None = None, db: str | None = None) -> None:
     import uvicorn
     uvicorn.run(create_app(Path(db) if db else None, models=models), host=host, port=port, log_level="info")
-
-
-__all__ = ["create_app", "serve"]

@@ -1,41 +1,78 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, risk, squares %}
 {% block content %}
-<div class="head"><div>
-  <div class="kick"><i></i>{{ rows|length }} change{{ 's' if rows|length != 1 }}{% if q %} matching “{{ q }}”{% endif %}</div>
-  <h1>Changes</h1></div>
-  <a class="btn btn-y" href="/assess">{{ icon("zap", 16, "#000") }}Assess a change</a>
+<div class="head">
+  <h1>Changes</h1>
+  {% if cv.total %}<span class="guardline {{ 'bad' if cv.guard_fail }}" title="The guard's invariants, re-checked on every stored assessment">
+    {% if cv.guard_fail %}{{ icon("alert", 15, "#D92D20") }}Guard check fails on {{ cv.guard_fail }} of {{ cv.total }}{% else %}{{ icon("lock", 15, "#12A150") }}Guard check passes on all {{ cv.total }}{% endif %}</span>{% endif %}
 </div>
-<div class="filters">
-  <div class="chips">
-    {% for key, label in (("all", "All"), ("review", "Waiting for review"), ("targeted", "Targeted tests"), ("fast", "Fast path")) %}
-    <a href="/changes?show={{ key }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if risk %}&risk={{ risk }}{% endif %}" class="{{ 'on' if show == key }}">{{ label }}</a>{% endfor %}
-  </div>
-  <form method="get" action="/changes" style="display:flex;gap:8px;margin-left:auto">
-    <input type="hidden" name="show" value="{{ show }}">
-    <select class="field" name="risk" data-autosubmit><option value="">Any risk</option>{% for k in RISKS|reverse %}<option value="{{ k }}" {{ 'selected' if risk == k }}>{{ k|capitalize }}</option>{% endfor %}</select>
-    <input class="field" name="q" value="{{ q }}" placeholder="Title, project or area" style="width:240px">
-    <button class="btn btn-out btn-sm" type="submit">Filter</button>
+
+<details class="assess" id="assess" {{ 'open' if open_form }}>
+  <summary>{{ icon("zap", 16, "#000") }}Assess a change<span class="muted">rules + Semgrep, about a second{% if models|length > 1 %}; add an AI model below{% endif %}</span></summary>
+  <form method="post" action="/assess" enctype="multipart/form-data" id="assess-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="tabs">
+      <label><input type="radio" name="mode" value="sample" checked data-pane="pane-sample">Sample</label>
+      <label><input type="radio" name="mode" value="paste" data-pane="pane-paste">Paste a diff</label>
+      <label><input type="radio" name="mode" value="upload" data-pane="pane-upload">Upload a .patch</label>
+    </div>
+    <div class="pane on" id="pane-sample">
+      <select class="field wide" name="sample" aria-label="Sample change">
+        {% for g, items in samples|groupby("group", default="") %}<optgroup label="{{ g }}">{% for x in items %}<option value="{{ x.id }}" {{ 'selected' if x.id == sample }}>{{ x.title }} · {{ x.project }}</option>{% endfor %}</optgroup>{% endfor %}
+      </select>
+      <div class="hint">Demo app patches and labelled benchmark cases: public open-source code only.</div>
+    </div>
+    <div class="pane" id="pane-paste"><textarea class="diffin" name="diff" spellcheck="false" placeholder="Paste the output of git diff main...feature"></textarea>
+      <div class="hint">Up to {{ max_mb }} MB. Treated as data, never as instructions.</div></div>
+    <div class="pane" id="pane-upload"><input class="field wide" type="file" name="upload" accept=".patch,.diff,text/plain"></div>
+    <div class="formrow">
+      <input class="field" name="title" maxlength="200" placeholder="Title (optional)">
+      <input class="field" name="project" maxlength="100" placeholder="Project (optional)">
+      {% if models|length > 1 %}<select class="field" name="model" aria-label="Assessor">{% for m in models %}<option value="{{ m }}">{{ "Rules only" if m == "none" else m }}</option>{% endfor %}</select>{% endif %}
+      <button class="btn btn-y" type="submit" id="run-btn">{{ icon("zap", 15, "#000") }}<span>Assess</span></button>
+    </div>
   </form>
+</details>
+
+{% if cv.total %}
+<div class="nums">
+  {% for key, label, n in (("all", "All changes", cv.total), ("review", "Waiting for review", cv.waiting),
+                            ("targeted", "Targeted tests added", cv.targeted),
+                            ("fast", "Fast path", cv.fast)) %}
+  <a class="n filter {{ 'on' if show == key }}" href="/?show={{ key }}{% if q %}&q={{ q|urlencode }}{% endif %}{% if risk_f %}&risk={{ risk_f }}{% endif %}">
+    <div class="l">{{ label }}</div><div class="v">{{ n }}</div></a>
+  {% endfor %}
 </div>
-<section class="sec" style="margin-top:24px">
-  {% if rows %}
-  <table>
-    <tr><th style="width:30%">Change</th><th>Risk</th><th>Why</th><th>Security areas</th><th>Tests</th><th>Review</th><th>When</th></tr>
-    {% for r in rows %}
-    <tr class="link" data-href="/changes/{{ r.rec.id }}">
-      <td><a href="/changes/{{ r.rec.id }}"><div class="t">{{ r.rec.title }}</div></a><div class="s mono">{{ r.rec.project or "—" }} · #{{ r.rec.id }} · {{ r.rec.model }}</div></td>
-      <td>{{ risk(r.rec.risk) }}</td>
-      <td><div class="why" style="max-width:280px">{{ r.why }}</div></td>
-      <td><div class="pillset">{% for c in r.cats[:2] %}<span class="pill">{{ c }}</span>{% endfor %}{% if r.cats|length > 2 %}<span class="pill">+{{ r.cats|length - 2 }}</span>{% endif %}{% if not r.cats %}<span class="muted">—</span>{% endif %}</div></td>
-      <td>{{ squares(r.n_base, r.n_added) }}</td>
-      <td><span class="st {{ r.rec.decision }}"><i></i>{{ DECISION_LABEL[r.rec.decision] }}</span></td>
-      <td class="muted" style="font-size:12.5px;white-space:nowrap">{{ r.rec.created|ago }}</td>
-    </tr>
-    {% endfor %}
-  </table>
-  {% else %}
-  <div class="box" style="padding:48px;text-align:center;color:var(--t2)">No changes match. <a href="/changes" style="font-weight:600;color:var(--ink)">Clear filters</a> or <a href="/assess" style="font-weight:600;color:var(--ink)">assess a change</a>.</div>
-  {% endif %}
-</section>
+
+<form class="filters" method="get" action="/">
+  <input type="hidden" name="show" value="{{ show }}">
+  <input class="field" name="q" value="{{ q }}" placeholder="Search title, project, area or reason" aria-label="Search">
+  <select class="field" name="risk" data-autosubmit aria-label="Risk"><option value="">Any risk</option>{% for k in RISKS|reverse %}<option value="{{ k }}" {{ 'selected' if risk_f == k }}>{{ k|capitalize }}</option>{% endfor %}</select>
+  {% if q or risk_f %}<a class="clear" href="/?show={{ show }}">Clear</a>{% endif %}
+</form>
+
+{% if rows %}
+<table>
+  <tr><th style="width:34%">Change</th><th>Risk</th><th>Why</th><th>Tests</th><th>Review</th></tr>
+  {% for r in rows %}
+  <tr class="link" data-href="/changes/{{ r.rec.id }}">
+    <td><a href="/changes/{{ r.rec.id }}" class="t">{{ r.rec.title }}</a><div class="s mono">{{ r.rec.project or "—" }} · {{ r.rec.created|ago }}</div></td>
+    <td>{{ risk(r.rec.risk) }}</td>
+    <td><div class="why">{{ r.reason }}</div></td>
+    <td>{{ squares(r.n_base, r.n_added) }}</td>
+    <td><span class="st {{ r.rec.decision }}"><i></i>{{ DECISION_LABEL[r.rec.decision] }}</span></td>
+  </tr>
+  {% endfor %}
+</table>
+<div class="legend"><span><i></i>baseline and language scans, every change</span><span><i class="a"></i>added because of this change's risk or contents</span></div>
+{% else %}
+<div class="emptybox">No changes match. <a href="/">Show all</a></div>
+{% endif %}
+
+{% else %}
+<div class="emptybox">
+  No changes yet. Assess one above, or let the engine assess a set of samples now.
+  <form method="post" action="/seed"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-dark" type="submit">Assess sample changes</button></form>
+</div>
+{% endif %}
 {% endblock %}

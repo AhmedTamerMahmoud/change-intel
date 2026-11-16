@@ -1,97 +1,74 @@
 {% extends "base.html" %}
-{% from "_icons.html" import icon, risk, squares %}
+{% from "_icons.html" import icon, risk %}
 {% block title %}{{ v.rec.title }}{% endblock %}
 {% block content %}
 {% set rec = v.rec %}{% set a = v.a %}
-<div class="head"><div style="min-width:0">
-  <div class="crumb"><a href="/changes">Changes</a> {{ icon("chev", 13, "#A3A3A3") }} {% if rec.project %}{{ rec.project }} {{ icon("chev", 13, "#A3A3A3") }} {% endif %}<b>#{{ rec.id }} · {{ rec.title }}</b></div>
-  {% if v.findings %}
-  <h1><em>{{ v.headline }}</em>.<br><span class="soft">{{ v.sub }}.</span></h1>
-  {% else %}
-  <h1>{{ v.headline }}.<br><span class="soft">{{ v.sub }}.</span></h1>
-  {% endif %}
-  <div class="sub">
-    <span>{{ icon("file", 14, "#8A8A8A") }}{{ v.files|length }} file{{ 's' if v.files|length != 1 }} <b style="color:var(--ok)">+{{ v.additions }}</b> <b style="color:var(--cr)">−{{ v.deletions }}</b></span>
-    <span>{{ icon("clock", 14, "#8A8A8A") }}assessed {{ rec.created|ago }}{% if v.seconds is not none %} in {{ v.seconds }} s{% endif %}</span>
-    <span>{{ icon("cpu", 14, "#8A8A8A") }}{{ "rules engine" if rec.model == "none" else rec.model }}</span>
-    {% if v.facts.languages %}<span>{{ icon("code", 14, "#8A8A8A") }}{{ v.facts.languages|join(", ") }}</span>{% endif %}
-  </div></div>
-  <div class="acts"><a class="btn btn-out" href="/changes/{{ rec.id }}/assessment.json">{{ icon("download", 15) }}assessment.json</a></div>
+<div class="crumb"><a href="/">Changes</a> {{ icon("chev", 13, "#A3A3A3") }} <b>#{{ rec.id }}</b></div>
+<h1 class="title">{{ rec.title }}</h1>
+<div class="verdict">
+  <span class="rbig"><i class="r-{{ v.risk }}"></i>{{ v.risk|capitalize }} risk</span>
+  <span class="reason">{{ v.reason }}</span>
+  {% if v.path == "fast" %}<span class="pill">fast path</span>{% endif %}
+</div>
+<div class="sub">
+  <span>{{ v.files|length }} file{{ 's' if v.files|length != 1 }} <b class="plus">+{{ v.additions }}</b> <b class="minus">−{{ v.deletions }}</b></span>
+  <span>{{ rec.project or "no project" }}</span>
+  <span>assessed {{ rec.created|ago }}{% if v.seconds is not none %} in {{ v.seconds }} s{% endif %} by {{ "rules + Semgrep" if rec.model == "none" else rec.model }}</span>
+  <a href="/changes/{{ rec.id }}/assessment.json">{{ icon("download", 14) }}assessment.json</a>
 </div>
 
-<div class="nums">
-  <div class="n"><div class="l">Final risk</div><div class="v rbig"><i class="r-{{ v.risk }}"></i>{{ v.risk|capitalize }}</div><div class="d">{{ "needs a security reviewer" if a.human_review else ("security-relevant" if a.security_relevant else "not security-relevant") }}</div></div>
-  <div class="n"><div class="l">Rules floor</div><div class="v">{{ v.floor|capitalize }}</div><div class="d">{{ a.signals|length }} rule signal{{ 's' if a.signals|length != 1 }}</div></div>
-  <div class="n hl"><div class="l">AI assessment</div>
-    {% if rec.model == "none" %}<div class="v" style="color:#BDBDBD">Off</div><div class="d">rules only on this run</div>
-    {% else %}<div class="v">{{ (v.change_type or "done")|replace("_", " ") }}</div><div class="d">{{ rec.model }}</div>{% endif %}</div>
-  <div class="n"><div class="l">Tests to run</div><div class="v">{{ v.baseline|length + v.added|length }}</div><div class="d">{{ squares(v.baseline|length, v.added|length, false) }}</div></div>
-  <div class="n"><div class="l">Pipeline time</div><div class="v">{{ "%.0f"|format(v.sel_min) }}<small>min</small></div><div class="d">instead of {{ "%.0f"|format(v.all_min) }} for every test (est.)</div></div>
-</div>
-
-<section class="sec cols">
+<section class="cols">
   <div class="c-main">
-    <div class="sh"><h2>Evidence</h2><p>{{ "The changed lines the verdict rests on" if v.findings else "The change" }}</p></div>
     {% for f in v.files %}
     <div class="diff">
-      <div class="fh">{{ icon("file", 15, "#8A8A8A") }}{{ f.path }}<span class="pm"><b style="color:var(--ok)">+{{ f.added }}</b> <b style="color:var(--cr)">−{{ f.removed }}</b></span></div>
-      <div class="body">
-      {% for ln in f.lines %}
-        <div class="dl {{ ln.kind }}"><span class="ln">{{ ln.new if ln.kind == "add" else (ln.old if ln.old is not none else "") }}</span><span class="mk">{% if ln.marker %}<b>{{ ln.marker }}</b>{% endif %}</span><span class="c">{% if ln.kind == "add" %}+{% elif ln.kind == "del" %}-{% elif ln.kind == "ctx" %} {% endif %}{{ ln.text }}</span></div>
-      {% endfor %}
-      </div>
-      {% if f.truncated %}<div class="trunc">Long diff: the rest of this file is not shown. Download assessment.json for every finding.</div>{% endif %}
+      <div class="fh">{{ f.path }}<span class="pm"><b class="plus">+{{ f.added }}</b> <b class="minus">−{{ f.removed }}</b></span></div>
+      <div class="body">{% for ln in f.lines %}<div class="dl {{ ln.kind }}"><span class="ln">{{ ln.new if ln.kind == "add" else (ln.old if ln.old is not none else "") }}</span><span class="mk">{% if ln.marker %}<b>{{ ln.marker }}</b>{% endif %}</span><span class="c">{% if ln.kind == "add" %}+{% elif ln.kind == "del" %}-{% elif ln.kind == "ctx" %} {% endif %}{{ ln.text }}</span></div>{% endfor %}</div>
+      {% if f.truncated %}<div class="trunc">Long diff: the rest is not shown here. Every finding is listed below.</div>{% endif %}
     </div>
     {% endfor %}
 
+    {% if v.findings %}
+    <h2>Findings</h2>
     {% for f in v.findings %}
-    <div class="fd"><span class="mk"><b>{{ f.n }}</b></span><div><div class="t">{{ f.title }}</div>{% if f.detail %}<div class="s">{{ f.detail }}</div>{% endif %}
-      <div class="m"><span class="mono">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</span><span>{{ f.rule }}</span>{% if f.category %}<span class="pill">{{ f.category }}</span>{% endif %}{{ risk(f.risk) }}{% if f.hint %}<span class="pill">hint</span>{% endif %}</div></div></div>
+    <div class="fd"><span class="mk"><b>{{ f.n }}</b></span><div>
+      <div class="t">{{ f.title }}</div>{% if f.detail %}<div class="s">{{ f.detail }}</div>{% endif %}
+      <div class="m"><span class="mono">{{ f.file }}{% if f.line %}:{{ f.line }}{% endif %}</span><span>rule {{ f.rule }}</span>{{ risk(f.risk) }}{% if f.hint %}<span class="pill">hint</span>{% endif %}</div></div></div>
     {% endfor %}
+    {% else %}
+    <p class="none">No rule fired on the changed lines.</p>
+    {% endif %}
 
-    <div class="explain">
-      <div class="k">{{ "What the agent concluded" if rec.model != "none" else "Rules engine summary" }}</div>
-      <div class="v">{{ a.explanation }}</div>
-      {% if v.model_notes %}<div class="notes">{% for m in v.model_notes[:6] %}<div><code>{{ m.file }}{% if m.line %}:{{ m.line }}{% endif %}</code> · {{ m.why }}</div>{% endfor %}</div>{% endif %}
-      {% if v.unconfirmed %}<div class="notes"><div style="color:#A3A3A3">Checked as a precaution (not asserted): {% for u in v.unconfirmed %}<code>{{ u.name }}</code>{{ ", " if not loop.last }}{% endfor %}</div></div>{% endif %}
-    </div>
-    {% if v.errors %}<div class="warn"><b>Engine notes:</b> {% for e in v.errors %}{{ e }}{{ "; " if not loop.last }}{% endfor %}</div>{% endif %}
+    {% if v.model_notes %}
+    <h2>AI notes</h2>
+    {% for m in v.model_notes %}<div class="note"><span class="mono">{{ m.file }}{% if m.lines %}:{{ m.lines }}{% endif %}</span>{{ m.why }}</div>{% endfor %}
+    {% endif %}
+    {% if v.errors %}<div class="warn">{% for e in v.errors %}<div>{{ e }}</div>{% endfor %}</div>{% endif %}
   </div>
 
-  <div class="c-side">
-    <div class="sh"><h2>Tests for this change</h2></div>
-    <div class="tst">
-      <div class="tg">{{ icon("lock", 12, "#8A8A8A") }}Baseline · always on<em>{{ v.baseline|length }}</em></div>
-      {% for t in v.baseline %}<div class="tr"><i></i><div><div class="nm">{{ t.id }}</div><div class="ds">{{ t.desc|truncate(60) }}</div></div></div>{% endfor %}
-      <div class="tg y">Added by the agent<em>{{ v.added|length }}</em></div>
-      {% for t in v.added %}<div class="tr a"><i></i><div><div class="nm">{{ t.id }}</div><div class="ds">{{ t.desc|truncate(60) }}</div></div><div class="why">{{ t.reason|replace("policy: ", "")|replace("trigger: ", "")|truncate(40) }}</div></div>
-      {% else %}<div class="tr"><div class="ds" style="max-width:none">None: this change keeps the fast path.</div></div>{% endfor %}
-      <div class="skip">{{ icon("skip", 16, "#8A8A8A") }}<span><b>{{ v.skipped|length }} tests skipped</b> as not relevant · saves about {{ "%.0f"|format(v.saved_min) }} min</span></div>
-    </div>
-
+  <aside class="c-side">
     {% if rec.human_review %}
       {% if rec.decision == "pending" %}
       <form class="decide" method="post" action="/changes/{{ rec.id }}/decision">
-        <h3>{{ icon("shield", 18, "#FFCD57") }}Security review</h3>
-        <p>{{ v.risk|capitalize }} risk: merging waits for a person. Approving runs the {{ v.baseline|length + v.added|length }} tests above.</p>
+        <h3>{{ icon("shield", 17, "#FFCD57") }}Security review needed</h3>
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <textarea name="note" placeholder="Note for the developer (optional)" maxlength="2000"></textarea>
-        <div class="row"><button class="btn btn-y" name="decision" value="approved" type="submit">{{ icon("check", 15, "#000") }}Approve and run tests</button>
-          <button class="btn btn-out" name="decision" value="changes_requested" type="submit">{{ icon("x", 15, "#fff") }}Request changes</button></div>
+        <textarea name="note" placeholder="Note for the developer (optional)" maxlength="2000" aria-label="Note"></textarea>
+        <div class="row"><button class="btn btn-y" name="decision" value="approved" type="submit">Approve</button>
+          <button class="btn btn-ghost" name="decision" value="changes_requested" type="submit">Request changes</button></div>
       </form>
       {% else %}
-      <div class="decided"><div class="t"><span class="st {{ rec.decision }}"><i></i>{{ DECISION_LABEL[rec.decision] }}</span><span class="muted" style="font-weight:400;font-size:12.5px;margin-left:auto">{{ rec.decided|ago }}</span></div>{% if rec.decision_note %}<p>“{{ rec.decision_note }}”</p>{% endif %}</div>
+      <div class="decided"><span class="st {{ rec.decision }}"><i></i>{{ DECISION_LABEL[rec.decision] }}</span><span class="muted">{{ rec.decided|ago }}</span>
+        {% if rec.decision_note %}<p>{{ rec.decision_note }}</p>{% endif %}</div>
       {% endif %}
     {% endif %}
 
-    <div class="kv">
-      <div><span>Guard check</span><b style="color:{{ 'var(--cr)' if v.guard_problem else 'var(--ok)' }}">{{ v.guard_problem or "passed" }}</b></div>
-      <div><span>Raised to rules floor</span><b>{{ "yes" if v.guard_notes.raised_to_floor else "no" }}</b></div>
-      {% if v.guard_notes.dropped_tests %}<div><span>Unknown tests dropped</span><b>{{ v.guard_notes.dropped_tests|join(", ") }}</b></div>{% endif %}
-      <div><span>Security areas</span><b>{% for c in v.categories %}{{ c.name }} {{ "%.0f"|format(100 * c.confidence) }}%{{ ", " if not loop.last }}{% else %}none{% endfor %}</b></div>
-      {% if v.facts.flags %}<div><span>Change facts</span><b class="mono" style="font-size:12px">{{ v.facts.flags|join(", ") }}</b></div>{% endif %}
-      <div><span>Source</span><b>{{ rec.source }}</b></div>
+    <div class="tst">
+      <h3>{{ v.baseline|length + v.added|length }} tests will run</h3>
+      {% for t in v.baseline %}<div class="tr" title="{{ t.desc }}"><i></i><div><div class="nm">{{ t.id }} <span class="why">baseline</span></div><div class="ds">{{ t.desc }}</div></div></div>{% endfor %}
+      {% for t in v.added %}<div class="tr {{ 'a' if not t.routine }}" title="{{ t.desc }}"><i></i><div><div class="nm">{{ t.id }} <span class="why">{{ t.why }}</span></div><div class="ds">{{ t.desc }}</div></div></div>{% endfor %}
+      <div class="foot">{{ v.skipped }} other tests in the catalogue are not needed for this change.
+        {% if v.guard_problem %}<span class="bad">{{ icon("alert", 13, "#D92D20") }}Guard check failed: {{ v.guard_problem }}</span>
+        {% else %}<span class="ok">{{ icon("lock", 13, "#12A150") }}Guard check passed: baseline kept, risk not lowered.</span>{% endif %}</div>
     </div>
-  </div>
+  </aside>
 </section>
 {% endblock %}
