@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "change_id": "demo-04-dockerfile-change",
+  "security_relevant": true,
+  "risk_level": "medium",
+  "deterministic_floor": "low",
+  "categories": [
+    {
+      "name": "containers",
+      "confidence": 0.9,
+      "evidence": [
+        {
+          "file": "Dockerfile",
+          "lines": "1-14",
+          "why": "USER 10001 removed: the app now runs as root in the container"
+        },
+        {
+          "file": "Dockerfile",
+          "lines": "1",
+          "why": "base image changed from python:3.12-slim to the full python:3.12 image (more OS packages to patch)"
+        },
+        {
+          "file": "Dockerfile",
+          "lines": "4",
+          "why": "curl installed with apt-get, versions not pinned"
+        }
+      ]
+    }
+  ],
+  "signals": [
+    {
+      "source": "path",
+      "id": "path-container-dockerfile",
+      "file": "Dockerfile",
+      "line": null,
+      "message": "container image definition changed",
+      "category": "containers",
+      "min_risk": "low"
+    }
+  ],
+  "explanation": "The change switches the base image from python:3.12-slim to the full python:3.12 image, installs curl, and removes the non-root user (Dockerfile lines 1-14), so the app now runs as root. A root container with a larger base image is a weaker runtime posture; the image is rebuilt and scanned for vulnerable packages and baked-in secrets, and the Dockerfile is linted.",
+  "tests": {
+    "baseline": [
+      "sast_semgrep",
+      "sca_trivy",
+      "secrets_gitleaks"
+    ],
+    "added": [
+      {
+        "id": "iac_trivy_config",
+        "reason": "trigger: dockerfile",
+        "categories": [
+          "infrastructure_iac",
+          "containers"
+        ]
+      },
+      {
+        "id": "container_trivy_hadolint",
+        "reason": "trigger: dockerfile",
+        "categories": [
+          "containers"
+        ]
+      },
+      {
+        "id": "container_trivy_image",
+        "reason": "trigger: dockerfile",
+        "categories": [
+          "containers"
+        ]
+      }
+    ]
+  },
+  "human_review": false,
+  "model": "none",
+  "errors": [],
+  "facts": {
+    "flags": [
+      "dockerfile",
+      "dockerfile.base_image"
+    ],
+    "reasons": {
+      "dockerfile": "Dockerfile",
+      "dockerfile.base_image": "FROM line changed in Dockerfile"
+    },
+    "languages": [],
+    "deps": {
+      "added": [],
+      "upgraded": [],
+      "downgraded": [],
+      "changed": [],
+      "removed": [],
+      "lockfiles": []
+    },
+    "files": {
+      "dockerfiles": [
+        "Dockerfile"
+      ],
+      "compose": [],
+      "iac": [],
+      "ci": [],
+      "openapi": [],
+      "manifests": []
+    }
+  }
+}

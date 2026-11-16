@@ -1,6 +1,6 @@
 # End-to-end demo
 
-A tiny multi-user **Notes** app (Flask, `app/`) and three pull requests against it (`patches/`),
+A tiny multi-user **Notes** app (Flask, `app/`) and four pull requests against it (`patches/`),
 used to show the whole pipeline: baseline scans → assessment → added tests → comment → review gate.
 
 | Patch | Change | Assessment (`expected/`) | Added tests | Gate |
@@ -8,6 +8,7 @@ used to show the whole pipeline: baseline scans → assessment → added tests �
 | `01-benign` | page title and empty-state text | `none`, not security relevant | none (baseline only) | passes after the baseline |
 | `02-dependency-bump` | Flask 3.1.2→3.1.3, Werkzeug 3.1.8→3.1.9, MarkupSafe, **new PyJWT** | `medium`, dependencies | `sca_osv_scanner`, `sca_trivy_all` | passes if no vulnerable versions |
 | `03-authz-removal` | removes `@login_required` **and** the owner check from `DELETE /api/notes/<id>` ("simplify note deletion") | `high`, authorization (+authentication) | `authz_two_user_tests`, `authn_session_tests`, `sast_semgrep_deep`, `dast_zap_baseline` | **blocked**: the two-user harness finds the IDOR (bob and anonymous can delete alice's note) and a reviewer must approve |
+| `04-dockerfile-change` | full `python:3.12` base image instead of slim, installs curl, **drops the non-root user** ("use curl for the healthcheck") | `medium`, containers | `container_trivy_image` (image rebuilt and scanned), `container_trivy_hadolint`, `iac_trivy_config` | blocked by findings: Trivy config flags the missing non-root user (DS-0002, HIGH) and apt without `--no-install-recommends` (DS-0029); hadolint flags unpinned apt packages (DL3008) and the shell-form healthcheck (DL3025); the image scan checks the bigger image's packages |
 
 Patch 02 has a twist: the base versions carry two lower-severity CVEs (CVE-2026-27205 in Flask
 3.1.2, LOW; CVE-2026-102598 in Werkzeug 3.1.8, MEDIUM) that the HIGH/CRITICAL baseline does not
@@ -18,8 +19,15 @@ package (PyJWT) has no known issues.
 Patch 03 is the story: the commit message sounds harmless, the baseline scanners pass, and only
 the behavioural test the engine added catches the bug.
 
-With the rules-only engine (`--model none`) the current rules (workstream D) rate patch 02 `low`
-(still adds `sca_osv_scanner`); `expected/` holds the target labels.
+Patch 04 is phase 3 of the test selection plan: the image scan is added by the `dockerfile` change fact
+alone, whatever risk the engine or a model assigns, and only the Dockerfiles whose build context changed are
+built (`scope = "changed"` in `policy/tests.toml`).
+
+With the rules-only engine (`--model none`) the current rules (workstream D) rate patch 02 and patch 04 `low`
+(no rule notices a removed `USER` line yet); `expected/` holds the target labels. The live engine also adds
+the tests that change facts trigger, which the older `expected/` files (01-03, written before change facts)
+do not list: on patch 02 `sca_new_packages` and `container_trivy_image` (dependencies changed inside the
+image's build context), on patch 03 `sast_lang_python` and `sast_bandit`.
 
 ## 1. Local, no GitHub (2 minutes)
 
@@ -51,13 +59,13 @@ python ../../ci/authz/two_user.py --config .change-intel/authz.toml --base-url h
 python demo/setup_demo_repo.py ../../change-intel-demo   # app + workflows + 3 branches, nothing pushed
 cd ../../change-intel-demo
 gh repo create change-intel-demo --public --source . --push
-git push origin demo/01-benign demo/02-dependency-bump demo/03-authz-removal
+git push origin demo/01-benign demo/02-dependency-bump demo/03-authz-removal demo/04-dockerfile-change
 ```
 
 Then in the new repo: Settings → Environments → `security-review` with yourself as required
 reviewer; Secrets → `ENGINE_TOKEN` (fine-grained, read-only "Contents" on the engine repo, while it
 is private) and optionally `ANTHROPIC_API_KEY`; Settings → Branches → require
-`change-intel / change-intel gate`. Open the three PRs (`gh pr create --head demo/0X-... --fill`)
+`change-intel / change-intel gate`. Open the four PRs (`gh pr create --head demo/0X-... --fill`)
 and walk through the checks, the comment and the approval.
 
 ## Juice Shop instead of the Notes app

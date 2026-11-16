@@ -33,7 +33,7 @@ pull_request
 | `authz/two_user.py` | two-user access-control harness ([authz/README.md](authz/README.md)) |
 | `ci_common.py` | shared: catalogue loader, assessment checks, the selection rule |
 | `sast/changed_scan.py` | runs a SAST tool on the files a change touched and keeps only findings on added lines (used by `sast_bandit`; tokens `@FILES@ @DIRS@ @OUT@`; exit 0 clean, 1 new findings, 2 tool/input error). A finding reported on an unchanged line is missed: the whole-repo run belongs to the nightly job |
-| `selftest/<test_id>/{base,head}/` | planted-line cases for the language SAST tests; `tests/test_selftest.py` builds a two-commit repo, runs the real tool through `run_test.py` and checks the planted line is reported and the old one is not (skipped if the tool is not installed; Semgrep packs need `CHANGE_INTEL_SELFTEST_NET=1`) |
+| `selftest/<test_id>/{base,head}/` | one case per change-scoped test; `tests/test_selftest.py` builds a two-commit repo and runs the real tool through `run_test.py`. Language SAST tests: the planted line is reported and the old vulnerable line is not. Container and IaC tests (hadolint, image scan, Checkov, Trivy config, kube-linter): the planted rule (`DL3002`, `github-pat`, `CKV_K8S_16`, `KSV-0017`, `privileged-container`) is reported on the head commit and not on the base. Skipped when a tool is not installed; Semgrep packs, Trivy databases and the image case's base image need `CHANGE_INTEL_SELFTEST_NET=1`, the image case a running Docker daemon |
 | `catalogue_doc.py` | regenerates the table in `policy/README.md` |
 | `fixtures/` | sample assessments: `none`, `low`, `medium`, `high`, `invalid_model_fallback`, `hostile_text`, and `bad/` ones the guard must reject |
 | `tests/` | pytest for all of the above, plus actionlint and zizmor on the workflows. In this repo they run on Ubuntu and Windows via `.github/workflows/change-intel-ci.yml` |
@@ -111,6 +111,7 @@ python ci/install_tools.py --dest ~/.local/bin actionlint
 uv tool install zizmor==1.32.0
 uv tool install semgrep==1.183.0
 python ci/install_tools.py --dest ~/.local/bin bandit   # bandit[sarif], pinned
+python ci/install_tools.py --dest ~/.local/bin hadolint trivy kube-linter checkov   # container + IaC self-tests (Linux)
 CHANGE_INTEL_SELFTEST_NET=1 uv run --no-project --with pytest --with pyyaml python -m pytest ci/tests/test_selftest.py
 ```
 (On Windows set `PYTHONUTF8=1` when running Semgrep by hand: it writes SARIF with the console encoding.)

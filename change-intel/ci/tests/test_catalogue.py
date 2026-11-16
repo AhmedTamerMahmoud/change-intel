@@ -202,6 +202,32 @@ def test_semgrep_language_tests_follow_the_deep_command_shape(catalogue):
             assert packs and all(re.fullmatch(r"p/[a-z]+", p) for p in packs), t.id
 
 
+def test_scope_only_on_image_tests_and_needs_history(catalogue):
+    for t in catalogue.tests.values():
+        if "scope" in t.raw:
+            assert t.runner == "image" and t.raw["scope"] == "changed", t.id
+            assert t.needs_history, f"{t.id}: scope = changed diffs base...head, so it needs git history"
+    assert catalogue.tests["container_trivy_image"].raw.get("scope") == "changed"
+
+
+def test_kube_linter_is_trigger_only(catalogue):
+    """Same reason as the language tests: a new category-matched test would change the demo and gate fixtures."""
+    from ci_common import policy_matches
+    t = catalogue.tests["iac_kube_linter"]
+    assert t.categories == [] and t.min_risk == "low" and t.needs == ["kube-linter"]
+    assert set(t.raw["triggers"]) == {"iac.kubernetes", "iac.helm"}
+    assert "iac_kube_linter" not in policy_matches(catalogue, CATEGORIES, "critical")
+
+
+def test_container_and_iac_facts_trigger_their_scanners(catalogue):
+    from ci_common import trigger_matches
+    assert set(trigger_matches(catalogue, ["dockerfile"])) >= {"container_trivy_hadolint", "container_trivy_image",
+                                                              "iac_trivy_config"}
+    assert set(trigger_matches(catalogue, ["iac", "iac.kubernetes"])) >= {"iac_checkov", "iac_trivy_config",
+                                                                         "iac_kube_linter"}
+    assert "iac_kube_linter" not in trigger_matches(catalogue, ["iac", "iac.terraform"])
+
+
 def test_bandit_goes_through_the_changed_files_wrapper(catalogue):
     t = catalogue.tests["sast_bandit"]
     argv = t.raw["commands"][0]

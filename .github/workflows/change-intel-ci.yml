@@ -38,14 +38,16 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
-      - name: Install linters (Linux)
+      - name: Install linters and scanners (Linux)
         if: runner.os == 'Linux'
         run: |
-          python ci/install_tools.py --dest "$RUNNER_TEMP/ci-tools" --github-path "$GITHUB_PATH" actionlint bandit
+          python ci/install_tools.py --dest "$RUNNER_TEMP/ci-tools" --github-path "$GITHUB_PATH" \
+            actionlint bandit hadolint trivy kube-linter checkov
           uv tool install zizmor==1.32.0
           uv tool install semgrep==1.183.0
           uv tool install shellcheck-py==0.11.0.1
       - name: Tests
         env:
-          CHANGE_INTEL_SELFTEST_NET: "1" # self-tests fetch Semgrep registry packs
+          # self-tests fetch Semgrep registry packs, the Trivy databases and the image self-test's base image
+          CHANGE_INTEL_SELFTEST_NET: "1"
         run: uv run --no-project --with pytest --with pyyaml --with flask==3.1.2 python -m pytest ci/tests demo/tests -q

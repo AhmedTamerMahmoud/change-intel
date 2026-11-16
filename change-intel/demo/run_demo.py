@@ -1,8 +1,8 @@
-"""Local end-to-end demo: the three demo pull requests through the whole CI pipeline, offline.
+"""Local end-to-end demo: the four demo pull requests through the whole CI pipeline, offline.
 
     uv run --no-project python demo/run_demo.py [--run-tests] [--model none] [--keep]
 
-For each patch in demo/patches/ (01 benign, 02 dependency bump, 03 authorization removal):
+For each patch in demo/patches/ (01 benign, 02 dependency bump, 03 authorization removal, 04 Dockerfile change):
   1. build a throwaway git repo from demo/app/ (commit = the PR base), apply the patch with
      `git am` (commit = the PR head);
   2. run `change-intel assess` through ci/run_assess.py (same wrapper as CI: fail-closed fallback).
@@ -121,7 +121,7 @@ def run_selected(tests: list[str], repo: Path, base: str, head: str, out: Path, 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Run the three demo PRs through the CI pipeline locally")
+    ap = argparse.ArgumentParser(description="Run the demo PRs through the CI pipeline locally")
     ap.add_argument("--run-tests", action="store_true", help="also run the selected tests that are installed")
     ap.add_argument("--model", default="none", help="engine model (default none = rules only)")
     ap.add_argument("--out", default=str(DEMO / "out"))

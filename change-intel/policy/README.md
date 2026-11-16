@@ -42,17 +42,18 @@ assessment, the matrix or the results.
 | `sast_semgrep_crypto` | semgrep | crypto_secrets | low | git history | 1-4 min |
 | `sca_osv_scanner` | osv-scanner | dependencies; facts: `deps.changed` | low | — | 20 s - 2 min |
 | `sca_trivy_all` | trivy | dependencies; facts: `deps.added`, `deps.downgraded` | medium | — | 30 s - 2 min |
-| `sca_new_packages` | deps.dev + npm registry | ; facts: `deps.added`, `deps.upgraded`, `deps.downgraded` | medium | git history | 5-30 s (one API call per package) |
-| `sast_lang_python` | semgrep | ; facts: `lang:python` | low | git history | 1-4 min |
-| `sast_lang_javascript` | semgrep | ; facts: `lang:javascript`, `lang:typescript` | low | git history | 1-5 min |
-| `sast_lang_java` | semgrep | ; facts: `lang:java`, `lang:kotlin` | low | git history | 1-5 min |
-| `sast_lang_go` | semgrep | ; facts: `lang:go` | low | git history | 1-3 min |
-| `sast_lang_php` | semgrep | ; facts: `lang:php` | low | git history | 1-3 min |
-| `sast_bandit` | bandit | ; facts: `lang:python` | low | git history | under 1 min |
+| `sca_new_packages` | deps.dev + npm registry | facts only: `deps.added`, `deps.upgraded`, `deps.downgraded` | medium | git history | 5-30 s (one API call per package) |
+| `sast_lang_python` | semgrep | facts only: `lang:python` | low | git history | 1-4 min |
+| `sast_lang_javascript` | semgrep | facts only: `lang:javascript`, `lang:typescript` | low | git history | 1-5 min |
+| `sast_lang_java` | semgrep | facts only: `lang:java`, `lang:kotlin` | low | git history | 1-5 min |
+| `sast_lang_go` | semgrep | facts only: `lang:go` | low | git history | 1-3 min |
+| `sast_lang_php` | semgrep | facts only: `lang:php` | low | git history | 1-3 min |
+| `sast_bandit` | bandit | facts only: `lang:python` | low | git history | under 1 min |
 | `iac_checkov` | checkov | infrastructure_iac; facts: `iac` | low | — | 1-5 min |
 | `iac_trivy_config` | trivy | infrastructure_iac, containers; facts: `iac`, `dockerfile` | low | — | 20 s - 2 min |
+| `iac_kube_linter` | kube-linter | facts only: `iac.kubernetes`, `iac.helm` | low | — | under 20 s |
 | `container_trivy_hadolint` | hadolint | containers; facts: `dockerfile` | low | — | under 10 s |
-| `container_trivy_image` | docker+trivy | containers; facts: `dockerfile`, `deps.changed` | medium | — | 2-10 min (image build dominates) |
+| `container_trivy_image` | docker+trivy | containers; facts: `dockerfile`, `deps.changed` | medium | git history | 2-10 min (image build dominates) |
 | `ci_actionlint_zizmor` | actionlint+zizmor | ci_cd_pipeline; facts: `ci.github_actions` | low | — | under 20 s |
 | `sast_semgrep_framework` | semgrep | security_config | low | git history | 1-3 min |
 | `sast_semgrep_logging` | semgrep | logging_errors | low | git history | under 1 min |
@@ -91,6 +92,17 @@ How the choices were made:
   `eslint-plugin-security` (`p/nodejsscan` and `p/javascript` cover them), SpotBugs + FindSecBugs (needs a
   build; `p/findsecbugs` covers the source patterns; a build-based run fits the nightly or high-risk job).
 
+* **Containers and IaC (phase 3).** `container_trivy_image` has `scope = "changed"`: it builds only the
+  Dockerfiles whose build context (the Dockerfile's folder) the change touched, from `git diff
+  base...head` like the engine; if git cannot tell, it builds every Dockerfile (fail closed), and if no
+  build context changed it is `not_applicable`. A Dockerfile at the repository root has the whole repository
+  as its context, so it is built on every trigger. `iac_kube_linter` (kube-linter default checks, Kubernetes
+  and Helm) is trigger-only like the language tests: `iac.kubernetes` / `iac.helm`, never a category, so a
+  Terraform-only change does not run it. The binary is pinned by the SHA-256 in its release's Sigstore
+  bundle. Each container and IaC test has a self-test in `ci/selftest/` (planted rule on the head commit,
+  absent on the base). Deferred: scoping Checkov and Trivy config to the changed files (Kubernetes and Helm
+  checks need neighbouring files), kubescape (heavier, overlaps kube-linter and Checkov).
+
 * **Cheap and precise first.** Each category gets a fast static test at `low` (seconds to a few
   minutes). Slower tests that need a running app or an image build start at `medium`; the ZAP
   *full* (active) scan only at `high`, and only against the app started inside the job.
@@ -127,6 +139,7 @@ How the choices were made:
 | `triggers` | change facts that add the test whatever the risk (`deps.added`, `deps.changed`, `dockerfile`, `iac`, `ci.github_actions`, `lang:python`, ...; full list in `src/change_intel/facts.py` `FLAG_DOCS`). Deterministic like the baseline: the model cannot remove a triggered test |
 | `description` | purpose in one line; the engine shows it to the model |
 | `runner` | `cmd`, `each` (per matching file), `image` (build each Dockerfile, then scan), `zap`, `authz` |
+| `scope` | `image` runner only: `"changed"` builds just the Dockerfiles whose build context the change touched (needs `needs_history`); every Dockerfile when git cannot tell |
 | `commands` | argv lists, run without a shell from the target checkout |
 | placeholders | `{target}` `{reports}` `{engine}` `{policy}` `{base}` `{head}` `{file}` `{image}` `{app_url}` `{n}` |
 | `applies_to` / `each` | globs; no match = `not_applicable` (passes) |

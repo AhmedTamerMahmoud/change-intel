@@ -90,6 +90,33 @@ def find_files(root: Path, patterns: list[str]) -> list[str]:
     return hits
 
 
+def changed_paths(target: Path, base: str, head: str) -> list[str] | None:
+    """Files changed by the change (`git diff base...head`, like the engine), as POSIX paths relative to
+    `target`, deleted and renamed-away paths included. None when git cannot tell (no refs, shallow clone,
+    not a repository): callers must then treat everything as changed."""
+    if not base or not head:
+        return None
+    try:
+        proc = subprocess.run(["git", "diff", "--name-only", "--no-renames", "--relative", "-z", f"{base}...{head}"],
+                              cwd=target, capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p]
+
+
+def affected_dockerfiles(dockerfiles: list[str], changed: list[str]) -> list[str]:
+    """Dockerfiles whose image the change can alter: the Dockerfile itself changed, or any file in its
+    build context (the Dockerfile's folder, which is what the image runner builds from) changed."""
+    out = []
+    for f in dockerfiles:
+        ctx = f.rpartition("/")[0]
+        if f in changed or any(ctx == "" or p.startswith(ctx + "/") for p in changed):
+            out.append(f)
+    return out
+
+
 def substitute(arg: str, values: dict[str, str]) -> str:
     def repl(m: re.Match) -> str:
         key = m.group(1)
@@ -245,6 +272,18 @@ def execute(test: Test, args, values: dict[str, str]) -> tuple[str, str, list[in
             files = find_files(target, raw.get("each", []))
             if not files:
                 return "not_applicable", f"no files match {raw.get('each')}", []
+            if raw.get("scope") == "changed":
+                changed = changed_paths(target, values.get("base", ""), values.get("head", ""))
+                if changed is None:
+                    r.notes.append("changed files unknown (no base/head or git failed): built every Dockerfile")
+                else:
+                    hit = affected_dockerfiles(files, changed)
+                    if not hit:
+                        return "not_applicable", f"no Dockerfile build context changed ({len(files)} in the repo)", []
+                    if len(hit) < len(files):
+                        r.notes.append(f"built {len(hit)} of {len(files)} Dockerfiles (the others' build context "
+                                       f"did not change): {', '.join(hit)}")
+                    files = hit
             for n, f in enumerate(files):
                 tag = f"change-intel-scan:{n}"
                 context = str((target / f).parent)
@@ -281,7 +320,7 @@ def execute(test: Test, args, values: dict[str, str]) -> tuple[str, str, list[in
     if bad:
         return "error", "; ".join(r.notes) or f"unexpected exit codes {bad}", r.codes
     if found:
-        return "findings", "the tool reported findings (see the reports)", r.codes
+        return "findings", "; ".join(["the tool reported findings (see the reports)", *r.notes]), r.codes
     return "passed", "; ".join(r.notes), r.codes
 
 

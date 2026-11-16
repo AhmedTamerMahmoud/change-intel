@@ -1,6 +1,6 @@
 # Plan: precise test selection per change
 
-Status: phases 1 (14 Nov 2026) and 2 (15 Nov 2026) done; phases 3-5 proposed. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
+Status: phases 1 (14 Nov 2026), 2 (15 Nov 2026) and 3 (16 Nov 2026, PR pending) done; phases 4-5 proposed. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
 labels + self-test cases), Ahmed Tamer (change facts + trigger logic in the engine).
 
 ## Goal
@@ -81,7 +81,7 @@ All tools free and open source, versions pinned in `ci/tools.lock.toml`.
 |---|---|---|
 | 1 | Change facts + dependency triggers (SCA and new-package check only when dependencies change) | **Done (14 Nov)**: `src/change_intel/facts.py`, `triggers` in `tests.toml`, `ci/deps/new_packages.py` (`sca_new_packages`) |
 | 2 | Per-language SAST packs and native tools, changed files only | **Done (15 Nov)**: Semgrep packs for Python, JS/TS, Java/Kotlin, Go, PHP + Bandit; self-test per test (`ci/selftest/`) |
-| 3 | Containers and IaC: image build + Trivy image scan, Kubernetes checks | demo Dockerfile change triggers the image scan |
+| 3 | Containers and IaC: image build + Trivy image scan, Kubernetes checks | **Done (16 Nov)**: demo patch `04-dockerfile-change` triggers the image scan; image builds scoped to changed build contexts; `iac_kube_linter`; self-test per container/IaC test |
 | 4 | DAST variants: ZAP API scan from OpenAPI, baseline vs full by risk | demo routes change triggers the right scan |
 | 5 | Minutes-saved metric, `not_needed_tests` labels, nightly full scan workflow | metric in the benchmark report |
 
@@ -129,3 +129,30 @@ team.
   SpotBugs + FindSecBugs (needs a compiled build: nightly or high risk later). Ruby, C#, Rust, C/C++ have
   no per-language test yet (facts already emit `lang:ruby` etc.).
 - **Not changed:** the `data_access` to `dast_zap_baseline` policy question stays open.
+
+## Phase 3 result (16 Nov)
+
+- **Image scan scoped to the change.** `container_trivy_image` (`scope = "changed"` in `policy/tests.toml`)
+  builds only the Dockerfiles whose build context (the Dockerfile's folder) the change touched, read with
+  `git diff base...head` like the engine. Before, it built every Dockerfile in the repository on every trigger
+  (2-10 min each). Fail closed: no refs or a git error builds every Dockerfile; no affected build context is
+  `not_applicable`. A root Dockerfile's context is the whole repository, so it is always built when triggered.
+- **Kubernetes and Helm checks.** New trigger-only test `iac_kube_linter` (kube-linter 0.8.3 default checks,
+  `iac.kubernetes` / `iac.helm`, never a category, so Terraform-only changes skip it). The binary is pinned by
+  the SHA-256 recorded in the release's Sigstore bundle (the release ships no checksums file). Checked: it skips
+  non-Kubernetes YAML and exits 1 only on findings.
+- **Self-tests** (`ci/selftest/`, `ci/tests/test_selftest.py`) for all five container and IaC tests. These tools
+  report on whole resources and always find something on a minimal manifest (Checkov flags 19 rules on a plain
+  Pod), so the check is: the planted rule is reported on the head commit and not on the base.
+  hadolint `DL3002` (last USER root), image scan `github-pat` (a token baked into a layer, assembled at build time
+  so the repository never holds it), Checkov `CKV_K8S_16`, Trivy config `KSV-0017`, kube-linter
+  `privileged-container` (privileged Pod). All five pass with the real tools on Linux; the CI job now installs
+  hadolint, Trivy, kube-linter and Checkov so they run on every PR.
+- **Demo:** patch `04-dockerfile-change` (full base image, curl, non-root user removed, neutral title). The
+  `dockerfile` fact adds `container_trivy_image`, `container_trivy_hadolint` and `iac_trivy_config` at any risk.
+  Trivy config flags the missing USER (DS-0002, HIGH); hadolint flags unpinned apt packages (DL3008).
+- **Gap found, not changed here:** the rules rate patch 04 `low` (label: `medium`, root container). No content
+  rule notices a removed `USER` line, only an added `USER root`. A rule change moves benchmark numbers, so it
+  belongs in its own PR with the dev score.
+- **Deferred:** scoping Checkov and Trivy config to changed files (Kubernetes / Helm checks need neighbouring
+  files), kubescape (heavier, overlaps kube-linter and Checkov), `.dockerignore`-aware build contexts.
