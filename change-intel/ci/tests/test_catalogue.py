@@ -228,6 +228,29 @@ def test_container_and_iac_facts_trigger_their_scanners(catalogue):
     assert "iac_kube_linter" not in trigger_matches(catalogue, ["iac", "iac.terraform"])
 
 
+def test_dast_variants(catalogue):
+    """Phase 4: routes / templates / OpenAPI changes add the passive ZAP baseline; an API definition adds the
+    ZAP API scan (trigger-only, not_applicable without a definition); the active full scan stays high-risk only."""
+    from ci_common import policy_matches, trigger_matches
+    assert {"dast_zap_baseline", "dast_zap_api"} <= set(trigger_matches(catalogue, ["routes"]))
+    assert "dast_zap_baseline" in trigger_matches(catalogue, ["templates"])
+    api = catalogue.tests["dast_zap_api"]
+    assert api.categories == [] and api.needs_app and api.raw["zap_script"] == "zap-api-scan.py"
+    # No definition -> not_applicable before the app starts. `applies_to` on an app test would mean "skipped,
+    # not configured", which fails the gate on every routes change in a repo without an API definition.
+    assert api.raw["each"] and "applies_to" not in api.raw
+    assert "{spec}" in api.raw["zap_args"] and "{app_url}" in api.raw["zap_args"]
+    assert "dast_zap_api" not in policy_matches(catalogue, CATEGORIES, "critical")
+    full = catalogue.tests["dast_zap_full"]
+    assert not full.raw.get("triggers") and full.min_risk == "high"
+
+
+def test_spec_placeholder_needs_each(catalogue):
+    for t in catalogue.tests.values():
+        if "{spec}" in repr(t.raw.get("zap_args", [])):
+            assert t.runner == "zap" and t.raw.get("each"), t.id
+
+
 def test_bandit_goes_through_the_changed_files_wrapper(catalogue):
     t = catalogue.tests["sast_bandit"]
     argv = t.raw["commands"][0]

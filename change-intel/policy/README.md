@@ -36,8 +36,9 @@ assessment, the matrix or the results.
 | `authz_two_user_tests` | two-user harness | authorization, authentication | low | running app | 10-60 s plus app start |
 | `authn_session_tests` | two-user harness | authentication | medium | running app | 10-30 s plus app start |
 | `sast_semgrep_deep` | semgrep | input_handling, data_access, crypto_secrets, authentication, security_config | low | git history | 2-8 min |
-| `dast_zap_baseline` | zap | security_config, input_handling, logging_errors | low | running app | 2-5 min plus app start |
+| `dast_zap_baseline` | zap | security_config, input_handling, logging_errors; facts: `routes`, `templates`, `openapi` | low | running app | 2-5 min plus app start |
 | `dast_zap_full` | zap | input_handling | high | running app | 10-30 min plus app start |
+| `dast_zap_api` | zap | facts only: `openapi`, `routes` | low | running app | 2-10 min plus app start (grows with the number of endpoints) |
 | `secrets_gitleaks_history` | gitleaks | crypto_secrets | medium | git history | 10 s - 3 min (grows with history) |
 | `sast_semgrep_crypto` | semgrep | crypto_secrets | low | git history | 1-4 min |
 | `sca_osv_scanner` | osv-scanner | dependencies; facts: `deps.changed` | low | — | 20 s - 2 min |
@@ -103,6 +104,17 @@ How the choices were made:
   absent on the base). Deferred: scoping Checkov and Trivy config to the changed files (Kubernetes and Helm
   checks need neighbouring files), kubescape (heavier, overlaps kube-linter and Checkov).
 
+* **DAST variants (phase 4).** The passive ZAP baseline is also triggered by the `routes` fact (an HTTP route
+  was added, removed or changed: Flask/FastAPI/aiohttp, Django `urls.py`, Express/Koa/Fastify/NestJS, Spring
+  and JAX-RS, Go muxes, Laravel/Symfony, Rails `routes.rb`, ASP.NET; test, docs and example files and comments
+  excluded), the `templates` fact (changed template lines that render data, output raw HTML, run script or take
+  input; a text-only edit does not count) and `openapi`. `dast_zap_api` (trigger-only: `openapi`, `routes`)
+  runs `zap-api-scan.py` once per OpenAPI / Swagger file in the repository (`each`; the file is copied into the
+  ZAP container's work folder and passed as `{spec}`). With no API definition it is `not_applicable`, decided
+  before the app is started, so a route change in a repository without one does not block the gate. With a
+  definition but no app configured it is `skipped`, which fails the gate unless `allow-skipped` (fail closed,
+  as for every app test). The active `dast_zap_full` keeps no trigger: it still runs only at `high` risk.
+
 * **Cheap and precise first.** Each category gets a fast static test at `low` (seconds to a few
   minutes). Slower tests that need a running app or an image build start at `medium`; the ZAP
   *full* (active) scan only at `high`, and only against the app started inside the job.
@@ -138,10 +150,10 @@ How the choices were made:
 | `min_risk` | lowest assessed risk that triggers it (`none` < `low` < `medium` < `high` < `critical`) |
 | `triggers` | change facts that add the test whatever the risk (`deps.added`, `deps.changed`, `dockerfile`, `iac`, `ci.github_actions`, `lang:python`, ...; full list in `src/change_intel/facts.py` `FLAG_DOCS`). Deterministic like the baseline: the model cannot remove a triggered test |
 | `description` | purpose in one line; the engine shows it to the model |
-| `runner` | `cmd`, `each` (per matching file), `image` (build each Dockerfile, then scan), `zap`, `authz` |
+| `runner` | `cmd`, `each` (per matching file), `image` (build each Dockerfile, then scan), `zap` (with `each`: one scan per matching API definition), `authz` |
 | `scope` | `image` runner only: `"changed"` builds just the Dockerfiles whose build context the change touched (needs `needs_history`); every Dockerfile when git cannot tell |
 | `commands` | argv lists, run without a shell from the target checkout |
-| placeholders | `{target}` `{reports}` `{engine}` `{policy}` `{base}` `{head}` `{file}` `{image}` `{app_url}` `{n}` |
+| placeholders | `{target}` `{reports}` `{engine}` `{policy}` `{base}` `{head}` `{file}` `{image}` `{app_url}` `{spec}` (zap runner with `each`: the copied API definition) `{n}` |
 | `applies_to` / `each` | globs; no match = `not_applicable` (passes) |
 | `findings_exit` | exit codes that mean "found something"; any other non-zero code = error |
 | `needs` | tools from `ci/tools.lock.toml` (pinned versions, SHA-256 checked) |

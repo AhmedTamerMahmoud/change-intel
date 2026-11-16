@@ -2,7 +2,8 @@
 
     facts = extract(change)
     facts["flags"]    sorted list of strings used by test triggers in policy/tests.toml, e.g.
-                      "deps.changed", "deps.added", "dockerfile", "iac", "ci.github_actions", "lang:python"
+                      "deps.changed", "deps.added", "dockerfile", "iac", "ci.github_actions", "lang:python",
+                      "routes", "templates"
     facts["reasons"]  flag -> short human-readable detail ("PyPI pyjwt 2.10.1 added")
     facts["languages"], facts["deps"] {"added", "upgraded", "downgraded", "changed", "removed", "lockfiles"},
     facts["files"]    {"dockerfiles", "compose", "iac", "ci", "openapi", "manifests"}
@@ -38,6 +39,8 @@ FLAG_DOCS = {
     "ci.github_actions": "a GitHub Actions workflow or action changed",
     "ci.gitlab": "GitLab CI changed",
     "openapi": "an OpenAPI / Swagger definition changed",
+    "routes": "an HTTP route / endpoint was added, removed or changed",
+    "templates": "template markup with expressions, raw output, scripts or forms changed",
 }
 
 LANGUAGES = {
@@ -61,6 +64,56 @@ DOCKERFILE = ("Dockerfile", "Dockerfile.*", "*.Dockerfile", "*.dockerfile", "Con
 COMPOSE = ("docker-compose*.yml", "docker-compose*.yaml", "compose.yml", "compose.yaml", "compose.*.yml",
            "compose.*.yaml")
 OPENAPI = ("openapi*.yml", "openapi*.yaml", "openapi*.json", "swagger*.yml", "swagger*.yaml", "swagger*.json")
+
+# Route definitions, matched on added/removed lines only (context lines do not count). One pattern per
+# framework family; each needs a path string or a framework-specific decorator, so `cache.get(key)` or
+# `dict.get("a")` is not a route.
+_HTTP = r"(?:get|post|put|patch|delete|head|options|all|any|route)"
+ROUTE_PATTERNS = {
+    ".py": [
+        rf"@\s*\w+(?:\.\w+)*\.(?:{_HTTP}|api_route|websocket)\s*\(",       # Flask / FastAPI / Quart / Sanic
+        r"\.add_url_rule\s*\(",                                               # Flask
+        r"\.add_(?:route|get|post|put|patch|delete)\s*\(",                   # aiohttp
+    ],
+    ".js": [
+        rf"\b\w+\.{_HTTP}\s*\(\s*['\"`]/",                                    # Express / Koa / Fastify / Hono
+        r"\b\w+\.use\s*\(\s*['\"`]/",                                         # Express mounted routers
+        r"@(?:Get|Post|Put|Patch|Delete|All|Controller)\s*\(",                # NestJS
+        r"\.route\s*\(\s*\{",                                                 # Fastify route objects
+    ],
+    ".java": [
+        r"@(?:Get|Post|Put|Patch|Delete|Request)Mapping\b",                   # Spring MVC
+        r"@Path\s*\(",                                                        # JAX-RS
+        r"\.(?:requestMatchers|antMatchers|mvcMatchers)\s*\(",               # Spring Security route rules
+    ],
+    ".go": [
+        r"\.(?:HandleFunc|Handle|GET|POST|PUT|PATCH|DELETE|Any|Group|Get|Post|Put|Patch|Delete)\s*\(\s*\"/",
+    ],
+    ".php": [r"\bRoute::\w+\s*\(", r"#\[Route\s*\(", r"@Route\s*\("],     # Laravel / Symfony
+    ".rb": [r"^\s*(?:get|post|put|patch|delete|match|resources?|namespace|root)\b\s*[('\":]"],
+    ".cs": [r"\[(?:Http(?:Get|Post|Put|Patch|Delete)|Route)\b",
+            r"\.Map(?:Get|Post|Put|Patch|Delete|Methods)?\s*\(\s*\"/"],                 # ASP.NET minimal APIs
+}
+DJANGO_URLS = re.compile(r"\b(?:path|re_path|url)\s*\(\s*r?['\"]")  # only in urls.py
+for _alias, _base in ((".ts", ".js"), (".mjs", ".js"), (".cjs", ".js"), (".jsx", ".js"), (".tsx", ".js"),
+                      (".kt", ".java")):
+    ROUTE_PATTERNS[_alias] = ROUTE_PATTERNS[_base]
+ROUTE_RES = {ext: re.compile("|".join(f"(?:{p})" for p in pats)) for ext, pats in ROUTE_PATTERNS.items()}
+RUBY_ROUTES_FILE = "routes.rb"  # Rails: the DSL patterns above are only meaningful in config/routes.rb
+
+TEMPLATE_EXTS = {".html", ".htm", ".jinja", ".jinja2", ".j2", ".ejs", ".hbs", ".handlebars", ".mustache", ".njk",
+                 ".pug", ".erb", ".twig", ".cshtml", ".razor", ".jsp", ".vue", ".svelte", ".liquid"}
+# A template line matters for DAST when it renders data, outputs raw HTML, runs script or takes input; a change
+# to plain text or static markup (a title, a heading) does not.
+TEMPLATE_RISKY = re.compile(
+    r"\{\{|\{%|\{#|<%|\$\{|@\(|@Html\.|\|\s*(?:safe|raw)\b|\bv-html\b|\{@html\b|dangerouslySetInnerHTML|innerHTML"
+    r"|<\s*(?:script|form|input|textarea|select|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:"
+    r"|\b(?:href|src|action|formaction)\s*=\s*[\"']?\s*(?:\{|<%|\$\{|@)",
+    re.I,
+)
+_TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|specs|e2e|fixtures?|testdata|docs?|examples?)/"
+                        r"|(?:^|/)test_[^/]*\.py$|_test\.(?:py|go)$|\.(?:test|spec)\.[jt]sx?$|Tests?\.(?:java|kt|cs)$",
+                        re.I)
 
 ECOSYSTEM_NAMES = {"PYPI": "PyPI", "NPM": "npm", "GO": "Go", "MAVEN": "Maven", "CARGO": "crates.io",
                    "RUBYGEMS": "RubyGems", "PACKAGIST": "Packagist"}
@@ -309,6 +362,33 @@ def _in_helm_chart(change: Change, f: FilePatch) -> bool:
     return change.file(chart) is not None or change.read_head(chart) is not None
 
 
+def _changed_lines(f: FilePatch) -> list[str]:
+    """Added and removed lines of one file, without the +/- prefix."""
+    return [ln[1:] for ln in f.text.split("\n") if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+
+
+def _route_lines(f: FilePatch) -> list[str]:
+    """Changed lines of a source file that define an HTTP route (test, docs and example files excluded)."""
+    low = f.path.lower()
+    ext = PurePosixPath(low).suffix
+    rx = ROUTE_RES.get(ext)
+    if rx is None or _TEST_PATH.search(f.path):
+        return []
+    name = PurePosixPath(low).name
+    if ext == ".rb" and name != RUBY_ROUTES_FILE:
+        return []
+    django = name == "urls.py"
+    return [ln.strip() for ln in _changed_lines(f)
+            if (rx.search(ln) or (django and DJANGO_URLS.search(ln))) and not ln.lstrip().startswith(("#", "//", "*"))]
+
+
+def _template_lines(f: FilePatch) -> list[str]:
+    """Changed lines of a template that render data, output raw HTML, run script or take input."""
+    if PurePosixPath(f.path.lower()).suffix not in TEMPLATE_EXTS or _TEST_PATH.search(f.path):
+        return []
+    return [ln.strip() for ln in _changed_lines(f) if TEMPLATE_RISKY.search(ln)]
+
+
 def extract(change: Change) -> dict:
     flags: set[str] = set()
     reasons: dict[str, list[str]] = {}
@@ -388,6 +468,13 @@ def extract(change: Change) -> dict:
             files["openapi"].append(path)
             flag("openapi", path)
 
+        routes = _route_lines(f)
+        if routes:
+            flag("routes", f"{path}: {routes[0][:80]}")
+        tmpl = _template_lines(f)
+        if tmpl:
+            flag("templates", f"{path}: {tmpl[0][:80]}")
+
     return {
         "flags": sorted(flags),
         "reasons": {k: "; ".join(v) for k, v in sorted(reasons.items())},
@@ -409,7 +496,8 @@ def summary(facts: dict, limit: int = 6) -> str:
                                else f"{d['name']} {d.get('version') or ''}").strip() for d in items[:limit])
             more = f" (+{len(items) - limit} more)" if len(items) > limit else ""
             lines.append(f"dependencies {key}: {shown}{more}")
-    for f in ("deps.lockfile", "dockerfile", "dockerfile.base_image", "compose", "iac", "ci", "openapi"):
+    for f in ("deps.lockfile", "dockerfile", "dockerfile.base_image", "compose", "iac", "ci", "openapi", "routes",
+              "templates"):
         if f in facts.get("flags", []):
             lines.append(f"{FLAG_DOCS[f]}: {facts['reasons'].get(f, '')}"[:200])
     return "\n".join(lines)

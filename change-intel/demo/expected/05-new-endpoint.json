@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "change_id": "demo-05-new-endpoint",
+  "security_relevant": false,
+  "risk_level": "low",
+  "deterministic_floor": "low",
+  "categories": [
+    {
+      "name": "input_handling",
+      "confidence": 0.4,
+      "evidence": [
+        {
+          "file": "openapi.yaml",
+          "lines": "",
+          "why": "[path:path-api-spec] API surface definition changed (OpenAPI / GraphQL / protobuf schema)"
+        }
+      ]
+    }
+  ],
+  "signals": [
+    {
+      "source": "path",
+      "id": "path-api-spec",
+      "file": "openapi.yaml",
+      "line": null,
+      "message": "API surface definition changed (OpenAPI / GraphQL / protobuf schema)",
+      "category": "input_handling",
+      "min_risk": "low"
+    }
+  ],
+  "explanation": "The change adds GET /api/notes/search (app.py) and documents it in openapi.yaml. The query uses bound parameters and the route requires login, so nothing is weakened, but what users can reach changed: the route and API-definition facts add the ZAP baseline and the ZAP API scan, which call every documented endpoint of the app started in the job.",
+  "tests": {
+    "baseline": [
+      "sast_semgrep",
+      "sca_trivy",
+      "secrets_gitleaks"
+    ],
+    "added": [
+      {
+        "id": "dast_zap_api",
+        "reason": "trigger: openapi; routes",
+        "categories": []
+      },
+      {
+        "id": "dast_zap_baseline",
+        "reason": "trigger: routes; openapi; policy at risk low",
+        "categories": [
+          "security_config",
+          "input_handling",
+          "logging_errors"
+        ]
+      },
+      {
+        "id": "sast_bandit",
+        "reason": "trigger: lang:python",
+        "categories": []
+      },
+      {
+        "id": "sast_lang_python",
+        "reason": "trigger: lang:python",
+        "categories": []
+      },
+      {
+        "id": "sast_semgrep_deep",
+        "reason": "policy: input_handling at risk low",
+        "categories": [
+          "input_handling"
+        ]
+      }
+    ]
+  },
+  "human_review": false,
+  "model": "none",
+  "errors": [],
+  "facts": {
+    "flags": [
+      "lang:python",
+      "openapi",
+      "routes"
+    ],
+    "reasons": {
+      "lang:python": "app.py",
+      "openapi": "openapi.yaml",
+      "routes": "app.py: @app.get(\"/api/notes/search\")"
+    },
+    "languages": [
+      "python"
+    ],
+    "deps": {
+      "added": [],
+      "upgraded": [],
+      "downgraded": [],
+      "changed": [],
+      "removed": [],
+      "lockfiles": []
+    },
+    "files": {
+      "dockerfiles": [],
+      "compose": [],
+      "iac": [],
+      "ci": [],
+      "openapi": [
+        "openapi.yaml"
+      ],
+      "manifests": []
+    }
+  }
+}

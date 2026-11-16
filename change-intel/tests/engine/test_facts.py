@@ -173,3 +173,91 @@ def test_every_catalogue_trigger_is_a_known_flag():
                 assert trig[5:] in langs, f"{t.id}: {trig} is not a language facts.py can emit"
             else:
                 assert trig in FLAG_DOCS, f"{t.id}: unknown trigger {trig}"
+
+
+# --------------------------------------------------------------------------- routes and templates (phase 4)
+
+def flags_of(text: str) -> set[str]:
+    return set(extract(Change.from_text(text))["flags"])
+
+
+@pytest.mark.parametrize("path,line", [
+    ("app/views.py", '@app.get("/api/notes/search")'),
+    ("app/api.py", "@router.post('/items/{item_id}')"),
+    ("app/web.py", "app.add_url_rule('/x', view_func=x)"),
+    ("shop/urls.py", '    path("orders/<int:pk>/", views.order_detail),'),
+    ("routes/api/tags.js", "router.get('/', function (req, res) {"),
+    ("server.ts", "app.use('/api/login', rateLimit({ max: 20 }))"),
+    ("src/users.controller.ts", "  @Post(':id/roles')"),
+    ("src/main/java/a/UserController.java", '    @GetMapping("/users/{id}")'),
+    ("src/main/kotlin/a/Api.kt", '    @DeleteMapping("/users/{id}")'),
+    ("cmd/server/main.go", '\tr.GET("/healthz", health)'),
+    ("routes/web.php", "Route::post('/login', [AuthController::class, 'login']);"),
+    ("config/routes.rb", "  resources :orders, only: [:show]"),
+    ("Controllers/UsersController.cs", '    [HttpGet("{id}")]'),
+    ("Program.cs", 'app.MapPost("/login", Login);'),
+])
+def test_route_lines_are_detected(path, line):
+    assert "routes" in flags_of(diff(path, f"@@ -1,1 +1,2 @@\n x = 1\n+{line}\n"))
+
+
+@pytest.mark.parametrize("path,line", [
+    ("app/cache.py", "value = cache.get(key)"),                    # not a route
+    ("app/models.py", '    path("orders/<int:pk>/", views.x),'),  # Django syntax outside urls.py
+    ("lib/http.js", "const r = await client.get(url)"),          # no path string literal
+    ("app/models.rb", "  get_user(id)"),                          # Rails DSL outside routes.rb
+    ("Mapper.cs", "var dto = mapper.Map(src);"),                  # AutoMapper, not a minimal API
+    ("tests/test_api.py", '@app.get("/x")'),                       # test files do not count
+    ("src/api.test.ts", "app.get('/x', h)"),
+    ("docs/example.py", '@app.get("/x")'),
+    ("app/views.py", '# @app.get("/old")'),                        # commented out
+])
+def test_non_route_lines_are_ignored(path, line):
+    assert "routes" not in flags_of(diff(path, f"@@ -1,1 +1,2 @@\n x = 1\n+{line}\n"))
+
+
+def test_route_context_lines_do_not_count():
+    """Only added/removed lines: an unchanged route next to an edit is not a route change."""
+    text = diff("app/views.py", '@@ -1,3 +1,3 @@\n @app.get("/x")\n def x():\n-    return 1\n+    return 2\n')
+    assert "routes" not in flags_of(text)
+
+
+def test_removed_route_counts():
+    assert "routes" in flags_of(diff("app.py", '@@ -1,2 +1,1 @@\n x = 1\n-@app.post("/admin/export")\n'))
+
+
+@pytest.mark.parametrize("path,line,hit", [
+    ("templates/index.html", "  <h1>Your notes</h1>", False),                          # static text
+    ("templates/index.html", "  <title>Notes · private notebook</title>", False),
+    ("templates/index.html", "  <p>{{ note.body }}</p>", True),                        # renders data
+    ("templates/index.html", "  {{ note.body | safe }}", True),                        # raw output
+    ("templates/base.html", '  <script src="/static/app.js"></script>', True),
+    ("templates/login.html", '  <form method="post" action="/login">', True),
+    ("views/item.ejs", "<%- item.description %>", True),
+    ("src/App.vue", '<div v-html="html"></div>', True),
+    ("templates/x.html", '<a href="{{ next }}">back</a>', True),
+    ("templates/x.html", '<img src="/logo.png" onerror="x()">', True),               # event handler
+    ("tests/fixtures/page.html", "<p>{{ x }}</p>", False),                             # fixture
+    ("README.md", "{{ x }}", False),                                                   # not a template
+])
+def test_template_lines(path, line, hit):
+    assert ("templates" in flags_of(diff(path, f"@@ -1,1 +1,2 @@\n x\n+{line}\n"))) is hit
+
+
+def test_demo_patches_route_and_template_facts():
+    """Demo 01 (text-only template edit) stays on the fast path; demo 05 (new endpoint + OpenAPI) gets the
+    routes and openapi facts that select the ZAP scans."""
+    from pathlib import Path
+    patches = Path(__file__).resolve().parents[2] / "demo" / "patches"
+    f01 = extract(Change.from_diff(patches / "01-benign.patch"))["flags"]
+    assert "templates" not in f01 and "routes" not in f01
+    f05 = extract(Change.from_diff(patches / "05-new-endpoint.patch"))["flags"]
+    assert {"routes", "openapi"} <= set(f05)
+
+
+def test_route_and_template_facts_trigger_the_zap_tests():
+    cat = load_catalogue(POLICY_FILE)
+    trig = lambda flags: {t for t, spec in cat.tests.items() if set(spec.triggers) & set(flags)}  # noqa: E731
+    assert {"dast_zap_baseline", "dast_zap_api"} <= trig(["routes"])
+    assert "dast_zap_baseline" in trig(["templates"]) and "dast_zap_api" not in trig(["templates"])
+    assert "dast_zap_full" not in trig(["routes", "templates", "openapi"])  # active scan: high risk only

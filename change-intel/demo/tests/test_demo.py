@@ -23,9 +23,9 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not inst
 PATCHES = sorted((DEMO / "patches").glob("*.patch"))
 
 
-def test_four_patches():
+def test_five_patches():
     assert [p.stem for p in PATCHES] == ["01-benign", "02-dependency-bump", "03-authz-removal",
-                                         "04-dockerfile-change"]
+                                         "04-dockerfile-change", "05-new-endpoint"]
 
 
 def changed_files(patch: Path) -> list[str]:
@@ -43,6 +43,9 @@ def test_patch_contents():
     assert changed_files(PATCHES[3]) == ["Dockerfile"]
     p4 = PATCHES[3].read_text(encoding="utf-8")
     assert "-USER 10001" in p4 and "+FROM python:3.12\n" in p4
+    assert changed_files(PATCHES[4]) == ["app.py", "openapi.yaml"]
+    p5 = PATCHES[4].read_text(encoding="utf-8")
+    assert '+@app.get("/api/notes/search")' in p5 and "+  /api/notes/search:" in p5
 
 
 EXPECTED = {
@@ -52,7 +55,20 @@ EXPECTED = {
                           "dast_zap_baseline"], True),
     "04-dockerfile-change": ("medium", ["iac_trivy_config", "container_trivy_hadolint", "container_trivy_image"],
                              False),
+    "05-new-endpoint": ("low", ["sast_semgrep_deep", "dast_zap_baseline", "dast_zap_api", "sast_lang_python",
+                                "sast_bandit"], False),
 }
+
+
+def test_new_endpoint_triggers_the_dast_scans():
+    """Phase 4 done-when: a demo routes change triggers the right scan. The route and OpenAPI facts alone (no
+    category or risk) select the ZAP baseline and the ZAP API scan; the full active scan stays reserved for high
+    risk."""
+    a = json.loads((DEMO / "expected" / "05-new-endpoint.json").read_text(encoding="utf-8"))
+    assert {"routes", "openapi"} <= set(a["facts"]["flags"])
+    sel = select_tests(load_catalogue(), {"facts": a["facts"]})
+    assert {"dast_zap_baseline", "dast_zap_api"} <= set(sel.added)
+    assert "dast_zap_full" not in sel.added
 
 
 def test_dockerfile_change_triggers_the_image_scan():
@@ -81,7 +97,7 @@ def test_setup_demo_repo(tmp_path):
     dest = tmp_path / "demo-repo"
     branches = setup_demo_repo.build(dest, "owner/engine", "v1", "http://127.0.0.1:5000")
     assert branches == ["demo/01-benign", "demo/02-dependency-bump", "demo/03-authz-removal",
-                        "demo/04-dockerfile-change"]
+                        "demo/04-dockerfile-change", "demo/05-new-endpoint"]
     caller = (dest / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
     assert "engine-repository: owner/engine" in caller and "engine-ref: v1" in caller
     assert (dest / ".github" / "workflows" / "change-intel.yml").is_file()
@@ -115,6 +131,7 @@ def test_run_demo_offline(tmp_path, capsys):
     assert "| 03-authz-removal | high | 4 | yes | - |" in out
     assert "| 01-benign | none | 0 | no | - |" in out
     assert "| 04-dockerfile-change | medium | 3 | no | - |" in out
+    assert "| 05-new-endpoint | low | 5 | no | - |" in out
     comment = (tmp_path / "03-authz-removal" / "comment.md").read_text(encoding="utf-8")
     assert "**HIGH** risk · human review required" in comment
     m = json.loads((tmp_path / "02-dependency-bump" / "matrix.json").read_text(encoding="utf-8"))

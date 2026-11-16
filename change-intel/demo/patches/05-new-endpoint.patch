@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: change-intel-demo <demo@change-intel.invalid>
+Date: Mon, 16 Nov 2026 14:00:00 +0000
+Subject: [PATCH] Add note search
+
+GET /api/notes/search?q= returns your notes whose title or body contains q. Documented in openapi.yaml.
+---
+ app.py       |  9 +++++++++
+ openapi.yaml | 16 ++++++++++++++++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/app.py b/app.py
+index d9866f5..c5c031d 100644
+--- a/app.py
++++ b/app.py
+@@ -135,6 +135,15 @@ def create_note():
+     return jsonify(id=cur.lastrowid, title=title, body=body), 201
+ 
+ 
++@app.get("/api/notes/search")
++@login_required
++def search_notes():
++    like = "%" + request.args.get("q", "")[:100] + "%"
++    rows = db().execute("SELECT id, title, body FROM notes WHERE owner_id = ? AND (title LIKE ? OR body LIKE ?) "
++                        "ORDER BY id", (g.user_id, like, like)).fetchall()
++    return jsonify([dict(r) for r in rows])
++
++
+ @app.get("/api/notes/<int:note_id>")
+ @login_required
+ def get_note(note_id: int):
+diff --git a/openapi.yaml b/openapi.yaml
+index 00ea4a6..2aea1a9 100644
+--- a/openapi.yaml
++++ b/openapi.yaml
+@@ -61,6 +61,22 @@ paths:
+           description: Title required
+         "401":
+           description: Login required
++  /api/notes/search:
++    get:
++      summary: Search your notes by title or body
++      security:
++        - session: []
++      parameters:
++        - name: q
++          in: query
++          schema:
++            type: string
++            maxLength: 100
++      responses:
++        "200":
++          description: Matching notes
++        "401":
++          description: Login required
+   /api/notes/{note_id}:
+     parameters:
+       - name: note_id
+-- 
+2.56.0.windows.2
+

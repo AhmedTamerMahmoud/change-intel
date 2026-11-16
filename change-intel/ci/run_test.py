@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -36,7 +37,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import CI_DIR, PROJECT_DIR, Test, load_catalogue  # noqa: E402
 
-PLACEHOLDER = re.compile(r"\{(target|reports|engine|policy|base|head|file|image|app_url|n)\}")
+PLACEHOLDER = re.compile(r"\{(target|reports|engine|policy|base|head|file|image|app_url|spec|n)\}")
+ZAP_WRK = "/zap/wrk"  # the reports folder, as the ZAP container sees it
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", "dist", "build", "vendor"}
 _SHA = re.compile(r"[0-9A-Za-z._/~^-]{1,200}")
 # Never handed to scanners or to the app under test (it is the PR's code), unless a test lists the
@@ -246,6 +248,10 @@ def execute(test: Test, args, values: dict[str, str]) -> tuple[str, str, list[in
             # "nothing to scan", so it must not pass silently.
             return "skipped", f"not configured for this repository: add {' or '.join(applies)}", []
         return "not_applicable", f"no files match {applies}", []
+    if test.runner == "zap" and raw.get("each") and not find_files(target, raw["each"]):
+        # `each` lists what the scan is driven by (an API definition), not configuration the repo must add: with
+        # none there is nothing to scan, so the test does not need (or wait for) the app.
+        return "not_applicable", f"no files match {raw.get('each')}", []
 
     app = None
     try:
@@ -294,9 +300,23 @@ def execute(test: Test, args, values: dict[str, str]) -> tuple[str, str, list[in
             image = zap_image(args.tools_lock)
             reports = Path(values["reports"])
             reports.chmod(0o777)  # the ZAP container writes as its own user
-            zargs = [substitute(a, values) for a in raw.get("zap_args", [])]
-            r.run(["docker", "run", "--rm", "--network", "host", "-v", f"{reports.resolve()}:/zap/wrk/:rw",
-                   image, raw.get("zap_script", "zap-baseline.py"), *zargs])
+            runs = [dict(values, n="0")]
+            if raw.get("each"):
+                # One scan per API definition (zap-api-scan.py). The container only sees the reports folder,
+                # so each definition is copied there and passed as {spec}.
+                specs = find_files(target, raw["each"])
+                if not specs:
+                    return "not_applicable", f"no files match {raw.get('each')}", []
+                runs = []
+                for n, f in enumerate(specs):
+                    name = f"spec-{n}{Path(f).suffix.lower()}"
+                    shutil.copyfile(target / f, reports / name)
+                    (reports / name).chmod(0o644)
+                    runs.append(dict(values, n=str(n), file=f, spec=f"{ZAP_WRK}/{name}"))
+            for vals in runs:
+                zargs = [substitute(a, vals) for a in raw.get("zap_args", [])]
+                r.run(["docker", "run", "--rm", "--network", "host", "-v", f"{reports.resolve()}:{ZAP_WRK}/:rw",
+                       image, raw.get("zap_script", "zap-baseline.py"), *zargs])
         elif test.runner == "authz":
             aargs = [substitute(a, values) for a in raw.get("authz_args", [])]
             r.run([sys.executable, str(CI_DIR / "authz" / "two_user.py"), *aargs])
