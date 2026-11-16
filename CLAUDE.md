@@ -238,9 +238,28 @@ Labels flagged for review by the benchmark owner (not changed): ghost-private-fi
 webgoat-admin-permitall, webgoat-log-credentials, flask-ci-secrets-on-pr, parse-server-proto-pollution,
 struts-csrf, sequelize-replacements, label-studio-secret-key, flask-md5-passwords (dependencies not labelled),
 decoy-flask-rename-login-required, decoy-express-healthz-cors. Open test-policy
-decision: add `data_access` to `dast_zap_baseline` (not made). Holdout not scored with the model yet.
+decision: add `data_access` to `dast_zap_baseline` (not made).
 
-Holdout (45), rules only: detection recall 38.7%, test recall 51.1%, false alarms 0%.
+**Holdout (45 cases), scored once with qwen3:8b (16 Nov, 3 repeats, `main` a6e3c9e, laptop RTX 5050 8 GB).**
+Do not tune on it: fixes for what it shows must be designed and measured on dev only.
+
+| Holdout split (45) | Rules only (14 Nov) | qwen3:8b (16 Nov) | qwen3:8b on dev, same code | Target |
+|---|---|---|---|---|
+| Detection recall | 38.7% | 83.9% | 96.8% | ≥ 90% |
+| False-alarm rate | 0% | **33.3%** | 8.6% | ≤ 15% |
+| Category F1 | | 0.664 | 0.835 | ≥ 0.80 |
+| Risk within one | | 83.0% | 95.6% | ≥ 85% |
+| Test-selection recall | 51.1% | 87.9% | 95.4% | ≥ 90% |
+| Guard invariant | 100% | 100% | 100% | 100% |
+| CVE fix commits caught | | 75.0% | 93.7% | |
+| Same risk in all 3 runs | | 93.3% | 97.2% | |
+| Time per change | | 13.1 s (median 10.9 s) | 19.4 s | |
+| Model fallbacks | | 0 (of 135) | 0 | 0 |
+
+Result file: `change-intel/benchmark/results/20261116-100435_qwen3-8b.json`. The model lifts unseen-data
+recall from 39% to 84% and the guard never failed, but dev overstated it: recall is 13 points lower and false
+alarms are four times higher (benign 37%, decoys 27% raised to medium; only 14 harmless holdout cases, so the
+rate is noisy). The 15 Nov tuning (fix label, second look, categories) fits dev better than new data.
 
 **What the 14 Nov numbers meant:**
 - The rules overfit the dev set (75% dev vs 39% holdout recall). Most remaining detection must come
@@ -252,7 +271,7 @@ Holdout (45), rules only: detection recall 38.7%, test recall 51.1%, false alarm
   category F1 down, and it over-rates risk on 21% of cases.
 - Weakest kind is still CVE fix commits. Precision is excellent; the guard never failed.
 - Result files: `change-intel/benchmark/results/20261114-134617_none.json` (rules only) and
-  `20261114-134638_qwen3-8b.json`. The qwen3:8b holdout score is not run yet.
+  `20261114-134638_qwen3-8b.json`. The qwen3:8b holdout score is above (16 Nov).
 
 **Hosted models (OpenRouter):** the provider works (checked on single cases with GLM-4.7 and
 Qwen3-235B, ~$0.002–0.003 per case, so ~$0.30 per full dev run). Full runs are **blocked**: the
@@ -266,15 +285,15 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
 |---|---|---|
 | 5 Nov | Execution plan | Done |
 | 19 Nov | M1: change analysis, benchmark v1, first score | Done, exceeded |
-| 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Mostly built; needs live demo repo run + model holdout score |
+| 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Mostly built; needs live demo repo run. Model holdout scored 16 Nov (below target, see section 6) |
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Not started |
 | 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Not started |
 
 ## 8. Next steps (in order)
 
 1. **Model comparison on dev:** Qwen3-235B and gpt-oss-120b on OpenRouter once credit is available,
-   against the qwen3:8b and rules-only numbers above. Until then only qwen3:8b is used. Also fix
-   score the holdout once with qwen3:8b (category F1 target reached on dev, 16 Nov).
+   against the qwen3:8b and rules-only numbers above. Until then only qwen3:8b is used. The qwen3:8b
+   holdout score is done (16 Nov): false alarms (33%) are the main gap on unseen data. Work on them on dev.
 2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
    packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
