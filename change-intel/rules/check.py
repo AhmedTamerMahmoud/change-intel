@@ -745,7 +745,8 @@ def deterministic_floor(signals: list[dict]) -> str:
 
 
 def _git_diff(repo: str, base: str, head: str) -> str:
-    cmd = ["git", "-C", repo, "diff", "--no-color", "--no-ext-diff", "-M", f"{base}...{head}"]
+    cmd = ["git", "-C", repo, "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+           f"{base}...{head}"]
     return subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8",
                           errors="replace").stdout
 

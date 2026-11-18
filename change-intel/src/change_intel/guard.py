@@ -209,23 +209,32 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
     return assessment, notes
 
 
+class GuardViolation(AssertionError):
+    """The guard broke its own rules. A real exception (not `assert`), so `python -O` cannot switch it off."""
+
+
+def _require(ok: bool, what: str) -> None:
+    if not ok:
+        raise GuardViolation(what)
+
+
 def check_invariants(a: dict, catalogue: Catalogue) -> None:
     """Fail loudly if the guard itself is wrong (a bug here must never ship a weaker assessment)."""
-    assert a["tests"]["baseline"] == list(catalogue.baseline), "baseline changed"
-    assert a["risk_level"] in RISKS and a["deterministic_floor"] in RISKS
-    assert risk_rank(a["risk_level"]) >= risk_rank(a["deterministic_floor"]), "risk below floor"
-    assert a["deterministic_floor"] == signal_floor(a["signals"]), "floor does not match signals"
+    _require(a["tests"]["baseline"] == list(catalogue.baseline), "baseline changed")
+    _require(a["risk_level"] in RISKS and a["deterministic_floor"] in RISKS, "invalid risk level")
+    _require(risk_rank(a["risk_level"]) >= risk_rank(a["deterministic_floor"]), "risk below floor")
+    _require(a["deterministic_floor"] == signal_floor(a["signals"]), "floor does not match signals")
     if risk_rank(a["risk_level"]) >= risk_rank("high"):
-        assert a["human_review"], "high risk without human review"
-    assert all(t["id"] in catalogue.tests for t in a["tests"]["added"]), "unknown test added"
+        _require(a["human_review"], "high risk without human review")
+    _require(all(t["id"] in catalogue.tests for t in a["tests"]["added"]), "unknown test added")
     if a.get("change_type") in REVIEW_CHANGE_TYPES:
-        assert risk_rank(a["risk_level"]) >= risk_rank("medium"), "review change type below medium"
+        _require(risk_rank(a["risk_level"]) >= risk_rank("medium"), "review change type below medium")
     triggered = set(catalogue.triggered_by((a.get("facts") or {}).get("flags", [])))
-    assert triggered <= {t["id"] for t in a["tests"]["added"]}, "a fact-triggered test is missing"
+    _require(triggered <= {t["id"] for t in a["tests"]["added"]}, "a fact-triggered test is missing")
     names = {c["name"] for c in a["categories"]}
     unc = {u["name"] for u in a.get("unconfirmed_areas") or []}
-    assert not names & unc, "a category is also listed as unconfirmed"
-    assert {s["category"] for s in a["signals"] if not s.get("hint")} <= names, "firm signal category dropped"
-    assert {s["category"] for s in a["signals"] if s.get("hint")} <= names | unc, "hint category dropped"
+    _require(not names & unc, "a category is also listed as unconfirmed")
+    _require({s["category"] for s in a["signals"] if not s.get("hint")} <= names, "firm signal category dropped")
+    _require({s["category"] for s in a["signals"] if s.get("hint")} <= names | unc, "hint category dropped")
     wanted = set(catalogue.selected_for(names | unc, a["risk_level"]))
-    assert wanted <= {t["id"] for t in a["tests"]["added"]}, "a policy test (reported or unconfirmed area) is missing"
+    _require(wanted <= {t["id"] for t in a["tests"]["added"]}, "a policy test (reported or unconfirmed area) is missing")

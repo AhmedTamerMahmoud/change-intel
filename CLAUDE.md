@@ -247,6 +247,17 @@ definitions) was reverted: qwen3:8b then called 25 more CVE fixes neutral (detec
 Tested on throw-away git repos (`tests/engine/test_merge_check.py`, `test_depfix.py`); **not yet measured on real
 history or in the benchmark**, and neither is wired into CI yet.
 
+**Engine review fixes (18 Nov, branch `claude/peaceful-hopper-b7sz45`, rules-only dev scores unchanged):** the model
+could not `get_diff` dotfiles (`.github/workflows/...` was read as `github/...`); a malformed verdict
+(`evidence: 5`) or any non-`LLMError` provider bug crashed the engine instead of falling back (now rules-only +
+human review); in on-disk mode (`--diff` + `--repo`) the model's `read_file` / `search_repo` could read `.git/config`
+(a CI checkout keeps its token there) and `.env` files (now withheld: `agent.private_path`); non-ASCII file names
+were left git-quoted (`vues_\303\251.py`), so Semgrep, facts and the model could not read them; the untrusted
+wrapper could be closed with `</UNTRUSTED>` / `</untrusted >`; guard invariants were `assert`s, which `python -O`
+removes (now `GuardViolation`, still an `AssertionError`). Regression tests: `tests/engine/test_hardening.py`.
+Note: rules-only dev numbers are now on 113 cases (6 CVE cases added 18 Nov): recall 70.5%, false alarms 0%,
+category F1 0.798, risk within one 82.3%, test recall 79.5%.
+
 **Remaining gaps:** false alarms are a few ordinary bug fixes / decoys labelled `security_fix`; CVE fixes
 have the lowest category F1 (0.75).
 Labels flagged for review by the benchmark owner (not changed): ghost-private-fields, nodebb-api-token,

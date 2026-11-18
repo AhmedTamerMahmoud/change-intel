@@ -362,7 +362,7 @@ _PATH_IN_OUTPUT = re.compile(r"""(?:File "|^|[\s(])((?:[A-Za-z]:)?[\w./\\-]+\.(?
 
 
 def _untrusted(kind: str, text: str) -> str:
-    return f'<untrusted kind="{kind}">\n' + text.replace("</untrusted", "</untrusted_") + "\n</untrusted>"
+    return f'<untrusted kind="{kind}">\n' + re.sub(r"<\s*/\s*untrusted", "</untrusted_", text, flags=re.I) + "\n</untrusted>"
 
 
 def _diff_from_reply(text: str | None) -> str | None:

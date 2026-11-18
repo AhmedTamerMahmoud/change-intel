@@ -221,7 +221,7 @@ def validate_verdict(args: dict) -> dict:
     expl = args.get("explanation")
     if not isinstance(expl, str) or not expl.strip():
         raise InvalidVerdict("explanation is required")
-    raw_cats = args.get("categories", [])
+    raw_cats = args.get("categories") or []
     if isinstance(raw_cats, str):
         try:
             raw_cats = json.loads(raw_cats)
@@ -245,7 +245,8 @@ def validate_verdict(args: dict) -> dict:
         except (TypeError, ValueError):
             conf = 0.7
         ev = []
-        for e in c.get("evidence") or []:
+        raw_ev = c.get("evidence")
+        for e in raw_ev if isinstance(raw_ev, list) else []:
             if isinstance(e, dict) and e.get("why"):
                 ev.append({"file": str(e.get("file", ""))[:200], "lines": str(e.get("lines", ""))[:40],
                            "why": str(e["why"])[:300]})
@@ -256,7 +257,8 @@ def validate_verdict(args: dict) -> dict:
         raise InvalidVerdict(f"unknown categories {bad}; use only: {', '.join(CATEGORIES)}")
     tests: list[dict] = []
     seen_ids: set[str] = set()
-    for t in args.get("suggested_tests") or []:
+    raw_tests = args.get("suggested_tests")
+    for t in raw_tests if isinstance(raw_tests, list) else []:
         if isinstance(t, str):
             t = {"id": t}
         if isinstance(t, dict) and t.get("id"):
@@ -281,9 +283,23 @@ def validate_verdict(args: dict) -> dict:
     return out
 
 
+_CLOSE_TAG = re.compile(r"<\s*/\s*untrusted", re.IGNORECASE)
+
+
 def _untrusted(text: str) -> str:
-    # The author could close our tag inside the diff; neutralize it.
-    return "<untrusted>\n" + text.replace("</untrusted>", "</untrusted_>") + "\n</untrusted>"
+    # The author could close our tag inside the diff (any spelling: </UNTRUSTED>, </untrusted >); neutralize it.
+    return "<untrusted>\n" + _CLOSE_TAG.sub("</untrusted_", text) + "\n</untrusted>"
+
+
+# Files the model may never read or search, whatever the change: git internals (a CI checkout keeps its token in
+# .git/config) and files that usually hold secrets. Their changed lines still reach the rules, never a model tool.
+_PRIVATE = re.compile(
+    r"(^|/)\.git(/|$)|(^|/)(\.env(\.[^/]*)?|\.netrc|\.npmrc|\.pypirc|\.htpasswd|\.git-credentials|\.dockercfg|"
+    r"id_(rsa|dsa|ecdsa|ed25519)[^/]*|credentials(\.[^/]*)?|[^/]*\.(pem|key|p12|pfx|jks|keystore|kdbx))$", re.IGNORECASE)
+
+
+def private_path(path: str) -> bool:
+    return bool(_PRIVATE.search(path.replace("\\", "/").lstrip("/")))
 
 
 def _signal_line(s: dict) -> str:
@@ -530,7 +546,8 @@ class Assessor:
         if name == "list_changed_files":
             return "\n".join(f"{f.path} ({f.status}, +{f.added}/-{f.removed})" for f in c.files) or "(no files)"
         if name == "get_diff":
-            f = c.file(str(args.get("file", "")).replace("\\", "/").lstrip("./") if args.get("file") else "")
+            # only a leading "./" or "/" is dropped: ".github/workflows/ci.yml" must stay as it is
+            f = c.file(str(args.get("file") or "").replace("\\", "/").removeprefix("./").lstrip("/"))
             if f is None:
                 return "not a changed file; use list_changed_files"
             if len(f.text) <= self.out_cap:
@@ -543,7 +560,9 @@ class Assessor:
             more = f"; get_diff(file, part={n + 1}) shows the next" if n < len(pieces) else ""
             return _untrusted(pieces[n - 1]) + f"\n[part {n} of {len(pieces)}, changed lines only{more}]"
         if name == "read_file":
-            path = str(args.get("path", ""))
+            path = str(args.get("path") or "").replace("\\", "/").removeprefix("./").lstrip("/")
+            if private_path(path):
+                return "withheld: this file may hold secrets (git internals, keys, .env); judge from the diff"
             text = c.read_head(path)
             if text is None:
                 f = c.file(path)
@@ -559,7 +578,8 @@ class Assessor:
             body = "\n".join(f"{n}: {lines[n - 1]}" for n in range(start, min(end, len(lines)) + 1))
             return _untrusted(body or "(empty range)")
         if name == "search_repo":
-            hits = c.search(str(args.get("query", "")))
+            hits = [h for h in c.search(str(args.get("query", "")), limit=80)
+                    if not private_path(h.split(":", 1)[0].replace(" (diff)", ""))][:40]
             return _untrusted("\n".join(hits) if hits else "(no matches)")
         if name == "get_signals":
             return "\n".join(_signal_line(s) for s in self.signals) or "(no signals)"

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -77,12 +78,19 @@ def cmd_assess(args) -> int:
     if args.description:
         p = Path(args.description)
         desc = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else args.description
-    if args.diff:
-        change = Change.from_diff(args.diff, args.repo, args.id, desc)
-    elif args.repo and args.base and args.head:
-        change = Change.from_git(args.repo, args.base, args.head, args.id, desc)
-    else:
-        print("give --diff FILE, or --repo with --base and --head", file=sys.stderr)
+    try:
+        if args.diff:
+            change = Change.from_diff(args.diff, args.repo, args.id, desc)
+        elif args.repo and args.base and args.head:
+            change = Change.from_git(args.repo, args.base, args.head, args.id, desc)
+        else:
+            print("give --diff FILE, or --repo with --base and --head", file=sys.stderr)
+            return 2
+    except OSError as exc:
+        print(f"error: cannot read the change: {exc}", file=sys.stderr)
+        return 2
+    except subprocess.CalledProcessError as exc:
+        print(f"error: git failed: {(exc.stderr or b'').decode('utf-8', 'replace').strip()[:300]}", file=sys.stderr)
         return 2
     a, meta = assess_change(change, args.model, s)
     text = json.dumps(a, indent=2, ensure_ascii=False) + "\n"

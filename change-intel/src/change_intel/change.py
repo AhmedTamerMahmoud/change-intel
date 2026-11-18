@@ -43,10 +43,17 @@ class FilePatch:
         return "modified"
 
 
-def _strip(p: str) -> str | None:
-    p = p.split("\t")[0].strip()
+def _unquote(p: str) -> str:
+    """git C-quotes unusual paths ("vues_\\303\\251.py"); decode them back to the real UTF-8 name (same rule as
+    rules/check.py, so the rules, Semgrep, the facts and the model all see one path)."""
     if len(p) >= 2 and p[0] == p[-1] == '"':
-        p = p[1:-1]
+        p = p[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        p = p.encode("latin-1", "ignore").decode("utf-8", "replace")
+    return p
+
+
+def _strip(p: str) -> str | None:
+    p = _unquote(p.split("\t")[0].strip())
     if p == "/dev/null":
         return None
     return p[2:] if p[:2] in ("a/", "b/") else p
@@ -95,9 +102,9 @@ def split_diff(text: str) -> list[FilePatch]:
             elif ln.startswith("deleted file mode"):
                 fp.new_path = None
             elif ln.startswith("rename from "):
-                fp.old_path = ln[len("rename from "):].strip()
+                fp.old_path = _unquote(ln[len("rename from "):].strip())
             elif ln.startswith("rename to "):
-                fp.new_path = ln[len("rename to "):].strip()
+                fp.new_path = _unquote(ln[len("rename to "):].strip())
             elif ln.startswith("Binary files ") or ln == "GIT binary patch":
                 fp.binary = True
             elif (h := _HUNK.match(ln)):
@@ -126,7 +133,9 @@ class Change:
     @classmethod
     def from_git(cls, repo: str | Path, base: str, head: str, change_id: str | None = None,
                  description: str = "") -> "Change":
-        r = _git(repo, "diff", "--no-color", "--no-ext-diff", "-M", f"{base}...{head}")
+        # quotepath off: real UTF-8 names; no textconv: the bytes in the repo, not a converted view
+        r = _git(repo, "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+                 f"{base}...{head}")
         text = r.stdout.decode("utf-8", "replace")
         return cls(change_id or f"{base[:12]}..{head[:12]}", text, split_diff(text), Path(repo), head, description)
 
@@ -182,7 +191,8 @@ class Change:
         if not query:
             return hits
         if self.repo is not None and self.head:
-            r = _git(self.repo, "grep", "-n", "-I", "-F", "-i", "-e", query, self.head, "--", check=False)
+            r = _git(self.repo, "-c", "core.quotepath=off", "grep", "-n", "-I", "-F", "-i", "-e", query, self.head,
+                     "--", check=False)
             for ln in r.stdout.decode("utf-8", "replace").splitlines():
                 ln = ln.split(":", 1)[1] if ln.startswith(self.head + ":") else ln
                 hits.append(ln[:240])
