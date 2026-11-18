@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 16 Nov 2026.
+Last updated: 18 Nov 2026.
 
 ## 1. What this is
 
@@ -30,7 +30,7 @@ agreement.
 - Public open-source and intentionally vulnerable apps only. **Never put customer code or data in this
   repo, in a benchmark case, or in a prompt to a hosted model.**
 - **Model size limit:** 350B total parameters or fewer for the complete project (for Mixture-of-Experts
-  models, count total parameters, not active ones). GLM-4.7 is 355B: only with management's approval.
+  models, count total parameters, not active ones). GLM-4.7 is 355B: only with management's approval (given 18 Nov).
 - Plans and reports go to the organizer (Teif Alqurashi) and the supervisor only.
 - Budget: USD 100 per team. Check with the team before spending any money (API credit, etc.).
 
@@ -279,11 +279,28 @@ rate is noisy). The 15 Nov tuning (fix label, second look, categories) fits dev 
 - Result files: `change-intel/benchmark/results/20261114-134617_none.json` (rules only) and
   `20261114-134638_qwen3-8b.json`. The qwen3:8b holdout score is above (16 Nov).
 
-**Hosted models (OpenRouter):** the provider works (checked on single cases with GLM-4.7 and
-Qwen3-235B, ~$0.002–0.003 per case, so ~$0.30 per full dev run). Full runs are **blocked**: the
-organizers' key has a $100 spending limit but the account has $0 credit, so requests fail with HTTP
-402. Being clarified with the organizers. Candidate models under 350B: `qwen/qwen3-235b-a22b-2507`
-(first choice), `openai/gpt-oss-120b`, `qwen/qwen3-30b-a3b-instruct-2507`.
+**Hosted model: GLM-4.7 (18 Nov).** Management approved GLM-4.7 (355B, over the 350B limit) on 18 Nov.
+OpenRouter credit works. Chosen hosted model: `openrouter:z-ai/glm-4.7` (1 pass each, so not yet 3 repeats).
+
+| GLM-4.7 (1 pass) | Dev (107) | Holdout (45) | qwen3:8b holdout (3 repeats) | Target |
+|---|---|---|---|---|
+| Detection recall | 98.6% | 90.3% | 83.9% | ≥ 90% |
+| False-alarm rate | 8.6% | 7.1% | 33.3% | ≤ 15% |
+| Category F1 | 0.838 | 0.738 | 0.664 | ≥ 0.80 |
+| Risk within one | 98.1% | 91.1% | 83.0% | ≥ 85% |
+| Test-selection recall | 95.4% | 83.0% | 87.9% | ≥ 90% |
+| Guard invariant | 100% | 100% | 100% | 100% |
+| Model fallbacks | 1 (of 107) | 0 (of 45) | 0 | 0 |
+| Time per case | 17.1 s | 12.8 s | 13.1 s | |
+| Cost per run | $0.35 | $0.13 | free | |
+
+Result files: `20261118-071429_openrouter-z-ai-glm-4.7.json` (dev), `20261118-081146_openrouter-z-ai-glm-4.7.json`
+(holdout). On dev GLM-4.7 is only a little better than qwen3:8b; on unseen data it is much better (false
+alarms 33% → 7%, detection 84% → 90%). Still short on the holdout: category F1 and test-selection recall.
+The dev run had 1 model fallback, so it is not a clean model measurement; repeat it. One pass on 45 cases
+(14 harmless) is noisy. The holdout is now scored for GLM-4.7: do not tune on it.
+Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
+rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
 ## 7. Milestones
 
@@ -297,9 +314,9 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
 
 ## 8. Next steps (in order)
 
-1. **Model comparison on dev:** Qwen3-235B and gpt-oss-120b on OpenRouter once credit is available,
-   against the qwen3:8b and rules-only numbers above. Until then only qwen3:8b is used. The qwen3:8b
-   holdout score is done (16 Nov): false alarms (33%) are the main gap on unseen data. Work on them on dev.
+1. **Hosted model: GLM-4.7** (approved by management, 18 Nov). Repeat the dev run 3 times (first run had
+   1 fallback). qwen3:8b stays the local, private default; its false alarms (33% on holdout) are the main
+   gap on unseen data. Work on category recall and test-selection recall on dev only.
 2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
    packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
