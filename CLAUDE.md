@@ -50,7 +50,9 @@ change-intel/
     facts.py                  change facts: languages, dependency changes, Docker/IaC/CI files
     guard.py                  builds the final assessment, asserts the invariants
     policy.py                 reads the test catalogue
-    engine.py, cli.py         library API and `change-intel assess | check`
+    engine.py, cli.py         library API and `change-intel assess | merge-check | depfix | check`
+    merge_check.py            M3: logic bugs that appear only when two branches are merged
+    depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
                               semgrep/ (48 rules), check.py (rule runner, also a CLI)
@@ -240,6 +242,11 @@ lost and the floor is unchanged. Category F1 0.723 → 0.835 (precision 63% → 
 definitions) was reverted: qwen3:8b then called 25 more CVE fixes neutral (detection 85.7%, file
 `20261115-195227_qwen3-8b.json`). Result file of the kept code: `20261115-211734_qwen3-8b.json`.
 
+**M3 first versions (18 Nov, branch `claude/peaceful-hopper-b7sz45`):** `change-intel merge-check` and
+`change-intel depfix`, both deterministic, no model needed, documented in `docs/m3-merge-check-and-depfix.md`.
+Tested on throw-away git repos (`tests/engine/test_merge_check.py`, `test_depfix.py`); **not yet measured on real
+history or in the benchmark**, and neither is wired into CI yet.
+
 **Remaining gaps:** false alarms are a few ordinary bug fixes / decoys labelled `security_fix`; CVE fixes
 have the lowest category F1 (0.75).
 Labels flagged for review by the benchmark owner (not changed): ghost-private-fields, nodebb-api-token,
@@ -334,7 +341,8 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 5. **Safe fallback:** if the engine is unsure or fails, run all tests (already done in CI via the
    fail-closed wrapper; keep it).
 6. **Try it on real history** of one or two open-source projects: all tests vs selected tests.
-7. **Later (M3), team lead's two capabilities, designed but not built:**
+7. **M3, team lead's two capabilities, first versions built 18 Nov (see `docs/m3-merge-check-and-depfix.md`); next: try
+   them on real open-source history, add a benchmark of merge pairs and upgrade cases, wire into CI:**
    - *Merge logic-bug check:* two branches that each pass alone but break each other when merged,
      with no git conflict (e.g. one moves auth to per-route decorators, the other adds a route).
      Plan: map what each branch changed, flag where one uses what the other changed, assess and test

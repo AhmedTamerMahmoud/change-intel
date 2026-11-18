@@ -1,0 +1,247 @@
+"""Dependency auto-fix. Real git repos, a fake 'library' driven by the manifest, a scripted model. No network."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from change_intel import depfix
+from change_intel.cli import main as cli_main
+from change_intel.depfix import Stage, bump_text, candidate_versions, check_diff, find_entries, fixed_version_from_osv
+from change_intel.llm import FakeProvider
+
+ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+PY = sys.executable
+
+# the "tests": library behaviour is a function of the version pinned in requirements.txt
+RUN_TESTS = '''import re, sys
+ver = re.search(r"mylib==([\\d.]+)", open("requirements.txt").read()).group(1)
+src = open("app.py").read()
+if int(ver.split(".")[0]) >= 2 and "new_api(" not in src:
+    print('Traceback:\\n  File "app.py", line 3, in main\\nAttributeError: old_api was removed in mylib 2')
+    sys.exit(1)
+if "old_api(" not in src and "new_api(" not in src:
+    sys.exit(1)
+'''
+SCAN = '''import re, sys
+ver = re.search(r"mylib==([\\d.]+)", open("requirements.txt").read()).group(1)
+sys.exit(1 if tuple(map(int, ver.split("."))) < (1, 1, 0) else 0)
+'''
+
+
+def git(repo, *args):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env={**os.environ, **ENV})
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.fixture
+def repo(tmp_path):
+    r = tmp_path / "repo"
+    (r / "tests").mkdir(parents=True)
+    git(r, "init", "-q", "-b", "main")
+    (r / "requirements.txt").write_text("flask==3.0.0\nmylib==1.0.0\nflask-cors==4.0.0\n")
+    (r / "app.py").write_text("import mylib\n\n\ndef main():\n    return mylib.old_api()\n")
+    (r / "run_tests.py").write_text(RUN_TESTS)
+    (r / "scan.py").write_text(SCAN)
+    (r / "tests" / "test_app.py").write_text("def test_ok():\n    assert True\n")
+    git(r, "add", "-A")
+    git(r, "commit", "-q", "-m", "init")
+    return r
+
+
+STAGES = [Stage("test", f"{PY} run_tests.py"), Stage("scan", f"{PY} scan.py")]
+FIX_APP = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,5 +1,5 @@\n import mylib\n \n \n def main():\n"
+           "-    return mylib.old_api()\n+    return mylib.new_api()\n")
+FIX_TEST = ("diff --git a/tests/test_app.py b/tests/test_app.py\n--- a/tests/test_app.py\n+++ b/tests/test_app.py\n"
+            "@@ -1,2 +1,2 @@\n def test_ok():\n-    assert True\n+    pass\n")
+
+
+def fake(*texts):
+    return FakeProvider([{"text": t} for t in texts])
+
+
+# --------------------------------------------------------------------------- end to end
+
+def test_minor_upgrade_is_verified_and_only_touches_the_manifest(repo, tmp_path):
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["1.1.0"], out_dir=tmp_path / "out")
+    assert r["status"] == "verified" and r["branch"] == "change-intel/depfix/mylib-1.1.0"
+    assert git(repo, "show", f"{r['branch']}:requirements.txt") == "flask==3.0.0\nmylib==1.1.0\nflask-cors==4.0.0\n"
+    assert git(repo, "diff", "--name-only", "main", r["branch"]).split() == ["requirements.txt"]
+    assert (tmp_path / "out" / "depfix.patch").exists()
+    assert "Not merged automatically" in (tmp_path / "out" / "PR.md").read_text()
+    assert r["never_auto_merge"] is True and r["patch_risk"]["risk_level"]
+    assert git(repo, "branch", "--show-current").strip() == "main"
+    assert "mylib==1.0.0" in (repo / "requirements.txt").read_text()      # user's checkout untouched
+
+
+def test_smallest_passing_version_wins(repo):
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0", "1.1.0"])
+    # 2.0.0 is tried first as given and fails (no model); 1.1.0 then passes
+    assert [a["result"] for a in r["attempts"]] == ["stage_failed", "verified"] and r["version"] == "1.1.0"
+
+
+def test_breaking_upgrade_without_model_changes_nothing(repo):
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"])
+    assert r["status"] == "failed" and r["branch"] is None
+    assert git(repo, "branch", "--list", "change-intel/*").strip() == ""
+    assert git(repo, "status", "--porcelain").strip() == ""
+
+
+def test_model_repairs_code_and_the_fix_is_verified(repo, tmp_path):
+    prov = fake("```diff\n" + FIX_APP + "```")
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=prov, out_dir=tmp_path / "o")
+    assert r["status"] == "verified"
+    assert sorted(git(repo, "diff", "--name-only", "main", r["branch"]).split()) == ["app.py", "requirements.txt"]
+    att = r["attempts"][0]
+    assert att["repairs"][0]["result"] == "applied" and "new_api" in att["repairs"][0]["diff"]
+    prompt = prov.requests[0]["messages"][0]["content"]
+    assert "<untrusted" in prompt and "app.py" in prompt          # failing output + named file, wrapped
+    assert "Code changes the upgrade needed" in (tmp_path / "o" / "PR.md").read_text()
+
+
+def test_model_patch_that_edits_tests_is_rejected(repo):
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=fake(FIX_TEST))
+    assert r["status"] == "failed"
+    assert r["attempts"][0]["result"] == "patch_rejected"
+    assert "existing tests" in r["attempts"][0]["violations"][0]
+    assert (repo / "tests" / "test_app.py").read_text().count("assert True") == 1
+
+
+def test_model_garbage_or_none_is_harmless(repo):
+    for reply in ("NONE", "I think you should upgrade the code.", "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"):
+        r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=fake(reply))
+        assert r["status"] == "failed"
+
+
+def test_broken_baseline_stops_before_any_change(repo):
+    (repo / "app.py").write_text("x = 1\n")
+    git(repo, "commit", "-qam", "break")
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["1.1.0"])
+    assert r["status"] == "baseline_broken" and r["attempts"] == []
+
+
+def test_needs_a_test_stage(repo):
+    r = depfix.run_depfix(repo, "mylib", stages=[Stage("build", f"{PY} -c pass")], to=["1.1.0"])
+    assert r["status"] == "no_tests_configured"
+
+
+def test_scan_stage_must_pass_after_upgrade(repo):
+    # 1.0.5 is still "vulnerable" for the scan script (< 1.1.0): tests pass, scan fails -> not verified
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["1.0.5"])
+    assert r["status"] == "failed" and r["attempts"][0]["stages"][-1]["stage"] == "scan"
+
+
+def test_package_not_in_manifests(repo):
+    assert depfix.run_depfix(repo, "nothere", stages=STAGES, to=["1.0.0"])["status"] == "not_found"
+
+
+def test_cli_exit_codes_and_files(repo, tmp_path, capsys):
+    out = tmp_path / "o"
+    args = ["depfix", "--repo", str(repo), "--package", "mylib", "--to", "1.1.0", "--out-dir", str(out),
+            "--stage", f"test={PY} run_tests.py", "--stage", f"scan={PY} scan.py"]
+    assert cli_main(args) == 0 and (out / "depfix.json").exists()
+    assert cli_main(["depfix", "--repo", str(repo), "--package", "mylib", "--to", "9.9.9",
+                     "--stage", f"test={PY} -c 'import sys; sys.exit(1)'"]) == 4
+
+
+# --------------------------------------------------------------------------- the guard
+
+def mdiff(path, old, new):
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,3 @@\n{old}{new}"
+
+
+def test_guard_allows_target_upgrade_only():
+    d = mdiff("requirements.txt", "-mylib==1.0.0\n", "+mylib==1.1.0\n")
+    assert check_diff(d, "mylib") == []
+    assert check_diff(d, "MyLib") == []
+
+
+def test_guard_blocks_other_dependency_downgrade_removal():
+    assert any("another dependency" in v for v in check_diff(mdiff("requirements.txt", "-flask==3.0.0\n", "+flask==3.1.0\n"), "mylib"))
+    assert any("downgraded" in v for v in check_diff(mdiff("requirements.txt", "-mylib==1.1.0\n", "+mylib==1.0.0\n"), "mylib"))
+    assert any("removed" in v for v in check_diff(mdiff("requirements.txt", "-mylib==1.1.0\n", ""), "mylib"))
+
+
+@pytest.mark.parametrize("path", [".github/workflows/ci.yml", "policy/tests.toml", "rules/content.toml",
+                                  "ci/gate.py", ".trivyignore", "app/.semgrepignore"])
+def test_guard_blocks_protected_paths(path):
+    assert any("must not change" in v for v in check_diff(mdiff(path, "-a\n", "+b\n"), "mylib"))
+
+
+@pytest.mark.parametrize("path", ["tests/test_a.py", "src/foo.test.ts", "app/__tests__/x.js", "test_x.py", "conftest.py"])
+def test_guard_blocks_editing_existing_tests(path):
+    assert any("existing tests" in v for v in check_diff(mdiff(path, "-a\n", "+b\n"), "mylib"))
+
+
+def test_guard_allows_a_new_test_file_but_not_a_skip():
+    new = "diff --git a/tests/test_new.py b/tests/test_new.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/test_new.py\n@@ -0,0 +1,2 @@\n+def test_x():\n+    assert 1\n"
+    assert check_diff(new, "mylib") == []
+    skip = new.replace("+def test_x", "+@pytest.mark.skip\n+def test_x").replace("-0,0 +1,2", "-0,0 +1,3")
+    assert any("skip" in v for v in check_diff(skip, "mylib"))
+    assert any("skip" in v for v in check_diff(mdiff("src/a.py", "-x = 1\n", "+x = 1  # xfail\n"), "mylib"))
+
+
+def test_guard_limits_patch_size():
+    body = "".join(f"+line{i}\n" for i in range(300))
+    d = f"diff --git a/src/big.py b/src/big.py\nnew file mode 100644\n--- /dev/null\n+++ b/src/big.py\n@@ -0,0 +1,300 @@\n{body}"
+    assert any("limit" in v for v in check_diff(d, "mylib"))
+    assert check_diff(d, "mylib", max_lines=400) == []
+
+
+def test_guard_ignores_lockfile_churn():
+    d = mdiff("package-lock.json", "-\"a\": 1\n", "+\"a\": 2\n")
+    assert check_diff(d, "mylib") == []
+
+
+# --------------------------------------------------------------------------- manifests and versions
+
+def test_bump_requirements_keeps_style_and_does_not_hit_lookalikes():
+    t = "flask==3.0.0\nflask-cors==4.0.0\nFlask[async]>=2.0 ; python_version>'3.8'  # note\n"
+    out = bump_text(t, "requirements", "flask", "3.1.2")
+    assert out.splitlines()[0] == "flask==3.1.2" and out.splitlines()[1] == "flask-cors==4.0.0"
+    assert out.splitlines()[2].startswith("Flask[async]>=3.1.2 ; python_version")
+
+
+def test_bump_pyproject_and_package_json():
+    py = 'dependencies = [\n  "Django>=4.2,<5",\n  "requests==2.31.0",\n  "django-cors>=1",\n]\n'
+    out = bump_text(py, "pyproject", "django", "4.2.9")
+    assert '"Django>=4.2.9,<5"' in out and '"django-cors>=1"' in out and "requests==2.31.0" in out
+    pj = '{"dependencies": {"lodash": "^4.17.20", "lodash-es": "^4.0.0", "express": "4.18.0"}}'
+    out = bump_text(pj, "package_json", "lodash", "4.17.21")
+    assert '"lodash": "^4.17.21"' in out and '"lodash-es": "^4.0.0"' in out
+
+
+def test_find_entries(tmp_path):
+    (tmp_path / "requirements.txt").write_text("Django_Rest-Framework==3.14.0\n")
+    (tmp_path / "package.json").write_text('{"dependencies": {"lodash": "~4.17.0"}}')
+    e = find_entries(tmp_path, ["requirements.txt", "package.json"], "django-rest-framework")
+    assert [(x.kind, x.version) for x in e] == [("requirements", "3.14.0")]
+    assert find_entries(tmp_path, ["package.json"], "lodash")[0].version == "4.17.0"
+
+
+def test_candidates_smallest_upgrade_first_no_prereleases():
+    data = {"releases": {v: [] for v in ["1.0.0", "1.2.0", "1.2.1", "1.3.0rc1", "1.9.0", "2.0.0", "2.1.0", "0.9.0"]}}
+    assert candidate_versions("pypi", "x", "1.0.0", "1.2.1", lambda url, payload=None: data) == ["1.2.1", "1.9.0", "2.0.0"]
+    assert candidate_versions("pypi", "x", "1.0.0", None, lambda url, payload=None: data, limit=2) == ["1.2.0", "1.2.1"]
+
+
+def test_osv_fixed_version_is_the_highest_needed():
+    osv = {"vulns": [
+        {"affected": [{"package": {"name": "mylib"}, "ranges": [{"events": [{"introduced": "0"}, {"fixed": "1.2.0"}]}]}]},
+        {"affected": [{"package": {"name": "mylib"}, "ranges": [{"events": [{"introduced": "0"}, {"fixed": "1.4.1"}, ]}]}]},
+        {"affected": [{"package": {"name": "other"}, "ranges": [{"events": [{"fixed": "9.0.0"}]}]}]},
+    ]}
+    assert fixed_version_from_osv("pypi", "mylib", "1.0.0", lambda url, payload=None: osv) == "1.4.1"
+    assert fixed_version_from_osv("pypi", "mylib", "1.0.0", lambda url, payload=None: {}) is None
+
+
+def test_lookup_failure_fails_closed(repo):
+    def boom(url, payload=None):
+        raise OSError("offline")
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, fetch=boom)
+    assert r["status"] == "no_candidates" and r["branch"] is None
