@@ -64,7 +64,7 @@ class OpenRouterSettings:
     max_tokens: int = 4096
     temperature: float = 0.1
     reasoning: bool = False           # off: hidden reasoning tokens are billed as output
-    timeout_seconds: float = 300.0
+    timeout_seconds: float = 90.0     # a normal answer takes 10-30 s; a stuck request is retried sooner
     retries: int = 3                  # on HTTP 429 / 5xx / timeouts, with backoff
     # USD per million tokens (input, output), used only when OpenRouter does not report the cost
     prices: dict = field(default_factory=lambda: {
@@ -92,6 +92,11 @@ class AgentSettings:
     # own risk is below medium), ask one narrow second question: does the diff show a security control being
     # added or corrected? "No" drops the label. Needs a provider that can force JSON output.
     confirm_fix_label: bool = True
+    # After the verdict, one focused question for a change the model found security-relevant: which of the 11
+    # areas do the changed lines touch? Each area must quote a changed line that exists in the diff. Adds
+    # areas only (the verdict's own categories stay); the guard still decides what is reported. Needs a
+    # provider that can force JSON output.
+    classify_areas: bool = False
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     max_signals_in_prompt: int = 40

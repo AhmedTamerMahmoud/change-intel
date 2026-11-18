@@ -286,6 +286,7 @@ class OpenRouterProvider:
     """OpenAI-style /chat/completions on OpenRouter. Large context, so the agent uses the normal budget."""
 
     small = False
+    direct = True  # can force JSON output: the agent asks for the verdict directly, without a tool loop
 
     def __init__(self, model: str, cfg: OpenRouterSettings, client: httpx.Client | None = None,
                  key: str | None = None):
@@ -349,13 +350,29 @@ class OpenRouterProvider:
                 raise LLMError(last)
         raise LLMError(last)
 
+    def _payload(self, system: str, messages: list[dict]) -> dict:
+        return {"model": self.model, "messages": self._convert(system, messages),
+                "max_tokens": self.cfg.max_tokens, "temperature": self.cfg.temperature,
+                "reasoning": {"enabled": bool(self.cfg.reasoning)}, "usage": {"include": True}}
+
+    def structured(self, system: str, messages: list[dict], schema: dict) -> Reply:
+        """One reply with no tools, constrained to JSON matching `schema` (OpenAI-style `response_format`).
+        `require_parameters` makes OpenRouter pick only a provider that honours it, so the constraint is
+        never silently dropped."""
+        payload = self._payload(system, messages)
+        payload["response_format"] = {"type": "json_schema",
+                                      "json_schema": {"name": "answer", "strict": False, "schema": schema}}
+        payload["provider"] = {"require_parameters": True}
+        return self._reply(self._post(payload), messages)
+
     def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
-        payload: dict = {"model": self.model, "messages": self._convert(system, messages),
-                         "max_tokens": self.cfg.max_tokens, "temperature": self.cfg.temperature,
-                         "reasoning": {"enabled": bool(self.cfg.reasoning)}, "usage": {"include": True}}
+        payload = self._payload(system, messages)
         if tools:
             payload["tools"] = [{"type": "function", "function": t} for t in tools]
-        data = self._post(payload)
+        return self._reply(self._post(payload), messages)
+
+    @staticmethod
+    def _reply(data: dict, messages: list[dict]) -> Reply:
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
         text = _THINK.sub("", msg.get("content") or "").strip()

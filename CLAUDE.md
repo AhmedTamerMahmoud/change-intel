@@ -301,6 +301,13 @@ Result files: `20261118-071429_openrouter-z-ai-glm-4.7.json` (dev), `20261118-08
 alarms 33% → 7%, detection 84% → 90%). Still short on the holdout: category F1 and test-selection recall.
 The dev run had 1 model fallback, so it is not a clean model measurement; repeat it. One pass on 45 cases
 (14 harmless) is noisy. The holdout is now scored for GLM-4.7: do not tune on it.
+**GLM-4.7 direct mode (18 Nov, branch `glm-direct-mode`).** OpenRouter now forces JSON and runs in direct mode (no tool
+loop): ~3.6k input tokens per case instead of ~17k; 3 dev passes cost $1.21 (tool loop, 107 cases: $1.05). Dev, 113 cases, 3 passes, 0 fallbacks: detection 98.3%, false alarms 2.9%, category F1 0.846, risk
+within one 98.8%, test recall 94.0%, same risk in all runs 94.7% (file `20261118-180855_openrouter-z-ai-glm-4.7.json`;
+the old tool loop on the 107 old cases scored 99.1 / 4.8 / 0.845 / 98.1 / 95.1, file `20261118-092330_...`).
+An optional area classifier (`agent.classify_areas`, default off) was tested on the same cases, 3 passes: detection 96.2%,
+category F1 0.837, test recall 94.6%, +13% cost, 1 fallback. No gain, so it stays off. The OpenRouter request timeout
+is now 90 s (GLM has random slow spikes of 100-300 s). The holdout was not rerun.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

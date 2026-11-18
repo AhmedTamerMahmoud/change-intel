@@ -42,7 +42,8 @@ uv run pytest benchmark/tests
 Scorer options: `--split dev|holdout|all` (default all), `--repeat N` (run each case N times; the
 report adds a stability figure), `--case ID` (repeatable, globs work: `--case 'planted-*'`),
 `--engine auto|change_intel|builtin`, `--no-title` (do not pass the PR title), `--no-save`,
-`--quiet`. It calls `change_intel.assess_with_meta` (or `assess`) with
+`--quiet`, `--config PATH` (a TOML file of engine settings, to compare two settings on the same cases; the
+path is saved in the result file). It calls `change_intel.assess_with_meta` (or `assess`) with
 `{"diff": <patch path>, "id": <case id>, "description": <title>}`. If the engine package cannot be
 imported it falls back to a small built-in keyword baseline, so the scorer always runs and the
 real engine has a floor to beat. Exit code 2 means the guard invariant was below 100%.

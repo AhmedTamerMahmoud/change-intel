@@ -139,10 +139,11 @@ class BuiltinBaseline:
 class ChangeIntelEngine:
     """Adapter around the real engine (workstream A)."""
 
-    def __init__(self, module, model: str, with_title: bool):
+    def __init__(self, module, model: str, with_title: bool, settings=None):
         self.mod = module
         self.model = model
         self.with_title = with_title
+        self.settings = settings        # None = the engine's own defaults (config.toml)
         self.name = f"change_intel {getattr(module, '__version__', '?')}"
 
     def assess(self, case: Case) -> tuple[dict, dict]:
@@ -150,12 +151,12 @@ class ChangeIntelEngine:
         if self.with_title and case.title:
             change["description"] = case.title
         if hasattr(self.mod, "assess_with_meta"):
-            a, meta = self.mod.assess_with_meta(change, self.model)
+            a, meta = self.mod.assess_with_meta(change, self.model, self.settings)
             return a, meta or {}
-        return self.mod.assess(change, self.model), {}
+        return self.mod.assess(change, self.model, self.settings), {}
 
 
-def make_engine(kind: str, model: str, catalogue: Catalogue, with_title: bool):
+def make_engine(kind: str, model: str, catalogue: Catalogue, with_title: bool, config: Path | None = None):
     if kind in ("auto", "change_intel"):
         try:
             import change_intel  # type: ignore
@@ -164,7 +165,11 @@ def make_engine(kind: str, model: str, catalogue: Catalogue, with_title: bool):
                 raise SystemExit(f"change_intel is not importable ({exc}): run from change-intel/ with `uv run`")
             print(f"note: change_intel not importable ({exc})", file=sys.stderr)
         else:
-            return ChangeIntelEngine(change_intel, model, with_title)
+            settings = None
+            if config is not None:
+                from change_intel.config import load_settings  # type: ignore
+                settings = load_settings(config)
+            return ChangeIntelEngine(change_intel, model, with_title, settings)
     if model not in ("none", "builtin"):
         print(f"note: using the builtin baseline, which ignores --model {model}", file=sys.stderr)
     return BuiltinBaseline(catalogue)
@@ -480,6 +485,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--case", action="append", default=[], metavar="ID", help="case id or glob; repeatable")
     ap.add_argument("--engine", default="auto", choices=["auto", "change_intel", "builtin"])
     ap.add_argument("--no-title", action="store_true", help="do not pass the PR title to the engine")
+    ap.add_argument("--config", type=Path, default=None,
+                    help="engine settings file to use instead of change-intel/config.toml (to compare settings)")
     ap.add_argument("--cases-dir", type=Path, default=CASES_DIR)
     ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     ap.add_argument("--no-save", action="store_true", help="print only, do not write a results file")
@@ -493,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no cases matched", file=sys.stderr)
         return 1
     catalogue = load_catalogue()
-    engine = make_engine(args.engine, args.model, catalogue, not args.no_title)
+    engine = make_engine(args.engine, args.model, catalogue, not args.no_title, args.config)
     started = datetime.now(timezone.utc)
     runs = run(cases, engine, catalogue, args.repeat, args.quiet)
 
@@ -513,6 +520,7 @@ def main(argv: list[str] | None = None) -> int:
         "cases": len(cases),
         "case_filter": args.case,
         "with_title": not args.no_title,
+        "config": str(args.config) if args.config else None,
         "platform": f"{platform.system()} {platform.machine()} python {platform.python_version()}",
         "metrics": metrics,
         "targets": {k: {"op": op, "value": v} for k, (op, v) in TARGETS.items()},
@@ -525,7 +533,8 @@ def main(argv: list[str] | None = None) -> int:
     print(report(result))
     if not args.no_save:
         args.out_dir.mkdir(parents=True, exist_ok=True)
-        out = args.out_dir / f"{started.strftime('%Y%m%d-%H%M%S')}_{safe_name(args.model)}.json"
+        tag = f"_{safe_name(Path(args.config).stem)}" if args.config else ""   # two runs started in the same second must not share a file
+        out = args.out_dir / f"{started.strftime('%Y%m%d-%H%M%S')}_{safe_name(args.model)}{tag}.json"
         out.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"\nresults: {out}")
     return 0 if metrics["guard_invariant"] == 1.0 else 2
