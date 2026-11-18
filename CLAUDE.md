@@ -60,6 +60,7 @@ change-intel/
   ci/                         GitHub Actions templates, gate/guard scripts, two-user authz tester
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
   benchmark/                  158 labelled cases, scorer, labelling guide, results/
+  feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
   tests/                      engine + rules tests
 ```
 
@@ -335,7 +336,8 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 ## 8. Next steps (in order)
 
 1. **Hosted model: GLM-4.7** (approved by management, 18 Nov). Repeat the dev run 3 times (first run had
-   1 fallback). qwen3:8b stays the local, private default; its false alarms (33% on holdout) are the main
+   1 fallback). Run the feature pack (`feature_pack/README.md`, ~$0.40 for `--repeat 3`): every feature end to
+   end, with a canary check that no secret reaches the model. qwen3:8b stays the local, private default; its false alarms (33% on holdout) are the main
    gap on unseen data. Work on category recall and test-selection recall on dev only.
 2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
