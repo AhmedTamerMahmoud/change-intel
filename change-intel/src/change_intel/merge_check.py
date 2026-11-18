@@ -1,71 +1,69 @@
 """Merge logic-bug check: two branches that each pass alone but break each other once merged.
 
 Git reports textual conflicts only. This module finds the cases where the merge is clean but the result is
-wrong, by comparing what each branch changed against what the other branch added:
+wrong, by comparing what each branch changed against what the other branch newly wrote:
 
   removed_symbol_used    A removes or renames a function/class/export, B's new code uses it
-  signature_mismatch     A changes a function signature, B's new code calls it the old way (Python)
-  control_gap            A rolls a control (e.g. a decorator) out over existing routes, B adds a route without it
-  duplicate_definition   both add a function with the same name to a file: the later one silently wins
-  syntax_error           the merged file no longer parses (each branch parsed alone)
-  emergent_risk          the merged change is riskier, or touches a new security area, than either branch alone
-  tests_fail_after_merge the test command passes on both branches and fails on the merge result
+  signature_mismatch     A changes a function or constructor signature, B's new call does not fit it (Python)
+  control_gap            A rolls a control (a decorator) out over existing routes, B adds a route there without it
+  duplicate_definition   both add a top-level function/class with the same name to one file: the later one wins
+  syntax_error           the merged file no longer parses although each branch parses alone
+  emergent_risk          the engine rates the merged change higher, or in a new security area, than either branch
+  tests_fail_after_merge the test command fails on the merge result (re-run on each branch to show they pass alone)
 
 Hard rule (same as the guard): this only adds findings and raises risk. It never lowers a risk or removes a
-test. Everything it reads is untrusted data; nothing from the repo is executed except the optional,
-caller-supplied test command, which runs in a throw-away worktree of the merge result.
+test. Everything read from the repo is untrusted data; nothing from the repo is executed except the optional,
+caller-supplied test command, which runs in a throw-away worktree.
 
-Analysis is deterministic. Python gets the deep checks (ast); JavaScript/TypeScript gets the removed-export
-check. Other languages get the merge-result assessment and the test run only.
+Deterministic. Python gets the deep checks (ast); JavaScript/TypeScript gets the removed-export check; every
+language gets the merge-result assessment and the test run. Matching is by name (no type information): when the
+name is defined more than once in the repo the finding is kept but downgraded to medium and says so.
 """
 
 from __future__ import annotations
 
 import ast
 import re
-import shlex
-import subprocess
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .change import Change, FilePatch
-from .config import RISKS, Settings, load_settings, max_risk, risk_rank
+from .config import Settings, load_settings, max_risk, risk_rank
+from .proc import BOT_IDENTITY, git, run_cmd, split_cmd
 
 SECURITY_WORDS = re.compile(
     r"auth|login|logout|permission|perm_|session|token|csrf|acl|role|admin|crypto|verify|sanitiz|escape|"
     r"password|secret|owner|policy|guard|csp|cors", re.I)
-ROUTE_METHODS = {"route", "get", "post", "put", "delete", "patch", "head", "options", "api_route", "websocket",
-                 "api_view", "action"}
+ROUTE_METHODS = {"route", "get", "post", "put", "delete", "patch", "head", "options", "api_route", "websocket"}
+NOT_CONTROLS = {"staticmethod", "classmethod", "property", "wraps", "cache", "lru_cache", "cached_property",
+                "abstractmethod", "override", "overload"}
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
-_GIT_ENV = {"GIT_AUTHOR_NAME": "change-intel", "GIT_AUTHOR_EMAIL": "change-intel@localhost",
-            "GIT_COMMITTER_NAME": "change-intel", "GIT_COMMITTER_EMAIL": "change-intel@localhost"}
 
 
 class MergeCheckError(Exception):
     pass
 
 
-# =========================================================================== git helpers
-
-def _git(repo: Path, *args: str, check: bool = True, env: dict | None = None) -> subprocess.CompletedProcess:
-    import os
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace",
-                       env={**os.environ, **(env or {})})
-    if check and r.returncode != 0:
-        raise MergeCheckError(f"git {' '.join(args[:3])} failed: {r.stderr.strip()[:300]}")
-    return r
+def _git(repo: Path, *args: str, check: bool = True, env: dict | None = None):
+    return git(repo, *args, check=check, env=env, error=MergeCheckError)
 
 
-def _show(repo: Path, rev: str, path: str) -> str | None:
+def _show(repo: Path, rev: str, path: str | None) -> str | None:
+    if not path:
+        return None
     r = _git(repo, "show", f"{rev}:{path}", check=False)
     return r.stdout if r.returncode == 0 else None
 
 
-def _has_def(repo: Path, rev: str, name: str) -> bool:
-    pat = rf"^\s*(async\s+)?(def|class)\s+{re.escape(name)}\b|^\s*{re.escape(name)}\s*="
-    r = _git(repo, "grep", "-n", "-I", "-E", pat, rev, "--", "*.py", check=False)
-    return bool(r.stdout.strip())
+def _grep_count(repo: Path, rev: str, pattern: str, globs: tuple[str, ...]) -> int:
+    r = _git(repo, "grep", "-c", "-I", "-E", pattern, rev, "--", *globs, check=False)
+    return sum(int(ln.rsplit(":", 1)[1]) for ln in r.stdout.splitlines() if ln.rsplit(":", 1)[-1].isdigit())
+
+
+def _py_def_count(repo: Path, rev: str, name: str) -> int:
+    return _grep_count(repo, rev, rf"^\s*(async\s+)?(def|class)\s+{re.escape(name)}\b|^{re.escape(name)}\s*=",
+                       ("*.py",))
 
 
 @dataclass
@@ -73,24 +71,35 @@ class Side:
     name: str          # "A" or "B"
     ref: str
     sha: str
-    change: Change     # base...side
+    change: Change     # merge-base...side
 
     def paths(self, suffixes: tuple[str, ...]) -> list[FilePatch]:
         return [f for f in self.change.files if f.path.endswith(suffixes) or (f.old_path or "").endswith(suffixes)]
 
 
-# =========================================================================== python analysis
+def _finding(kind: str, severity: str, title: str, why: str, evidence: list[dict], category: str | None = None) -> dict:
+    f = {"kind": kind, "severity": severity, "title": title, "why": why, "evidence": evidence}
+    if category:
+        f["category"] = category
+    return f
+
+
+def _line(src: str, no: int) -> str:
+    ls = src.splitlines()
+    return ls[no - 1].strip()[:160] if 0 < no <= len(ls) else ""
+
+
+# =========================================================================== python: definitions
 
 def _sig(fn: ast.FunctionDef | ast.AsyncFunctionDef, drop_first: bool) -> dict:
     a = fn.args
     pos = [x.arg for x in (*a.posonlyargs, *a.args)]
-    defaults = len(a.defaults)
+    n_defaults = len(a.defaults)
     if drop_first and pos:
         pos = pos[1:]
-    required = max(0, len(pos) - defaults)
-    kwonly = [x.arg for x in a.kwonlyargs]
-    kw_required = [x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is None]
-    return {"pos": pos, "required": required, "kwonly": kwonly, "kw_required": kw_required,
+    return {"pos": pos, "required": max(0, len(pos) - n_defaults),
+            "kwonly": [x.arg for x in a.kwonlyargs],
+            "kw_required": [x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults, strict=True) if d is None],
             "vararg": a.vararg is not None, "kwarg": a.kwarg is not None}
 
 
@@ -106,12 +115,16 @@ def _deco_name(d: ast.expr) -> str:
     return ".".join(reversed(parts))
 
 
-def _is_route(decos: list[ast.expr]) -> bool:
-    return any(_deco_name(d).rsplit(".", 1)[-1] in ROUTE_METHODS and "." in _deco_name(d) for d in decos)
+def _is_route(decos: list[str]) -> bool:
+    """`@app.route(...)`, `@router.get(...)`, `@bp.post(...)`: a route decorator on some app/router object."""
+    return any("." in d and d.rsplit(".", 1)[-1] in ROUTE_METHODS for d in decos)
 
 
-def py_defs(src: str) -> dict[str, dict] | None:
-    """qualname -> {sig, decos, route, line}. None when the file does not parse."""
+def py_defs(src: str | None) -> dict[str, dict] | None:
+    """qualname -> {kind: function|method|class, sig, decos, route, line}. {} for no file, None when it does not
+    parse. A class's sig is its constructor's (without self), or None when it has no __init__ of its own."""
+    if src is None:
+        return {}
     try:
         tree = ast.parse(src)
     except (SyntaxError, ValueError):
@@ -122,12 +135,15 @@ def py_defs(src: str) -> dict[str, dict] | None:
         for n in body:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 decos = [_deco_name(d) for d in n.decorator_list]
-                is_static = "staticmethod" in decos
                 out[prefix + n.name] = {
-                    "sig": _sig(n, drop_first=in_class and not is_static), "decos": decos,
-                    "route": _is_route(n.decorator_list), "line": n.lineno}
+                    "kind": "method" if in_class else "function",
+                    "sig": _sig(n, drop_first=in_class and "staticmethod" not in decos),
+                    "decos": decos, "route": _is_route(decos), "line": n.lineno}
             elif isinstance(n, ast.ClassDef):
-                out[prefix + n.name] = {"sig": None, "decos": [], "route": False, "line": n.lineno}
+                init = next((x for x in n.body if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef))
+                             and x.name == "__init__"), None)
+                out[prefix + n.name] = {"kind": "class", "sig": _sig(init, True) if init else None,
+                                        "decos": [], "route": False, "line": n.lineno}
                 visit(n.body, prefix + n.name + ".", True)
 
     visit(tree.body, "", False)
@@ -149,136 +165,125 @@ def _call_fits(sig: dict, call: ast.Call) -> bool | None:
     for k in kws:
         if k not in sig["pos"][n:] and k not in sig["kwonly"] and not sig["kwarg"]:
             return False
-    if n < sig["required"]:
-        missing = sig["pos"][n:sig["required"]]
-        if any(m not in kws for m in missing):
-            return False
-    if any(k not in kws for k in sig["kw_required"]):
+    if any(m not in kws for m in sig["pos"][n:sig["required"]]):
         return False
-    return True
+    return all(k in kws for k in sig["kw_required"])
 
 
-def _uses(src: str, names: set[str], lines: set[int]):
-    """Yield (name, node, kind) for references to `names` on `lines` (kind: 'call' | 'ref')."""
-    try:
-        tree = ast.parse(src)
-    except (SyntaxError, ValueError):
-        return
-    for node in ast.walk(tree):
-        ln = getattr(node, "lineno", None)
-        if ln is None:
-            continue
-        end = getattr(node, "end_lineno", ln) or ln
-        hit = any(x in lines for x in range(ln, min(end, ln + 3) + 1))
-        if not hit:
-            continue
-        if isinstance(node, ast.Call):
-            f = node.func
-            nm = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
-            if nm in names and ln in lines:
-                yield nm, node, "call"
-        elif isinstance(node, ast.Name) and node.id in names and node.lineno in lines:
-            yield node.id, node, "ref"
-        elif isinstance(node, ast.Attribute) and node.attr in names and node.lineno in lines:
-            yield node.attr, node, "ref"
-        elif isinstance(node, ast.ImportFrom) and node.lineno in lines:
-            for al in node.names:
-                if al.name in names:
-                    yield al.name, node, "ref"
+# =========================================================================== python: cross-branch checks
 
-
-def _line(src: str, no: int) -> str:
-    ls = src.splitlines()
-    return ls[no - 1].strip()[:160] if 0 < no <= len(ls) else ""
-
-
-def _finding(kind: str, severity: str, title: str, why: str, a: Side, b: Side, evidence: list[dict],
-             category: str | None = None) -> dict:
-    f = {"kind": kind, "severity": severity, "title": title, "why": why, "evidence": evidence}
-    if category:
-        f["category"] = category
-    return f
-
-
-# --------------------------------------------------------------------------- the two-way checks
-
-def _symbol_changes(repo: Path, base: str, x: Side) -> tuple[dict[str, dict], set[str]]:
-    """What side X did to Python functions: (changed signatures {bare: {old,new,file}}, removed bare names)."""
+def _symbol_changes(repo: Path, base: str, x: Side) -> tuple[dict[str, dict], dict[str, dict]]:
+    """What side X did to Python definitions: ({bare: changed-signature info}, {bare: removal info})."""
     changed: dict[str, dict] = {}
-    removed: set[str] = set()
+    removed: dict[str, dict] = {}
     for f in x.paths((".py",)):
-        old_src = _show(repo, base, f.old_path) if f.old_path else None
-        new_src = _show(repo, x.sha, f.new_path) if f.new_path else None
-        old = py_defs(old_src) if old_src is not None else {}
-        new = py_defs(new_src) if new_src is not None else {}
-        if old is None:
-            continue
-        if new is None:
-            continue  # reported by the syntax check
+        old = py_defs(_show(repo, base, f.old_path))
+        new = py_defs(_show(repo, x.sha, f.new_path))
+        if old is None or new is None:
+            continue  # an unparsable side is the syntax check's business
+        new_bare = {_bare(k) for k in new}
+        module = PurePosixPath(f.old_path or f.path).stem
         for q, d in old.items():
+            nm = _bare(q)
+            if nm.startswith("__") and nm.endswith("__"):
+                continue  # dunders are reached through the class (constructor sig) or the language
             if q not in new:
-                nm = _bare(q)
-                if not any(_bare(k) == nm for k in new) and not _has_def(repo, x.sha, nm):
-                    removed.add(nm)
-            elif d["sig"] is not None and new[q]["sig"] is not None and d["sig"] != new[q]["sig"]:
-                changed[_bare(q)] = {"old": d["sig"], "new": new[q]["sig"], "file": f.path, "qual": q}
+                if nm not in new_bare and _py_def_count(repo, x.sha, nm) == 0:
+                    removed[nm] = {"file": f.path, "kind": d["kind"], "module": module}
+            elif d["sig"] != new[q]["sig"] and new[q]["sig"] is not None and d["sig"] is not None:
+                changed[nm] = {"old": d["sig"], "new": new[q]["sig"], "file": f.path, "qual": q, "kind": d["kind"]}
     return changed, removed
 
 
+def _calls_and_refs(src: str, lines: set[int]):
+    """Nodes that start on one of `lines`: calls (name, node, is_attribute) and references (name, node, base)."""
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError):
+        return [], []
+    calls, refs = [], []
+    for node in ast.walk(tree):
+        if getattr(node, "lineno", None) not in lines:
+            continue
+        if isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Name):
+                calls.append((f.id, node, False))
+            elif isinstance(f, ast.Attribute):
+                calls.append((f.attr, node, True))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):   # not `x = ...`
+            refs.append((node.id, node, None))
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            refs.append((node.attr, node, node.value.id if isinstance(node.value, ast.Name) else ""))
+        elif isinstance(node, ast.ImportFrom):
+            for al in node.names:
+                refs.append((al.name, node, (node.module or "").rsplit(".", 1)[-1]))
+    return calls, refs
+
+
 def _crosscheck_python(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
-    """X changed or removed something; look at what Y newly wrote that depends on it."""
+    """X changed or removed a definition; look at what Y newly wrote that depends on it."""
     changed, removed = _symbol_changes(repo, base, x)
     if not changed and not removed:
         return []
-    names = set(changed) | removed
     out: list[dict] = []
-    seen: set[tuple] = set()
     for f in y.paths((".py",)):
-        if not f.new_path:
-            continue
         src = _show(repo, y.sha, f.new_path)
         if src is None:
             continue
-        for nm, node, kind in _uses(src, names, f.added_lines):
-            key = (nm, f.path, node.lineno)
-            if key in seen:
+        calls, refs = _calls_and_refs(src, f.added_lines)
+        for nm, node, base_name in refs:
+            r = removed.get(nm)
+            if r is None:
                 continue
-            ev = [{"branch": y.name, "file": f.path, "line": node.lineno, "text": _line(src, node.lineno)}]
+            # a bare name, `from module import name`, `module.name`, or `obj.name` for a removed method;
+            # not `other_obj.name` for a removed top-level function (some unrelated attribute)
+            if not (base_name is None or base_name == r["module"] or r["kind"] == "method"):
+                continue
             sec = bool(SECURITY_WORDS.search(nm))
-            if nm in removed:
-                seen.add(key)
-                out.append(_finding(
-                    "removed_symbol_used", "critical" if sec else "high",
-                    f"`{nm}` is removed on {x.name} but used by new code on {y.name}",
-                    f"Branch {x.name} deletes or renames `{nm}`; branch {y.name} adds code that still uses it. "
-                    f"Each branch is fine alone; the merge fails at runtime (NameError/ImportError) or, for a "
-                    f"security helper, loses the check.", x, y, ev, "authorization" if sec else None))
-            elif kind == "call":
-                ch = changed[nm]
-                if _call_fits(ch["new"], node) is False:
-                    seen.add(key)
-                    ev.append({"branch": x.name, "file": ch["file"], "text": f"signature of `{ch['qual']}` changed"})
-                    out.append(_finding(
-                        "signature_mismatch", "critical" if sec else "high",
-                        f"`{nm}()` signature changed on {x.name}; call added on {y.name} uses the old one",
-                        f"Branch {x.name} changed the parameters of `{nm}`; the call branch {y.name} adds does not "
-                        f"match the new signature (TypeError at runtime).", x, y, ev,
-                        "authorization" if sec else None))
+            out.append(_finding(
+                "removed_symbol_used", "critical" if sec else "high",
+                f"`{nm}` is removed on {x.name} but used by new code on {y.name}",
+                f"Branch {x.name} deletes or renames `{nm}` ({r['file']}); branch {y.name} adds code that still uses "
+                f"it. Each branch is fine alone; after the merge this fails at runtime (NameError / ImportError / "
+                f"AttributeError){', and a security check is lost' if sec else ''}.",
+                [{"branch": y.name, "file": f.path, "line": node.lineno, "text": _line(src, node.lineno)},
+                 {"branch": x.name, "file": r["file"], "text": f"`{nm}` removed"}],
+                "authorization" if sec else None))
+        for nm, node, is_attr in calls:
+            ch = changed.get(nm)
+            if ch is None or (ch["kind"] == "method" and not is_attr):
+                continue
+            if _call_fits(ch["new"], node) is not False or _call_fits(ch["old"], node) is False:
+                continue  # fits the new signature, or was already wrong before X (not a merge problem)
+            ambiguous = _py_def_count(repo, y.sha, nm) > 1
+            sec = bool(SECURITY_WORDS.search(nm))
+            sev = "medium" if ambiguous else "critical" if sec else "high"
+            out.append(_finding(
+                "signature_mismatch", sev,
+                f"`{nm}()` signature changed on {x.name}; a call added on {y.name} uses the old one",
+                f"Branch {x.name} changed the parameters of `{ch['qual']}` ({ch['file']}); the call branch {y.name} "
+                f"adds matches the old signature, not the new one (TypeError at runtime)."
+                + (f" `{nm}` is defined more than once in the repo, so this call may be to another one." if ambiguous else ""),
+                [{"branch": y.name, "file": f.path, "line": node.lineno, "text": _line(src, node.lineno)},
+                 {"branch": x.name, "file": ch["file"], "text": f"`{ch['qual']}` signature changed"}],
+                "authorization" if sec else None))
     return out
 
 
 def _routes(src: str | None) -> dict[str, dict] | None:
-    if src is None:
-        return {}
     d = py_defs(src)
-    if d is None:
-        return None
-    return {q: v for q, v in d.items() if v["route"]}
+    return None if d is None else {q: v for q, v in d.items() if v["route"]}
+
+
+def _is_control(d: str) -> bool:
+    last = d.rsplit(".", 1)[-1]
+    return bool(d) and last not in ROUTE_METHODS and last not in NOT_CONTROLS
 
 
 def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
-    """X puts control D on >= 2 existing routes; Y adds a route next to them without D."""
-    rollouts: dict[str, set[str]] = {}   # decorator -> directories it was rolled out in
+    """X puts control D on >= 2 existing routes; Y adds a route in the same directory without D."""
+    rollouts: dict[str, set[str]] = {}   # decorator -> directories where X rolled it out
     for f in x.paths((".py",)):
         if not (f.old_path and f.new_path):
             continue
@@ -289,11 +294,11 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
         for q, v in after.items():
             if q in before:
                 for d in set(v["decos"]) - set(before[q]["decos"]):
-                    if _deco_name_is_control(d):
+                    if _is_control(d):
                         gained[d] = gained.get(d, 0) + 1
         for d, n in gained.items():
             if n >= 2:
-                rollouts.setdefault(d, set()).add(str(Path(f.new_path).parent))
+                rollouts.setdefault(d, set()).add(str(PurePosixPath(f.new_path).parent))
     if not rollouts:
         return []
     out: list[dict] = []
@@ -301,66 +306,98 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
         if not f.new_path:
             continue
         after = _routes(_show(repo, y.sha, f.new_path))
-        before = _routes(_show(repo, base, f.old_path)) if f.old_path else {}
-        if not after:
-            continue
-        for q, v in after.items():
-            if q in (before or {}):
+        before = _routes(_show(repo, base, f.old_path)) or {}
+        for q, v in (after or {}).items():
+            if q in before:
                 continue
             for d, dirs in rollouts.items():
-                if str(Path(f.new_path).parent) in dirs and d not in v["decos"]:
-                    cat = "authorization" if SECURITY_WORDS.search(d) else "security_config"
+                if str(PurePosixPath(f.new_path).parent) in dirs and d not in v["decos"]:
                     out.append(_finding(
                         "control_gap", "high",
                         f"New route `{q}` on {y.name} lacks `@{d}`, which {x.name} added to the existing routes",
-                        f"Branch {x.name} protects the existing routes in this area with `@{d}`; branch {y.name} adds "
-                        f"`{q}` without it. After the merge the new route is the only unprotected one, and there is "
-                        f"no git conflict.", x, y,
-                        [{"branch": y.name, "file": f.path, "line": v["line"], "text": f"def {q}(...)"},
-                         {"branch": x.name, "file": f.path, "text": f"@{d} added to the existing routes"}], cat))
+                        f"Branch {x.name} protects the existing routes here with `@{d}`; branch {y.name} adds `{q}` "
+                        f"without it. After the merge the new route is the only one without the control, and git "
+                        f"reports no conflict.",
+                        [{"branch": y.name, "file": f.path, "line": v["line"], "text": f"def {_bare(q)}(...)"},
+                         {"branch": x.name, "file": f.path, "text": f"@{d} added to the existing routes"}],
+                        "authorization" if SECURITY_WORDS.search(d) else "security_config"))
     return out
 
 
-def _deco_name_is_control(d: str) -> bool:
-    last = d.rsplit(".", 1)[-1]
-    return last not in ROUTE_METHODS and last not in {"staticmethod", "classmethod", "property", "wraps",
-                                                      "cache", "lru_cache", "cached_property"}
+# =========================================================================== JS / TS
 
-
-# --------------------------------------------------------------------------- JS / TS
-
-_JS_EXPORT = re.compile(r"export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)")
+_JS_EXPORT = re.compile(r"export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)"
+                        r"|export\s*\{([^}]*)\}")
 
 
 def _js_exports(src: str | None) -> set[str]:
-    return set(_JS_EXPORT.findall(src)) if src else set()
+    names: set[str] = set()
+    for m in _JS_EXPORT.finditer(src or ""):
+        if m.group(1):
+            names.add(m.group(1))
+        else:
+            for part in m.group(2).split(","):
+                part = part.strip()
+                if part:
+                    names.add(part.split(" as ")[-1].strip())
+    return names
 
 
 def _crosscheck_js(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
     removed: dict[str, str] = {}
     for f in x.paths(JS_EXT):
-        old = _js_exports(_show(repo, base, f.old_path) if f.old_path else None)
-        new = _js_exports(_show(repo, x.sha, f.new_path) if f.new_path else None)
+        old = _js_exports(_show(repo, base, f.old_path))
+        new = _js_exports(_show(repo, x.sha, f.new_path))
         for nm in old - new:
-            removed[nm] = f.path
+            # still exported somewhere else (moved file, re-export)?  then it is not gone
+            still = _grep_count(repo, x.sha, rf"export\s+(default\s+)?(async\s+)?(function\*?|const|let|var|class)\s+"
+                                rf"{re.escape(nm)}\b|export\s*\{{[^}}]*\b{re.escape(nm)}\b", tuple(f"*{e}" for e in JS_EXT))
+            if not still:
+                removed[nm] = f.path
     out: list[dict] = []
+    if not removed:
+        return out
     for f in y.paths(JS_EXT):
-        added = [ln[1:] for ln in f.text.split("\n") if ln.startswith("+") and not ln.startswith("+++")]
-        for nm, where in removed.items():
-            for ln in added:
-                if re.search(rf"(?<![\w$.]){re.escape(nm)}(?![\w$])", ln):
+        for no, ln in _added_lines_with_numbers(f):
+            code = ln.split("//", 1)[0]
+            for nm, where in removed.items():
+                if re.search(rf"(?<![\w$.]){re.escape(nm)}(?![\w$])", code):
                     sec = bool(SECURITY_WORDS.search(nm))
                     out.append(_finding(
                         "removed_symbol_used", "critical" if sec else "high",
                         f"export `{nm}` is removed on {x.name} but used by new code on {y.name}",
-                        f"Branch {x.name} removes the export in {where}; branch {y.name} adds code that uses it.",
-                        x, y, [{"branch": y.name, "file": f.path, "text": ln.strip()[:160]}],
+                        f"Branch {x.name} removes the export from {where}; branch {y.name} adds code that uses it.",
+                        [{"branch": y.name, "file": f.path, "line": no, "text": ln.strip()[:160]},
+                         {"branch": x.name, "file": where, "text": f"export `{nm}` removed"}],
                         "authorization" if sec else None))
-                    break
     return out
 
 
-# --------------------------------------------------------------------------- merge-result checks
+def _added_lines_with_numbers(f: FilePatch):
+    no = 0
+    for ln in f.text.split("\n"):
+        m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", ln)
+        if m:
+            no = int(m.group(1))
+        elif ln.startswith("+") and not ln.startswith("+++"):
+            yield no, ln[1:]
+            no += 1
+        elif ln.startswith(" "):
+            no += 1
+
+
+# =========================================================================== the merge result
+
+def _top_counts(src: str | None) -> dict[str, int]:
+    c: dict[str, int] = {}
+    try:
+        for n in ast.parse(src or "").body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                c[n.name] = c.get(n.name, 0) + 1
+    except (SyntaxError, ValueError):
+        pass
+    return c
+
 
 def _merged_python(repo: Path, base: str, a: Side, b: Side, merged: str) -> list[dict]:
     out: list[dict] = []
@@ -369,55 +406,32 @@ def _merged_python(repo: Path, base: str, a: Side, b: Side, merged: str) -> list
         m = _show(repo, merged, p)
         if m is None:
             continue
-        md = py_defs(m)
         sa, sb = _show(repo, a.sha, p), _show(repo, b.sha, p)
-        if md is None:
-            if all(py_defs(s) is not None for s in (sa, sb) if s is not None):
+        if py_defs(m) is None:
+            if py_defs(sa) is not None and py_defs(sb) is not None:
                 out.append(_finding("syntax_error", "critical", f"`{p}` does not parse after the merge",
-                                    "Each branch parses alone; the merged text is not valid Python.", a, b,
-                                    [{"file": p, "text": "SyntaxError in merge result"}]))
+                                    "Each branch parses alone; the merged text is not valid Python.",
+                                    [{"file": p, "text": "SyntaxError in the merge result"}]))
             continue
-        counts = []
-        for s in (_show(repo, base, p), sa, sb, m):
-            d = py_defs(s) if s is not None else {}
-            c: dict[str, int] = {}
-            if d is not None:
-                try:
-                    for n in ast.parse(s or "").body:
-                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                            c[n.name] = c.get(n.name, 0) + 1
-                except (SyntaxError, ValueError):
-                    pass
-            counts.append(c)
-        cb, ca, cbb, cm = counts
-        for nm, n in cm.items():
-            if n >= 2 and max(cb.get(nm, 0), ca.get(nm, 0), cbb.get(nm, 0)) <= 1:
+        before = [_top_counts(s) for s in (_show(repo, base, p), sa, sb)]
+        for nm, n in _top_counts(m).items():
+            if n >= 2 and max(c.get(nm, 0) for c in before) <= 1:
                 sec = bool(SECURITY_WORDS.search(nm))
                 out.append(_finding(
                     "duplicate_definition", "high" if sec else "medium",
                     f"`{nm}` is defined twice in `{p}` after the merge",
                     "Both branches added a definition with this name. Python keeps only the last one, so one "
-                    "branch's behaviour silently disappears (no conflict, no error).", a, b,
-                    [{"file": p, "text": f"def {nm} appears {n} times"}], "authorization" if sec else None))
+                    "branch's version silently disappears (no conflict, no error).",
+                    [{"file": p, "text": f"`{nm}` defined {n} times"}], "authorization" if sec else None))
     return out
 
 
-def _run(cmd: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
-    try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
-        return r.returncode, (r.stdout + r.stderr)[-1500:]
-    except subprocess.TimeoutExpired:
-        return 124, f"timed out after {timeout}s"
-    except OSError as exc:
-        return 127, str(exc)
-
-
 def _tests_on(repo: Path, rev: str, cmd: list[str], timeout: int) -> tuple[int, str]:
-    with tempfile.TemporaryDirectory(prefix="ci-merge-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ci-merge-", ignore_cleanup_errors=True) as tmp:
         wt = Path(tmp) / "wt"
         _git(repo, "worktree", "add", "--detach", str(wt), rev)
         try:
-            return _run(cmd, wt, timeout)
+            return run_cmd(cmd, wt, timeout)
         finally:
             _git(repo, "worktree", "remove", "--force", str(wt), check=False)
 
@@ -427,14 +441,15 @@ def _tests_on(repo: Path, rev: str, cmd: list[str], timeout: int) -> tuple[int, 
 def check_merge(repo: str | Path, ref_a: str, ref_b: str, *, model: str = "none", settings: Settings | None = None,
                 test_cmd: str | None = None, test_timeout: int = 900) -> dict:
     """Compare two branches that are about to be merged. Returns the report (see module docstring)."""
-    from .engine import assess_change  # late import: engine imports a lot
+    from .engine import assess_change  # late import: the engine pulls in the model code
 
     repo = Path(repo)
     s = settings or load_settings()
-    sha_a = _git(repo, "rev-parse", "--verify", f"{ref_a}^{{commit}}").stdout.strip()
-    sha_b = _git(repo, "rev-parse", "--verify", f"{ref_b}^{{commit}}").stdout.strip()
-    base = _git(repo, "merge-base", sha_a, sha_b).stdout.strip()
-    if not base:
+    sha_a = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref_a}^{{commit}}").stdout.strip()
+    sha_b = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref_b}^{{commit}}").stdout.strip()
+    mb = _git(repo, "merge-base", sha_a, sha_b, check=False)
+    base = mb.stdout.strip()
+    if mb.returncode != 0 or not base:
         raise MergeCheckError("the branches share no history")
     a = Side("A", ref_a, sha_a, Change.from_git(repo, base, sha_a, f"A:{ref_a}"))
     b = Side("B", ref_b, sha_b, Change.from_git(repo, base, sha_b, f"B:{ref_b}"))
@@ -453,38 +468,38 @@ def check_merge(repo: str | Path, ref_a: str, ref_b: str, *, model: str = "none"
     if mt.returncode == 0:
         report["clean_merge"] = True
         tree = mt.stdout.split("\n", 1)[0].strip()
+        # an unreferenced commit object (git gc removes it); no branch or checkout is touched
         merged = _git(repo, "commit-tree", tree, "-p", sha_a, "-p", sha_b, "-m", "change-intel merge preview",
-                      env=_GIT_ENV).stdout.strip()
+                      env=BOT_IDENTITY).stdout.strip()
         report["merged_sha"] = merged
     elif mt.returncode == 1:
         report["clean_merge"] = False
         report["conflicts"] = [ln for ln in mt.stdout.split("\n")[1:] if ln.strip()]
-        report["notes"].append("textual conflicts: git already blocks this merge; the checks below ran on the "
-                               "two branches only")
+        report["notes"].append("textual conflicts: git already blocks this merge; the checks ran on the two "
+                               "branches only, not on a merge result")
     else:
-        report["notes"].append(f"git merge-tree failed: {mt.stderr.strip()[:200]}")
+        report["notes"].append(f"git merge-tree failed (git 2.38+ needed): {mt.stderr.strip()[:200]}")
 
     if merged:
         findings += _merged_python(repo, base, a, b, merged)
-        # risk of the combination vs each branch alone (rules always; the model too when asked)
-        risks = {}
+        risks: dict[str, str] = {}
         cats: dict[str, set] = {}
         for name, rev in (("a", sha_a), ("b", sha_b), ("merged", merged)):
-            asm, _ = assess_change(Change.from_git(repo, base, rev, f"{name}"), model, s)
+            asm, _ = assess_change(Change.from_git(repo, base, rev, name), model, s)
             risks[name] = asm["risk_level"]
             cats[name] = {c["name"] for c in asm.get("categories", [])}
-        report["risk"] = {**risks}
-        alone = max(risks["a"], risks["b"], key=risk_rank)
+        report["risk"] = risks
+        alone = max_risk(risks["a"], risks["b"])
         new_cats = cats["merged"] - cats["a"] - cats["b"]
         if risk_rank(risks["merged"]) > risk_rank(alone) or new_cats:
             findings.append(_finding(
                 "emergent_risk", "high" if risk_rank(risks["merged"]) >= risk_rank("high") else "medium",
                 "The combined change is riskier than either branch alone",
                 f"Risk: A {risks['a']}, B {risks['b']}, merged {risks['merged']}"
-                + (f"; new security areas only in the merge: {', '.join(sorted(new_cats))}" if new_cats else ""),
-                a, b, [{"file": "(merge result)", "text": f"risk {risks['merged']}"}]))
+                + (f"; security areas only in the merge: {', '.join(sorted(new_cats))}" if new_cats else ""),
+                [{"file": "(merge result)", "text": f"risk {risks['merged']}"}]))
         if test_cmd:
-            cmd = shlex.split(test_cmd)
+            cmd = split_cmd(test_cmd)
             rc_m, out_m = _tests_on(repo, merged, cmd, test_timeout)
             report["tests"] = {"command": test_cmd, "merged": rc_m}
             if rc_m != 0:
@@ -492,28 +507,29 @@ def check_merge(repo: str | Path, ref_a: str, ref_b: str, *, model: str = "none"
                 rc_b, _ = _tests_on(repo, sha_b, cmd, test_timeout)
                 report["tests"].update({"a": rc_a, "b": rc_b})
                 alone_ok = rc_a == 0 and rc_b == 0
+                why = ("Each branch passes the tests alone; the merge result does not." if alone_ok else
+                       "The tests also fail on at least one branch alone, so this is not only a merge problem.")
                 findings.append(_finding(
                     "tests_fail_after_merge", "high" if alone_ok else "medium",
                     "Tests fail on the merge result" + (" but pass on both branches" if alone_ok else ""),
-                    "Each branch passes its own tests; the combination does not. Output tail:\n" + out_m
-                    if alone_ok else "Tests also fail on at least one branch alone, so this is not only a merge "
-                    "problem. Output tail:\n" + out_m, a, b, [{"file": "(tests)", "text": test_cmd}]))
+                    f"{why} Output (last lines):\n{out_m[-1500:]}", [{"file": "(tests)", "text": test_cmd}]))
 
-    # same finding can come from both directions or two lines: keep one per (kind, title)
     uniq: dict[tuple, dict] = {}
-    for f in findings:
+    for f in findings:   # one per (kind, title): the same problem can be seen on several lines
         uniq.setdefault((f["kind"], f["title"]), f)
     findings = sorted(uniq.values(), key=lambda f: -risk_rank(f["severity"]))
-    report["findings"] = findings
     top = "none"
     for f in findings:
         top = max_risk(top, f["severity"])
-    report["risk_level"] = top
-    report["human_review"] = bool(findings) and risk_rank(top) >= risk_rank("medium") or report["clean_merge"] is False
-    # tests to add on the merge result; never fewer than the baseline (the caller runs this on top of it)
-    report["required_tests"] = ["full_test_suite_on_merge_result"] if findings else []
-    report["verdict"] = ("block" if risk_rank(top) >= risk_rank("high")
-                         else "review" if findings else "ok")
+    report.update({
+        "findings": findings,
+        "risk_level": top,
+        "human_review": risk_rank(top) >= risk_rank("medium") or report["clean_merge"] is False,
+        # added on top of the baseline, never instead of it
+        "required_tests": ["full_test_suite_on_merge_result"] if findings else [],
+        "verdict": ("block" if risk_rank(top) >= risk_rank("high")
+                    else "review" if findings or report["clean_merge"] is not True else "ok"),
+    })
     return report
 
 
@@ -521,9 +537,10 @@ def render_text(r: dict) -> str:
     out = [f"merge check {r['a']['ref']} + {r['b']['ref']} (base {r['base'][:10]})",
            f"  clean git merge: {r['clean_merge']}   verdict: {r['verdict']}   risk: {r['risk_level']}"]
     if r.get("risk"):
-        out.append("  assessed risk alone/merged: A {a}, B {b}, merged {merged}".format(**r["risk"]))
-    for n in r["notes"]:
-        out.append(f"  note: {n}")
+        out.append("  assessed risk: A {a}, B {b}, merged {merged}".format(**r["risk"]))
+    out += [f"  note: {n}" for n in r["notes"]]
+    if r["conflicts"]:
+        out.append("  conflicts: " + ", ".join(r["conflicts"]))
     if not r["findings"]:
         out.append("  no cross-branch problems found")
     for f in r["findings"]:
@@ -536,10 +553,11 @@ def render_text(r: dict) -> str:
 
 
 def render_markdown(r: dict) -> str:
-    icon = {"ok": "OK", "review": "REVIEW", "block": "BLOCK"}[r["verdict"]]
-    lines = [f"## Merge check: {icon}", "",
+    lines = [f"## Merge check: {r['verdict'].upper()}", "",
              f"`{r['a']['ref']}` + `{r['b']['ref']}` (base `{r['base'][:10]}`). Clean git merge: "
              f"**{r['clean_merge']}**. Risk: **{r['risk_level']}**.", ""]
+    if r["conflicts"]:
+        lines += ["Conflicting files: " + ", ".join(f"`{c}`" for c in r["conflicts"]), ""]
     if not r["findings"]:
         lines.append("No cross-branch problems found.")
     for f in r["findings"]:
@@ -549,5 +567,5 @@ def render_markdown(r: dict) -> str:
             lines.append(f"- {e.get('branch', '')} `{loc}` {e.get('text', '')}".rstrip())
         lines.append("")
     if r["required_tests"]:
-        lines.append("Run on the merge result (on top of the baseline): " + ", ".join(r["required_tests"]))
+        lines.append("Run on the merge result, on top of the baseline: " + ", ".join(r["required_tests"]))
     return "\n".join(lines) + "\n"

@@ -6,7 +6,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 
 from change_intel.cli import main as cli_main
 from change_intel.merge_check import check_merge, render_markdown, render_text
@@ -25,7 +24,8 @@ def write(repo: Path, files: dict[str, str]) -> None:
     for p, t in files.items():
         f = repo / p
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(t)
+        if t is not None:
+            f.write_bytes(t.encode())   # LF on every OS
 
 
 def make_repo(tmp_path: Path, base: dict[str, str], a: dict[str, str], b: dict[str, str]) -> Path:
@@ -138,6 +138,7 @@ def test_conflict_is_reported_not_hidden(tmp_path):
     repo = make_repo(tmp_path, {"x.py": "a = 1\n"}, {"x.py": "a = 2\n"}, {"x.py": "a = 3\n"})
     r = check_merge(repo, "a", "b")
     assert r["clean_merge"] is False and r["conflicts"] == ["x.py"] and r["human_review"] is True
+    assert r["verdict"] == "review"
 
 
 def test_removed_js_export_used(tmp_path):
@@ -154,7 +155,7 @@ def test_tests_fail_only_after_merge(tmp_path):
     check = ("import sys\nfrom pathlib import Path\n"
              "sys.exit(1 if Path('a.flag').exists() and Path('b.flag').exists() else 0)\n")
     repo = make_repo(tmp_path, {"check.py": check, "n.txt": "x\n"}, {"a.flag": "1\n"}, {"b.flag": "1\n"})
-    r = check_merge(repo, "a", "b", test_cmd=f"{sys.executable} check.py")
+    r = check_merge(repo, "a", "b", test_cmd=f'"{sys.executable}" check.py')
     f = next(f for f in r["findings"] if f["kind"] == "tests_fail_after_merge")
     assert f["severity"] == "high" and r["tests"]["a"] == 0 and r["tests"]["b"] == 0 and r["tests"]["merged"] == 1
 
@@ -178,3 +179,81 @@ def test_never_lowers_anything(tmp_path):
     r = check_merge(repo, "a", "b")
     assert set(r) >= {"findings", "required_tests", "risk_level", "verdict"}
     assert "baseline" not in r and r["required_tests"] == []
+
+
+def test_constructor_signature_change(tmp_path):
+    base = "class Client:\n    def __init__(self, url):\n        self.url = url\n"
+    repo = make_repo(
+        tmp_path, {"client.py": base, "use.py": "x = 1\n"},
+        {"client.py": base.replace("(self, url)", "(self, url, token)")},
+        {"use.py": "from client import Client\n\nc = Client('http://x')\n"},
+    )
+    f = next(f for f in check_merge(repo, "a", "b")["findings"] if f["kind"] == "signature_mismatch")
+    assert "Client" in f["title"] and f["severity"] == "high"
+
+
+def test_method_change_does_not_hit_a_same_named_function_call(tmp_path):
+    """A changes Repo.save(self, x) -> (self, x, y). B calls a module function save(1): different thing."""
+    repo = make_repo(
+        tmp_path,
+        {"repo.py": "class Repo:\n    def save(self, x):\n        pass\n", "u.py": "def save(x):\n    pass\n"},
+        {"repo.py": "class Repo:\n    def save(self, x, y):\n        pass\n"},
+        {"u.py": "def save(x):\n    pass\n\n\nsave(1)\n"},
+    )
+    assert "signature_mismatch" not in kinds(check_merge(repo, "a", "b"))
+
+
+def test_ambiguous_method_name_is_downgraded(tmp_path):
+    base = ("class Repo:\n    def save(self, x):\n        pass\n\n\n"
+            "class Cache:\n    def save(self, x):\n        pass\n")
+    repo = make_repo(
+        tmp_path, {"m.py": base, "u.py": "x = 1\n"},
+        {"m.py": base.replace("class Repo:\n    def save(self, x):", "class Repo:\n    def save(self, x, y):")},
+        {"u.py": "def f(c):\n    c.save(1)\n"},
+    )
+    f = next(f for f in check_merge(repo, "a", "b")["findings"] if f["kind"] == "signature_mismatch")
+    assert f["severity"] == "medium" and "more than once" in f["why"]
+
+
+def test_call_that_was_already_wrong_is_not_a_merge_problem(tmp_path):
+    repo = make_repo(
+        tmp_path, {"util.py": BASE_UTIL, "app.py": "x = 1\n"},
+        {"util.py": BASE_UTIL.replace("def helper(a, b):", "def helper(a, b, c):")},
+        {"app.py": "from util import helper\n\nhelper(1, 2, 3, 4)\n"},
+    )
+    assert "signature_mismatch" not in kinds(check_merge(repo, "a", "b"))
+
+
+def test_removed_name_as_local_variable_or_other_attribute_is_ignored(tmp_path):
+    repo = make_repo(
+        tmp_path, {"util.py": "def data():\n    return 1\n\n\ndef keep():\n    pass\n", "v.py": "x = 1\n"},
+        {"util.py": "def keep():\n    pass\n"},
+        {"v.py": "data = {'a': 1}\nrequest = object()\nprint(request.data)\n"},
+    )
+    assert "removed_symbol_used" not in kinds(check_merge(repo, "a", "b"))
+
+
+def test_js_export_moved_or_reexported_is_not_removed(tmp_path):
+    repo = make_repo(
+        tmp_path,
+        {"lib.js": "export function checkAuth(r) { return true }\n", "use.js": "// x\n"},
+        {"lib.js": "function checkAuth(r) { return true }\nexport { checkAuth }\n"},
+        {"use.js": "import { checkAuth } from './lib'\ncheckAuth(1)\n"},
+    )
+    assert "removed_symbol_used" not in kinds(check_merge(repo, "a", "b"))
+
+
+def test_js_comment_mention_is_ignored(tmp_path):
+    repo = make_repo(
+        tmp_path,
+        {"lib.js": "export function oldThing() {}\nexport function other() {}\n", "use.js": "// x\n"},
+        {"lib.js": "export function other() {}\n"},
+        {"use.js": "// oldThing was replaced\nother()\n"},
+    )
+    assert "removed_symbol_used" not in kinds(check_merge(repo, "a", "b"))
+
+
+def test_unknown_ref_is_a_clean_error(tmp_path, capsys):
+    repo = make_repo(tmp_path, {"x.py": "a = 1\n"}, {"x.py": "a = 2\n"}, {"y.py": "b = 1\n"})
+    assert cli_main(["merge-check", "--repo", str(repo), "--a", "a", "--b", "nope"]) == 2
+    assert "error" in capsys.readouterr().err
