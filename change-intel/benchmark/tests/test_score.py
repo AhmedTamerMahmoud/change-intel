@@ -270,3 +270,40 @@ def test_guard_flags_missing_policy_test_of_unconfirmed_area():
     a = assessment("medium", [], added=["sast_semgrep_deep"], floor="low", signals=[SIG_HINT],
                    unconfirmed=["data_access"])
     assert guard_violations(a, CAT) == []
+
+
+MIN_CAT = Catalogue(SEED_BASELINE, dict(SEED_TESTS), "test",
+                    {"sast_semgrep": 2.0, "sca_trivy": 1.0, "secrets_gitleaks": 0.5, "sast_semgrep_deep": 5.0,
+                     "dast_zap_baseline": 20.0})
+
+
+def test_minutes_saved_against_running_every_test():
+    runs = [run(label(False, [], "none"), assessment("none")),                                    # baseline: 3.5
+            run(label(True, ["data_access"], "high"), assessment("high", ["data_access"], ["sast_semgrep_deep"]))]  # 8.5
+    m = compute_metrics(runs, MIN_CAT)
+    every = MIN_CAT.all_minutes()
+    assert m["minutes_all_per_case"] == every == 28.5
+    assert m["minutes_baseline_per_case"] == 3.5
+    assert m["minutes_selected_per_case"] == 6.0
+    assert m["minutes_saved_per_case"] == 22.5
+    assert m["minutes_saved_pct"] == round(22.5 / 28.5, 4)
+
+
+def test_minutes_saved_counts_a_missing_assessment_as_running_everything():
+    runs = [run(label(False, [], "none"), None, guard_ok=False, error="boom")]
+    m = compute_metrics(runs, MIN_CAT)
+    assert m["minutes_selected_per_case"] == m["minutes_all_per_case"] and m["minutes_saved_per_case"] == 0
+
+
+def test_minutes_are_empty_without_a_catalogue_or_estimates():
+    runs = [run(label(False, [], "none"), assessment("none"))]
+    for cat in (None, CAT):          # CAT has no est_minutes
+        m = compute_metrics(runs, cat)
+        assert m["minutes_saved_pct"] is None and m["minutes_selected_per_case"] is None
+
+
+def test_real_catalogue_has_an_estimate_for_every_test():
+    cat = score.load_catalogue()
+    missing = [t for t in cat.tests if not cat.est_minutes.get(t)]
+    assert missing == [], f"add est_minutes to: {missing}"
+    assert cat.minutes(cat.baseline) < cat.all_minutes()

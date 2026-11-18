@@ -170,6 +170,8 @@ Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check 
 ## 6. Status (16 Nov 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
+**New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
+section 8).
 **New (14 Nov):** OpenRouter provider; benchmark reports model fallbacks and stops when credit runs out.
 **Phase 1 of the test selection plan (14 Nov):** change facts (`src/change_intel/facts.py`) and
 fact-triggered tests (`triggers` in `policy/tests.toml`), new `sca_new_packages` check
@@ -306,8 +308,10 @@ organizers' key has a $100 spending limit but the account has $0 credit, so requ
    [docs/test-selection-plan.md](docs/test-selection-plan.md). Phases 1 and 2 done; phase 3 (containers
    and IaC) and phase 4 (DAST variants) on branches `phase3-containers-iac` / `phase4-dast-variants`; next
    is phase 5 (minutes saved, `not_needed_tests`, nightly full scan).
-3. **Measure time saved:** add a metric for tests skipped / pipeline minutes saved per change. This is
-   the main selling point.
+3. **Measure time saved:** the benchmark now estimates pipeline minutes per change (`est_minutes` per test in
+   `policy/tests.toml`; rules only, dev: all tests 82.6 min, selected 14.6 min, saved 67.9 min = 82.3%). These are
+   estimates from expected runtimes, not measured: time the tests in CI before quoting them. Still open: the
+   `not_needed_tests` labels and the nightly full-scan workflow (phase 5).
 4. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE
    fix commits.
 5. **Safe fallback:** if the engine is unsure or fails, run all tests (already done in CI via the

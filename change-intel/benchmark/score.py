@@ -226,9 +226,29 @@ def _ratio(num: float, den: float) -> float | None:
     return round(num / den, 4) if den else None
 
 
-def compute_metrics(runs: list[dict]) -> dict:
+def _minutes(runs: list[dict], catalogue: Catalogue | None) -> dict:
+    """Estimated pipeline minutes per change: selected tests against running every test in the catalogue.
+    A change with no assessment counts as "run everything" (CI fails closed the same way). Estimates come from
+    `est_minutes` in the catalogue (midpoint of the expected runtime), not from measured runs."""
+    keys = ("minutes_all_per_case", "minutes_baseline_per_case", "minutes_selected_per_case",
+            "minutes_saved_per_case", "minutes_saved_pct")
+    if catalogue is None or not runs or not catalogue.all_minutes():
+        return dict.fromkeys(keys)
+    everything = catalogue.all_minutes()
+    selected = [everything if r["assessment"] is None else catalogue.minutes(_pred(r["assessment"])["tests"])
+                for r in runs]
+    mean_sel = statistics.mean(selected)
+    return {"minutes_all_per_case": everything,
+            "minutes_baseline_per_case": catalogue.minutes(catalogue.baseline),
+            "minutes_selected_per_case": round(mean_sel, 2),
+            "minutes_saved_per_case": round(everything - mean_sel, 2),
+            "minutes_saved_pct": _ratio(everything - mean_sel, everything)}
+
+
+def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dict:
     """runs: [{"label": {...case labels + kind}, "assessment": dict|None, "guard_ok": bool,
-    "seconds": float, "usage": {...}}]. Pure function, unit-tested."""
+    "seconds": float, "usage": {...}}]. With a catalogue the minutes-saved estimate is included.
+    Pure function, unit-tested."""
     pos = [r for r in runs if r["label"]["security_relevant"]]
     neg = [r for r in runs if not r["label"]["security_relevant"]]
     raised = lambda r: risk_rank(_pred(r["assessment"])["risk"]) >= risk_rank("medium")  # noqa: E731
@@ -312,6 +332,7 @@ def compute_metrics(runs: list[dict]) -> dict:
         "input_tokens_per_case": round(statistics.mean(tin), 1) if n else None,
         "output_tokens_per_case": round(statistics.mean(tout), 1) if n else None,
         "cost_usd_total": round(sum(cost), 4),
+        **_minutes(runs, catalogue),
     }
 
 
@@ -430,6 +451,11 @@ def report(result: dict) -> str:
         f"cost ${m['cost_usd_total']}; engine errors {m['engine_errors']}; "
         f"model fallbacks {m.get('model_fallbacks', 0)}",
     ]
+    if m.get("minutes_saved_pct") is not None:
+        rows.append(
+            f"estimated pipeline minutes per change: all tests {m['minutes_all_per_case']}, baseline only "
+            f"{m['minutes_baseline_per_case']}, selected {m['minutes_selected_per_case']}; saved "
+            f"{m['minutes_saved_per_case']} min ({_fmt(m['minutes_saved_pct'])}) (estimates from the catalogue)")
     if result.get("stability") is not None:
         rows.append(f"stability across repeats (same risk every run): {_fmt(result['stability'])}")
     rows.append("")
@@ -471,8 +497,8 @@ def main(argv: list[str] | None = None) -> int:
     started = datetime.now(timezone.utc)
     runs = run(cases, engine, catalogue, args.repeat, args.quiet)
 
-    metrics = compute_metrics(runs)
-    by_kind = {k: compute_metrics([r for r in runs if r["kind"] == k]) for k in KINDS
+    metrics = compute_metrics(runs, catalogue)
+    by_kind = {k: compute_metrics([r for r in runs if r["kind"] == k], catalogue) for k in KINDS
                if any(r["kind"] == k for r in runs)}
     models_seen = Counter(r["model"] for r in runs if r["model"])
     result = {

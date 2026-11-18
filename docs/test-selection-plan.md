@@ -1,6 +1,6 @@
 # Plan: precise test selection per change
 
-Status: phases 1 (14 Nov 2026), 2 (15 Nov 2026), 3 and 4 (16 Nov 2026, PRs pending) done; phase 5 proposed. Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
+Status: phases 1 (14 Nov 2026), 2 (15 Nov 2026), 3 and 4 (16 Nov 2026) done; phase 5 started (minutes-saved metric done, 18 Nov). Owners: Abdelrahman (catalogue + CI jobs), Ahmed Ibrahim (benchmark
 labels + self-test cases), Ahmed Tamer (change facts + trigger logic in the engine).
 
 ## Goal
@@ -83,7 +83,7 @@ All tools free and open source, versions pinned in `ci/tools.lock.toml`.
 | 2 | Per-language SAST packs and native tools, changed files only | **Done (15 Nov)**: Semgrep packs for Python, JS/TS, Java/Kotlin, Go, PHP + Bandit; self-test per test (`ci/selftest/`) |
 | 3 | Containers and IaC: image build + Trivy image scan, Kubernetes checks | **Done (16 Nov)**: demo patch `04-dockerfile-change` triggers the image scan; image builds scoped to changed build contexts; `iac_kube_linter`; self-test per container/IaC test |
 | 4 | DAST variants: ZAP API scan from OpenAPI, baseline vs full by risk | **Done (16 Nov)**: demo patch `05-new-endpoint` triggers the ZAP baseline and the ZAP API scan from the `routes` / `openapi` facts; full scan stays high-risk only |
-| 5 | Minutes-saved metric, `not_needed_tests` labels, nightly full scan workflow | metric in the benchmark report |
+| 5 | Minutes-saved metric, `not_needed_tests` labels, nightly full scan workflow | **Minutes-saved metric done (18 Nov)**: `est_minutes` per test, line in the benchmark report. `not_needed_tests` labels and the nightly full scan are still open |
 
 First languages: Python, JavaScript/TypeScript, Java (best covered by the benchmark). Confirm with the
 team.
@@ -193,3 +193,16 @@ team.
   results show `findings: null` (warnings are in the HTML/JSON reports).
 - **Deferred:** a ZAP self-test in CI (3.8 GB image + running app), pointing the baseline at only the changed
   routes, a `routes` + high-risk trigger for the full scan.
+
+## Phase 5 result so far (18 Nov): minutes-saved metric
+
+- Every test in `policy/tests.toml` has `est_minutes` (midpoint of its `expected_runtime`, plus 2 min when it
+  starts the app). It is an estimate, **not a measurement**, and is used only for this metric, never to select tests.
+- The benchmark report prints, per change: all tests (every test in the catalogue), baseline only, selected
+  (baseline + added), minutes saved and the percentage. A change with no assessment counts as "run everything",
+  the same as CI's fail-closed fallback.
+- Rules only, dev split (107): all tests 82.55 min, baseline only 4.05 min, selected 14.61 min; **saved 67.94 min
+  per change (82.3%)**. Most of the cost avoided is the full ZAP scan (22 min) and the deep SAST and image scans.
+- Caveat for the presentation: "all tests" is the whole catalogue run on every change, not what a team runs today.
+  Measure real runtimes in CI before quoting this as pipeline time.
+- Still open in phase 5: `not_needed_tests` labels (measure over-selection) and the nightly full-scan workflow.

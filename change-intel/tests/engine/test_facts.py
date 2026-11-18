@@ -261,3 +261,11 @@ def test_route_and_template_facts_trigger_the_zap_tests():
     assert {"dast_zap_baseline", "dast_zap_api"} <= trig(["routes"])
     assert "dast_zap_baseline" in trig(["templates"]) and "dast_zap_api" not in trig(["templates"])
     assert "dast_zap_full" not in trig(["routes", "templates", "openapi"])  # active scan: high risk only
+
+
+def test_every_catalogue_test_has_an_estimated_runtime():
+    cat = load_catalogue(POLICY_FILE)
+    missing = [t for t in cat.tests.values() if t.est_minutes <= 0]
+    assert missing == [], [t.id for t in missing]
+    assert cat.minutes(cat.baseline) < cat.all_minutes()
+    assert cat.minutes(["sast_semgrep", "sast_semgrep", "no_such_test"]) == cat.tests["sast_semgrep"].est_minutes
