@@ -236,6 +236,15 @@ class Catalogue:
     baseline: tuple[str, ...]
     tests: dict[str, tuple[tuple[str, ...], str]]  # id -> (categories, min_risk)
     source: str
+    est_minutes: dict[str, float] = field(default_factory=dict)   # id -> estimated runtime (not measured)
+
+    def minutes(self, ids) -> float:
+        """Estimated runtime of these tests run one after another (unknown ids count as 0)."""
+        return round(sum(self.est_minutes.get(i, 0.0) for i in set(ids)), 2)
+
+    def all_minutes(self) -> float:
+        """Estimated runtime of every test in the catalogue: the cost of running everything on every change."""
+        return self.minutes(self.tests)
 
     def selected_for(self, categories: list[str], risk: str) -> list[str]:
         """Tests the catalogue rule adds for these categories at this risk (baseline excluded)."""
@@ -247,12 +256,14 @@ class Catalogue:
 def _parse_catalogue(text: str, source: str) -> Catalogue:
     data = tomllib.loads(text)
     tests = {}
+    minutes = {}
     for tid, spec in (data.get("tests") or {}).items():
         tests[tid] = (tuple(spec.get("categories", [])), spec.get("min_risk", "none"))
+        minutes[tid] = max(0.0, float(spec.get("est_minutes", 0.0) or 0.0))
     baseline = tuple(data.get("baseline", ()))
     for b in baseline:
         tests.setdefault(b, ((), "none"))
-    return Catalogue(baseline, tests, source)
+    return Catalogue(baseline, tests, source, minutes)
 
 
 def load_catalogue() -> Catalogue:

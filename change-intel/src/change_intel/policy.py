@@ -20,6 +20,7 @@ class TestSpec:
     min_risk: str
     description: str = ""
     triggers: tuple[str, ...] = ()   # change facts (facts.py flags) that add this test whatever the risk
+    est_minutes: float = 0.0         # estimated runtime on a hosted runner (an estimate, not measured)
 
 
 @dataclass
@@ -27,6 +28,14 @@ class Catalogue:
     baseline: tuple[str, ...]
     tests: dict[str, TestSpec] = field(default_factory=dict)
     source: str = ""
+
+    def minutes(self, ids) -> float:
+        """Estimated runtime of these tests run one after another (unknown ids count as 0)."""
+        return round(sum(self.tests[i].est_minutes for i in set(ids) if i in self.tests), 2)
+
+    def all_minutes(self) -> float:
+        """Estimated runtime of every test in the catalogue: the cost of running everything on every change."""
+        return self.minutes(self.tests)
 
     def selected_for(self, categories, risk: str) -> list[str]:
         """Tests the catalogue adds for these categories at this risk level (baseline excluded)."""
@@ -58,7 +67,8 @@ def load_catalogue(path: Path) -> Catalogue:
     for tid, spec in (data.get("tests") or {}).items():
         mr = spec.get("min_risk", "none")
         tests[tid] = TestSpec(tid, tuple(spec.get("categories", ())), mr if mr in RISKS else "none",
-                              str(spec.get("description", "")), tuple(spec.get("triggers", ())))
+                              str(spec.get("description", "")), tuple(spec.get("triggers", ())),
+                              max(0.0, float(spec.get("est_minutes", 0.0) or 0.0)))
     baseline = tuple(data.get("baseline", DEFAULT_BASELINE))
     for b in baseline:
         tests.setdefault(b, TestSpec(b, (), "none"))
