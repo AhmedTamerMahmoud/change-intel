@@ -358,7 +358,7 @@ def diff_parts(change: Change, signals: list[dict], size: int, max_parts: int = 
             n += len(ln) + 1
         pieces.append((f.path, "\n".join(cur)))
     parts: list[str] = []
-    for i, (path, text) in enumerate(pieces):
+    for i, (_path, text) in enumerate(pieces):
         if parts and len(parts[-1]) + len(text) + 2 <= size:
             parts[-1] += "\n\n" + text
         elif len(parts) < max_parts:
