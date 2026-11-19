@@ -341,3 +341,61 @@ def test_files_changed_by_stages_are_not_committed(repo):
     assert r["status"] == "verified"
     assert git(repo, "diff", "--name-only", "main", r["branch"]).split() == ["requirements.txt"]
     assert any("notes.txt" in n for n in r["notes"])
+
+
+def test_patch_with_wrong_hunk_counts_and_bare_blank_lines_still_applies(repo, tmp_path):
+    # what GLM-4.7 wrote in the feature pack: right change, wrong `@@` counts, empty lines without the context space
+    sloppy = ("```diff\n--- app.py\n+++ app.py\n@@ -3,9 +3,9 @@\n\n\n def main():\n"
+              "-    return mylib.old_api()\n+    return mylib.new_api()\n```")
+    prov = fake(sloppy)
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=prov, out_dir=tmp_path / "o")
+    assert r["status"] == "verified"
+    assert [x["result"] for x in r["attempts"][0]["repairs"]] == ["applied"]
+    assert len(prov.requests) == 1
+
+
+def test_fix_hunk_headers_recounts_and_leaves_odd_hunks_alone():
+    assert depfix.fix_hunk_headers("--- a\n+++ a\n@@ -1,9 +1,9 @@\n x\n\n-a\n+b\n") == \
+        "--- a\n+++ a\n@@ -1,3 +1,3 @@\n x\n \n-a\n+b\n"
+    odd = "--- a\n+++ a\n@@ -1,1 +1,1 @@\nno prefix\n-a\n+b\n"         # a context line without its space
+    assert depfix.fix_hunk_headers(odd) == odd
+
+
+def test_fix_hunk_headers_drops_a_trailing_explanation_only():
+    p = "--- a\n+++ a\n@@ -1,9 +1,9 @@\n x\n-a\n+b\n\nThis renames a to b.\nIt is safe.\n"
+    assert depfix.fix_hunk_headers(p) == "--- a\n+++ a\n@@ -1,2 +1,2 @@\n x\n-a\n+b\n"
+    hidden = "--- a\n+++ a\n@@ -1,9 +1,9 @@\n x\n-a\n+b\nnote:\n+evil()\n"     # a change after the text: keep all
+    assert depfix.fix_hunk_headers(hidden) == hidden
+
+
+def test_placement_problems_refuses_a_guessed_place(tmp_path):
+    (tmp_path / "f.py").write_text("x = 1\ny = 2\n\nx = 1\ny = 2\n")
+    hunk = "--- a/f.py\n+++ b/f.py\n@@ -{n},2 +{n},2 @@\n x = 1\n-y = 2\n+y = 3\n"
+    assert depfix.placement_problems(hunk.format(n=9), tmp_path)             # two matches, line 9 is neither
+    assert depfix.placement_problems(hunk.format(n=4), tmp_path) == []       # points at the second one
+    (tmp_path / "g.py").write_text("x = 1\ny = 2\n")
+    assert depfix.placement_problems(hunk.format(n=7).replace("f.py", "g.py"), tmp_path) == []   # one match
+
+
+def test_patch_that_does_not_apply_gets_one_retry_with_gits_error(repo, tmp_path):
+    wrong = FIX_APP.replace(" def main():", " def mian():")       # context that is not in the file
+    prov = fake("```diff\n" + wrong + "```", "```diff\n" + FIX_APP + "```")
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=prov, out_dir=tmp_path / "o")
+    assert r["status"] == "verified"
+    assert [x["result"] for x in r["attempts"][0]["repairs"]] == ["patch does not apply", "applied"]
+    retry = prov.requests[1]["messages"]
+    assert retry[1]["role"] == "assistant" and "mian" in retry[1]["content"]
+    assert '<untrusted kind="git apply error">' in retry[2]["content"]
+
+
+def test_two_patches_that_do_not_apply_stop_the_attempt(repo):
+    wrong = "```diff\n" + FIX_APP.replace(" def main():", " def mian():") + "```"
+    prov = fake(wrong, wrong, FIX_APP)
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=prov)
+    assert r["status"] == "failed" and len(prov.requests) == 2
+
+
+def test_guard_rejection_gets_no_retry(repo):
+    prov = fake(FIX_TEST, FIX_APP)
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=prov)
+    assert r["status"] == "failed" and len(prov.requests) == 1
