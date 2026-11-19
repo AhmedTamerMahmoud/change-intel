@@ -1,0 +1,105 @@
+# Accuracy plan (binding)
+
+Agreed 19 Nov 2026 by the team lead. **All work that changes the engine's accuracy follows this plan, step by step
+and in order.** It covers the assessment (risk, areas, tests), the merge check, the dependency check, the automatic
+fixes and the time-saved number. Work outside the plan (CI plumbing, demos, docs) is allowed, but it must say so.
+
+## Rules
+
+1. **Every pull request names its plan step** in its description: `Plan step: 2.1`, or
+   `Plan step: none (<why>)` for work outside this plan. The `plan check` workflow fails a PR without it.
+2. **Order.** Do not start a step before the steps it depends on are done (see "Depends on"). Step 1 comes first:
+   its numbers are the baseline every later step is measured against.
+3. **Method** (from CLAUDE.md section 5, unchanged):
+   - design and tune on `dev` only; never look at holdout results while tuning;
+   - score the holdout **once per milestone** (M3 on 17 Dec, final on 31 Dec), with 3 repeats, and never change
+     anything because of what it shows before the next milestone;
+   - repeat every model run 3 times, with 0 model fallbacks (otherwise the run does not measure the model);
+   - do not tune prompts or rules on the live suite, the M3 suite, the feature pack or the demo repo. A miss found
+     there becomes new **dev cases from other projects**, then it is fixed on dev;
+   - rerun `benchmark/score.py --model none --split dev` after any rule change and quote the numbers in the PR.
+4. **The hard rule stays:** the AI can only add tests or raise risk (`guard.py`). No step may weaken it.
+5. **Money:** each step has a budget below. Spending beyond it needs the team's OK first. Never commit a key.
+6. **Record every result** in the progress log at the end of this file and in CLAUDE.md section 6, with the result
+   file names.
+7. **Changing the plan** (a new step, a new order, a different target) needs the whole team's agreement and its own
+   pull request that edits this file first, with `Plan step: none (plan change)`.
+
+## Where we start (19 Nov 2026)
+
+| Area | Now | Target | Source |
+|---|---|---|---|
+| Detection recall, holdout | 90.3% | ≥ 92% | GLM-4.7, 1 pass, tool loop, `20261118-081146_...` |
+| False-alarm rate, holdout | 7.1% | ≤ 10% | same; only 14 harmless holdout cases, so noisy |
+| **Category F1, holdout** | **0.738** | ≥ 0.80 | same |
+| Risk within one level, holdout | 91.1% | ≥ 90% | same |
+| **Test-selection recall, holdout** | **83.0%** | ≥ 90% | same |
+| Same risk in all 3 runs | 91-95% | ≥ 97% | dev `20261118-180855_...` 94.7%; live suite 90.8% |
+| Reverts called `weakens_control` | 75.3% | ≥ 90% | live suite (do not tune on it, see rule 3) |
+| Dev, GLM-4.7 direct mode (3 passes) | 98.3% / 2.9% / 0.846 / 98.8% / 94.0% | keep or better | `20261118-180855_...` |
+| Dev, rules only | 70.5% / 0.0% / 0.798 / 82.3% / 79.5% | keep or better | `benchmark/score.py --model none --split dev` |
+| Merge check, structural | 45/45, 0/90 false alarms on real pairs | keep; JS/TS route checks | M3 suite |
+| Dependency check | GLM 45/45, rules 13/15, never a false "safe" | fewer `unknown` | M3 suite |
+| Dependency auto-fix | 38/39 | 39/39 | M3 suite |
+| Call-site mitigation | 13/15 and 14/15 | 15/15 | M3 suite |
+| Time saved | 82.3% (estimate) | measured in CI | `est_minutes` in `policy/tests.toml` |
+
+The holdout numbers above are from a single pass, before direct mode. Step 1 measures them properly.
+
+## Step 1: Measure properly (by 26 Nov, about $2)
+
+| # | What | Done when | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 1.1 | Rerun GLM-4.7 on dev with the current code, 3 passes (the evidence `"lines"` prompt change was never measured) | result file in `benchmark/results/`, 0 fallbacks, numbers in the log | - | Ahmed Tamer |
+| 1.2 | Decide the 12 labels flagged for review: ghost-private-fields, nodebb-api-token, webgoat-admin-permitall, webgoat-log-credentials, flask-ci-secrets-on-pr, parse-server-proto-pollution, struts-csrf, sequelize-replacements, label-studio-secret-key, flask-md5-passwords, decoy-flask-rename-login-required, decoy-express-healthz-cors | each label kept or changed with a one-line reason in the case file; `benchmark/validate.py` passes | - | Ahmed Ibrahim |
+| 1.3 | Add fresh cases from commits after the model's cutoff (Nov-Dec 2026), mostly harmless ones (benign + decoys), half to dev and half to holdout; public open-source only | at least 30 new cases, `validate.py` passes; holdout has at least 30 harmless cases | 1.2 | Ahmed Ibrahim |
+| 1.4 | Rescore rules-only dev and GLM dev (3 passes) on the new case set: this is the baseline for steps 2-5 | numbers in the log | 1.1, 1.3 | Ahmed Tamer |
+
+## Step 2: The assessment (by 3 Dec for 2.1-2.3, by 17 Dec for 2.4-2.5, about $10)
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 2.1 | **Security areas:** error analysis of the dev category misses (per category: missed, extra); short definitions with one example each; rule-signal categories anchor the answer and the model only adds with high confidence | category F1 ≥ 0.85 on dev, test recall up with it | 1.4 | Ahmed Tamer |
+| 2.2 | **Test selection:** list the required tests missed on dev and why; add deterministic change-fact triggers that do not depend on the model (e.g. login / session files -> session tests, rendering templates -> ZAP) | test-selection recall ≥ 95% on dev | 1.4 | Abdelrahman |
+| 2.3 | **Direction of a change:** a deterministic signal for "a check was removed / added" on the changed lines; the model is asked what the code did before and after, before it labels the change | reverts and weakening dev cases called `weakens_control` ≥ 90% | 1.4 | Ahmed Tamer |
+| 2.4 | **Stability:** for borderline cases only (the model and the floor disagree by one level, or medium vs high), ask 3 times and take the majority | same risk in all 3 runs ≥ 97% on dev; cost per case ≤ 1.5x | 2.1, 2.3 | Ahmed Tamer |
+| 2.5 | **Known blind spots** (seen in the feature pack, live suite and demo; rule 3: add dev cases from other projects first, then fix on dev): weak random tokens, a token sent to another host, a security test switched off with `skip`, an ordinary new route rated `security_fix`, a dependency bump with a new unused package | each kind has at least 3 dev cases and is right on dev | 1.4 | Ahmed Ibrahim (cases), Ahmed Tamer (fix) |
+
+## Step 3: Merge check and dependency check (by 17 Dec, about $2)
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 3.1 | Merge check: route-control gaps for JavaScript / TypeScript (Express, Next.js), method-aware like the Python check; signature changes in JS / TS | the M3 planted pairs plus 10 new JS / TS pairs found, no new false alarm on the real pairs | - | Abdelrahman |
+| 3.2 | Merge check benchmark: 30 more real consecutive-commit pairs from other frameworks | false alarms on real pairs stay 0 | 3.1 | Abdelrahman |
+| 3.3 | Dependency check: fewer `unknown` answers from better data (advisory databases that list the vulnerable functions); the model still cannot clear a review (`--model-adds-only`) | `unknown` rate down by half on the M3 reach projects, never a false "safe" | - | Abdelrahman |
+| 3.4 | Dependency check: dependencies of dependencies (lockfiles), not only direct ones | transitive advisories listed; same review rule | 3.3 | Abdelrahman |
+
+## Step 4: Automatic fixes (by 17 Dec, about $3)
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 4.1 | Whole-file reply mode for small files: the model returns the whole fixed file instead of a diff (most misses are diffs git cannot apply) | depfix 39/39, mitigation 15/15 in two runs | - | Abdelrahman |
+
+## Step 5: Prove the time saved (by 31 Dec, about $3)
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 5.1 | Replace `est_minutes` with measured job durations from the demo repo runs | every catalogue test has a measured median | - | Abdelrahman |
+| 5.2 | `not_needed_tests` labels in the benchmark, so the report shows what the engine saves, not only what it adds | labels on all dev cases | 1.3 | Ahmed Ibrahim |
+
+## Milestone scoring (the only times the holdout is used)
+
+| When | What | Budget |
+|---|---|---|
+| M3, 17 Dec | GLM-4.7 on the holdout, 3 passes, with the code at the M3 tag | about $0.50 |
+| Final, 31 Dec | GLM-4.7 and rules only on the holdout, 3 passes; final benchmark report | about $1 |
+
+Total budget for this plan: about $20 of the remaining ~$90.
+
+## Progress log
+
+Add one row per finished item (newest last). Keep the numbers as dev / holdout and quote the result files.
+
+| Date | Item | PR | Result |
+|---|---|---|---|
+| 19 Nov 2026 | plan agreed | (this file) | baseline in "Where we start" |

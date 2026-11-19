@@ -1,0 +1,35 @@
+# Every pull request names the step of docs/accuracy-plan.md it belongs to, in its description:
+#   Plan step: 2.1
+#   Plan step: none (<why>)        for work outside the accuracy plan
+# Runs no code from the pull request: it only reads the description, passed as data through env.
+name: plan check
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: plan-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: plan step named
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The description names a plan step
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          step='^[[:space:]]*(\*\*)?plan step:?(\*\*)?:?[[:space:]]*([1-5](\.[0-9]+)?([[:space:],;]|$)|none[[:space:]]*\(.{3,}\))'
+          if printf '%s\n' "${BODY:-}" | tr -d '\r' | grep -Eiq "$step"; then
+            printf '%s\n' "${BODY:-}" | tr -d '\r' | grep -Ei "$step" | head -n 1
+            exit 0
+          fi
+          echo "::error::Name the step of docs/accuracy-plan.md in the PR description: 'Plan step: 2.1', or 'Plan step: none (<why>)' for work outside the plan."
+          exit 1
