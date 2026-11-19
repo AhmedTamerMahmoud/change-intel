@@ -52,6 +52,31 @@ def kinds(r: dict) -> set[str]:
     return {f["kind"] for f in r["findings"]}
 
 
+def test_demo_csrf_scenario(tmp_path):
+    """demo/m3: 08 puts @csrf_protect on every write route, 07 adds a POST route without it, 05 a GET route. No git
+    conflict; merged, 07's route is the only unprotected write route. 05's read route is not a gap (methods)."""
+    import os
+    import shutil
+    demo = Path(__file__).resolve().parents[2] / "demo"
+    repo = tmp_path / "notes"
+    shutil.copytree(demo / "app", repo, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.db"))
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "core.autocrlf", "false")      # the demo files and patches are LF on every OS
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    for branch, patch in (("csrf", "m3/08-csrf-rollout.patch"), ("dup", "m3/07-duplicate-note.patch"),
+                          ("search", "patches/05-new-endpoint.patch")):
+        git(repo, "checkout", "-q", "-b", branch, "main")
+        git(repo, "am", "-q", "--keep-cr", str(demo / patch))
+    git(repo, "checkout", "-q", "main")
+    assert os.path.isdir(repo / ".git")
+    r = check_merge(repo, "csrf", "dup")
+    assert r["clean_merge"] is True
+    gap = next(f for f in r["findings"] if f["kind"] == "control_gap")
+    assert "duplicate_note" in gap["title"] and "csrf_protect" in gap["title"]
+    assert "control_gap" not in kinds(check_merge(repo, "csrf", "search"))
+
+
 BASE_UTIL = "def helper(a, b):\n    return a + b\n\n\ndef is_admin(user):\n    return user.get('admin')\n"
 
 
