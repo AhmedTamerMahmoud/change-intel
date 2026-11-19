@@ -77,7 +77,7 @@ def test_no_dangerous_triggers_anywhere():
 def test_least_privilege():
     assert WF["permissions"] == {}
     assert CALL["permissions"] == {}
-    allowed = {"contents": {"read"}, "pull-requests": {"read", "write"}}
+    allowed = {"contents": {"read"}, "pull-requests": {"read", "write"}, "actions": {"read"}}
     for name, job in JOBS.items():
         assert "permissions" in job, f"{name} has no explicit permissions"
         for scope, level in (job["permissions"] or {}).items():
@@ -87,7 +87,9 @@ def test_least_privilege():
     assert JOBS["comment"]["permissions"] == {"pull-requests": "write"}
     writers = [n for n, j in JOBS.items() if "write" in (j["permissions"] or {}).values()]
     assert writers == ["comment"]
-    assert JOBS["human-review"]["permissions"] == {}
+    assert JOBS["human-review"]["permissions"] == {"actions": "read"}
+    readers = [n for n, j in JOBS.items() if "actions" in (j["permissions"] or {})]
+    assert readers == ["human-review"]
 
 
 def test_actions_pinned_to_full_sha_with_version_comment():
@@ -162,7 +164,7 @@ def test_engine_comes_from_a_trusted_ref():
         if s.get("name") == "Check out the engine (trusted ref)":
             assert "head" not in s["with"]["ref"], name
     plan = steps("plan")[0]["run"]
-    assert 'ref="${IN_REF:-$PR_BASE}"' in plan
+    assert 'ref="${IN_REF:-$tip}"' in plan
 
 
 def test_change_checkouts_use_the_head_sha():
@@ -186,6 +188,17 @@ def test_human_review_uses_an_environment():
     assert hr["if"].startswith("!cancelled() && (needs.assess.outputs.human_review == 'true'")
 
 
+def test_human_review_fails_without_a_recorded_approval():
+    """An environment without Required reviewers lets the job start by itself: it must check the approval record."""
+    run = steps("human-review")[0]["run"]
+    assert "actions/runs/$RUN_ID/approvals" in run and '.state == "approved"' in run
+    assert "$ENV.ENV_NAME" in run and "exit 1" in run
+    assert "${{" not in run
+    # the caller must grant what the job asks for, or GitHub refuses to start the workflow
+    assert CALL["jobs"]["change-intel"]["permissions"] == {"contents": "read", "pull-requests": "write",
+                                                          "actions": "read"}
+
+
 def test_comment_only_on_same_repo_prs():
     cond = JOBS["comment"]["if"]
     assert "github.event.pull_request.head.repo.full_name == github.repository" in cond
@@ -202,7 +215,7 @@ def test_caller_passes_secrets_explicitly():
     job = CALL["jobs"]["change-intel"]
     assert job["uses"] == "./.github/workflows/change-intel.yml"
     assert job["secrets"] != "inherit"
-    assert set(job["permissions"]) == {"contents", "pull-requests"}
+    assert set(job["permissions"]) == {"contents", "pull-requests", "actions"}
 
 
 # --- external linters ------------------------------------------------------------------------
@@ -238,21 +251,55 @@ def test_zizmor(tmp_path, persona):
 
 # --- the plan job's shell script, run for real --------------------------------------------
 
+FAKE_GH = b"""#!/usr/bin/env bash
+[ -z "${FAKE_FAIL:-}" ] || exit 1
+case "$*" in
+  *repos/o/r/commits/ffff*) printf '%s\\n' "$FAKE_PARENTS" ;;
+  *repos/o/r/compare/*) printf '%s\\n' "$FAKE_MB" ;;
+  *) exit 1 ;;
+esac
+"""
+
+
 @pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt", reason="needs bash")
 @pytest.mark.parametrize("env,ok,expect", [
-    ({}, True, "engine_repo=o/r\nengine_ref=" + "a" * 40),
+    # base = where the PR branched off; base_tip = the base branch now (merge commit's first parent)
+    ({}, True, f"base={'d' * 40}\nbase_tip={'c' * 40}\nhead={'b' * 40}\nengine_repo=o/r\nengine_ref={'c' * 40}"),
     ({"IN_REPO": "owner/engine", "IN_REF": "v1.2"}, True, "engine_repo=owner/engine\nengine_ref=v1.2"),
     ({"EVENT_NAME": "push"}, False, "runs on pull_request"),
-    ({"PR_HEAD": "main"}, False, "bad base/head SHA"),
+    ({"PR_HEAD": "main"}, False, "bad merge/head SHA"),
+    ({"MERGE_SHA": "x"}, False, "bad merge/head SHA"),
+    ({"FAKE_PARENTS": "c" * 40 + " " + "e" * 40}, False, "cannot read GitHub's merge commit"),  # another head
+    ({"FAKE_PARENTS": "c" * 40}, False, "cannot read GitHub's merge commit"),                   # not a merge
+    ({"FAKE_FAIL": "1"}, False, "cannot read GitHub's merge commit"),                           # API failed
+    ({"FAKE_MB": "oops"}, False, "cannot find where this pull request branched off"),
     ({"IN_PATH": "../x"}, False, "bad engine-path"),
     ({"IN_REF": "main;id"}, False, "bad engine-ref"),
     ({"IN_REPO": "o/r x"}, False, "bad engine-repository"),
 ])
 def test_plan_script(tmp_path, env, ok, expect):
+    """Found on the demo repository: the event's base.sha stays where the PR was opened, so the plan reads the
+    base branch from GitHub's merge commit instead (gh is faked here)."""
     script = steps("plan")[0]["run"]
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "gh").write_bytes(FAKE_GH)
+    (fake / "gh").chmod(0o755)
     out = tmp_path / "out"
-    full = {**os.environ, "GITHUB_OUTPUT": str(out), "EVENT_NAME": "pull_request", "PR_BASE": "a" * 40,
-            "PR_HEAD": "b" * 40, "REPO": "o/r", "IN_REPO": "", "IN_REF": "", "IN_PATH": "change-intel", **env}
+    full = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ.get('PATH', '')}", "GITHUB_OUTPUT": str(out),
+            "EVENT_NAME": "pull_request", "MERGE_SHA": "f" * 40, "PR_HEAD": "b" * 40, "REPO": "o/r",
+            "IN_REPO": "", "IN_REF": "", "IN_PATH": "change-intel",
+            "FAKE_PARENTS": "c" * 40 + " " + "b" * 40, "FAKE_MB": "d" * 40, **env}
     proc = subprocess.run(["bash", "-c", script], env=full, capture_output=True, text=True)
     assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
     assert expect in (out.read_text() if ok else proc.stdout)
+
+
+def test_merge_check_uses_the_base_branch_now():
+    assert JOBS["plan"]["outputs"]["base_tip"] == "${{ steps.refs.outputs.base_tip }}"
+    step = next(s for s in steps("merge-check") if s.get("name") == "change-intel merge-check")
+    assert step["env"]["BASE_TIP"] == "${{ needs.plan.outputs.base_tip }}"
+    assert '--base-tip "$BASE_TIP"' in step["run"]
+    plan = steps("plan")[0]
+    assert "github.event.pull_request.base.sha" not in str(plan)        # stale: set when the PR was opened
+    assert plan["env"]["MERGE_SHA"] == "${{ github.sha }}"

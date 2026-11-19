@@ -1,0 +1,56 @@
+From b413232262cc9e07d9bee6ca35f1b132cf20b23b Mon Sep 17 00:00:00 2001
+From: change-intel-demo <demo@change-intel.invalid>
+Date: Thu, 19 Nov 2026 10:00:00 +0000
+Subject: [PATCH] Refuse cross-site writes to the notes API
+
+Create, update and delete now refuse a request whose Origin header names another site (CSRF). Requests without Origin (API clients, the test harness) are unchanged.
+---
+ app.py | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/app.py b/app.py
+index d9866f5..bff61ba 100644
+--- a/app.py
++++ b/app.py
+@@ -63,6 +63,17 @@ def login_required(view):
+     return wrapper
+ 
+ 
++def csrf_protect(view):
++    """Refuse a state-changing request sent from another site (CSRF): browsers send Origin on these."""
++    @wraps(view)
++    def wrapper(*args, **kwargs):
++        origin = request.headers.get("Origin")
++        if origin is not None and origin.rstrip("/") != request.host_url.rstrip("/"):
++            return jsonify(error="cross-site request refused"), 403
++        return view(*args, **kwargs)
++    return wrapper
++
++
+ def note_or_404(note_id: int) -> sqlite3.Row:
+     note = db().execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+     if note is None:
+@@ -125,6 +136,7 @@ def list_notes():
+ 
+ @app.post("/api/notes")
+ @login_required
++@csrf_protect
+ def create_note():
+     data = request.get_json(silent=True) or {}
+     title, body = str(data.get("title", ""))[:200], str(data.get("body", ""))[:5000]
+@@ -146,6 +158,7 @@ def get_note(note_id: int):
+ 
+ @app.put("/api/notes/<int:note_id>")
+ @login_required
++@csrf_protect
+ def update_note(note_id: int):
+     note = note_or_404(note_id)
+     if note["owner_id"] != g.user_id:
+@@ -160,6 +173,7 @@ def update_note(note_id: int):
+ 
+ @app.delete("/api/notes/<int:note_id>")
+ @login_required
++@csrf_protect
+ def delete_note(note_id: int):
+     note = note_or_404(note_id)
+     if note["owner_id"] != g.user_id:

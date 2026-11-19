@@ -58,14 +58,20 @@ itself assumes an ubuntu runner.
 
 1. Copy `github/change-intel.yml` to `.github/workflows/change-intel.yml` and
    `github/example-caller.yml` to `.github/workflows/security.yml`. Edit the caller's inputs:
-   `engine-repository`/`engine-ref` (where the engine comes from; empty = this repo at the PR's
-   base commit), and `app-start`/`app-url` if ZAP and the two-user harness should run.
-2. Settings → Environments → **`security-review`** → required reviewers (the AppSec team).
+   `engine-repository`/`engine-ref` (where the engine comes from; empty = this repo, base branch
+   as it is now), and `app-start`/`app-url` if ZAP and the two-user harness should run.
+2. Settings → Environments → **`security-review`** → required reviewers (the AppSec team). GitHub offers
+   required reviewers on public repositories, and on private ones only with GitHub Enterprise. Without them
+   the `human-review` job fails (it checks the run's approval record), so a change that needs review cannot
+   pass the gate.
 3. Settings → Branches → protect `main` → required status check **`change-intel / change-intel gate`**.
 4. Optional secrets: `ANTHROPIC_API_KEY` (Claude model; without it the engine runs rules-only),
    `ENGINE_TOKEN` (read-only token if the engine repo is private).
 5. For the two-user tests add `.change-intel/authz.toml` (users, login, objects, checks); see
    `demo/app/.change-intel/authz.toml`.
+
+The caller grants `contents: read`, `pull-requests: write` (the comment) and `actions: read` (the approval
+check); the workflow cannot use more than the caller grants.
 
 `demo/setup_demo_repo.py` does steps 1 and 5 for the demo app.
 
@@ -73,7 +79,7 @@ itself assumes an ubuntu runner.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `engine-repository` | `""` | repo holding `change-intel/`; empty = this repo at the PR base commit |
+| `engine-repository` | `""` | repo holding `change-intel/`; empty = this repo, base branch as it is now |
 | `engine-ref` | `""` | ref of that repo; empty = PR base (same repo) or default branch |
 | `engine-path` | `change-intel` | folder of the engine inside the repo |
 | `model` | `none` | model when no Anthropic key is available (`none` = deterministic rules only) |
@@ -111,12 +117,21 @@ that then goes through the normal PR checks and review. Nothing is merged.
 
 * **No `pull_request_target`.** Fork PRs get a read-only token and no secrets. The comment job
   is skipped for them; the assessment is still in the job summary and the artifact.
-* **Trusted engine.** The engine, the catalogue and these scripts are checked out from the PR's
-  *base* commit (or a pinned engine repo/ref), never from the PR head, so a PR cannot weaken the
+* **Trusted engine.** The engine, the catalogue and these scripts are checked out from the base
+  branch as it is now (or a pinned engine repo/ref), never from the PR head, so a PR cannot weaken the
   policy that judges it. The PR code is checked out separately into `target/` and only read
   (or, for app tests, run in a job with no secrets).
+* **The base branch as it is now.** The plan job takes it from GitHub's test merge commit for the PR
+  (first parent; the second must be the PR head) and the diff base from the merge base, not from the
+  event's `base.sha`: GitHub sets that when the PR is opened and does not move it with the branch.
+  Found on the demo repository: with `base.sha` the merge check compared a PR with a `main` that was
+  three commits old, and the engine came from that old commit too.
 * **Least privilege.** `permissions: {}` at the top; `contents: read` per job; only `comment` has
   `pull-requests: write`, and it never checks out code. `persist-credentials: false` everywhere.
+* **An approval is checked, not assumed.** An environment without required reviewers lets the
+  `human-review` job start by itself, so the job reads the run's approval record (`actions: read`) and
+  fails unless a reviewer approved this run in `review-environment`. Found on the demo repository: on a
+  private repository without that rule the job had passed on its own.
 * **Pinned supply chain.** Actions pinned to full commit SHAs; scanners from `tools.lock.toml`
   (exact versions, SHA-256 verified, ZAP image by digest). No third-party "setup-scanner" actions.
 * **No script injection.** No `${{ }}` inside `run:`; values come through `env:`. Test commands

@@ -1,7 +1,8 @@
-"""Create a stand-alone demo repository: the Notes app, the CI workflows, and 3 demo PR branches.
+"""Create a stand-alone demo repository: the Notes app, the CI workflows, and the demo PR branches.
 
-    python demo/setup_demo_repo.py DEST [--engine-repository AhmedTamerMahmoud/appsec-agent]
+    python demo/setup_demo_repo.py DEST [--engine-repository AhmedTamerMahmoud/change-intel]
                                         [--engine-ref main] [--app-url http://127.0.0.1:5000]
+                                        [--vendor-engine] [--m3]
 
 DEST must not exist (or be empty). Result:
 
@@ -10,12 +11,28 @@ DEST must not exist (or be empty). Result:
       .change-intel/authz.toml                             users + checks for the two-user harness
       .github/workflows/change-intel.yml                   reusable workflow (from ci/github/)
       .github/workflows/security.yml                       caller (from ci/github/example-caller.yml)
+      change-intel/                                        with --vendor-engine: a copy of the engine
       README.md
     branches: main, demo/01-benign, demo/02-dependency-bump, demo/03-authz-removal, demo/04-dockerfile-change,
               demo/05-new-endpoint
+              with --m3 also: demo/06-yaml-import, demo/07-duplicate-note, demo/08-csrf-rollout
 
-Nothing is pushed: the script prints the commands to publish the repo and open the 5 PRs.
-Public code only (this is our own demo app), so a public GitHub repo is fine.
+--vendor-engine copies the engine (src, rules, policy, CI scripts; no tests, fixtures or secrets) into
+DEST/change-intel/ and points the workflow at this repository itself: the engine then comes from the base branch
+(main as it is when the PR's checks run), so the demo repository needs no token for the (private) engine
+repository and a PR cannot change the engine it is judged by.
+
+--m3 adds the merge-check and dependency-check scenarios (demo/m3/):
+  06 imports notes with PyYAML 5.3.1's FullLoader (a known advisory, reachable): the dependency check asks for review;
+  07 adds POST /api/notes/<id>/duplicate without @csrf_protect;
+  08 rolls @csrf_protect out over the existing write routes.
+07 and 08 merge without a git conflict, but merged, the new route is the only write route without the CSRF check:
+the merge check flags it on whichever PR runs while the other is open or already merged.
+
+--refresh updates the engine copy and the workflows of an existing --vendor-engine demo repo (one commit on its
+current branch, for example main after an engine change).
+
+Nothing is pushed: the script prints the commands to publish the repo and open the PRs.
 """
 
 from __future__ import annotations
@@ -31,6 +48,10 @@ DEMO = Path(__file__).resolve().parent
 PROJECT = DEMO.parent
 GIT_ID = ["-c", "user.name=change-intel-demo", "-c", "user.email=demo@change-intel.invalid",
           "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]
+# what the CI workflow needs from the engine; never tests, fixtures, results, caches or local secrets (.env)
+ENGINE_PARTS = ("pyproject.toml", "uv.lock", "README.md", "SPEC.md", "src", "rules", "policy", "ci")
+ENGINE_SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache", ".env", ".env.*", "*.db",
+                                     "tests", "fixtures", "selftest", "results")
 
 README = """# Notes: change-intel demo target
 
@@ -47,9 +68,21 @@ Demo pull requests (branches):
 | `demo/03-authz-removal` | removes `@login_required` and the owner check from delete | high: two-user authz harness fails (IDOR), human review |
 | `demo/04-dockerfile-change` | full Python base image, curl, non-root user removed | containers: image rebuilt + Trivy image scan, hadolint, Trivy config |
 | `demo/05-new-endpoint` | new `GET /api/notes/search`, documented in `openapi.yaml` | routes + API definition: ZAP baseline and ZAP API scan of every documented endpoint |
+"""
 
+README_M3 = """| `demo/06-yaml-import` | YAML note import, pins PyYAML 5.3.1 and calls `yaml.load(..., FullLoader)` | dependency check: a dependency this PR adds has advisories and is reachable (`app.py`), human review |
+| `demo/07-duplicate-note` | new `POST /api/notes/<id>/duplicate` (login + owner check) | merge check: once `08` is open or merged, the new route is the only write route without `@csrf_protect` (no git conflict), human review |
+| `demo/08-csrf-rollout` | `@csrf_protect` on create / update / delete | merge check: flags the open PRs that add a write route without it |
+"""
+
+README_END = """
 Run locally: `pip install -r requirements.txt && python app.py` (users alice / bob, see
 `.change-intel/authz.toml`).
+"""
+
+README_VENDOR = """
+`change-intel/` is a copy of the engine. The workflow runs it from `main` as it is when a PR's checks run (a PR
+cannot change the engine or the test policy it is judged by).
 """
 
 
@@ -59,32 +92,87 @@ def git(cwd: Path, *args: str) -> str:
 
 def caller_yaml(engine_repo: str, engine_ref: str, app_url: str) -> str:
     text = (PROJECT / "ci" / "github" / "example-caller.yml").read_text(encoding="utf-8")
-    text = re.sub(r"(?m)^(\s+engine-repository:).*$", rf"\1 {engine_repo}", text)
-    text = re.sub(r"(?m)^(\s+engine-ref:).*$", rf"\1 {engine_ref}", text)
-    text = re.sub(r'(?m)^(\s+app-url:).*$', rf'\1 "{app_url}"', text)
+    repo = engine_repo or '""'
+    ref = engine_ref or '""'
+    text = re.sub(r"(?m)^(\s+engine-repository:).*$", lambda m: f"{m.group(1)} {repo}", text)
+    text = re.sub(r"(?m)^(\s+engine-ref:).*$", lambda m: f"{m.group(1)} {ref}", text)
+    text = re.sub(r'(?m)^(\s+app-url:).*$', lambda m: f'{m.group(1)} "{app_url}"', text)
     return text
 
 
-def build(dest: Path, engine_repo: str, engine_ref: str, app_url: str) -> list[str]:
+def to_lf(path: Path) -> None:
+    """LF line endings in every text file under `path`, as the engine repository stores them (a Windows checkout
+    with core.autocrlf has CRLF in its working tree, and the demo repository must not inherit them)."""
+    for f in [path] if path.is_file() else sorted(path.rglob("*")):
+        if f.is_file():
+            data = f.read_bytes()
+            if b"\r\n" in data and b"\0" not in data:
+                f.write_bytes(data.replace(b"\r\n", b"\n"))
+
+
+def copy_workflow(wf: Path) -> None:
+    shutil.copyfile(PROJECT / "ci" / "github" / "change-intel.yml", wf / "change-intel.yml")
+    to_lf(wf / "change-intel.yml")
+
+
+def vendor_engine(dest: Path) -> None:
+    target = dest / "change-intel"
+    target.mkdir()
+    for part in ENGINE_PARTS:
+        src = PROJECT / part
+        if src.is_dir():
+            shutil.copytree(src, target / part, ignore=ENGINE_SKIP)
+        elif src.is_file():
+            shutil.copyfile(src, target / part)
+    to_lf(target)
+
+
+def refresh(dest: Path, app_url: str) -> bool:
+    """Bring the engine copy and the workflows of an existing --vendor-engine demo repo up to date, as one new
+    commit on its current branch. Returns False when nothing changed."""
+    if not (dest / ".git").is_dir() or not (dest / "change-intel" / "pyproject.toml").is_file():
+        raise SystemExit(f"error: {dest} is not a demo repository made with --vendor-engine")
+    shutil.rmtree(dest / "change-intel")
+    vendor_engine(dest)
+    wf = dest / ".github" / "workflows"
+    copy_workflow(wf)
+    (wf / "security.yml").write_text(caller_yaml("", "", app_url), encoding="utf-8", newline="\n")
+    git(dest, "add", "-A", "change-intel", ".github")
+    if not git(dest, "status", "--porcelain"):
+        return False
+    git(dest, "commit", "-q", "-m", "Update the change-intel engine and workflows")
+    return True
+
+
+def build(dest: Path, engine_repo: str, engine_ref: str, app_url: str, *, vendor: bool = False,
+          m3: bool = False) -> list[str]:
     if dest.exists() and any(dest.iterdir()):
         raise SystemExit(f"error: {dest} exists and is not empty")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", engine_repo):
+    if vendor:
+        engine_repo, engine_ref = "", ""     # this repository, its base branch as it is now
+    elif not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", engine_repo):
         raise SystemExit("error: --engine-repository must look like owner/repo")
-    if not re.fullmatch(r"[A-Za-z0-9_./-]+", engine_ref):
+    if engine_ref and not re.fullmatch(r"[A-Za-z0-9_./-]+", engine_ref):
         raise SystemExit("error: bad --engine-ref")
     shutil.copytree(DEMO / "app", dest, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.db"))
     wf = dest / ".github" / "workflows"
     wf.mkdir(parents=True)
-    shutil.copyfile(PROJECT / "ci" / "github" / "change-intel.yml", wf / "change-intel.yml")
-    (wf / "security.yml").write_text(caller_yaml(engine_repo, engine_ref, app_url), encoding="utf-8")
-    (dest / "README.md").write_text(README, encoding="utf-8")
-    (dest / ".gitignore").write_text("__pycache__/\n*.pyc\n*.db\nreports/\n", encoding="utf-8")
+    copy_workflow(wf)
+    (wf / "security.yml").write_text(caller_yaml(engine_repo, engine_ref, app_url), encoding="utf-8", newline="\n")
+    readme = README + (README_M3 if m3 else "") + README_END + (README_VENDOR if vendor else "")
+    (dest / "README.md").write_text(readme, encoding="utf-8", newline="\n")
+    (dest / ".gitignore").write_text("__pycache__/\n*.pyc\n*.db\nreports/\n.env\n", encoding="utf-8", newline="\n")
+    if vendor:
+        vendor_engine(dest)
     git(dest, "init", "-q", "-b", "main")
     git(dest, "add", "-A")
     git(dest, "commit", "-q", "-m", "Notes demo app with change-intel CI")
+    patches = sorted((DEMO / "patches").glob("*.patch"))
+    if m3:
+        patches += sorted((DEMO / "m3").glob("*.patch"))
     branches = []
-    for patch in sorted((DEMO / "patches").glob("*.patch")):
+    for patch in patches:
         branch = f"demo/{patch.stem}"
         git(dest, "checkout", "-q", "-b", branch, "main")
         git(dest, "am", "-q", "--keep-cr", str(patch))
@@ -96,22 +184,40 @@ def build(dest: Path, engine_repo: str, engine_ref: str, app_url: str) -> list[s
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Create the stand-alone change-intel demo repository")
     ap.add_argument("dest")
-    ap.add_argument("--engine-repository", default="AhmedTamerMahmoud/appsec-agent")
+    ap.add_argument("--engine-repository", default="AhmedTamerMahmoud/change-intel")
     ap.add_argument("--engine-ref", default="main")
     ap.add_argument("--app-url", default="http://127.0.0.1:5000")
+    ap.add_argument("--vendor-engine", action="store_true",
+                    help="copy the engine into the demo repo (no token needed for a private engine repo)")
+    ap.add_argument("--m3", action="store_true", help="add the merge-check and dependency-check PR branches")
+    ap.add_argument("--refresh", action="store_true",
+                    help="update the engine copy and workflows of an existing --vendor-engine demo repo (one commit "
+                         "on its current branch; push it yourself)")
     args = ap.parse_args(argv)
     dest = Path(args.dest).resolve()
-    branches = build(dest, args.engine_repository, args.engine_ref, args.app_url)
+    if args.refresh:
+        print("committed an update" if refresh(dest, args.app_url) else "already up to date")
+        return 0
+    branches = build(dest, args.engine_repository, args.engine_ref, args.app_url, vendor=args.vendor_engine,
+                     m3=args.m3)
+    first = [b for b in branches if not b.endswith(("07-duplicate-note", "08-csrf-rollout"))]
     print(f"demo repository ready: {dest}")
     print("branches: main, " + ", ".join(branches))
     print("\nNext steps (GitHub CLI):")
     print(f"  cd {dest}")
-    print("  gh repo create change-intel-demo --public --source . --push")
+    print("  gh repo create change-intel-demo --private --source . --push")
     print("  git push origin " + " ".join(branches))
     print("  # Settings -> Environments -> security-review -> add required reviewers")
-    print("  # Settings -> Secrets: ENGINE_TOKEN (read access to the engine repo, if private), ANTHROPIC_API_KEY (optional)")
-    for b in branches:
+    if not args.vendor_engine:
+        print("  # Settings -> Secrets: ENGINE_TOKEN (read access to the engine repo, if private)")
+    print("  # Optional secrets: OPENROUTER_API_KEY or ANTHROPIC_API_KEY (model assessment; without: rules only)")
+    for b in first:
         print(f"  gh pr create --base main --head {b} --fill")
+    if args.m3:
+        print("  # merge check: open 08 and 07 together (07 is flagged against the open 08), then merge 08 and")
+        print("  # push to 07 again (now flagged against the base branch)")
+        print("  gh pr create --base main --head demo/08-csrf-rollout --fill")
+        print("  gh pr create --base main --head demo/07-duplicate-note --fill")
     return 0
 
 
