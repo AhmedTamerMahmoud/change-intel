@@ -399,3 +399,111 @@ def test_guard_rejection_gets_no_retry(repo):
     prov = fake(FIX_TEST, FIX_APP)
     r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=prov)
     assert r["status"] == "failed" and len(prov.requests) == 1
+
+
+# --------------------------------------------------------------------------- live suite 19 Nov: GLM-4.7 findings
+
+DROP_IMPORT = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,5 +1,5 @@\n-import mylib\n+import os\n"
+               " \n \n def main():\n-    return mylib.old_api()\n+    return mylib.new_api()\n")
+
+
+def test_patch_that_drops_a_used_import_is_undone_and_retried(repo, tmp_path):
+    """GLM rewrote `from jinja2 import Environment, escape` as `from markupsafe import escape`: Environment lost."""
+    prov = fake("```diff\n" + DROP_IMPORT + "```", "```diff\n" + FIX_APP + "```")
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=prov, out_dir=tmp_path / "o")
+    assert r["status"] == "verified"
+    assert [x["result"] for x in r["attempts"][0]["repairs"]] == ["patch drops a used import", "applied"]
+    assert "removes the import of mylib" in prov.requests[1]["messages"][2]["content"]
+    assert "import mylib" in git(repo, "show", f"{r['branch']}:app.py")
+
+
+def test_dropped_imports_only_flags_names_still_used(tmp_path):
+    (tmp_path / "a.py").write_text("from x import B\n\n\ndef f(A):\n    return A, B, len([])\n", encoding="utf-8")
+    before = {"a.py": "from x import A, B, C\n\n\ndef f():\n    return A, B\n"}
+    out = depfix.dropped_imports(before, tmp_path)
+    assert out == []                      # A is a parameter now, C is unused, len is a builtin
+    (tmp_path / "a.py").write_text("from x import B\n\n\ndef f():\n    return A, B\n", encoding="utf-8")
+    assert depfix.dropped_imports(before, tmp_path) == ["a.py: the diff removes the import of A, which the file still uses"]
+
+
+JINJA_APP = ('from jinja2 import Environment, Markup, escape\n\n\ndef greet(name):\n'
+             '    env = Environment(autoescape=True)\n    return env.from_string("x").render(n=Markup("<b>") + escape(name))\n')
+
+
+def test_phantom_context_line_becomes_an_added_line(tmp_path):
+    """GLM-4.7 (live suite, 19 Nov) wrote the new `from jinja2 import Environment` as a context line."""
+    (tmp_path / "app.py").write_bytes(JINJA_APP.encode())
+    glm = ("--- a/app.py\n+++ b/app.py\n@@ -1,4 +1,4 @@\n-from jinja2 import Environment, Markup, escape\n"
+           "+from markupsafe import Markup, escape\n from jinja2 import Environment\n \n \n")
+    fixed = depfix.fix_phantom_context(glm, tmp_path)
+    assert "+from jinja2 import Environment\n" in fixed and "@@ -1,3 +1,4 @@" in fixed
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    r = subprocess.run(["git", "apply", "-"], input=fixed.encode(), cwd=tmp_path, capture_output=True)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "app.py").read_text().startswith(
+        "from markupsafe import Markup, escape\nfrom jinja2 import Environment\n\n\ndef greet")
+
+
+def test_phantom_context_is_left_alone_when_it_cannot_be_proven(tmp_path):
+    (tmp_path / "app.py").write_bytes(JINJA_APP.encode())
+    removes_missing = ("--- a/app.py\n+++ b/app.py\n@@ -1,3 +1,3 @@\n from jinja2 import Environment\n"
+                       "-from jinja2 import escape\n from markupsafe import Markup, escape\n")
+    assert depfix.fix_phantom_context(removes_missing, tmp_path) == removes_missing   # a removed line is missing
+    good = ("--- a/app.py\n+++ b/app.py\n@@ -1,3 +1,3 @@\n-from jinja2 import Environment, Markup, escape\n"
+            "+from jinja2 import Environment\n \n \n")
+    assert depfix.fix_phantom_context(good, tmp_path) == good                         # nothing to repair
+    near = ("--- a/app.py\n+++ b/app.py\n@@ -4,2 +4,2 @@\n def greet(name):  \n"
+            "-    env = Environment(autoescape=True)\n+    env = Environment(autoescape=False)\n")
+    assert depfix.fix_phantom_context(near, tmp_path) == near     # whitespace-only mismatch: never duplicated
+
+
+def test_stages_never_run_stale_bytecode(tmp_path):
+    """Linux CI, 19 Nov: a same-size edit in the same second as the last stage run was tested as the old code,
+    because Python trusted the cached .pyc (it checks only mtime seconds and size)."""
+    (tmp_path / "mod.py").write_text("VALUE = 'FullLoader'\n", encoding="utf-8")
+    (tmp_path / "check.py").write_text("import sys\nsys.path.insert(0, '.')\nimport mod\n"
+                                       "sys.exit(0 if mod.VALUE == 'SafeLoader' else 1)\n", encoding="utf-8")
+    plain = {k: v for k, v in os.environ.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+    subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, '.'); import mod"], cwd=tmp_path, check=True,
+                   env=plain)
+    assert list((tmp_path / "__pycache__").glob("mod.*.pyc"))          # a cache of the old code exists
+    st = (tmp_path / "mod.py").stat()
+    (tmp_path / "mod.py").write_text("VALUE = 'SafeLoader'\n", encoding="utf-8")   # same size
+    os.utime(tmp_path / "mod.py", ns=(st.st_atime_ns, st.st_mtime_ns))              # same mtime
+    stale = subprocess.run([sys.executable, "check.py"], cwd=tmp_path, env=plain)
+    assert stale.returncode == 1                                       # plain Python runs the stale cache
+    r = depfix.run_stages([Stage("test", f"{PY} check.py")], tmp_path, 60, include_scans=False)
+    assert r[0]["ok"], r[0]["output_tail"]                             # stages see the code as it is now
+
+
+def test_fix_paths_uses_the_one_matching_file(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "form.js").write_text("x\n", encoding="utf-8")
+    patch = ("diff --git a/form.js b/form.js\n--- a/form.js\n+++ b/form.js\n@@ -1 +1 @@\n-x\n+y\n"
+             "diff --git a/new.js b/new.js\nnew file mode 100644\n--- /dev/null\n+++ b/new.js\n@@ -0,0 +1 @@\n+z\n")
+    out = depfix.fix_paths(patch, tmp_path, ["src/form.js", "lib/new.js"])
+    assert "--- a/src/form.js\n+++ b/src/form.js" in out and "diff --git a/src/form.js b/src/form.js" in out
+    assert "+++ b/new.js" in out                                   # a new file is never moved
+    two = depfix.fix_paths(patch, tmp_path, ["src/form.js", "web/form.js"])
+    assert two == patch                                            # ambiguous: left as written
+
+
+INSTALL = '''import re, sys
+ver = re.search(r"mylib==([0-9.]+)", open("requirements.txt").read()).group(1)
+if int(ver.split(".")[0]) >= 2:
+    print("error: No solution found when resolving dependencies")
+    print("  cause: the current Python version (3.9.25) does not satisfy Python>=3.99 and mylib==2.0.0 depends on it")
+    sys.exit(1)
+'''
+
+
+def test_install_failure_asks_no_model_and_says_why(repo):
+    w(repo / "install.py", INSTALL)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "install stage")
+    prov = fake(FIX_APP)
+    stages = [Stage("install", f"{PY} install.py")] + STAGES
+    r = depfix.run_depfix(repo, "mylib", stages=stages, to=["2.0.0"], provider=prov)
+    assert r["status"] == "failed" and prov.requests == []          # no money spent on an unfixable failure
+    line = next(n for n in r["notes"] if n.startswith("2.0.0:"))
+    assert "stage install" in line and "Python>=3.99" in line and "no code patch" in line

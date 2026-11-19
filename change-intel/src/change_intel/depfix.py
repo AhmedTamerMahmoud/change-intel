@@ -26,6 +26,7 @@ the (non-test) files named in it, wrapped as <untrusted>, and can only return a 
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import tempfile
@@ -335,13 +336,30 @@ def parse_stage(text: str) -> Stage:
     return Stage(name.strip(), cmd.strip())
 
 
+def drop_bytecode(wt: Path) -> None:
+    """Remove __pycache__ folders in the throw-away checkout. Python trusts a cached .pyc when the source has the
+    same mtime (seconds) and size: a patch that swaps FullLoader for SafeLoader (same length) within the second after
+    a stage ran was tested as the OLD code (Linux CI, 19 Nov). Stages must always see the code as it is now."""
+    import os
+    import shutil
+    for root, dirs, _ in os.walk(wt):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", ".venv", "venv")]
+        if "__pycache__" in dirs:
+            shutil.rmtree(Path(root) / "__pycache__", ignore_errors=True)
+            dirs.remove("__pycache__")
+
+
+NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}
+
+
 def run_stages(stages: list[Stage], wt: Path, timeout: int, include_scans: bool) -> list[dict]:
     results = []
     for st in stages:
         if st.post_fix_only and not include_scans:
             continue
         cmd = [a.replace("{worktree}", str(wt)) for a in split_cmd(st.cmd)]
-        rc, out = run_cmd(cmd, wt, timeout)
+        drop_bytecode(wt)
+        rc, out = run_cmd(cmd, wt, timeout, env=NO_BYTECODE)
         results.append({"stage": st.name, "command": st.cmd, "ok": rc == 0, "code": rc, "output_tail": out[-2000:]})
         if rc != 0:
             break
@@ -458,6 +476,143 @@ def placement_problems(patch: str, wt: Path) -> list[str]:
     return problems
 
 
+def fix_phantom_context(patch: str, wt: Path) -> str:
+    """A model writes a new line as a context line (live suite, 19 Nov: GLM wrote ` from jinja2 import Environment`,
+    a line it was adding, after `+from markupsafe import ...`), so git refuses the hunk. A context line whose text is
+    nowhere in the file becomes an added line, and only when every other context / removed line of the hunk then
+    matches the file exactly at the hunk's place. Anything else is left as written (git, the guard and the stages
+    still check the result)."""
+    out: list[str] = []
+    changed = False
+    for f in split_diff(patch):
+        text = _read_or_none(wt / f.path) if f.status != "added" else None
+        if text is None:
+            out.append(f.text.rstrip("\n"))
+            continue
+        file_lines = [ln.rstrip("\r") for ln in text.split("\n")]
+        present = {ln.strip() for ln in file_lines}
+        head, *hunks = re.split(r"(?m)^(?=@@ )", f.text.rstrip("\n"))
+        new_hunks = []
+        for h in hunks:
+            lines = h.split("\n")
+            m = _HUNK.match(lines[0])
+            body = lines[1:]
+            fixed = _realign(body, file_lines, present, int(m.group(1)) - 1) if m else None
+            if fixed is not None and fixed != body:
+                changed = True
+                new_hunks.append("\n".join([lines[0]] + fixed))
+            else:
+                new_hunks.append(h)
+        out.append(head + "".join(x if x.endswith("\n") else x + "\n" for x in new_hunks).rstrip("\n"))
+    return fix_hunk_headers("\n".join(out) + "\n") if changed else patch
+
+
+def _realign(body: list[str], file_lines: list[str], present: set[str], start: int) -> list[str] | None:
+    """Walk the hunk against the file from `start`; turn unmatched context lines that are nowhere in the file into
+    added lines. None when a removed line or another context line does not match."""
+    if start < 0:
+        start = 0
+    old = [b[1:] for b in body if b[:1] in (" ", "-")]
+    if old and old[0] not in file_lines[start:start + 1]:
+        first = [i for i, ln in enumerate(file_lines) if ln == old[0]]
+        if len(first) == 1:           # the model's line number is off: use the one place the first line matches
+            start = first[0]
+    ptr, out = start, []
+    for b in body:
+        tag, txt = b[:1], b[1:]
+        if tag == "+" or b == "":
+            out.append(b if b else " ")
+            if b == "" and (ptr >= len(file_lines) or file_lines[ptr] != ""):
+                return None
+            ptr += 0 if tag == "+" else 1
+            continue
+        if tag == "\\":
+            out.append(b)
+            continue
+        if ptr < len(file_lines) and file_lines[ptr] == txt:
+            out.append(b)
+            ptr += 1
+        elif tag == " " and txt.strip() not in present:
+            out.append("+" + txt)     # a phantom context line: really a new line
+        else:
+            return None
+    return out
+
+
+def fix_paths(patch: str, wt: Path, candidates) -> str:
+    """A model wrote `--- a/form.js` for src/form.js (live suite, 19 Nov). When a file the patch edits does not
+    exist and exactly one candidate path ends with it, use that path. New files (--- /dev/null) are left alone."""
+    claimed = set(re.findall(r"^--- a/(\S+)", patch, re.M))
+    mapping = {}
+    for name in claimed:
+        if (wt / name).exists():
+            continue
+        hits = [c for c in candidates if c.endswith("/" + name)]
+        if len(hits) == 1:
+            mapping[name] = hits[0]
+    if not mapping:
+        return patch
+    patch = re.sub(r"^diff --git a/(\S+) b/(\S+)",
+                   lambda m: f"diff --git a/{mapping.get(m.group(1), m.group(1))} b/{mapping.get(m.group(2), m.group(2))}",
+                   patch, flags=re.M)
+    return re.sub(r"^(--- a/|\+\+\+ b/)(\S+)", lambda m: m.group(1) + mapping.get(m.group(2), m.group(2)), patch,
+                  flags=re.M)
+
+
+def _read_or_none(p: Path) -> str | None:
+    try:
+        return _read(p)
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _py_names(src: str) -> tuple[set[str], set[str], set[str]] | None:
+    """(imported names, every bound name, every loaded name) of a Python file; None when it does not parse."""
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError):
+        return None
+    imported, bound, loaded = set(), set(), set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                name = a.asname or a.name.split(".")[0]
+                if name != "*":
+                    imported.add(name)
+                    bound.add(name)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(n.name)
+        elif isinstance(n, ast.Name):
+            (loaded if isinstance(n.ctx, ast.Load) else bound).add(n.id)
+        elif isinstance(n, ast.arg):
+            bound.add(n.arg)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            bound.update(n.names)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            bound.add(n.name)
+        elif hasattr(ast, "MatchAs") and isinstance(n, ast.MatchAs) and n.name:
+            bound.add(n.name)
+    return imported, bound, loaded
+
+
+def dropped_imports(before: dict[str, str | None], wt: Path) -> list[str]:
+    """A model patch that deletes the import of a name the file still uses (live suite, 19 Nov: GLM rewrote
+    `from jinja2 import Environment, escape` as `from markupsafe import escape`). Python files only."""
+    import builtins
+    out = []
+    for path, old in before.items():
+        new = _read_or_none(wt / path)
+        if old is None or new is None:
+            continue
+        o, n = _py_names(old), _py_names(new)
+        if o is None or n is None:
+            continue
+        lost = sorted((o[0] - n[1] - set(dir(builtins))) & n[2])
+        if lost:
+            out.append(f"{path}: the diff removes the import of {', '.join(lost)}, which the file still uses")
+    return out
+
+
 def context_files(wt: Path, tracked: set[str], output: str, limit: int = 4) -> list[str]:
     """Tracked, non-test files named in the output (absolute or relative paths, POSIX or Windows)."""
     root = str(wt.resolve()).replace("\\", "/").rstrip("/") + "/"
@@ -491,13 +646,19 @@ def propose_repair(provider, package: str, old: str, new: str, failure: dict, wt
            f"{_untrusted('files named in the output', chr(10).join(parts) or '(none found)')}\n\n"
            f"Return the unified diff that makes the code work with {new}.")
     messages = [{"role": "user", "content": msg}]
-    if rejected:
+    if rejected and "removes the import" in rejected[1]:
+        messages += [{"role": "assistant", "content": rejected[0]},
+                     {"role": "user", "content": "That diff was not applied: "
+                      f"{_untrusted('check result', rejected[1])}\n\nReturn the corrected unified diff against the "
+                      "files as shown above. Keep every name the code still uses imported."}]
+    elif rejected:
         messages += [{"role": "assistant", "content": rejected[0]},
                      {"role": "user", "content": "That diff could not be applied to the files as they are now:\n"
                       f"{_untrusted('git apply error', rejected[1])}\n\nReturn the corrected unified diff: context "
                       "lines must match the file exactly (each starts with one space), with correct line numbers."}]
     reply = provider.chat(REPAIR_SYSTEM, messages, [])
-    return _diff_from_reply(reply.text)
+    patch = _diff_from_reply(reply.text)
+    return fix_phantom_context(fix_paths(patch, wt, tracked), wt) if patch else None
 
 
 # =========================================================================== orchestration
@@ -528,8 +689,10 @@ def _verify(att: Attempt, stages: list[Stage], wt: Path, timeout: int, provider,
         if failed is None:
             return True
         att.result = "stage_failed"
-        # no model, out of rounds, or a scan failed (code changes cannot fix a still-vulnerable version)
-        if provider is None or round_no > max_repairs or Stage(failed["stage"], "").post_fix_only:
+        # no model, out of rounds, a scan failed (code changes cannot fix a still-vulnerable version), or the
+        # install failed (the version cannot be installed here, e.g. it needs a newer Python: not a code problem)
+        if (provider is None or round_no > max_repairs or Stage(failed["stage"], "").post_fix_only
+                or failed["stage"].startswith("install")):
             return False
         rejected: tuple[str, str] | None = None
         for tries in (1, 2):    # a patch that does not apply gets one more try with git's error
@@ -549,14 +712,21 @@ def _verify(att: Attempt, stages: list[Stage], wt: Path, timeout: int, provider,
             chk = git(wt, "apply", "--check", "-", input=patch, check=False)
             error = chk.stderr.strip() if chk.returncode != 0 else "\n".join(placement_problems(patch, wt))
             if not error:
-                break
-            att.repairs.append({"round": round_no, "result": "patch does not apply", "error": error[:300]})
+                before = {f.path: _read_or_none(wt / f.path) for f in split_diff(patch) if f.path.endswith(".py")}
+                git(wt, "apply", "-", input=patch)
+                error = "\n".join(dropped_imports(before, wt))
+                if not error:
+                    break
+                git(wt, "apply", "-R", "-", input=patch)     # undo, then one more try with the reason
+            if error and "removes the import" in error:
+                att.repairs.append({"round": round_no, "result": "patch drops a used import", "error": error[:300]})
+            else:
+                att.repairs.append({"round": round_no, "result": "patch does not apply", "error": error[:300]})
             att.result = "patch_rejected"
             if tries == 2:
                 return False
             rejected = (patch, error[:1000])
-        git(wt, "apply", "-", input=patch)
-        files = [f.path for f in split_diff(patch)]
+        files = [f.path for f in split_diff(patch)]     # applied above
         att.repaired_files.update(files)
         att.repairs.append({"round": round_no, "result": "applied", "stage": failed["stage"], "files": files,
                             "diff": patch})
@@ -684,7 +854,24 @@ def _run_in(wt, repo, base, files, tracked, rep, package, stages, to, fixed_in, 
         return _finish(rep, out_dir, patch)
     rep["status"] = "failed"
     rep["notes"].append("no candidate version passed every stage; nothing was changed")
+    for att in rep["attempts"]:      # one line per version: why it was not good enough
+        failed = next((s for s in att.stages if not s["ok"]), None)
+        why = f" at stage {failed['stage']}: {_reason(failed['output_tail'])}" if failed else ""
+        if failed and failed["stage"].startswith("install"):
+            why += " (the version cannot be installed here; no code patch was asked for)"
+        rep["notes"].append(f"{att.version}: {att.result}{why}")
     return _finish(rep, out_dir, None)
+
+
+def _reason(output: str) -> str:
+    """The line of a stage's output that best says why it failed (a Python version requirement first)."""
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    for pattern in (r"(?i)\bpython\s*(?:version)?\s*[<>=(]|requires-python|python_requires",
+                    r"\b\w+(?:Error|Exception)\b", r"(?i)error|failed|not satisf|unsatisfiable|ERR!"):
+        for ln in (lines if "python" in pattern else reversed(lines)):
+            if re.search(pattern, ln):
+                return ln[:220]
+    return (lines[-1] if lines else "no output")[:220]
 
 
 def _assess_patch(patch: str) -> dict:

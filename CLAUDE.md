@@ -273,6 +273,25 @@ shows `"lines": "40-48"` and the validator drops anything that is not a line ref
 format line is a prompt change: dev was not rerun with GLM after it. Gap: a security test switched off with
 `@pytest.mark.skip` is rated `none` (no rule sees weakened tests).
 
+**M3 suite + reachability + call-site mitigation (19 Nov, branch `live-suite`, `live_suite/m3.py`, not the benchmark):**
+GLM-4.7, 3 repeats each, about $1.80 in all. *Merge check* (35 planted pairs, 30 real consecutive-commit pairs from
+flask / click / hono): structural bugs 45/45, 0 structural false alarms; the emergent check fired on 15 of 135 clean /
+real runs only because the model's category list varies between calls, so new areas now count only from deterministic
+signals: false alarms 2.2% planted, 0/90 real (files `..._142234_...`, `..._144409_...`; before: `..._132751_...`,
+`..._135848_...`). The 4 "emergent" pairs are never flagged as emergent: the weakening branch is already rated high on
+its own. *Depfix* (13 real upgrades, real installs, independent re-check of every branch): 38/39 runs right
+(`..._154031_...`); fixed: a model patch that drops a used import is undone and retried, no model call when the
+install stage fails (a note says why, e.g. "needs Python>=3.10"), a wrong path (`form.js` for `src/form.js`) and a new
+line written as a context line are repaired before `git apply`. *New `change-intel reach`* (reachability, read-only):
+which advisories the project really reaches, at which file:line; names guessed from advisory text can prove
+`reachable`, never "safe" (the first version called 5 of 11 reachable projects safe). Live OSV, 15 projects: GLM 45/45
+right, 0 false "safe" (`..._142047_...`); rules only 13/15, 0 false "safe". *New `change-intel mitigate`* (no
+upgrade: patch the call site; a mitigation, not a fix): 5 cases with real public PoCs that must work before and fail
+after; GLM 13/15 and 14/15 right in the last two runs (`..._154717_...`, `..._152520_...`), every produced branch
+re-checked with the PoC blocked; misses are model diffs / code that fail the tests (nothing changed). The PoC stage
+caught a model rewrite of `_.zipObjectDeep` that removed the call but kept the prototype-pollution hole.
+Docs: `docs/m3-merge-check-and-depfix.md` sections 3-4.
+
 **Engine review fixes (18 Nov, branch `claude/peaceful-hopper-b7sz45`, rules-only dev scores unchanged):** the model
 could not `get_diff` dotfiles (`.github/workflows/...` was read as `github/...`); a malformed verdict
 (`evidence: 5`) or any non-`LLMError` provider bug crashed the engine instead of falling back (now rules-only +
@@ -395,6 +414,9 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
    - *Dependency auto-fix:* smallest version upgrade + code changes it needs, verified by build, all
      tests and baseline scans; delivered as a suggested PR, never auto-merged. The guard must forbid
      deleting or weakening tests.
+   - *Measured 19 Nov* with the M3 suite (section 6), plus reachability (`reach`) and call-site mitigation
+     (`mitigate`) when no upgrade is possible. Still open: wire `merge-check`, `reach` and `depfix` into CI; a
+     whole-file reply mode for small files (most remaining model misses are diffs git cannot apply).
 
 ## 9. How we work
 

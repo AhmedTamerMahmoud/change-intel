@@ -257,3 +257,33 @@ def test_unknown_ref_is_a_clean_error(tmp_path, capsys):
     repo = make_repo(tmp_path, {"x.py": "a = 1\n"}, {"x.py": "a = 2\n"}, {"y.py": "b = 1\n"})
     assert cli_main(["merge-check", "--repo", str(repo), "--a", "a", "--b", "nope"]) == 2
     assert "error" in capsys.readouterr().err
+
+
+def _scripted_assess(monkeypatch, by_id: dict[str, dict]):
+    """engine.assess_change replaced: change id ('a', 'b', 'merged') -> {risk, model_cats, signal_cats}."""
+    import change_intel.engine as engine
+
+    def fake(change, model="none", settings=None, provider=None):
+        d = by_id[change.id]
+        return ({"risk_level": d["risk"], "categories": [{"name": c} for c in d.get("model_cats", [])],
+                 "signals": [{"category": c} for c in d.get("signal_cats", [])]}, {})
+    monkeypatch.setattr(engine, "assess_change", fake)
+
+
+def test_model_category_noise_is_not_emergent_risk(tmp_path, monkeypatch):
+    """Live suite 19 Nov: a different model category list on the same risk fired on 15 of 135 clean / real pairs."""
+    repo = make_repo(tmp_path, {"a.py": "x = 1\n", "b.py": "y = 1\n"}, {"a.py": "x = 2\n"}, {"b.py": "y = 2\n"})
+    _scripted_assess(monkeypatch, {"a": {"risk": "medium", "model_cats": ["authorization"]},
+                                   "b": {"risk": "none"},
+                                   "merged": {"risk": "medium", "model_cats": ["authorization", "input_handling"]}})
+    assert "emergent_risk" not in kinds(check_merge(repo, "a", "b"))
+
+
+def test_new_signal_area_or_higher_risk_is_emergent_risk(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, {"a.py": "x = 1\n", "b.py": "y = 1\n"}, {"a.py": "x = 2\n"}, {"b.py": "y = 2\n"})
+    _scripted_assess(monkeypatch, {"a": {"risk": "low"}, "b": {"risk": "low"},
+                                   "merged": {"risk": "low", "signal_cats": ["input_handling"]}})
+    assert "emergent_risk" in kinds(check_merge(repo, "a", "b"))
+    _scripted_assess(monkeypatch, {"a": {"risk": "low"}, "b": {"risk": "low"}, "merged": {"risk": "high"}})
+    r = check_merge(repo, "a", "b")
+    assert "emergent_risk" in kinds(r) and r["verdict"] == "block"
