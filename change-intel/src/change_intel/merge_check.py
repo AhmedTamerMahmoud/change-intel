@@ -487,7 +487,9 @@ def check_merge(repo: str | Path, ref_a: str, ref_b: str, *, model: str = "none"
         for name, rev in (("a", sha_a), ("b", sha_b), ("merged", merged)):
             asm, _ = assess_change(Change.from_git(repo, base, rev, name), model, s)
             risks[name] = asm["risk_level"]
-            cats[name] = {c["name"] for c in asm.get("categories", [])}
+            # areas from the deterministic signals only: the model's category list varies from call to call, and a
+            # "new" model category on the same risk fired on 15 of 135 clean / real pairs (live suite, 19 Nov)
+            cats[name] = {s["category"] for s in asm.get("signals", []) if not s.get("hint")}
         report["risk"] = risks
         alone = max_risk(risks["a"], risks["b"])
         new_cats = cats["merged"] - cats["a"] - cats["b"]

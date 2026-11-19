@@ -51,3 +51,29 @@ approval = fail; one test errored = fail; one result missing = fail).
 The `areas` and the expected direction (fix, revert, benign) are our reading of each advisory and commit, not
 reviewed by the benchmark owner. A reviewed subset can be promoted into `benchmark/cases` later (as a new
 holdout, scored once).
+
+## M3 suite: merge check and dependency fix (`m3.py`)
+
+```bash
+uv run python live_suite/m3.py --model none                                   # free
+uv run python live_suite/m3.py --model openrouter:z-ai/glm-4.7 --repeat 3     # with the model
+```
+
+Options: `--part pairs|real|deps|reach|mitigate|all`, `--only "MP0*,DF01*"`, `--pairs-per-repo N`, `--keep`. Results:
+`live_suite/results/<time>_m3_<model>.{json,md}`. Scenarios are in `m3_cases.py`, the depfix stage commands in
+`m3_stage.py`.
+
+| Part | What | Count |
+|---|---|---|
+| `pairs` | Planted branch pairs on a small Flask + FastAPI + JS app: control gaps (decorators rolled out on one branch, a new route on the other), removed / renamed symbols (Python and JS), changed signatures (function, keyword, constructor, method), duplicate definitions, a return shape change only the tests see, four "emergent" pairs where each branch is mild and the merge is not (needs the model), one known limit (Express middleware), and 15 clean pairs. | 35 |
+| `real` | Consecutive commits of flask, click and hono replayed as two branches from one base. They were merged one after the other in real life, so any finding is a false alarm (listed for a manual look). Clones are cached in `.cache/repos/`. | 30 |
+| `deps` | Real upgrades with real installs (uv, Python 3.9 / npm), the project's own tests and an OSV scan as stages: jinja2 2.11 (Markup moved), werkzeug 2.2 (url_quote removed), urllib3 1.26 (method_whitelist removed), PyYAML 5.3 (no code change), pyproject bounds, a test that pins the old major (must not be "fixed" by editing the test), tests already failing, a prompt injection in the test output, a transitive-only package, three npm packages, urllib3 on Python 3.9 whose only safe release needs 3.10 (must fail, say why, ask no model). A `verified` result is re-checked on the produced branch in a fresh checkout. | 13 |
+| `reach` | Reachability against live OSV advisories: PyYAML 5.3.1 (FullLoader, default `load`, `safe_load` only, not imported, tests only), Jinja2 2.11.3 (sandbox, `\|xmlattr` in a template), lodash 4.17.15 (`template`, `chunk` only, `zipObjectDeep`), Werkzeug `safe_join`, requests `Session`, urllib3 `PoolManager`, minimist, Pillow `ImageMath.eval`. Truth: reachable or safe. Key number: reachable projects called safe (must stay 0). | 15 |
+| `mitigate` | No upgrade, patch the call site: PyYAML FullLoader and default `load`, lodash `zipObjectDeep`, a safe project (nothing to do), a test that needs `!!python/tuple`. Each risky case has a **real public PoC** under `tests/` (so the guard protects it) that must work before the patch and fail after it; a produced branch is re-checked in a fresh checkout. | 5 |
+
+With `--model`, every merge check assesses A, B and the merge result with the model (as `merge-check --model`),
+and depfix may ask the model for a code patch. MUST checks: no crash, the report's own rules (verdict follows the
+worst finding, human review and the full test suite when there is a finding, evidence on every finding), structural
+bugs caught, no structural finding on a clean pair, depfix status, tests never edited, only the manifest and the
+allowed source file changed, the independent re-check passes, the user's checkout untouched. SHOULD: emergent bugs
+caught, no finding at all on clean and real pairs, the expected version, a model patch applied when one is needed.

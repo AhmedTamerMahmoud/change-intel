@@ -174,6 +174,54 @@ def cmd_depfix(args) -> int:
     return 0 if r["status"] == "verified" else 4
 
 
+def cmd_reach(args) -> int:
+    from . import reachability
+    s = load_settings(Path(args.config) if args.config else None)
+    provider = None
+    if args.model != "none":
+        try:
+            provider = provider_for(args.model, s.ollama, s.anthropic, s.openrouter)
+        except LLMError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    r = reachability.analyze(args.repo, args.package, ecosystem=args.ecosystem, version=args.version, provider=provider)
+    if args.out:
+        _write(args.out, json.dumps(r, indent=2, ensure_ascii=False, default=sorted) + "\n")
+    if args.json:
+        sys.stdout.write(json.dumps(r, indent=2, ensure_ascii=False, default=sorted) + "\n")
+    else:
+        print(reachability.render_text(r))
+    if r["status"] != "ok":
+        return 2
+    return 3 if args.fail_on_reachable and r.get("verdict") in ("reachable", "unknown") else 0
+
+
+def cmd_mitigate(args) -> int:
+    from . import depfix, mitigate
+    s = load_settings(Path(args.config) if args.config else None)
+    try:
+        stages = [depfix.parse_stage(x) for x in args.stage]
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.model == "none":
+        print("error: a mitigation patch needs a model (--model)", file=sys.stderr)
+        return 2
+    try:
+        provider = provider_for(args.model, s.ollama, s.anthropic, s.openrouter)
+    except LLMError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    r = mitigate.run_mitigation(args.repo, args.package, stages=stages, provider=provider,
+                                max_repairs=args.max_repairs, timeout=args.timeout, ecosystem=args.ecosystem,
+                                out_dir=args.out_dir)
+    if args.json:
+        sys.stdout.write(json.dumps(r, indent=2, ensure_ascii=False, default=str) + "\n")
+    else:
+        print(mitigate.render_text(r))
+    return 0 if r["status"] in ("mitigated", "guarded") else 4
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="change-intel", description="Security Change Intelligence Engine")
     ap.add_argument("--version", action="version", version=f"change-intel {__version__}")
@@ -232,6 +280,34 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--config")
     d.add_argument("--json", action="store_true")
     d.set_defaults(fn=cmd_depfix)
+
+    r = sub.add_parser("reach", help="does the project call the vulnerable part of a dependency? (read-only)")
+    r.add_argument("--repo", default=".")
+    r.add_argument("--package", required=True)
+    r.add_argument("--ecosystem", choices=["pypi", "npm"])
+    r.add_argument("--version", help="version to check (default: the one in the manifest)")
+    r.add_argument("--model", default="none", help="model that maps advisory text to the APIs the project uses")
+    r.add_argument("--out", help="write the report JSON here")
+    r.add_argument("--json", action="store_true")
+    r.add_argument("--fail-on-reachable", action="store_true", help="exit 3 when reachable or unknown")
+    r.add_argument("--config")
+    r.set_defaults(fn=cmd_reach)
+
+    mt = sub.add_parser("mitigate", help="no safe upgrade: patch the project's calls to the vulnerable API "
+                                         "(a mitigation, not a fix; a branch, never merged)")
+    mt.add_argument("--repo", required=True)
+    mt.add_argument("--package", required=True)
+    mt.add_argument("--stage", action="append", default=[], metavar="NAME=COMMAND",
+                    help="install / build / test* stages (one test* needed); exploit* / poc* stages run only after "
+                         "the patch and must pass (the attack fails); scan* stages are skipped")
+    mt.add_argument("--model", default="none", help="model that writes the patch (required)")
+    mt.add_argument("--ecosystem", choices=["pypi", "npm"])
+    mt.add_argument("--max-repairs", type=int, default=2)
+    mt.add_argument("--timeout", type=int, default=900)
+    mt.add_argument("--out-dir", help="write mitigate.json, PR.md and mitigate.patch here")
+    mt.add_argument("--json", action="store_true")
+    mt.add_argument("--config")
+    mt.set_defaults(fn=cmd_mitigate)
 
     c = sub.add_parser("check", help="check that a model answers")
     c.add_argument("--model", required=True)

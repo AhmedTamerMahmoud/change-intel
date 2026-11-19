@@ -81,6 +81,60 @@ Known limits: the verification is only as good as the project's own tests (a pro
 rule takes the highest first-fixed version across advisories; install commands run in your environment, so use an
 isolated one (`{worktree}` in a command is replaced by the checkout path).
 
+## 3. Reachability (19 Nov 2026)
+
+```bash
+uv run change-intel reach --repo ../some-repo --package pyyaml [--model openrouter:z-ai/glm-4.7] [--json] [--fail-on-reachable]
+```
+
+Read-only. Answers "does this project call the vulnerable part of the dependency?" for every OSV advisory that covers
+the version in the manifest (only the package name and version are sent to OSV):
+
+1. **Which APIs are vulnerable:** OSV's structured symbols when present (Go `imports[].symbols`, `affected_functions`),
+   else names in the advisory text (code spans, `name()`, snake_case / CamelCase words, "the X function"), plus the
+   optional model, which sees the public advisory and the *names* of the package APIs the project uses (never its
+   code) and may only pick names from that list (confidence >= 0.6).
+2. **Where the project uses the package:** Python by AST (aliases, `from x import y`, attribute chains), JS / TS by
+   its `import` / `require` lines and `alias.member` / direct calls. Test files are marked.
+3. **Verdict per advisory**, worst first: `reachable` (file:line given), `unknown` (used, but nothing firm says which
+   API is vulnerable: assume reachable), `test_only`, `imported_not_affected`, `not_imported`.
+
+**Safety rule:** names guessed from the advisory text can prove `reachable`, never "safe". `imported_not_affected`
+needs OSV's structured symbols or the model's reading; otherwise the answer is `unknown`. (Without this rule, 5 of 11
+reachable live cases were called "not affected".) The verdict only orders the work; CI keeps scanning the dependency.
+
+Limits: no data-flow (a call counts whatever its arguments are); method calls on objects the package returns
+(`env = Environment(); env.from_string(...)`) are not followed, only the constructor is seen; template files and
+config are not read (a Jinja `|xmlattr` in a `.html` file is invisible: `unknown` at best); a package used only by
+another dependency is `not_imported`. Exit code 3 with `--fail-on-reachable` when `reachable` or `unknown`.
+
+## 4. Call-site mitigation (19 Nov 2026)
+
+```bash
+uv run change-intel mitigate --repo ../some-repo --package pyyaml --model openrouter:z-ai/glm-4.7 \
+    --stage install="..." --stage test="pytest -q" --stage exploit="python tests/poc.py" --out-dir out/
+```
+
+For when depfix cannot help (no safe release, or none installs / passes). **A mitigation, not a fix:** the dependency
+stays vulnerable and the CI scan keeps reporting it. In a throw-away worktree:
+
+1. reachability picks the `reachable` advisories and their call sites (nothing reachable: `nothing_to_mitigate`;
+   only `unknown`: `no_sites`; no model is asked in either case);
+2. the baseline stages must pass; `scan*` stages are skipped (they would fail by design); `exploit*` / `poc*` stages
+   (a proof-of-concept that exits 0 when the attack fails) run only after the patch;
+3. the model sees the advisory, the vulnerable APIs and the files that call them (as `<untrusted>`) and returns one
+   diff; the depfix guard applies, plus: no manifest or lockfile change, no dropped import still in use; a wrong path
+   (`form.js` for `src/form.js`) is corrected when exactly one file matches; a diff that does not apply gets one retry;
+4. every stage runs; a failure goes back to the model (`--max-repairs`, default 2);
+5. the result is checked without trusting the model: `mitigated` when the vulnerable calls are gone, or when every API
+   the advisory itself names is gone, the remaining (model-flagged) call was changed and an exploit stage shows the
+   attack blocked; otherwise `guarded` (call still there: a person judges). Human review always.
+
+Output: local branch `change-intel/mitigate/<package>`, `mitigate.patch`, `PR.md` ("Mitigation (not a fix)"),
+`mitigate.json`. Exit 0 for mitigated / guarded, 4 otherwise. Give an exploit stage whenever you can: in the live suite
+a model replaced `_.zipObjectDeep` with hand-written code that had the same prototype-pollution hole; the call was
+gone, only the exploit stage caught it.
+
 ## Tests
 
 `tests/engine/test_merge_check.py` (20), `tests/engine/test_depfix.py` (42), `tests/engine/test_proc.py` (3),

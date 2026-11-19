@@ -36,6 +36,25 @@ def test_reverse_diff_round_trip_and_sides(suite):
     assert "--- a/new.py\n+++ /dev/null" in rev
 
 
+def test_m3_planted_pairs_offline(tmp_path, monkeypatch):
+    """The M3 suite's merge pairs need no network and no model: a bug pair, a clean pair, the tests-only pair."""
+    sys.path.insert(0, str(SUITE))
+    try:
+        spec = importlib.util.spec_from_file_location("live_suite_m3", SUITE / "m3.py")
+        m3 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m3)
+        monkeypatch.setattr(m3, "HERE", tmp_path)
+        code = m3.main(["--model", "none", "--part", "pairs", "--only", "MP01*,MP08*,MP15*,MN01*,MN05*"])
+    finally:
+        sys.path.remove(str(SUITE))
+    res = json.loads(next((tmp_path / "results").glob("*.json")).read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in res["pairs"]}
+    assert code == 0 and len(by_id) == 5
+    assert by_id["MP01-login-rollout-vs-new-route"]["kinds"] == ["control_gap"]
+    assert by_id["MP15-return-shape-changed-tests"]["kinds"] == ["tests_fail_after_merge"]
+    assert by_id["MN01-unrelated"]["kinds"] == [] and by_id["MN05-compatible-new-param"]["kinds"] == []
+
+
 def test_free_parts_pass(suite, tmp_path, monkeypatch):
     monkeypatch.setattr(suite, "HERE", tmp_path)            # results go to tmp, not the repo
     code = suite.main(["--model", "none", "--part", "faults", "--offline"])
