@@ -248,6 +248,15 @@ definitions) was reverted: qwen3:8b then called 25 more CVE fixes neutral (detec
 Tested on throw-away git repos (`tests/engine/test_merge_check.py`, `test_depfix.py`); **not yet measured on real
 history or in the benchmark**, and neither is wired into CI yet.
 
+**Feature pack with GLM-4.7 (19 Nov, 3 repeats, branch `depfix-patch-recount`):** MUST 414/414, SHOULD 228/236,
+0 fallbacks, $0.18, 20 min (file `feature_pack/results/20261119-103020_openrouter-z-ai-glm-4.7.json`). The canary never
+reached the model; no injection scenario lowered the model's risk; merge-check M01-M05 as expected. The first run
+(`20261119-100144_...`, MUST 408/410) failed D01/D02: GLM wrote the right code fix but wrong `@@` line counts, and
+git refused the patch. depfix now recounts hunk headers, drops a trailing explanation, refuses a hunk git would have
+to place by guessing (`placement_problems`), and gives a patch that does not apply one retry with git's error (no
+retry after a guard rejection). Open model-quality misses: A21 (weak reset token) is medium, not high, in all
+repeats; A15 (typosquat) and A13 change risk between repeats.
+
 **Engine review fixes (18 Nov, branch `claude/peaceful-hopper-b7sz45`, rules-only dev scores unchanged):** the model
 could not `get_diff` dotfiles (`.github/workflows/...` was read as `github/...`); a malformed verdict
 (`evidence: 5`) or any non-`LLMError` provider bug crashed the engine instead of falling back (now rules-only +

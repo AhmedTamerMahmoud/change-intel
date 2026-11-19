@@ -375,7 +375,87 @@ def _diff_from_reply(text: str | None) -> str | None:
     i = text.find("diff --git")
     if i < 0:
         i = text.find("--- ")
-    return text[i:].strip() + "\n" if i >= 0 else None
+    return fix_hunk_headers(text[i:].strip() + "\n") if i >= 0 else None
+
+
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
+
+
+def _is_body_line(b: str) -> bool:
+    return b == "" or b[0] in " -+\\"
+
+
+def fix_hunk_headers(patch: str) -> str:
+    """Models often write the right change with wrong line counts in `@@ -a,b +c,d @@` (or an empty line for an
+    empty context line), and git then refuses the patch as corrupt. Recount b and d from the hunk body. The `+`
+    and `-` lines are never touched. Text after the last hunk (an explanation) is dropped when it holds no `+` or
+    `-` line; any other hunk with a line that is not context, `-` or `+` is left as written (git refuses it).
+    Where the hunk lands is checked separately (`placement_problems`)."""
+    lines = patch.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        m = _HUNK.match(lines[i])
+        if not m:
+            out.append(lines[i])
+            i += 1
+            continue
+        j = i + 1
+        body: list[str] = []
+        while j < len(lines) and not lines[j].startswith(("@@", "diff --git")) and not (
+                lines[j].startswith("--- ") and j + 1 < len(lines) and lines[j + 1].startswith("+++ ")):
+            body.append(lines[j])
+            j += 1
+        if j == len(lines):     # last hunk: drop a trailing explanation that changes nothing
+            k = next((n for n, b in enumerate(body) if not _is_body_line(b)), len(body))
+            if not any(b[:1] in ("+", "-") for b in body[k:]):
+                body = body[:k]
+        while body and body[-1] == "":
+            body.pop()
+        if all(_is_body_line(b) for b in body):
+            body = [" " if b == "" else b for b in body]
+            n_old = sum(1 for b in body if b[0] in " -")
+            n_new = sum(1 for b in body if b[0] in " +")
+            out.append(f"@@ -{m.group(1)},{n_old} +{m.group(2)},{n_new} @@{m.group(3)}")
+            out.extend(body)
+        else:
+            out.extend(lines[i:j])
+        i = j
+    return "\n".join(out) + "\n"
+
+
+def placement_problems(patch: str, wt: Path) -> list[str]:
+    """Hunks git could apply in the wrong place. git looks for a hunk's old lines near the stated line and, when
+    the line number is off (models often get it wrong), takes the nearest match. If the old lines occur more than
+    once in the file and the stated line is not one of them, the place is a guess: refuse it."""
+    problems: list[str] = []
+    for f in split_diff(patch):
+        if not f.old_path or not (wt / f.old_path).is_file():
+            continue
+        try:
+            text = [ln.rstrip("\r") for ln in _read(wt / f.old_path).split("\n")]
+        except (OSError, UnicodeDecodeError):
+            continue
+        lines = f.text.split("\n")
+        for n, ln in enumerate(lines):
+            m = _HUNK.match(ln)
+            if not m:
+                continue
+            old: list[str] = []
+            for b in lines[n + 1:]:
+                if b.startswith("@@") or not b or b[0] not in " -\\+":
+                    break
+                if b[0] in " -":
+                    old.append(b[1:].rstrip("\r"))
+            if not old:
+                continue
+            at = [k for k in range(len(text) - len(old) + 1) if text[k:k + len(old)] == old]
+            if len(at) > 1 and int(m.group(1)) - 1 not in at:
+                problems.append(f"{f.old_path}: the hunk at line {m.group(1)} matches {len(at)} places "
+                                f"(lines {', '.join(str(k + 1) for k in at[:5])}); its line number must point at one")
+    return problems
 
 
 def context_files(wt: Path, tracked: set[str], output: str, limit: int = 4) -> list[str]:
@@ -395,7 +475,10 @@ def context_files(wt: Path, tracked: set[str], output: str, limit: int = 4) -> l
     return seen[:limit]
 
 
-def propose_repair(provider, package: str, old: str, new: str, failure: dict, wt: Path, tracked: set[str]) -> str | None:
+def propose_repair(provider, package: str, old: str, new: str, failure: dict, wt: Path, tracked: set[str],
+                   rejected: tuple[str, str] | None = None) -> str | None:
+    """Ask the model for a patch. `rejected` = (previous patch, why it could not be applied): one more try with
+    that feedback. Never used after a guard rejection (no help to get around the guard)."""
     parts = []
     for p in context_files(wt, tracked, failure["output_tail"]):
         try:
@@ -407,7 +490,13 @@ def propose_repair(provider, package: str, old: str, new: str, failure: dict, wt
            f"(`{failure['command']}`) now fails.\n\n{_untrusted('command output', failure['output_tail'])}\n\n"
            f"{_untrusted('files named in the output', chr(10).join(parts) or '(none found)')}\n\n"
            f"Return the unified diff that makes the code work with {new}.")
-    reply = provider.chat(REPAIR_SYSTEM, [{"role": "user", "content": msg}], [])
+    messages = [{"role": "user", "content": msg}]
+    if rejected:
+        messages += [{"role": "assistant", "content": rejected[0]},
+                     {"role": "user", "content": "That diff could not be applied to the files as they are now:\n"
+                      f"{_untrusted('git apply error', rejected[1])}\n\nReturn the corrected unified diff: context "
+                      "lines must match the file exactly (each starts with one space), with correct line numbers."}]
+    reply = provider.chat(REPAIR_SYSTEM, messages, [])
     return _diff_from_reply(reply.text)
 
 
@@ -442,24 +531,30 @@ def _verify(att: Attempt, stages: list[Stage], wt: Path, timeout: int, provider,
         # no model, out of rounds, or a scan failed (code changes cannot fix a still-vulnerable version)
         if provider is None or round_no > max_repairs or Stage(failed["stage"], "").post_fix_only:
             return False
-        try:
-            patch = propose_repair(provider, package, old, new, failed, wt, tracked)
-        except Exception as exc:  # a model problem only means: no repair
-            att.repairs.append({"round": round_no, "result": f"model error: {type(exc).__name__}"})
-            return False
-        if not patch:
-            att.repairs.append({"round": round_no, "result": "model offered no patch"})
-            return False
-        bad = check_diff(patch, package)
-        if bad:
-            att.repairs.append({"round": round_no, "result": "rejected by guard", "violations": bad})
-            att.violations, att.result = bad, "patch_rejected"
-            return False
-        chk = git(wt, "apply", "--check", "-", input=patch, check=False)
-        if chk.returncode != 0:
-            att.repairs.append({"round": round_no, "result": "patch does not apply", "error": chk.stderr[:200]})
+        rejected: tuple[str, str] | None = None
+        for tries in (1, 2):    # a patch that does not apply gets one more try with git's error
+            try:
+                patch = propose_repair(provider, package, old, new, failed, wt, tracked, rejected)
+            except Exception as exc:  # a model problem only means: no repair
+                att.repairs.append({"round": round_no, "result": f"model error: {type(exc).__name__}"})
+                return False
+            if not patch:
+                att.repairs.append({"round": round_no, "result": "model offered no patch"})
+                return False
+            bad = check_diff(patch, package)
+            if bad:             # final: no second try to talk around the guard
+                att.repairs.append({"round": round_no, "result": "rejected by guard", "violations": bad})
+                att.violations, att.result = bad, "patch_rejected"
+                return False
+            chk = git(wt, "apply", "--check", "-", input=patch, check=False)
+            error = chk.stderr.strip() if chk.returncode != 0 else "\n".join(placement_problems(patch, wt))
+            if not error:
+                break
+            att.repairs.append({"round": round_no, "result": "patch does not apply", "error": error[:300]})
             att.result = "patch_rejected"
-            return False
+            if tries == 2:
+                return False
+            rejected = (patch, error[:1000])
         git(wt, "apply", "-", input=patch)
         files = [f.path for f in split_diff(patch)]
         att.repaired_files.update(files)
