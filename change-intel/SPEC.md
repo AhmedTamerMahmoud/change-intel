@@ -180,6 +180,16 @@ change adds, removes or alters; asked first so the model reasons before it label
 area name) is treated as `security_neutral`: this only undoes the model's own label, never the floor. A dropped label
 leaves a trace: `fix_label_dropped` in the model verdict and in the guard notes (`meta.guard`).
 
+**OpenRouter direct mode (added 18 Nov).** `OpenRouterProvider` can force JSON too (`response_format` json_schema
+with `provider.require_parameters`), so hosted models run in direct mode like Ollama: one request, no tools, about
+3.5k input tokens per case instead of ~29k. Exact USD cost per request is kept in the usage figures.
+
+**Area classifier (`agent.classify_areas`, default false).** After the verdict, for changes the model found
+security-relevant (or rated medium or more, or typed as a fix or weakening), one more JSON question asks which of
+the 11 categories the changed lines touch, each with the changed line that shows it. A category is added only
+when that quoted line really appears in the diff. It only adds categories, never removes any, and a failed or
+invalid answer changes nothing, so the guard invariants hold. Added areas are listed in `model_verdict.areas_added`.
+
 **Second look at a fix label (`agent.confirm_fix_label`, providers that can force JSON).** When the
 `security_fix` label alone would raise a change to medium (floor below medium and the model's own risk
 below medium), the model gets one narrow question with the diff: which changed line adds or corrects a

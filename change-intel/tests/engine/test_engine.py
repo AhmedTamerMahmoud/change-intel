@@ -601,6 +601,28 @@ def test_openrouter_retries_then_fails_cleanly(monkeypatch):
         _or_provider(lambda req: httpx.Response(401, text="bad key")).chat("s", [{"role": "user", "content": "x"}], [])
 
 
+def test_openrouter_structured_forces_json_and_reports_cost(monkeypatch):
+    import httpx
+    monkeypatch.setattr("change_intel.llm.time.sleep", lambda s: None)
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": '{"risk_level": "low"}'}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 7, "cost": 0.0003}})
+
+    p = _or_provider(handler)
+    assert p.direct is True and not p.small
+    schema = {"type": "object", "properties": {"risk_level": {"type": "string"}}, "required": ["risk_level"]}
+    r = p.structured("sys", [{"role": "user", "content": "go"}], schema)
+    body = seen[0]
+    assert body["response_format"]["type"] == "json_schema" and body["response_format"]["json_schema"]["schema"] == schema
+    assert body["provider"] == {"require_parameters": True}    # never silently dropped
+    assert "tools" not in body and body["reasoning"] == {"enabled": False}
+    assert json.loads(r.text) == {"risk_level": "low"} and r.tool_calls == [] and p.cost(r.usage) == 0.0003
+
+
 def test_openrouter_key_from_env_file(tmp_path, monkeypatch):
     from change_intel.llm import openrouter_key, provider_for
     from change_intel.config import AnthropicSettings, OllamaSettings
@@ -795,6 +817,50 @@ def test_no_second_look_when_rules_or_model_risk_already_say_medium(no_signals, 
     fake = _direct([{"text": _fix_verdict()}])
     a, _ = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
     assert len(fake.requests) == 1 and risk_rank(a["risk_level"]) >= risk_rank("high")
+
+
+# ------------------------------------------------------------------ area classifier (adds areas only)
+
+def _areas(*items):
+    return json.dumps({"areas": [{"name": n, "changed_line": q} for n, q in items]})
+
+
+def test_area_classifier_adds_only_areas_quoted_from_the_diff(no_signals):
+    no_signals.agent.classify_areas = True
+    verdict = _fix_verdict(categories=[{"name": "data_access", "confidence": 0.9, "evidence": []}], risk_level="medium")
+    reply = _areas(("input_handling", "+    return items[page * 20:(page + 1) * 20]"),    # quoted from the diff
+                   ("crypto_secrets", "+    token = sign(secret)"),                       # not in the diff: ignored
+                   ("data_access", "+    return items[page * 20:(page + 1) * 20]"),       # already named: kept once
+                   ("not_an_area", "+    return items[page * 20:(page + 1) * 20]"))
+    fake = _direct([{"text": verdict}, {"text": reply}])
+    a, meta = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", no_signals, provider=fake)
+    assert len(fake.requests) == 2 and "security areas" in fake.requests[1]["system"]
+    seen = {c["name"] for c in a["categories"]} | {u["name"] for u in a.get("unconfirmed_areas", [])}
+    assert "input_handling" in seen and "crypto_secrets" not in seen and a["errors"] == []
+    assert meta["model_verdict"]["areas_added"] == ["input_handling"]
+    added = [c for c in meta["model_verdict"]["categories"] if c["name"] == "input_handling"][0]
+    assert added["confidence"] == 0.85 and added["evidence"][0]["file"] == "shop/report.py"
+    assert meta["trace"][-1]["step"] == "classify"
+
+
+def test_area_classifier_is_off_by_default_and_skips_ordinary_changes(no_signals):
+    ok = _areas(("input_handling", "+    return items[page * 20:(page + 1) * 20]"))
+    fake = _direct([{"text": _fix_verdict(risk_level="medium")}, {"text": ok}])
+    eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", no_signals, provider=fake)
+    assert len(fake.requests) == 1                                       # default: no extra question
+    no_signals.agent.classify_areas = True
+    plain = _fix_verdict(change_type="not_security", security_relevant=False, risk_level="none", explanation="e")
+    fake = _direct([{"text": plain}, {"text": ok}])
+    a, _ = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", no_signals, provider=fake)
+    assert len(fake.requests) == 1 and a["risk_level"] == "none"        # not security-relevant: not asked
+
+
+def test_area_classifier_failure_changes_nothing(no_signals):
+    no_signals.agent.classify_areas = True
+    for second in ({"text": "not json"}, {"text": '{"areas": "x"}'}, LLMError("down")):
+        fake = _direct([{"text": _fix_verdict(risk_level="medium")}, second])
+        a, _ = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", no_signals, provider=fake)
+        assert a["risk_level"] == "medium" and a["errors"] == []
 
 
 # ------------------------------------------------------------------ direct mode prompt: no tools mentioned

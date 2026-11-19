@@ -74,6 +74,7 @@ num_ctx = 8192
 [agent]
 direct_verdict = false      # local models: use the tool loop instead of direct mode
 confirm_fix_label = false   # skip the second question on "security fix" labels
+classify_areas = true       # one extra question that adds security areas, each backed by a quoted changed line
 
 [anthropic]
 effort = "high"
