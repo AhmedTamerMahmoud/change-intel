@@ -17,11 +17,11 @@ def split_cmd(cmd: str) -> list[str]:
     return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
 
 
-def run_cmd(cmd: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
-    """(exit code, stdout+stderr). 124 = timeout, 127 = could not start."""
+def run_cmd(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> tuple[int, str]:
+    """(exit code, stdout+stderr). 124 = timeout, 127 = could not start. `env` is added to os.environ."""
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout)
+                           timeout=timeout, env={**os.environ, **env} if env else None)
         return r.returncode, r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return 124, f"timed out after {timeout}s"

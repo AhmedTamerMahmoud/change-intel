@@ -336,13 +336,30 @@ def parse_stage(text: str) -> Stage:
     return Stage(name.strip(), cmd.strip())
 
 
+def drop_bytecode(wt: Path) -> None:
+    """Remove __pycache__ folders in the throw-away checkout. Python trusts a cached .pyc when the source has the
+    same mtime (seconds) and size: a patch that swaps FullLoader for SafeLoader (same length) within the second after
+    a stage ran was tested as the OLD code (Linux CI, 19 Nov). Stages must always see the code as it is now."""
+    import os
+    import shutil
+    for root, dirs, _ in os.walk(wt):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", ".venv", "venv")]
+        if "__pycache__" in dirs:
+            shutil.rmtree(Path(root) / "__pycache__", ignore_errors=True)
+            dirs.remove("__pycache__")
+
+
+NO_BYTECODE = {"PYTHONDONTWRITEBYTECODE": "1"}
+
+
 def run_stages(stages: list[Stage], wt: Path, timeout: int, include_scans: bool) -> list[dict]:
     results = []
     for st in stages:
         if st.post_fix_only and not include_scans:
             continue
         cmd = [a.replace("{worktree}", str(wt)) for a in split_cmd(st.cmd)]
-        rc, out = run_cmd(cmd, wt, timeout)
+        drop_bytecode(wt)
+        rc, out = run_cmd(cmd, wt, timeout, env=NO_BYTECODE)
         results.append({"stage": st.name, "command": st.cmd, "ok": rc == 0, "code": rc, "output_tail": out[-2000:]})
         if rc != 0:
             break

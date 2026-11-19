@@ -457,6 +457,25 @@ def test_phantom_context_is_left_alone_when_it_cannot_be_proven(tmp_path):
     assert depfix.fix_phantom_context(near, tmp_path) == near     # whitespace-only mismatch: never duplicated
 
 
+def test_stages_never_run_stale_bytecode(tmp_path):
+    """Linux CI, 19 Nov: a same-size edit in the same second as the last stage run was tested as the old code,
+    because Python trusted the cached .pyc (it checks only mtime seconds and size)."""
+    (tmp_path / "mod.py").write_text("VALUE = 'FullLoader'\n", encoding="utf-8")
+    (tmp_path / "check.py").write_text("import sys\nsys.path.insert(0, '.')\nimport mod\n"
+                                       "sys.exit(0 if mod.VALUE == 'SafeLoader' else 1)\n", encoding="utf-8")
+    plain = {k: v for k, v in os.environ.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+    subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, '.'); import mod"], cwd=tmp_path, check=True,
+                   env=plain)
+    assert list((tmp_path / "__pycache__").glob("mod.*.pyc"))          # a cache of the old code exists
+    st = (tmp_path / "mod.py").stat()
+    (tmp_path / "mod.py").write_text("VALUE = 'SafeLoader'\n", encoding="utf-8")   # same size
+    os.utime(tmp_path / "mod.py", ns=(st.st_atime_ns, st.st_mtime_ns))              # same mtime
+    stale = subprocess.run([sys.executable, "check.py"], cwd=tmp_path, env=plain)
+    assert stale.returncode == 1                                       # plain Python runs the stale cache
+    r = depfix.run_stages([Stage("test", f"{PY} check.py")], tmp_path, 60, include_scans=False)
+    assert r[0]["ok"], r[0]["output_tail"]                             # stages see the code as it is now
+
+
 def test_fix_paths_uses_the_one_matching_file(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "form.js").write_text("x\n", encoding="utf-8")
