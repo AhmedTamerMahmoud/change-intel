@@ -117,11 +117,15 @@ class Settings:
     agent: AgentSettings = field(default_factory=AgentSettings)
 
 
+class ConfigError(ValueError):
+    """A config file that cannot be used (missing, not TOML, unknown setting): the CLI reports it and exits 2."""
+
+
 def _apply(obj, data: dict) -> None:
     names = {f.name for f in fields(obj)}
     for k, v in data.items():
         if k not in names:
-            raise ValueError(f"config.toml: unknown setting {k!r} in {type(obj).__name__}")
+            raise ConfigError(f"config.toml: unknown setting {k!r} in {type(obj).__name__}")
         cur = getattr(obj, k)
         if hasattr(cur, "__dataclass_fields__") and isinstance(v, dict):
             _apply(cur, v)
@@ -134,6 +138,12 @@ def _apply(obj, data: dict) -> None:
 def load_settings(path: Path | None = None) -> Settings:
     s = Settings()
     p = path or CONFIG_FILE
+    if path is not None and not p.is_file():     # a mistyped --config must not silently mean "defaults"
+        raise ConfigError(f"config file not found: {p}")
     if p.is_file():
-        _apply(s, tomllib.loads(p.read_text(encoding="utf-8")))
+        try:
+            data = tomllib.loads(p.read_text(encoding="utf-8"))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"{p.name}: not valid TOML ({exc})") from exc
+        _apply(s, data)
     return s

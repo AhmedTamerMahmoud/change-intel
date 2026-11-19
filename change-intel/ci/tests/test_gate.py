@@ -107,3 +107,18 @@ def test_summary_table(tmp_path, monkeypatch):
     run_gate(tmp_path, "none.json", BASE_OK, OK_NEEDS)
     text = summary.read_text(encoding="utf-8")
     assert "| `sca_trivy` | baseline | passed |" in text and "all required checks passed" in text
+
+
+def test_gate_passes_on_a_non_utf8_console(tmp_path):
+    # live suite, 19 Nov: on a Windows console (cp1252) printing the status icons raised UnicodeEncodeError,
+    # so a gate where everything passed exited 1
+    import subprocess
+    import sys
+    from pathlib import Path
+    folder = results(tmp_path, BASE_OK)
+    gate_py = Path(gate.__file__)
+    env = {**__import__("os").environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+    p = subprocess.run([sys.executable, str(gate_py), "--assessment", str(FIXTURES / "none.json"),
+                        "--results", str(folder), "--needs-json", json.dumps(OK_NEEDS)],
+                       capture_output=True, env=env)
+    assert p.returncode == 0, p.stderr.decode("utf-8", "replace")[-500:]

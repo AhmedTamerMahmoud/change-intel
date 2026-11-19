@@ -705,23 +705,37 @@ def _downgrades(hits: list[Line], other: list[Line], rule: ContentRule) -> list[
     return out
 
 
-def _other_side_elsewhere(files: list[FileDiff], f: FileDiff, rule: ContentRule) -> list[str]:
-    """For net_scope = "change": matching lines on the other side in the change's OTHER files
-    (a scan step moved to another workflow, a check moved to another module)."""
+def _other_side_by_file(files: list[FileDiff], rule: ContentRule) -> list[tuple[FileDiff, list[str]]]:
+    """For net_scope = "change": per file, the matching lines on the rule's other side."""
     out = []
     for g in files:
-        if g is f or g.binary or not any(rule.applies_to(p) for p in g.paths):
+        if g.binary or not any(rule.applies_to(p) for p in g.paths):
             continue
         other = g.removed() if rule.on == "added" else g.added()
-        out += [_norm(ln.text) for ln in other if rule.line_matches(ln.text)]
+        out.append((g, [_norm(ln.text) for ln in other if rule.line_matches(ln.text)]))
     return out
+
+
+def _other_side_elsewhere(files: list[FileDiff], f: FileDiff, rule: ContentRule,
+                          by_file: list[tuple[FileDiff, list[str]]] | None = None) -> list[str]:
+    """For net_scope = "change": matching lines on the other side in the change's OTHER files
+    (a scan step moved to another workflow, a check moved to another module)."""
+    if by_file is None:
+        by_file = _other_side_by_file(files, rule)
+    return [ln for g, lines in by_file if g is not f for ln in lines]
 
 
 def scan_content_rules(files: list[FileDiff], rules: Rules, repo: FileSource = None) -> list[dict]:
     out = []
+    # computed once per rule, not once per (file, rule): a 100-file change took 80 s (live suite, 19 Nov)
+    by_rule: dict[int, list] = {}
     for f in files:
-        for rule in rules.content_rules:
-            extra = _other_side_elsewhere(files, f, rule) if rule.net and rule.net_scope == "change" else None
+        for n, rule in enumerate(rules.content_rules):
+            extra = None
+            if rule.net and rule.net_scope == "change":
+                if n not in by_rule:
+                    by_rule[n] = _other_side_by_file(files, rule)
+                extra = _other_side_elsewhere(files, f, rule, by_rule[n])
             out.extend(scan_content_rule(f, rule, repo, extra))
     return out
 
