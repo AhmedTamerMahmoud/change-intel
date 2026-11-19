@@ -115,6 +115,59 @@ def test_setup_demo_repo(tmp_path):
         setup_demo_repo.build(dest, "owner/engine", "v1", "http://x")  # not empty
 
 
+@needs_git
+def test_setup_demo_repo_vendored_engine_and_m3(tmp_path):
+    """--vendor-engine: the engine runs from this repo's PR base commit (no token); --m3: the two new checks."""
+    import setup_demo_repo
+    dest = tmp_path / "demo-m3"
+    branches = setup_demo_repo.build(dest, "ignored/when-vendored", "", "http://127.0.0.1:5000", vendor=True, m3=True)
+    assert branches[5:] == ["demo/06-yaml-import", "demo/07-duplicate-note", "demo/08-csrf-rollout"]
+    caller = (dest / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    assert 'engine-repository: ""' in caller and 'engine-ref: ""' in caller and "engine-path: change-intel" in caller
+    eng = dest / "change-intel"
+    for f in ("pyproject.toml", "uv.lock", "src/change_intel/engine.py", "policy/tests.toml", "ci/run_merge.py",
+              "ci/run_deps.py", "ci/gate.py", "rules/check.py"):
+        assert (eng / f).is_file(), f
+    tracked = subprocess.run(["git", "ls-files"], cwd=dest, capture_output=True, text=True, check=True).stdout.split()
+    assert not [t for t in tracked if t.startswith(("change-intel/ci/tests/", "change-intel/ci/fixtures/",
+                                                    "change-intel/ci/selftest/"))]
+    assert not [t for t in tracked if "__pycache__" in t or t.endswith((".pyc", ".db")) or "/.env" in t]
+    # LF only, as the engine repository stores them (a Windows checkout has CRLF in its working tree)
+    crlf = [t for t in tracked if t.startswith(("change-intel/", ".github/")) or t in ("README.md", ".gitignore")
+            if b"\r\n" in subprocess.run(["git", "show", f"HEAD:{t}"], cwd=dest, capture_output=True,
+                                         check=True).stdout]
+    assert crlf == []
+    sample = tmp_path / "crlf"
+    sample.mkdir()
+    (sample / "a.py").write_bytes(b"x = 1\r\ny = 2\r\n")
+    (sample / "b.bin").write_bytes(b"\0\r\n")
+    setup_demo_repo.to_lf(sample)
+    assert (sample / "a.py").read_bytes() == b"x = 1\ny = 2\n" and (sample / "b.bin").read_bytes() == b"\0\r\n"
+    # 07 and 08 merge without a git conflict, and the merge check sees the gap
+    from change_intel.merge_check import check_merge
+    r = check_merge(dest, "demo/08-csrf-rollout", "demo/07-duplicate-note")
+    assert r["clean_merge"] is True
+    gaps = [f for f in r["findings"] if f["kind"] == "control_gap"]
+    assert gaps and "duplicate_note" in gaps[0]["title"] and "csrf_protect" in gaps[0]["title"]
+    diff = subprocess.run(["git", "diff", "main", "demo/06-yaml-import"], cwd=dest, capture_output=True,
+                          text=True, check=True).stdout
+    assert "+pyyaml==5.3.1" in diff and "Loader=yaml.FullLoader" in diff
+    # --refresh: nothing to do on a fresh copy; a stale engine copy or workflow is replaced in one commit
+    assert setup_demo_repo.refresh(dest, "http://127.0.0.1:5000") is False
+    (eng / "ci" / "gate.py").write_text("stale", encoding="utf-8")
+    (dest / ".github" / "workflows" / "change-intel.yml").write_text("stale", encoding="utf-8")
+    setup_demo_repo.git(dest, "commit", "-qam", "an older engine copy")
+    assert setup_demo_repo.refresh(dest, "http://127.0.0.1:5000") is True
+    assert (eng / "ci" / "gate.py").read_text(encoding="utf-8") != "stale"
+    log = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=dest, capture_output=True, text=True,
+                         check=True).stdout.strip()
+    assert log == "Update the change-intel engine and workflows"
+    assert subprocess.run(["git", "status", "--porcelain"], cwd=dest, capture_output=True, text=True,
+                          check=True).stdout == ""
+    with pytest.raises(SystemExit):
+        setup_demo_repo.refresh(tmp_path, "http://x")                  # not a vendored demo repo
+
+
 def test_setup_rejects_bad_inputs(tmp_path):
     import setup_demo_repo
     with pytest.raises(SystemExit):

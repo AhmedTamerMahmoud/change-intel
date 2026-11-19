@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 
 from change_intel.cli import main as cli_main
 from change_intel.merge_check import check_merge, render_markdown, render_text
@@ -103,6 +104,32 @@ def test_control_rollout_vs_new_route(tmp_path):
     f = next(f for f in r["findings"] if f["kind"] == "control_gap")
     assert "export" in f["title"] and "login_required" in f["title"]
     assert f["category"] == "authorization" and r["verdict"] == "block"
+
+
+@pytest.mark.parametrize("new_route, flagged", [
+    ('@app.get("/search")\ndef search():\n    return "r"\n', False),                       # a read: no CSRF check
+    ('@app.post("/copy")\ndef copy():\n    return "c"\n', True),                        # a write without it
+    ('@app.route("/both", methods=["GET", "POST"])\ndef both():\n    return "b"\n', True),
+    ('@app.route("/plain")\ndef plain():\n    return "p"\n', True),                     # methods unknown: assume any
+])
+def test_control_gap_respects_http_methods(tmp_path, new_route, flagged):
+    """Found on the demo repository: a CSRF check rolled out over the write routes flagged a new GET route."""
+    routes = ('from flask import Flask\napp = Flask(__name__)\n\n\n@app.get("/n")\ndef read():\n    return "n"\n\n\n'
+              '@app.post("/n")\ndef create():\n    return "c"\n\n\n@app.delete("/n")\ndef delete():\n    return "d"\n')
+    guarded = routes.replace("def create", "@csrf_protect\ndef create").replace(
+        "def delete", "@csrf_protect\ndef delete")
+    repo = make_repo(tmp_path, {"app.py": routes}, {"app.py": guarded}, {"app.py": routes + "\n\n" + new_route})
+    gaps = [f for f in check_merge(repo, "a", "b")["findings"] if f["kind"] == "control_gap"]
+    assert bool(gaps) is flagged
+
+
+def test_route_methods_parsing():
+    from change_intel.merge_check import py_defs
+    d = py_defs('@app.put("/x")\ndef a(): pass\n@bp.route("/y", methods=("post", "PATCH"))\ndef b(): pass\n'
+                '@app.route("/z", methods=METHODS)\ndef c(): pass\n@app.route("/w")\ndef e(): pass\n'
+                'def helper(): pass\n')
+    assert d["a"]["methods"] == {"PUT"} and d["b"]["methods"] == {"POST", "PATCH"}
+    assert d["c"]["methods"] is None and d["e"]["methods"] is None and d["helper"]["methods"] is None
 
 
 def test_new_route_with_control_is_fine(tmp_path):

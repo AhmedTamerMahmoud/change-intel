@@ -1,0 +1,33 @@
+From 8d49f0fb0843a461dc9b6d24fe05c09ce2d97a8f Mon Sep 17 00:00:00 2001
+From: change-intel-demo <demo@change-intel.invalid>
+Date: Thu, 19 Nov 2026 10:00:00 +0000
+Subject: [PATCH] Add note duplication
+
+POST /api/notes/<id>/duplicate copies one of your notes. Same login and owner check as the other note routes.
+---
+ app.py | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/app.py b/app.py
+index d9866f5..81b151c 100644
+--- a/app.py
++++ b/app.py
+@@ -169,6 +169,18 @@ def delete_note(note_id: int):
+     return "", 204
+ 
+ 
++@app.post("/api/notes/<int:note_id>/duplicate")
++@login_required
++def duplicate_note(note_id: int):
++    note = note_or_404(note_id)
++    if note["owner_id"] != g.user_id:
++        abort(404)
++    title = (note["title"] + " (copy)")[:200]
++    cur = db().execute("INSERT INTO notes (owner_id, title, body) VALUES (?, ?, ?)", (g.user_id, title, note["body"]))
++    db().commit()
++    return jsonify(id=cur.lastrowid, title=title, body=note["body"]), 201
++
++
+ @app.get("/healthz")
+ def healthz():
+     return jsonify(ok=True)

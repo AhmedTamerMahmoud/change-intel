@@ -36,6 +36,7 @@ SECURITY_WORDS = re.compile(
     r"auth|login|logout|permission|perm_|session|token|csrf|acl|role|admin|crypto|verify|sanitiz|escape|"
     r"password|secret|owner|policy|guard|csp|cors", re.I)
 ROUTE_METHODS = {"route", "get", "post", "put", "delete", "patch", "head", "options", "api_route", "websocket"}
+HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
 NOT_CONTROLS = {"staticmethod", "classmethod", "property", "wraps", "cache", "lru_cache", "cached_property",
                 "abstractmethod", "override", "overload"}
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
@@ -120,9 +121,30 @@ def _is_route(decos: list[str]) -> bool:
     return any("." in d and d.rsplit(".", 1)[-1] in ROUTE_METHODS for d in decos)
 
 
+def _route_methods(decos: list[ast.expr]) -> frozenset[str] | None:
+    """HTTP methods a route answers: from `@app.post(...)`, or `@app.route(..., methods=[...])` with a literal list.
+    None when unknown (no explicit list, a computed one, or not a route), which callers treat as "any method"."""
+    found: set[str] = set()
+    for d in decos:
+        name = _deco_name(d)
+        last = name.rsplit(".", 1)[-1]
+        if "." not in name or last not in ROUTE_METHODS:
+            continue
+        if last in HTTP_METHODS:
+            found.add(last.upper())
+            continue
+        kw = next((k for k in d.keywords if k.arg == "methods"), None) if isinstance(d, ast.Call) else None
+        if kw is None or not isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)) or not kw.value.elts or not all(
+                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in kw.value.elts):
+            return None
+        found |= {e.value.upper() for e in kw.value.elts}
+    return frozenset(found) or None
+
+
 def py_defs(src: str | None) -> dict[str, dict] | None:
-    """qualname -> {kind: function|method|class, sig, decos, route, line}. {} for no file, None when it does not
-    parse. A class's sig is its constructor's (without self), or None when it has no __init__ of its own."""
+    """qualname -> {kind: function|method|class, sig, decos, route, methods, line}. {} for no file, None when it
+    does not parse. A class's sig is its constructor's (without self), or None when it has no __init__ of its own.
+    methods: the HTTP methods of a route when its decorators name them, else None."""
     if src is None:
         return {}
     try:
@@ -138,12 +160,13 @@ def py_defs(src: str | None) -> dict[str, dict] | None:
                 out[prefix + n.name] = {
                     "kind": "method" if in_class else "function",
                     "sig": _sig(n, drop_first=in_class and "staticmethod" not in decos),
-                    "decos": decos, "route": _is_route(decos), "line": n.lineno}
+                    "decos": decos, "route": _is_route(decos), "methods": _route_methods(n.decorator_list),
+                    "line": n.lineno}
             elif isinstance(n, ast.ClassDef):
                 init = next((x for x in n.body if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef))
                              and x.name == "__init__"), None)
                 out[prefix + n.name] = {"kind": "class", "sig": _sig(init, True) if init else None,
-                                        "decos": [], "route": False, "line": n.lineno}
+                                        "decos": [], "route": False, "methods": None, "line": n.lineno}
                 visit(n.body, prefix + n.name + ".", True)
 
     visit(tree.body, "", False)
@@ -281,9 +304,16 @@ def _is_control(d: str) -> bool:
     return bool(d) and last not in ROUTE_METHODS and last not in NOT_CONTROLS
 
 
+def _any_method(a: frozenset[str] | None, b: frozenset[str] | None) -> frozenset[str] | None:
+    return None if a is None or b is None else a | b
+
+
 def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
-    """X puts control D on >= 2 existing routes; Y adds a route in the same directory without D."""
+    """X puts control D on >= 2 existing routes; Y adds a route in the same directory without D that answers one of
+    the HTTP methods of those routes (a CSRF check rolled out over POST / PUT / DELETE does not belong on a new GET
+    route). Routes whose methods are not spelled out count as answering any method."""
     rollouts: dict[str, set[str]] = {}   # decorator -> directories where X rolled it out
+    methods: dict[str, frozenset[str] | None] = {}   # decorator -> methods of the routes that gained it
     for f in x.paths((".py",)):
         if not (f.old_path and f.new_path):
             continue
@@ -291,14 +321,17 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
         if not before or not after:
             continue
         gained: dict[str, int] = {}
+        gained_methods: dict[str, frozenset[str] | None] = {}
         for q, v in after.items():
             if q in before:
                 for d in set(v["decos"]) - set(before[q]["decos"]):
                     if _is_control(d):
                         gained[d] = gained.get(d, 0) + 1
+                        gained_methods[d] = _any_method(gained_methods.get(d, frozenset()), v["methods"])
         for d, n in gained.items():
             if n >= 2:
                 rollouts.setdefault(d, set()).add(str(PurePosixPath(f.new_path).parent))
+                methods[d] = _any_method(methods.get(d, frozenset()), gained_methods[d])
     if not rollouts:
         return []
     out: list[dict] = []
@@ -311,6 +344,9 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
             if q in before:
                 continue
             for d, dirs in rollouts.items():
+                rolled, new = methods.get(d), v["methods"]
+                if rolled is not None and new is not None and not rolled & new:
+                    continue      # the new route answers none of the methods the control was rolled out on
                 if str(PurePosixPath(f.new_path).parent) in dirs and d not in v["decos"]:
                     out.append(_finding(
                         "control_gap", "high",

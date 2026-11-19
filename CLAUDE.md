@@ -292,6 +292,28 @@ re-checked with the PoC blocked; misses are model diffs / code that fail the tes
 caught a model rewrite of `_.zipObjectDeep` that removed the call but kept the prototype-pollution hole.
 Docs: `docs/m3-merge-check-and-depfix.md` sections 3-4.
 
+**First run on GitHub (19 Nov, branch `demo-repo-run`, rules only):** private repo `abdelrahman-eladwy/change-intel-demo`,
+the Notes demo app with the engine copied in (`demo/setup_demo_repo.py --vendor-engine --m3 [--refresh]`), 8 PRs. All
+jobs ran (baseline, assessment, merge check, dependency check, comment, added tests incl. ZAP, image build, two-user
+harness, gate). 01 benign: fast path, gate passes. 03 removes `@login_required` + owner check: baseline passes, the added
+two-user test finds the IDOR (bob and anonymous delete alice's note). 06 pins PyYAML 5.3.1 with `FullLoader`: dependency
+check `reachable` at `app.py:182` -> review. 07 (new POST route) vs 08 (CSRF decorator on every write route): no git
+conflict; the merge check flags 07 against the open 08, and after 08 merged, against the base branch. 02 / 04: real
+image findings (a HIGH zlib CVE in the slim base image; 111 in the full image). **Bugs found and fixed:** (1) the
+`human-review` job passed by itself when the environment had no required reviewers (GitHub offers them on private repos
+only with Enterprise): it now fails unless the run's approval record shows an approval (`actions: read`; the caller
+must grant it); (2) the event's `base.sha` is not the base branch now (GitHub sets it when the PR is opened), so the
+merge check compared PRs with an old `main` and the engine came from it: the plan job now reads the base branch from
+GitHub's merge commit and diffs from the merge base; (3) `control_gap` ignored HTTP methods (a CSRF check on the write
+routes flagged a new GET route): routes now carry their methods, unknown = any; (4) the engine copy inherited CRLF
+from a Windows checkout. Rules-only dev benchmark unchanged; M3 planted pairs unchanged.
+*Same 7 open PRs with GLM-4.7* (`OPENROUTER_API_KEY` secret in the demo repo, one pass, $0.016, 0 fallbacks; a demo,
+not the benchmark: do not tune on it): risk at the intended level on 5 of 7 (rules only: 3 of 7), all within one level.
+GLM caught what the rules missed: the removed non-root `USER` (04: medium, rules low) and the YAML deserialization RCE
+(06: high, rules medium), with correct file:line explanations. Misses: 02 (dependency bump + unused PyJWT) stays `low`
+(intended medium); 07 (new route with login + owner check) is called a `security_fix`, so the guard raises it to medium
+(intended low).
+
 **Engine review fixes (18 Nov, branch `claude/peaceful-hopper-b7sz45`, rules-only dev scores unchanged):** the model
 could not `get_diff` dotfiles (`.github/workflows/...` was read as `github/...`); a malformed verdict
 (`evidence: 5`) or any non-`LLMError` provider bug crashed the engine instead of falling back (now rules-only +
@@ -424,9 +446,12 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
      each as a DRAFT PR from a job that runs no project code. Project commands run without any key or token in
      their environment (`proc.project_env`). OpenRouter (GLM-4.7) is now a CI model option (`openrouter-api-key`).
      Rehearsed locally end to end (a PR that adds an unprotected route after main added `@login_required`, and
-     pins a reachable vulnerable PyYAML: both checks fire, the gate blocks until approval); not yet run on GitHub.
-     Still open: a run on a real GitHub demo repo; a whole-file reply mode for small files (most remaining model
-     misses are diffs git cannot apply).
+     pins a reachable vulnerable PyYAML: both checks fire, the gate blocks until approval).
+   - *Run on GitHub 19 Nov (branch `demo-repo-run`):* private demo repo `abdelrahman-eladwy/change-intel-demo`
+     (Notes app + 8 PRs, engine copied in with `setup_demo_repo.py --vendor-engine --m3`), rules only. Results and
+     the 4 bugs it found are in section 6. Still open: required reviewers need a public repo (or Enterprise), so the
+     approval itself is not shown yet; a GLM run there needs the `OPENROUTER_API_KEY` secret; a whole-file reply
+     mode for small files (most remaining model misses are diffs git cannot apply).
 
 ## 9. How we work
 

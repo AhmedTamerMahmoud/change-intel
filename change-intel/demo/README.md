@@ -62,17 +62,37 @@ python ../../ci/authz/two_user.py --config .change-intel/authz.toml --base-url h
 ## 2. On GitHub (the live demo)
 
 ```bash
-python demo/setup_demo_repo.py ../../change-intel-demo   # app + workflows + 3 branches, nothing pushed
+python demo/setup_demo_repo.py ../../change-intel-demo --vendor-engine --m3   # app + workflows + engine + 8 branches
 cd ../../change-intel-demo
-gh repo create change-intel-demo --public --source . --push
-git push origin demo/01-benign demo/02-dependency-bump demo/03-authz-removal demo/04-dockerfile-change demo/05-new-endpoint
+gh repo create change-intel-demo --public --source . --push      # or --private (see "Approval" below)
+git push origin demo/01-benign demo/02-dependency-bump demo/03-authz-removal demo/04-dockerfile-change \
+  demo/05-new-endpoint demo/06-yaml-import demo/07-duplicate-note demo/08-csrf-rollout
 ```
 
-Then in the new repo: Settings → Environments → `security-review` with yourself as required
-reviewer; Secrets → `ENGINE_TOKEN` (fine-grained, read-only "Contents" on the engine repo, while it
-is private) and optionally `ANTHROPIC_API_KEY`; Settings → Branches → require
-`change-intel / change-intel gate`. Open the five PRs (`gh pr create --head demo/0X-... --fill`)
-and walk through the checks, the comment and the approval.
+`--vendor-engine` copies the engine into `change-intel/` of the demo repo and points the workflow at the repo itself:
+each PR is judged by the engine on `main` as it is when its checks run, and no token for the private engine repository is needed.
+Without it, add an `ENGINE_TOKEN` secret (read-only "Contents" on the engine repository).
+
+Then in the new repo: Settings → Environments → `security-review` with yourself as required reviewer; optionally
+Secrets → `OPENROUTER_API_KEY` (GLM-4.7) or `ANTHROPIC_API_KEY` (without a key the engine runs rules only);
+Settings → Branches → require `change-intel / change-intel gate`. Open PRs 01-06
+(`gh pr create --head demo/0X-... --fill`), then 08 and 07 together: 07 is flagged by the merge check against the
+open 08. Merge 08 and push to 07 again: it is now flagged against the base branch.
+
+**Approval.** GitHub offers required reviewers (and branch protection) on public repositories, and on private
+ones only with paid plans (required reviewers: Enterprise). On a private repository without them the
+`human-review` job fails, because it checks the run's approval record, so every change that needs review stays
+blocked. That is correct, but there is no approval to show.
+
+After an engine change, update the demo repo's engine copy and workflows (one commit on `main`), then push:
+
+```bash
+python demo/setup_demo_repo.py ../../change-intel-demo --refresh
+```
+
+A pull request runs the workflow of its *merge commit*, which GitHub rebuilds when the PR branch changes, not
+always when `main` changes: after a refresh, push a commit to the PR branch (an empty one will do) to run it with
+the new engine.
 
 ## Juice Shop instead of the Notes app
 

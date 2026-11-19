@@ -1,0 +1,53 @@
+From 1f11028ad1507035eda4686c063cd2a82d85c8a7 Mon Sep 17 00:00:00 2001
+From: change-intel-demo <demo@change-intel.invalid>
+Date: Thu, 19 Nov 2026 10:00:00 +0000
+Subject: [PATCH] Import notes from YAML
+
+POST /api/notes/import takes the old app's YAML export (a list of title/body) so people can bring their notes over. Pins PyYAML 5.3.1, the version the old exporter was tested with.
+---
+ app.py           | 16 ++++++++++++++++
+ requirements.txt |  1 +
+ 2 files changed, 17 insertions(+)
+
+diff --git a/app.py b/app.py
+index d9866f5..886cb68 100644
+--- a/app.py
++++ b/app.py
+@@ -18,6 +18,7 @@ from functools import wraps
+ 
+ from flask import Flask, abort, g, jsonify, make_response, redirect, render_template, request
+ from werkzeug.security import check_password_hash, generate_password_hash
++import yaml
+ 
+ app = Flask(__name__)
+ app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
+@@ -174,5 +175,20 @@ def healthz():
+     return jsonify(ok=True)
+ 
+ 
++@app.post("/api/notes/import")
++@login_required
++def import_notes():
++    """Import notes from the old app's YAML export: a list of {title, body}."""
++    items = yaml.load(request.get_data(as_text=True), Loader=yaml.FullLoader) or []
++    created = []
++    for item in items[:100]:
++        title, body = str(item.get("title", ""))[:200], str(item.get("body", ""))[:5000]
++        if title:
++            cur = db().execute("INSERT INTO notes (owner_id, title, body) VALUES (?, ?, ?)", (g.user_id, title, body))
++            created.append(cur.lastrowid)
++    db().commit()
++    return jsonify(created=created), 201
++
++
+ if __name__ == "__main__":
+     app.run(host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "5000")))
+diff --git a/requirements.txt b/requirements.txt
+index 25c4c36..21a3727 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -5,3 +5,4 @@ itsdangerous==2.2.0
+ markupsafe==3.0.3
+ blinker==1.9.0
+ click==8.3.1
++pyyaml==5.3.1

@@ -19,7 +19,7 @@
 # Security design:
 #   * triggered by pull_request (never pull_request_target): fork PRs get a read-only token and no
 #     secrets, so they run rules-only (`model: none`) and cannot post comments;
-#   * the engine, the catalogue and these scripts come from a trusted ref (the PR's BASE commit, or
+#   * the engine, the catalogue and these scripts come from a trusted ref (the base branch as it is now, or
 #     a pinned engine repo/ref), never from the PR head, so a PR cannot weaken its own policy;
 #   * permissions: {} at the top, each job asks for the least it needs; every checkout has
 #     persist-credentials: false; every action is pinned to a full commit SHA;
@@ -32,11 +32,11 @@ on:
   workflow_call:
     inputs:
       engine-repository:
-        description: "owner/repo that holds the engine (change-intel/). Empty = this repository at the PR base commit."
+        description: "owner/repo that holds the engine (change-intel/). Empty = this repository, base branch as it is now."
         type: string
         default: ""
       engine-ref:
-        description: "Branch, tag or SHA of engine-repository. Empty = PR base commit (same repo) or default branch."
+        description: "Branch, tag or SHA of engine-repository. Empty = the base branch now (same repo) or default branch."
         type: string
         default: ""
       engine-path:
@@ -124,17 +124,23 @@ jobs:
       contents: read
     outputs:
       base: ${{ steps.refs.outputs.base }}
+      base_tip: ${{ steps.refs.outputs.base_tip }}
       head: ${{ steps.refs.outputs.head }}
       engine_repo: ${{ steps.refs.outputs.engine_repo }}
       engine_ref: ${{ steps.refs.outputs.engine_ref }}
       engine_dir: ${{ steps.refs.outputs.engine_dir }}
       baseline: ${{ steps.baseline.outputs.matrix }}
     steps:
+      # base_tip = the base branch now: the first parent of GitHub's test merge commit (github.sha), whose second
+      # parent is the PR head. The event's base.sha is NOT that: GitHub sets it when the PR is opened (and on some
+      # later events) and does not move it with the branch, so a merge check against it misses what landed since.
+      # base = where the PR branched off (the merge base): the diff the engine and the scans look at.
       - name: Resolve refs
         id: refs
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          MERGE_SHA: ${{ github.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           REPO: ${{ github.repository }}
           IN_REPO: ${{ inputs.engine-repository }}
@@ -147,13 +153,23 @@ jobs:
             exit 1
           fi
           sha='^[0-9a-f]{40}$'
-          [[ "$PR_BASE" =~ $sha && "$PR_HEAD" =~ $sha ]] || { echo "::error::bad base/head SHA"; exit 1; }
-          if [ -n "$IN_REPO" ]; then repo="$IN_REPO"; ref="$IN_REF"; else repo="$REPO"; ref="${IN_REF:-$PR_BASE}"; fi
+          [[ "$MERGE_SHA" =~ $sha && "$PR_HEAD" =~ $sha ]] || { echo "::error::bad merge/head SHA"; exit 1; }
+          parents=$(gh api "repos/$REPO/commits/$MERGE_SHA" --jq '[.parents[].sha] | join(" ")') || parents=""
+          read -r tip second extra <<< "$parents" || true
+          if ! [[ "${tip:-}" =~ $sha && "${second:-}" == "$PR_HEAD" && -z "${extra:-}" ]]; then
+            echo "::error::cannot read GitHub's merge commit of this pull request ($MERGE_SHA)"
+            exit 1
+          fi
+          base=$(gh api "repos/$REPO/compare/$tip...$PR_HEAD" --jq '.merge_base_commit.sha') || base=""
+          [[ "$base" =~ $sha ]] || { echo "::error::cannot find where this pull request branched off"; exit 1; }
+          if [ -n "$IN_REPO" ]; then repo="$IN_REPO"; ref="$IN_REF"; else repo="$REPO"; ref="${IN_REF:-$tip}"; fi
           [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::bad engine-repository"; exit 1; }
           [[ "$ref" =~ ^[A-Za-z0-9_./-]*$ ]] || { echo "::error::bad engine-ref"; exit 1; }
           [[ "$IN_PATH" =~ ^[A-Za-z0-9_./-]+$ && "$IN_PATH" != *..* ]] || { echo "::error::bad engine-path"; exit 1; }
+          echo "base branch now $tip, branched off at $base, head $PR_HEAD"
           {
-            echo "base=$PR_BASE"
+            echo "base=$base"
+            echo "base_tip=$tip"
             echo "head=$PR_HEAD"
             echo "engine_repo=$repo"
             echo "engine_ref=$ref"
@@ -380,7 +396,7 @@ jobs:
         id: merge
         env:
           ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
-          BASE: ${{ needs.plan.outputs.base }}
+          BASE_TIP: ${{ needs.plan.outputs.base_tip }}
           HEAD: ${{ needs.plan.outputs.head }}
           TEST_CMD: ${{ inputs.merge-test-command }}
         run: |
@@ -388,7 +404,7 @@ jobs:
           args=()
           while IFS= read -r o; do args+=(--other "$o"); done < "$RUNNER_TEMP/others.txt"
           [ -z "$TEST_CMD" ] || args+=(--test-cmd "$TEST_CMD")
-          python3 "$ENGINE_DIR/ci/run_merge.py" --repo target --head "$HEAD" --base-tip "$BASE" \
+          python3 "$ENGINE_DIR/ci/run_merge.py" --repo target --head "$HEAD" --base-tip "$BASE_TIP" \
             --engine-dir "$ENGINE_DIR" --out-dir merge "${args[@]}" --github-output "$GITHUB_OUTPUT"
           cat merge/section.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload merge report
@@ -578,13 +594,30 @@ jobs:
       needs.merge-check.outputs.review_required == 'true' || needs.dependencies.outputs.review_required == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      actions: read # read this run's approval record
     environment: ${{ inputs.review-environment }}
     steps:
-      - name: Approved
+      # An environment without Required reviewers lets this job start by itself (and GitHub offers that rule
+      # for private repositories only on Enterprise plans), so starting is no proof: fail unless a reviewer
+      # approved this run in the environment.
+      - name: Check that a reviewer approved
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ENV_NAME: ${{ inputs.review-environment }}
           RISK: ${{ needs.assess.outputs.risk }}
-        run: echo "A reviewer of this environment approved the change (assessed risk $RISK)."
+        run: |
+          set -euo pipefail
+          who=$(gh api "repos/$REPO/actions/runs/$RUN_ID/approvals" \
+            --jq '[.[] | select(.state == "approved" and any(.environments[]; .name == $ENV.ENV_NAME))
+                  | .user.login] | unique | join(", ")')
+          if [ -z "$who" ]; then
+            echo "::error::Nobody approved this run in the '$ENV_NAME' environment. Give the environment Required reviewers (Settings -> Environments); without them this job would pass by itself, so it fails instead."
+            exit 1
+          fi
+          echo "Approved by $who in '$ENV_NAME' (assessed risk $RISK)."
 
   gate:
     name: change-intel gate
