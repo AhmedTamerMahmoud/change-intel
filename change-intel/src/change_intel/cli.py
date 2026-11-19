@@ -184,6 +184,28 @@ def cmd_reach(args) -> int:
         except LLMError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    if args.all:
+        r = reachability.analyze_all(args.repo, changed_since=args.changed_since, provider=provider,
+                                     max_packages=args.max_packages)
+        text = json.dumps(r, indent=2, ensure_ascii=False, default=sorted) + "\n"
+        if args.out:
+            _write(args.out, text)
+        if args.json:
+            sys.stdout.write(text)
+        else:
+            print(f"{r['checked']} direct dependencies, {r.get('vulnerable', 0)} with known advisories")
+            for p in r["packages"]:
+                print(f"  {p['verdict']:22} {p['package']} {p['version']}" + (" (changed here)" if p["changed"] else "")
+                      + (f"  {', '.join(p['sites'][:3])}" if p["sites"] else ""))
+            for n in r["notes"]:
+                print(f"  note: {n}")
+        if r["status"] != "ok":
+            return 2
+        bad = [p for p in r["packages"] if p["verdict"] in ("reachable", "unknown")]
+        return 3 if args.fail_on_reachable and bad else 0
+    if not args.package:
+        print("error: give --package, or --all", file=sys.stderr)
+        return 2
     r = reachability.analyze(args.repo, args.package, ecosystem=args.ecosystem, version=args.version, provider=provider)
     if args.out:
         _write(args.out, json.dumps(r, indent=2, ensure_ascii=False, default=sorted) + "\n")
@@ -283,7 +305,10 @@ def main(argv: list[str] | None = None) -> int:
 
     r = sub.add_parser("reach", help="does the project call the vulnerable part of a dependency? (read-only)")
     r.add_argument("--repo", default=".")
-    r.add_argument("--package", required=True)
+    r.add_argument("--package")
+    r.add_argument("--all", action="store_true", help="every direct dependency with a known advisory (one OSV batch)")
+    r.add_argument("--changed-since", help="with --all: base commit; marks packages this change added or changed")
+    r.add_argument("--max-packages", type=int, default=40)
     r.add_argument("--ecosystem", choices=["pypi", "npm"])
     r.add_argument("--version", help="version to check (default: the one in the manifest)")
     r.add_argument("--model", default="none", help="model that maps advisory text to the APIs the project uses")

@@ -8,6 +8,7 @@
 
 Model choice (SPEC: model input default `none`, Anthropic when the secret is set):
   * ANTHROPIC_API_KEY set and non-empty -> `--anthropic-model` (default claude-sonnet-5-5)
+  * else OPENROUTER_API_KEY set and non-empty -> openrouter:`--openrouter-model` (default z-ai/glm-4.7)
   * otherwise                          -> `--model` (default none = deterministic rules only)
 Fork pull requests never receive secrets, so they always get the rules-only assessment.
 
@@ -34,11 +35,15 @@ from ci_common import (  # noqa: E402
 )
 
 
-def choose_model(model: str, anthropic_model: str, env: dict | None = None) -> tuple[str, str]:
-    """(model, provider). provider is 'anthropic' when a key is present, else 'default'."""
+def choose_model(model: str, anthropic_model: str, env: dict | None = None,
+                 openrouter_model: str = "z-ai/glm-4.7") -> tuple[str, str]:
+    """(model, provider). provider: 'anthropic' when that key is present, else 'openrouter' when that key is present,
+    else 'default'."""
     env = os.environ if env is None else env
     if (env.get("ANTHROPIC_API_KEY") or "").strip():
         return anthropic_model, "anthropic"
+    if (env.get("OPENROUTER_API_KEY") or "").strip() and openrouter_model:
+        return f"openrouter:{openrouter_model}", "openrouter"
     return (model or "none"), "default"
 
 
@@ -95,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--catalogue")
     ap.add_argument("--model", default="none")
     ap.add_argument("--anthropic-model", default="claude-sonnet-5-5")
+    ap.add_argument("--openrouter-model", default="z-ai/glm-4.7")
     ap.add_argument("--description")
     ap.add_argument("--summary")
     ap.add_argument("--meta")
@@ -103,13 +109,13 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     cat = load_catalogue(args.catalogue)
-    model, provider = choose_model(args.model, args.anthropic_model)
+    model, provider = choose_model(args.model, args.anthropic_model, openrouter_model=args.openrouter_model)
     change_id = args.id or f"{args.base[:12]}..{args.head[:12]}"
     out = Path(args.out)
     if out.exists():
         out.unlink()  # never pick up a stale file
     cmd = engine_command(args, model, provider)
-    print(f"model: {model} ({'Anthropic API key present' if provider == 'anthropic' else 'no API key'})")
+    print(f"model: {model} ({provider + ' API key present' if provider != 'default' else 'no API key'})")
     print("running: " + " ".join(shlex.quote(c) for c in cmd), flush=True)
 
     errors: list[str] = []
@@ -135,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         assessment = None
         errors.append("engine wrote no assessment")
     if errors or assessment is None:
-        assessment = fallback(change_id, cat.baseline, model if provider == "anthropic" else "none", errors)
+        assessment = fallback(change_id, cat.baseline, model if provider != "default" else "none", errors)
         out.write_text(json.dumps(assessment, indent=2) + "\n", encoding="utf-8")
         print("FALLBACK: wrote a baseline-only assessment with human_review=true", file=sys.stderr)
         for e in errors:

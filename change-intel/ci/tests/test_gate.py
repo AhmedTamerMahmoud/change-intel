@@ -122,3 +122,47 @@ def test_gate_passes_on_a_non_utf8_console(tmp_path):
                         "--results", str(folder), "--needs-json", json.dumps(OK_NEEDS)],
                        capture_output=True, env=env)
     assert p.returncode == 0, p.stderr.decode("utf-8", "replace")[-500:]
+
+
+# --- merge check and dependency reports (ci/run_merge.py, ci/run_deps.py) ----------------------
+
+def report(tmp_path, name, review, reasons=("x",)):
+    p = tmp_path / f"{name}.json"
+    p.write_text(json.dumps({"review_required": review, "reasons": list(reasons)}))
+    return f"{name}={p}"
+
+
+M3_NEEDS = {**OK_NEEDS, "merge-check": {"result": "success"}, "dependencies": {"result": "success"}}
+M3_FLAGS = ("--require-job", "merge-check", "--require-job", "dependencies")
+
+
+def test_review_reports_without_findings_pass(tmp_path):
+    assert run_gate(tmp_path, "none.json", BASE_OK, M3_NEEDS, *M3_FLAGS, "--review-report",
+                    report(tmp_path, "merge", False), "--review-report", report(tmp_path, "deps", False)) == 0
+
+
+@pytest.mark.parametrize("review,expected", [("skipped", 1), ("failure", 1), ("success", 0)])
+def test_merge_finding_requires_the_human_review_job(tmp_path, capsys, review, expected):
+    needs = {**M3_NEEDS, "human-review": {"result": review}}
+    rc = run_gate(tmp_path, "none.json", BASE_OK, needs, *M3_FLAGS, "--review-report",
+                  report(tmp_path, "merge", True, ["base branch now: [high] control_gap: new route"]))
+    assert rc == expected
+    if expected:
+        assert "control_gap" in capsys.readouterr().out
+
+
+def test_missing_or_invalid_report_fails(tmp_path, capsys):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"review_required": "yes"}))
+    assert run_gate(tmp_path / "a", "none.json", BASE_OK, M3_NEEDS, "--review-report", f"merge={tmp_path}/nope.json") == 1
+    assert run_gate(tmp_path / "b", "none.json", BASE_OK, M3_NEEDS, "--review-report", f"deps={bad}") == 1
+    out = capsys.readouterr().out
+    assert "merge: no readable report" in out and "deps: invalid report" in out
+
+
+def test_required_jobs_must_succeed_and_must_run(tmp_path, capsys):
+    failed = {**M3_NEEDS, "dependencies": {"result": "failure"}}
+    assert run_gate(tmp_path / "a", "none.json", BASE_OK, failed, *M3_FLAGS) == 1
+    assert run_gate(tmp_path / "b", "none.json", BASE_OK, OK_NEEDS, *M3_FLAGS) == 1     # not in needs at all
+    out = capsys.readouterr().out
+    assert "job dependencies finished with 'failure'" in out and "job merge-check is required but did not run" in out

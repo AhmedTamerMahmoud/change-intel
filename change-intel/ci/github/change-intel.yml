@@ -7,6 +7,10 @@
 #   plan          resolve base/head and the trusted engine checkout; list the baseline tests
 #   baseline      mandatory scans (Semgrep, Trivy fs, Gitleaks); depend on nothing the AI produces
 #   assess        `change-intel assess` -> assessment.json artifact, matrix of added tests, comment
+#   merge-check   this PR vs the base branch now and vs other open PRs: logic bugs git does not see
+#                 (change-intel merge-check, rules only); a finding >= medium requires review
+#   dependencies  direct dependencies with known advisories and whether the code reaches them (change-intel
+#                 reach --all); a dependency this PR adds/changes that is reachable requires review
 #   comment       one PR comment, updated in place (same-repo PRs; fork PRs get the job summary)
 #   added-tests   matrix of the tests the assessment added (from policy/tests.toml only)
 #   human-review  waits for a reviewer of the `review-environment` environment when required
@@ -71,9 +75,32 @@ on:
         description: "Post/update one PR comment with the assessment."
         type: boolean
         default: true
+      openrouter-model:
+        description: "Model used when the openrouter-api-key secret is set (and no Anthropic key)."
+        type: string
+        default: "z-ai/glm-4.7"
+      merge-check:
+        description: "Check the PR against what landed on the base branch since it branched, and against other open PRs, for logic bugs git does not see."
+        type: boolean
+        default: true
+      merge-check-open-prs:
+        description: "How many other open PRs into the same branch to check this PR against (0 = only the base branch)."
+        type: number
+        default: 5
+      merge-test-command:
+        description: "Optional test command run on the merge of the base branch and this PR (runs PR code, no secrets)."
+        type: string
+        default: ""
+      dependency-check:
+        description: "List direct dependencies with known advisories and whether the code reaches them (change-intel reach)."
+        type: boolean
+        default: true
     secrets:
       anthropic-api-key:
         description: "Optional. Enables the Claude model; without it the engine runs rules-only."
+        required: false
+      openrouter-api-key:
+        description: "Optional. Enables an OpenRouter model (openrouter-model) when there is no Anthropic key."
         required: false
       engine-token:
         description: "Optional. Read token for engine-repository when it is private."
@@ -255,10 +282,13 @@ jobs:
           MODEL: ${{ inputs.model }}
           ANTHROPIC_MODEL: ${{ inputs.anthropic-model }}
           ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+          OPENROUTER_MODEL: ${{ inputs.openrouter-model }}
+          OPENROUTER_API_KEY: ${{ secrets.openrouter-api-key }}
         run: |
           python3 "$ENGINE_DIR/ci/run_assess.py" --repo target --base "$BASE" --head "$HEAD" \
             --id "pr-$PR_NUMBER" --engine-dir "$ENGINE_DIR" --model "$MODEL" \
-            --anthropic-model "$ANTHROPIC_MODEL" --description "$RUNNER_TEMP/pr.txt" \
+            --anthropic-model "$ANTHROPIC_MODEL" --openrouter-model "$OPENROUTER_MODEL" \
+            --description "$RUNNER_TEMP/pr.txt" \
             --out out/assessment.json --summary out/summary.md --meta out/meta.json \
             --github-output "$GITHUB_OUTPUT"
       - name: Matrix of added tests
@@ -293,9 +323,137 @@ jobs:
           python3 "$ENGINE_DIR/ci/guard_check.py" --assessment out/assessment.json \
             --matrix "$BASELINE_MATRIX" --matrix out/matrix.json
 
+  merge-check:
+    name: merge-check
+    needs: plan
+    if: inputs.merge-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read # list the other open pull requests into the same branch
+    outputs:
+      review_required: ${{ steps.merge.outputs.review_required }}
+    steps:
+      - name: Check out the change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the engine (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Fetch the other open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MAX_PRS: ${{ inputs.merge-check-open-prs }}
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/others.txt"
+          [[ "$MAX_PRS" =~ ^[0-9]+$ && "$MAX_PRS" -gt 0 ]] || exit 0
+          # the token goes to this one git call only (never into .git/config)
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          gh api -X GET "repos/$REPO/pulls" -f state=open -f base="$BASE_REF" -f per_page=50 --jq '.[].number' \
+            | grep -E '^[0-9]+$' | grep -vx "$PR_NUMBER" | head -n "$MAX_PRS" | while read -r n; do
+              if git -C target -c "http.https://github.com/.extraheader=$auth" fetch -q --no-tags origin \
+                  "+refs/pull/$n/head:refs/remotes/pr/$n"; then
+                echo "pr-$n=refs/remotes/pr/$n" >> "$RUNNER_TEMP/others.txt"
+              fi
+            done
+          echo "other open pull requests: $(wc -l < "$RUNNER_TEMP/others.txt")"
+      - name: change-intel merge-check
+        id: merge
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.plan.outputs.head }}
+          TEST_CMD: ${{ inputs.merge-test-command }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r o; do args+=(--other "$o"); done < "$RUNNER_TEMP/others.txt"
+          [ -z "$TEST_CMD" ] || args+=(--test-cmd "$TEST_CMD")
+          python3 "$ENGINE_DIR/ci/run_merge.py" --repo target --head "$HEAD" --base-tip "$BASE" \
+            --engine-dir "$ENGINE_DIR" --out-dir merge "${args[@]}" --github-output "$GITHUB_OUTPUT"
+          cat merge/section.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload merge report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-merge
+          path: merge/
+          if-no-files-found: warn
+          retention-days: 30
+
+  dependencies:
+    name: dependencies
+    needs: plan
+    if: inputs.dependency-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      review_required: ${{ steps.deps.outputs.review_required }}
+    steps:
+      - name: Check out the change
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the engine (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: change-intel reach (dependencies with advisories)
+        id: deps
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD: ${{ needs.plan.outputs.head }}
+        run: |
+          set -euo pipefail
+          python3 "$ENGINE_DIR/ci/run_deps.py" --repo target --base "$BASE" --head "$HEAD" \
+            --engine-dir "$ENGINE_DIR" --out-dir deps --github-output "$GITHUB_OUTPUT"
+          cat deps/section.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload dependency report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-dependencies
+          path: deps/
+          if-no-files-found: warn
+          retention-days: 30
+
   comment:
     name: comment
-    needs: assess
+    needs: [assess, merge-check, dependencies]
     if: >-
       always() && inputs.post-comment && needs.assess.result != 'skipped' &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -309,6 +467,26 @@ jobs:
         with:
           name: change-intel-assessment
           path: out
+      - name: Download merge report
+        if: needs.merge-check.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: change-intel-merge
+          path: merge
+      - name: Download dependency report
+        if: needs.dependencies.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: change-intel-dependencies
+          path: deps
+      - name: Assemble the comment
+        run: |
+          set -euo pipefail
+          for f in merge/section.md deps/section.md; do
+            if [ -f "$f" ]; then printf '\n' >> out/comment.md; cat "$f" >> out/comment.md; fi
+          done
+          # GitHub caps a comment at 65,536 characters; the sections are already escaped
+          python3 -c 'import sys; p = sys.argv[1]; t = open(p, encoding="utf-8").read(); open(p, "w", encoding="utf-8").write(t[:64000])' out/comment.md
       - name: Post or update the comment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -394,8 +572,10 @@ jobs:
 
   human-review:
     name: human-review
-    needs: assess
-    if: needs.assess.outputs.human_review == 'true'
+    needs: [assess, merge-check, dependencies]
+    if: >-
+      !cancelled() && (needs.assess.outputs.human_review == 'true' ||
+      needs.merge-check.outputs.review_required == 'true' || needs.dependencies.outputs.review_required == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -408,7 +588,7 @@ jobs:
 
   gate:
     name: change-intel gate
-    needs: [plan, baseline, assess, added-tests, human-review]
+    needs: [plan, baseline, assess, merge-check, dependencies, added-tests, human-review]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -438,6 +618,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
           ALLOW_SKIPPED: ${{ inputs.allow-skipped }}
+          MERGE_ON: ${{ inputs.merge-check }}
+          DEPS_ON: ${{ inputs.dependency-check }}
         run: |
           set -euo pipefail
           if [ "$PLAN_RESULT" != "success" ]; then
@@ -447,5 +629,11 @@ jobs:
           flags=(--fail-on-findings)
           [ "$FAIL_ON_FINDINGS" = "true" ] || flags=(--no-fail-on-findings)
           [ "$ALLOW_SKIPPED" != "true" ] || flags+=(--allow-skipped)
+          if [ "$MERGE_ON" = "true" ]; then
+            flags+=(--require-job merge-check --review-report "merge check=results/change-intel-merge/merge.json")
+          fi
+          if [ "$DEPS_ON" = "true" ]; then
+            flags+=(--require-job dependencies --review-report "dependencies=results/change-intel-dependencies/dependencies.json")
+          fi
           python3 "$ENGINE_DIR/ci/gate.py" --assessment results/change-intel-assessment/assessment.json \
             --results results --needs-json "$NEEDS" "${flags[@]}"

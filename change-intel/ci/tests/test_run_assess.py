@@ -55,6 +55,7 @@ def run(tmp_path, mode, *extra, monkeypatch=None):
 @pytest.fixture(autouse=True)
 def no_key(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
 
 def test_choose_model():
@@ -63,6 +64,15 @@ def test_choose_model():
     assert run_assess.choose_model("none", "claude-sonnet-5-5", {"ANTHROPIC_API_KEY": "sk-x"}) == \
         ("claude-sonnet-5-5", "anthropic")
     assert run_assess.choose_model("", "c", {}) == ("none", "default")
+    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}) == ("openrouter:z-ai/glm-4.7", "openrouter")
+    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k", "ANTHROPIC_API_KEY": "a"}) == ("c", "anthropic")
+    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}, openrouter_model="") == ("none", "default")
+
+
+def test_openrouter_when_its_key_is_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-test")
+    rc, a, _, out = run(tmp_path, "ok", "--openrouter-model", "z-ai/glm-4.7")
+    assert a["model"] == "openrouter:z-ai/glm-4.7" and out["model"] == "openrouter:z-ai/glm-4.7"
 
 
 def test_engine_success(tmp_path):
