@@ -8,13 +8,21 @@ assessment adds, a human-review gate for risky changes, and one required status 
 pull_request
   ├─ plan ──────────────┬─ baseline (matrix: sast_semgrep, sca_trivy, secrets_gitleaks)   always
   │  trusted engine ref │
-  │  baseline list      └─ assess ── change-intel assess → assessment.json (artifact)
-  │                                  matrix.py → added tests; render_comment.py → comment.md
-  │                                  guard_check.py (baseline intact)
-  │                         ├─ comment       one PR comment, updated in place
+  │  baseline list      ├─ assess ── change-intel assess → assessment.json (artifact)
+  │                     │            matrix.py → added tests; render_comment.py → comment.md
+  │                     │            guard_check.py (baseline intact)
+  │                     ├─ merge-check ── this PR vs the base branch now + other open PRs (rules only)
+  │                     └─ dependencies ─ direct dependencies with advisories + reachability (reach --all)
+  │                         ├─ comment       one PR comment (assessment + merge + dependencies), updated in place
   │                         ├─ added-tests   matrix of the added tests (ZAP, authz, Checkov, ...)
-  │                         └─ human-review  environment approval when human_review = true
-  └──────────────────────────── gate         guard + every result + approval → pass / fail
+  │                         └─ human-review  environment approval when the assessment, the merge check
+  │                                          or the dependency check requires it
+  └──────────────────────────── gate         guard + every result + reports + approval → pass / fail
+
+schedule (nightly, separate workflow change-intel-depfix.yml)
+  plan ── reach --all on the default branch → vulnerable dependencies the code reaches
+  fix (matrix, read-only) ── depfix (smallest safe upgrade, verified by your tests) or mitigate (call sites)
+  propose (write, runs no project code) ── one DRAFT pull request per fix; never merged
 ```
 
 ## Files
@@ -28,6 +36,11 @@ pull_request
 | `guard_check.py` | fails if a baseline test is missing from the catalogue, the assessment, the matrix or the results |
 | `gate.py` | final check: guard + every selected test passed + reviewer approved (when required) |
 | `run_assess.py` | runs `change-intel assess`; picks the model; writes a fail-closed fallback if the engine breaks |
+| `run_merge.py` | runs `change-intel merge-check` for this PR vs the base branch now and vs other open PRs → `merge.json` + a comment section. A finding >= medium requires review; fails closed on the base pair |
+| `run_deps.py` | runs `change-intel reach --all --changed-since BASE` → `dependencies.json` + a comment section. A dependency this PR adds or changes that has an advisory and is reachable (or unknown) requires review; pre-existing ones are listed only. Fails closed when the PR touches a manifest |
+| `github/change-intel-depfix.yml` + `github/example-depfix-caller.yml` | nightly dependency fixes (below) |
+| `run_depfix.py` | nightly: `plan` picks the packages, `fix` runs `change-intel depfix`, else `mitigate` |
+| `propose_fix.py` | nightly: checks each produced patch again, pushes a branch and opens a DRAFT PR; runs no project code |
 | `run_test.py` | runs one catalogue test by id → `reports/<id>/result.json` (`passed`, `findings`, `not_applicable`, `skipped`, `error`). A selected app test that the repo has not configured (no app, no `authz.toml`) is `skipped`, which fails the gate unless `allow-skipped` |
 | `install_tools.py` + `tools.lock.toml` | installs pinned scanners; binaries are SHA-256 checked before they run |
 | `authz/two_user.py` | two-user access-control harness ([authz/README.md](authz/README.md)) |
@@ -70,9 +83,29 @@ itself assumes an ubuntu runner.
 | `allow-skipped` | `false` | let app tests pass as `skipped` when no app is configured |
 | `review-environment` | `security-review` | environment whose reviewers approve risky changes |
 | `post-comment` | `true` | post/update the PR comment |
+| `merge-check` | `true` | run the merge logic-bug check |
+| `merge-check-open-prs` | `5` | other open PRs into the same branch to check against (0 = base branch only) |
+| `merge-test-command` | `""` | optional test command run on the merge of the base branch and the PR |
+| `dependency-check` | `true` | run the dependency reachability check |
+| `openrouter-model` | `z-ai/glm-4.7` | used for the assessment when only the `openrouter-api-key` secret is set |
 
-Model choice (`run_assess.py`): with the `anthropic-api-key` secret → `anthropic-model`; without
-it → `model` (default `none`). Fork PRs never receive secrets, so they always run rules-only.
+Model choice (`run_assess.py`): with the `anthropic-api-key` secret → `anthropic-model`; else with
+the `openrouter-api-key` secret → `openrouter:<openrouter-model>`; else → `model` (default `none`). The
+merge and dependency jobs always run rules only (no key reaches them). Fork PRs never receive secrets, so they always run rules-only.
+
+## Nightly dependency fixes
+
+Copy `github/change-intel-depfix.yml` to `.github/workflows/` and `github/example-depfix-caller.yml` to
+`.github/workflows/security-depfix.yml`; set `install-command` and `test-command` (`{worktree}` is the throw-away
+checkout depfix tests in). Optional secrets: `OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY` (code repairs after an
+upgrade, and mitigations), `CHANGE_INTEL_PR_TOKEN` (pull requests opened with the default `GITHUB_TOKEN` do not
+start other workflows, so the PR checks would not run on them).
+
+Every night: `reach --all` on the default branch → for each dependency with an advisory that the code reaches
+(`reachable` first, then `unknown`; at most `max-packages`): `change-intel depfix`; when no upgrade verifies and the
+package is `reachable`, `change-intel mitigate`. Each result becomes a **draft** pull request
+(`change-intel/depfix/<pkg>-<version>` or `change-intel/mitigate/<pkg>`; skipped when that branch already exists)
+that then goes through the normal PR checks and review. Nothing is merged.
 
 ## Security design
 
@@ -93,6 +126,14 @@ it → `model` (default `none`). Fork PRs never receive secrets, so they always 
   that lowers the risk below the deterministic floor is overruled and triggers review.
 * **Untrusted text stays inert.** The PR title/body is passed to the engine as a file (data);
   model text in the comment is escaped (`tests/test_render_comment.py` has the hostile cases).
+* **Project code never sees a key or token.** depfix / mitigate / merge-check run the project's own commands with
+  every variable that looks like a key, token or password removed (`proc.project_env`).
+* **The writing job runs no project code.** In the nightly workflow only `propose` can push; it checks each patch
+  again (no CI files, no existing test changed, no deletion, size limit), applies it with git hooks disabled,
+  pushes, and opens a draft PR. The `fix` jobs that run install / tests have a read-only token.
+* **Merge check token.** The `merge-check` job's token (contents + pull-requests: read) is used in one step to list
+  and fetch the other open PRs (passed per git call, never written to `.git/config`); the step that runs the check
+  (and the optional test command on PR code) has none.
 * **Known limit.** A same-repo PR can edit `.github/workflows/*` itself. Protect the workflow
   files and `change-intel/policy/` with CODEOWNERS, or call the reusable workflow from a separate
   repo pinned by SHA.

@@ -1,0 +1,239 @@
+# Security Change Intelligence: nightly dependency fixes (reusable workflow).
+#
+# Install: copy this file to .github/workflows/change-intel-depfix.yml and call it from a scheduled workflow,
+# see ci/github/example-depfix-caller.yml.
+#
+# Jobs:
+#   plan     direct dependencies with known advisories that the code reaches (change-intel reach --all), as a matrix
+#   fix      one job per package: change-intel depfix (smallest safe upgrade, verified by the project's own install /
+#            build / test commands); if none verifies and the package is reachable: change-intel mitigate (patch the
+#            call sites; a mitigation, not a fix; needs a model key). Read-only token; runs project code.
+#   propose  opens one DRAFT pull request per produced fix. Runs no project code; the only job that can write.
+#
+# Security design:
+#   * never merges anything: every fix is a draft pull request that goes through the normal PR checks and review;
+#   * the jobs that run project code (plan, fix) have a read-only token; the job that writes (propose) only checks
+#     the patch again, applies it with git (hooks disabled), pushes and calls `gh pr create`;
+#   * the model key reaches one step only, and the engine removes every key / token / password variable from the
+#     environment of the project's commands (proc.project_env);
+#   * engine and scripts come from a trusted ref (engine-repository / engine-ref), never from the code being fixed;
+#   * actions pinned to full commit SHAs; no ${{ }} expression inside a shell script.
+
+name: change-intel-depfix
+
+on:
+  workflow_call:
+    inputs:
+      engine-repository:
+        description: "owner/repo that holds the engine (change-intel/). Empty = this repository."
+        type: string
+        default: ""
+      engine-ref:
+        description: "Branch, tag or SHA of engine-repository. Empty = the commit this workflow runs on."
+        type: string
+        default: ""
+      engine-path:
+        description: "Folder of the engine inside engine-repository."
+        type: string
+        default: "change-intel"
+      install-command:
+        description: "Installs the project's dependencies in the checkout ({worktree} = the throw-away checkout)."
+        type: string
+        default: ""
+      build-command:
+        description: "Optional build command."
+        type: string
+        default: ""
+      test-command:
+        description: "Runs the project's tests (required: a fix is only proposed when they pass)."
+        type: string
+        required: true
+      max-packages:
+        description: "At most this many packages per night."
+        type: number
+        default: 5
+      mitigate:
+        description: "When no upgrade verifies and the vulnerable code is reachable, propose a call-site mitigation (needs a model key)."
+        type: boolean
+        default: true
+      anthropic-model:
+        type: string
+        default: "claude-sonnet-5-5"
+      openrouter-model:
+        type: string
+        default: "z-ai/glm-4.7"
+    secrets:
+      anthropic-api-key:
+        required: false
+      openrouter-api-key:
+        required: false
+      engine-token:
+        description: "Optional. Read token for engine-repository when it is private."
+        required: false
+      pr-token:
+        description: "Optional. Token used to push and open the pull requests (contents + pull-requests write). With the default GITHUB_TOKEN the opened PRs do not start other workflows."
+        required: false
+
+permissions: {}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_work: ${{ steps.plan.outputs.has_work }}
+      engine_repo: ${{ steps.refs.outputs.engine_repo }}
+      engine_ref: ${{ steps.refs.outputs.engine_ref }}
+      engine_dir: ${{ steps.refs.outputs.engine_dir }}
+    steps:
+      - name: Resolve refs
+        id: refs
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          IN_REPO: ${{ inputs.engine-repository }}
+          IN_REF: ${{ inputs.engine-ref }}
+          IN_PATH: ${{ inputs.engine-path }}
+        run: |
+          set -euo pipefail
+          repo="${IN_REPO:-$REPO}"
+          ref="${IN_REF:-$SHA}"
+          [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::bad engine-repository"; exit 1; }
+          [[ "$ref" =~ ^[A-Za-z0-9_./-]+$ ]] || { echo "::error::bad engine-ref"; exit 1; }
+          [[ "$IN_PATH" =~ ^[A-Za-z0-9_./-]+$ && "$IN_PATH" != *..* ]] || { echo "::error::bad engine-path"; exit 1; }
+          {
+            echo "engine_repo=$repo"
+            echo "engine_ref=$ref"
+            echo "engine_dir=engine/$IN_PATH"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          persist-credentials: false
+      - name: Check out the engine (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.refs.outputs.engine_repo }}
+          ref: ${{ steps.refs.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Dependencies with advisories the code reaches
+        id: plan
+        env:
+          ENGINE_DIR: ${{ steps.refs.outputs.engine_dir }}
+          MAX: ${{ inputs.max-packages }}
+        run: |
+          set -euo pipefail
+          uv run --project "$ENGINE_DIR" --frozen change-intel reach --repo target --all --out reach.json || true
+          python3 "$ENGINE_DIR/ci/run_depfix.py" plan --report reach.json --max "$MAX" --github-output "$GITHUB_OUTPUT"
+
+  fix:
+    name: "fix: ${{ matrix.package }}"
+    needs: plan
+    if: needs.plan.outputs.has_work == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the engine (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: change-intel depfix / mitigate
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          PACKAGE: ${{ matrix.package }}
+          ECOSYSTEM: ${{ matrix.ecosystem }}
+          VERDICT: ${{ matrix.verdict }}
+          INSTALL_CMD: ${{ inputs.install-command }}
+          BUILD_CMD: ${{ inputs.build-command }}
+          TEST_CMD: ${{ inputs.test-command }}
+          MITIGATE: ${{ inputs.mitigate }}
+          ANTHROPIC_MODEL: ${{ inputs.anthropic-model }}
+          OPENROUTER_MODEL: ${{ inputs.openrouter-model }}
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
+          OPENROUTER_API_KEY: ${{ secrets.openrouter-api-key }}
+        run: |
+          set -euo pipefail
+          flags=()
+          [ "$MITIGATE" != "true" ] || flags+=(--mitigate)
+          python3 "$ENGINE_DIR/ci/run_depfix.py" fix --repo target --package "$PACKAGE" --ecosystem "$ECOSYSTEM" \
+            --verdict "$VERDICT" --install-command "$INSTALL_CMD" --build-command "$BUILD_CMD" \
+            --test-command "$TEST_CMD" --model auto --anthropic-model "$ANTHROPIC_MODEL" \
+            --openrouter-model "$OPENROUTER_MODEL" --engine-dir "$ENGINE_DIR" --out-dir fix "${flags[@]}"
+      - name: Upload the fix
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-fix-${{ matrix.slug }}
+          path: fix/
+          if-no-files-found: warn
+          retention-days: 14
+
+  propose:
+    name: propose
+    needs: [plan, fix]
+    if: always() && needs.plan.outputs.has_work == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the fix branches
+      pull-requests: write # open the draft pull requests
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the engine scripts (trusted ref)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Download the fixes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: change-intel-fix-*
+          path: fixes
+      - name: Open draft pull requests
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          BASE_BRANCH: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.pr-token || github.token }}
+        run: python3 "$ENGINE_DIR/ci/propose_fix.py" --results fixes --repo target --base-branch "$BASE_BRANCH"

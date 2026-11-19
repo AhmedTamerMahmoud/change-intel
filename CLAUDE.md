@@ -415,8 +415,18 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
      tests and baseline scans; delivered as a suggested PR, never auto-merged. The guard must forbid
      deleting or weakening tests.
    - *Measured 19 Nov* with the M3 suite (section 6), plus reachability (`reach`) and call-site mitigation
-     (`mitigate`) when no upgrade is possible. Still open: wire `merge-check`, `reach` and `depfix` into CI; a
-     whole-file reply mode for small files (most remaining model misses are diffs git cannot apply).
+     (`mitigate`) when no upgrade is possible.
+   - *Wired into CI 19 Nov (branch `ci-m3-tools`, `change-intel/ci/README.md`):* the PR workflow has two new jobs,
+     `merge-check` (this PR vs the base branch now and up to 5 other open PRs; rules only) and `dependencies`
+     (`reach --all --changed-since BASE`); a finding >= medium, or a dependency the PR adds/changes that is
+     reachable, sends the PR to human review (gate `--review-report`); both fail closed and add sections to the PR
+     comment. Nightly workflow `change-intel-depfix.yml`: depfix, else mitigate, per reachable vulnerable dependency,
+     each as a DRAFT PR from a job that runs no project code. Project commands run without any key or token in
+     their environment (`proc.project_env`). OpenRouter (GLM-4.7) is now a CI model option (`openrouter-api-key`).
+     Rehearsed locally end to end (a PR that adds an unprotected route after main added `@login_required`, and
+     pins a reachable vulnerable PyYAML: both checks fire, the gate blocks until approval); not yet run on GitHub.
+     Still open: a run on a real GitHub demo repo; a whole-file reply mode for small files (most remaining model
+     misses are diffs git cannot apply).
 
 ## 9. How we work
 

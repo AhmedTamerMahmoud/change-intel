@@ -195,3 +195,82 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
 def test_import_names(pkg, expect):
     from change_intel.reachability import import_names
     assert import_names(pkg, "pypi") == expect
+
+
+# --------------------------------------------------------------------------- every direct dependency (CI)
+
+def _commit(repo, msg):
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    import os
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", msg], cwd=repo, check=True, env={**os.environ, **env})
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+
+
+def batch_fetch(vulnerable: set[str], single=YAML_ADV):
+    """querybatch: advisories for the names in `vulnerable`; query: the YAML advisory."""
+    calls = []
+
+    def fetch(url, payload=None):
+        calls.append(url)
+        if url.endswith("querybatch"):
+            return {"results": [{"vulns": [{"id": "X"}]} if q["package"]["name"].lower() in vulnerable else {}
+                                for q in payload["queries"]]}
+        return single
+    fetch.calls = calls
+    return fetch
+
+
+def test_list_dependencies_reads_every_manifest_kind(tmp_path):
+    from change_intel.reachability import list_dependencies
+    files = {"requirements.txt": "# c\nPyYAML==5.3.1\nrequests>=2.31,<3  # pinned low\n-r other.txt\nnoversion\n",
+             "requirements-dev.txt": "pytest==8.0.0\n",
+             "pyproject.toml": '[project]\nname = "x"\ndependencies = ["Jinja2[i18n]==2.11.3", "click"]\n',
+             "web/package.json": json.dumps({"dependencies": {"lodash": "^4.17.15", "x": "latest"},
+                                             "devDependencies": {"jest": "29.0.0"}}),
+             "node_modules/evil/package.json": json.dumps({"dependencies": {"leftpad": "1.0.0"}})}
+    repo = make_repo(tmp_path, files)
+    got = {(d["name"], d["version"], d["dev"]) for d in list_dependencies(repo, sorted(files))}
+    assert got == {("PyYAML", "5.3.1", False), ("requests", "2.31", False), ("pytest", "8.0.0", True),
+                   ("Jinja2", "2.11.3", False), ("lodash", "4.17.15", False), ("jest", "29.0.0", True)}
+
+
+def test_analyze_all_marks_what_the_change_added_or_changed(tmp_path):
+    from change_intel.reachability import analyze_all
+    repo = make_repo(tmp_path, {"requirements.txt": "PyYAML==6.0.2\nflask==3.1.2\n", "app.py": "import yaml\n"})
+    base = _commit(repo, "base")
+    (repo / "requirements.txt").write_text("PyYAML==5.3.1\nflask==3.1.2\n", encoding="utf-8")
+    (repo / "app.py").write_text("import yaml\n\n\ndef f(t):\n    return yaml.load(t, Loader=yaml.FullLoader)\n",
+                                 encoding="utf-8")
+    _commit(repo, "head")
+    f = batch_fetch({"pyyaml", "flask"})
+    r = analyze_all(repo, changed_since=base, fetch=f)
+    by = {p["package"]: p for p in r["packages"]}
+    assert r["status"] == "ok" and r["checked"] == 2 and set(by) == {"PyYAML", "flask"}
+    assert by["PyYAML"]["changed"] is True and by["PyYAML"]["verdict"] == "reachable"
+    assert by["PyYAML"]["sites"] == ["app.py:5"]
+    assert by["flask"]["changed"] is False
+    assert sum(u.endswith("querybatch") for u in f.calls) == 1             # one batch for every dependency
+
+
+def test_analyze_all_lookup_failure_and_cap(tmp_path):
+    from change_intel.reachability import analyze_all
+    repo = make_repo(tmp_path, {"requirements.txt": "a==1.0\nb==1.0\nc==1.0\n"})
+
+    def down(url, payload=None):
+        raise OSError("offline")
+    assert analyze_all(repo, fetch=down)["status"] == "lookup_failed"
+    r = analyze_all(repo, fetch=batch_fetch({"a", "b", "c"}), max_packages=2)
+    assert len(r["packages"]) == 2 and any("more than 2" in n for n in r["notes"])
+
+
+def test_cli_reach_all(tmp_path, monkeypatch, capsys):
+    import change_intel.reachability as reach
+    repo = make_repo(tmp_path, {"requirements.txt": "PyYAML==5.3.1\n",
+                                "app.py": "import yaml\nyaml.load('a', Loader=yaml.FullLoader)\n"})
+    real = reach.analyze_all
+    monkeypatch.setattr(reach, "analyze_all", lambda *a, **k: real(*a, **{**k, "fetch": batch_fetch({"pyyaml"})}))
+    assert cli.main(["reach", "--repo", str(repo), "--all"]) == 0
+    assert "reachable" in capsys.readouterr().out
+    assert cli.main(["reach", "--repo", str(repo), "--all", "--fail-on-reachable"]) == 3
+    assert cli.main(["reach", "--repo", str(repo)]) == 2                    # neither --package nor --all

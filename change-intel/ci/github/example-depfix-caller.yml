@@ -1,0 +1,38 @@
+# Example caller for the nightly dependency fixes: put this in the TARGET repository as
+# .github/workflows/security-depfix.yml, next to a copy of change-intel-depfix.yml.
+#
+# It looks at the default branch every night, and for direct dependencies with known advisories that the code
+# reaches, proposes a DRAFT pull request: the smallest safe upgrade (verified by your tests), or, when no upgrade
+# works, a call-site mitigation (needs a model key). Nothing is merged; every draft goes through the normal PR checks.
+
+name: security dependency fixes
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: change-intel-depfix
+  cancel-in-progress: false
+
+jobs:
+  depfix:
+    uses: ./.github/workflows/change-intel-depfix.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: write # the propose job pushes fix branches (the other jobs ask for read only)
+      pull-requests: write # the propose job opens draft pull requests
+    with:
+      engine-repository: AhmedTamerMahmoud/appsec-agent
+      engine-ref: main
+      engine-path: change-intel
+      # {worktree} is the throw-away checkout depfix tests in; install into it, not into the runner's Python.
+      install-command: "python3 -m pip install --quiet --target {worktree}/.deps -r {worktree}/requirements.txt pytest"
+      test-command: "env PYTHONPATH={worktree}/.deps python3 -m pytest -q"
+      max-packages: 5
+      mitigate: true
+    secrets:
+      openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }} # optional: needed only for mitigations and code repairs
+      pr-token: ${{ secrets.CHANGE_INTEL_PR_TOKEN }} # optional: lets the draft PRs start the PR checks

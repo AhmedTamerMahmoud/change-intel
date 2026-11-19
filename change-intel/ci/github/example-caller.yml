@@ -6,7 +6,8 @@
 # Then, in the target repo settings:
 #   1. Environments -> New environment "security-review" -> Required reviewers: your AppSec team.
 #   2. Branch protection on main -> Require status check "change-intel / change-intel gate".
-#   3. Optional: Secrets -> ANTHROPIC_API_KEY (enables the Claude model; without it: rules only).
+#   3. Optional: Secrets -> ANTHROPIC_API_KEY (enables the Claude model; without it: rules only), or
+#      OPENROUTER_API_KEY (enables the OpenRouter model, default z-ai/glm-4.7).
 #      Optional: ENGINE_TOKEN (read-only token) if engine-repository is private.
 
 name: security change intelligence
@@ -37,6 +38,12 @@ jobs:
       app-start: "python3 -m pip install --quiet -r requirements.txt && python3 app.py"
       app-url: "http://127.0.0.1:5000"
       fail-on-findings: true
+      # Merge logic-bug check (this PR vs the base branch now and up to 5 other open PRs) and the dependency
+      # reachability check run by default; uncomment to change them.
+      # merge-check-open-prs: 5
+      # merge-test-command: "python3 -m pip install --quiet -r requirements.txt pytest && python3 -m pytest -q"
+      # dependency-check: true
     secrets:
       anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+      openrouter-api-key: ${{ secrets.OPENROUTER_API_KEY }} # optional: GLM-4.7 when there is no Anthropic key
       engine-token: ${{ secrets.ENGINE_TOKEN }}

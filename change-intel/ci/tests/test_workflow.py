@@ -55,7 +55,8 @@ def test_is_reusable_with_spec_inputs():
 
 
 def test_jobs():
-    assert set(JOBS) == {"plan", "baseline", "assess", "comment", "added-tests", "human-review", "gate"}
+    assert set(JOBS) == {"plan", "baseline", "assess", "merge-check", "dependencies", "comment", "added-tests",
+                         "human-review", "gate"}
 
 
 def test_self_test_workflow_is_hardened():
@@ -76,11 +77,13 @@ def test_no_dangerous_triggers_anywhere():
 def test_least_privilege():
     assert WF["permissions"] == {}
     assert CALL["permissions"] == {}
-    allowed = {"contents": "read", "pull-requests": "write"}
+    allowed = {"contents": {"read"}, "pull-requests": {"read", "write"}}
     for name, job in JOBS.items():
         assert "permissions" in job, f"{name} has no explicit permissions"
         for scope, level in (job["permissions"] or {}).items():
-            assert allowed.get(scope) == level, f"{name}: {scope}: {level}"
+            assert level in allowed.get(scope, set()), f"{name}: {scope}: {level}"
+    assert JOBS["merge-check"]["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert JOBS["dependencies"]["permissions"] == {"contents": "read"}
     assert JOBS["comment"]["permissions"] == {"pull-requests": "write"}
     writers = [n for n, j in JOBS.items() if "write" in (j["permissions"] or {}).values()]
     assert writers == ["comment"]
@@ -108,12 +111,36 @@ def test_no_expressions_inside_run_scripts():
             assert "${{" not in s["run"], f"{name}: {s.get('name')} expands an expression inside the script"
 
 
-def test_api_key_only_reaches_the_assess_step():
-    holders = []
-    for name, s in all_steps():
-        if "anthropic-api-key" in str(s.get("env", {})):
-            holders.append((name, s.get("name")))
-    assert holders == [("assess", "change-intel assess")]
+def test_api_keys_only_reach_the_assess_step():
+    for secret in ("anthropic-api-key", "openrouter-api-key"):
+        holders = [(name, s.get("name")) for name, s in all_steps() if secret in str(s.get("env", {}))]
+        assert holders == [("assess", "change-intel assess")], secret
+
+
+def test_merge_and_dependency_jobs_are_read_only_and_rules_only():
+    for job in ("merge-check", "dependencies"):
+        text = str(JOBS[job])
+        assert "api-key" not in text and "--model" not in text, job
+        assert all("checkout" not in s.get("uses", "") or s["with"]["persist-credentials"] is False
+                   for s in steps(job))
+    token_steps = [s.get("name") for s in steps("merge-check") if "github.token" in str(s.get("env", {}))]
+    assert token_steps == ["Fetch the other open pull requests"]
+    fetch = next(s for s in steps("merge-check") if s.get("name") == "Fetch the other open pull requests")["run"]
+    assert "extraheader" in fetch and "config" not in fetch.replace("never into .git/config", "")
+    assert "--test-cmd" in steps("merge-check")[-2]["run"]           # only the merge step runs PR code
+
+
+def test_reports_feed_review_and_gate():
+    hr = JOBS["human-review"]
+    assert set(hr["needs"]) == {"assess", "merge-check", "dependencies"}
+    for out in ("needs.assess.outputs.human_review", "needs.merge-check.outputs.review_required",
+                "needs.dependencies.outputs.review_required"):
+        assert out in hr["if"]
+    gate = steps("gate")[-1]["run"]
+    assert "--review-report \"merge check=results/change-intel-merge/merge.json\"" in gate
+    assert "--review-report \"dependencies=results/change-intel-dependencies/dependencies.json\"" in gate
+    assert "--require-job merge-check" in gate and "--require-job dependencies" in gate
+    assert set(JOBS["comment"]["needs"]) == {"assess", "merge-check", "dependencies"}
 
 
 def test_untrusted_pr_text_goes_through_env():
@@ -147,7 +174,8 @@ def test_change_checkouts_use_the_head_sha():
 
 def test_gate_waits_for_everything():
     g = JOBS["gate"]
-    assert set(g["needs"]) == {"plan", "baseline", "assess", "added-tests", "human-review"}
+    assert set(g["needs"]) == {"plan", "baseline", "assess", "merge-check", "dependencies", "added-tests",
+                               "human-review"}
     assert g["if"] == "always()"
     assert "gate.py" in steps("gate")[-1]["run"]
 
@@ -155,7 +183,7 @@ def test_gate_waits_for_everything():
 def test_human_review_uses_an_environment():
     hr = JOBS["human-review"]
     assert hr["environment"] == "${{ inputs.review-environment }}"
-    assert hr["if"] == "needs.assess.outputs.human_review == 'true'"
+    assert hr["if"].startswith("!cancelled() && (needs.assess.outputs.human_review == 'true'")
 
 
 def test_comment_only_on_same_repo_prs():
@@ -185,6 +213,8 @@ def lint_repo(tmp_path: Path) -> Path:
     shutil.copy(WORKFLOW, wf / "change-intel.yml")
     shutil.copy(CALLER, wf / "security.yml")
     shutil.copy(SELF_TEST, wf / "change-intel-ci.yml")
+    shutil.copy(CI_DIR / "github" / "change-intel-depfix.yml", wf / "change-intel-depfix.yml")
+    shutil.copy(CI_DIR / "github" / "example-depfix-caller.yml", wf / "security-depfix.yml")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=False)
     return tmp_path
 

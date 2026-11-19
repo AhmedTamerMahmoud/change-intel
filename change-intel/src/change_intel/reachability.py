@@ -420,6 +420,127 @@ def analyze(repo: str | Path, package: str, *, ecosystem: str | None = None, ver
     return rep
 
 
+# =========================================================================== every direct dependency (CI)
+
+_REQ_LINE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*((?:===|==|~=|>=|<=|!=|<|>)[^;#\s]*"
+                       r"(?:\s*,\s*(?:===|==|~=|>=|<=|!=|<|>)[^;#\s,]*)*)?")
+
+
+def _manifest_text(root: Path, rel: str, rev: str | None) -> str | None:
+    if rev is None:
+        try:
+            return (root / rel).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
+    r = git(root, "show", f"{rev}:{rel}", check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def list_dependencies(root: Path, files: list[str], rev: str | None = None) -> list[dict]:
+    """Direct dependencies with a pinned or lower-bound version: {name, ecosystem, version, file, dev}.
+    `rev`: read the manifests at that commit instead of the working tree."""
+    from .depfix import current_version
+    out: list[dict] = []
+    for rel in files:
+        name = PurePosixPath(rel).name
+        if set(PurePosixPath(rel).parts) & PY_SKIP_DIRS:
+            continue
+        text = None
+        if re.fullmatch(r"requirements[^/]*\.(txt|in)", name) or name in ("pyproject.toml", "package.json"):
+            text = _manifest_text(root, rel, rev)
+        if not text:
+            continue
+        if name == "package.json":
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            for section, dev in (("dependencies", False), ("devDependencies", True)):
+                for pkg, spec in (data.get(section) or {}).items() if isinstance(data.get(section), dict) else []:
+                    v = current_version(str(spec)) if re.fullmatch(r"[\^~]?v?\d+(\.\d+)*", str(spec).strip()) else None
+                    if v:
+                        out.append({"name": pkg, "ecosystem": "npm", "version": v, "file": rel, "dev": dev})
+        elif name == "pyproject.toml":
+            import tomllib
+            try:
+                data = tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                continue
+            for line in (data.get("project") or {}).get("dependencies") or []:
+                m = _REQ_LINE.match(str(line))
+                v = current_version(m.group(2) or "") if m else None
+                if m and v:
+                    out.append({"name": m.group(1), "ecosystem": "pypi", "version": v, "file": rel, "dev": False})
+        else:
+            for line in text.splitlines():
+                if line.strip().startswith(("#", "-")):
+                    continue
+                m = _REQ_LINE.match(line)
+                v = current_version(m.group(2) or "") if m else None
+                if m and v:
+                    out.append({"name": m.group(1), "ecosystem": "pypi", "version": v, "file": rel,
+                                "dev": "dev" in name or "test" in name})
+    return out
+
+
+def osv_vulnerable(deps: list[dict], fetch: Fetch = _http) -> dict[int, int]:
+    """One OSV querybatch for every dependency: index -> number of advisories (only those with any)."""
+    queries = [{"package": {"name": d["name"], "ecosystem": REGISTRY[d["ecosystem"]][0]}, "version": d["version"]}
+               for d in deps]
+    out: dict[int, int] = {}
+    for start in range(0, len(queries), 1000):          # the API takes up to 1000 queries per call
+        data = fetch("https://api.osv.dev/v1/querybatch", {"queries": queries[start:start + 1000]})
+        for i, res in enumerate(data.get("results", [])):
+            n = len((res or {}).get("vulns") or [])
+            if n:
+                out[start + i] = n
+    return out
+
+
+def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=None, fetch: Fetch = _http,
+                max_packages: int = 40) -> dict:
+    """Every direct dependency with a known advisory: reachability, and whether this change added or changed it
+    (`changed_since` = the base commit). Only names and versions go to OSV."""
+    root = Path(repo).resolve()
+    r = git(root, "ls-files", "-z", check=False)
+    files = [f for f in r.stdout.split("\0") if f] if r.returncode == 0 else []
+    deps = list_dependencies(root, files)
+    rep: dict = {"status": "ok", "checked": len(deps), "packages": [], "notes": []}
+    before: dict[tuple, str] = {}
+    if changed_since:
+        base_files = [f for f in git(root, "ls-tree", "-r", "-z", "--name-only", changed_since,
+                                     check=False).stdout.split("\0") if f]
+        before = {(d["ecosystem"], norm(d["name"])): d["version"]
+                  for d in list_dependencies(root, base_files, rev=changed_since)}
+    try:
+        vulnerable = osv_vulnerable(deps, fetch)
+    except Exception as exc:
+        rep["status"] = "lookup_failed"
+        rep["notes"].append(f"could not reach the advisory database ({type(exc).__name__})")
+        return rep
+    seen: set[tuple] = set()
+    for i in sorted(vulnerable, key=lambda i: (deps[i]["dev"], deps[i]["name"].lower())):
+        d = deps[i]
+        key = (d["ecosystem"], norm(d["name"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        if len(rep["packages"]) >= max_packages:
+            rep["notes"].append(f"more than {max_packages} vulnerable packages: the rest were not analysed")
+            break
+        one = analyze(root, d["name"], ecosystem=d["ecosystem"], version=d["version"], provider=provider, fetch=fetch)
+        rep["packages"].append({
+            "package": d["name"], "ecosystem": d["ecosystem"], "version": d["version"], "file": d["file"],
+            "dev": d["dev"], "advisories": vulnerable[i],
+            "changed": bool(changed_since) and before.get(key) != d["version"],
+            "verdict": one.get("verdict", one["status"]),
+            "sites": sorted({f"{s['file']}:{s['line']}" for a in one.get("advisories", []) for s in a["sites"]
+                             if a["verdict"] == "reachable"})[:10],
+            "ids": [a["id"] for a in one.get("advisories", [])][:10]})
+    rep["vulnerable"] = len(rep["packages"])
+    return rep
+
+
 def render_text(r: dict) -> str:
     out = [f"reach {r['package']} {r.get('version') or '?'} ({r.get('ecosystem')}): {r.get('verdict', r['status'])}"
            f" - {r.get("uses", 0)} use(s) in {len(r.get('files_using', []))} file(s)"]

@@ -8,9 +8,11 @@ Passes only when:
   2. every test CI selected (baseline ∪ policy matches ∪ valid engine picks) left a result that is
      passed or not_applicable (findings fail unless --no-fail-on-findings; skipped fails unless
      --allow-skipped; error or missing always fails);
-  3. if human review is required (assessment says so, effective risk >= high, or the assessment is
-     missing/invalid) the human-review job finished with `success` (= a reviewer approved);
-  4. the jobs in --needs-json (the workflow's `toJSON(needs)`) that must succeed did succeed.
+  3. if human review is required (assessment says so, effective risk >= high, the assessment is
+     missing/invalid, or a --review-report from the merge check / dependency check says so) the human-review
+     job finished with `success` (= a reviewer approved); a --review-report that is missing fails the gate;
+  4. the jobs in --needs-json (the workflow's `toJSON(needs)`) that must succeed did succeed (`assess`, plus
+     every --require-job).
 
 Everything is re-derived from the catalogue and the assessment here; job outputs are only used
 for job results. Writes a table to $GITHUB_STEP_SUMMARY when set.
@@ -31,8 +33,28 @@ from guard_check import check_assessment, check_catalogue, check_results, read_r
 MUST_SUCCEED = ("assess",)
 
 
+def read_review_reports(items: list[str]) -> tuple[list[str], list[str]]:
+    """`NAME=PATH` reports from ci/run_merge.py and ci/run_deps.py -> (review reasons, problems).
+    A missing or unreadable report is a problem (the job that should have written it did not finish)."""
+    reasons, problems = [], []
+    for item in items:
+        name, _, path = item.partition("=")
+        try:
+            r = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            problems.append(f"{name}: no readable report ({path})")
+            continue
+        if not isinstance(r, dict) or not isinstance(r.get("review_required"), bool):
+            problems.append(f"{name}: invalid report")
+            continue
+        if r["review_required"]:
+            reasons += [f"{name}: {str(x)[:200]}" for x in (r.get("reasons") or ["review required"])][:10]
+    return reasons, problems
+
+
 def evaluate(cat, assessment, problems_in, results: dict[str, dict], needs: dict, *,
-             fail_on_findings: bool = True, allow_skipped: bool = False) -> tuple[list[str], list[tuple]]:
+             fail_on_findings: bool = True, allow_skipped: bool = False, extra_reviews: list[str] | None = None,
+             require_jobs: tuple[str, ...] = ()) -> tuple[list[str], list[tuple]]:
     problems: list[str] = list(problems_in)
     rows: list[tuple] = []
     sel = select_tests(cat, assessment)
@@ -49,14 +71,18 @@ def evaluate(cat, assessment, problems_in, results: dict[str, dict], needs: dict
             problems.append(f"test {tid}: {status} ({str(detail)[:200]})")
 
     review_needed = (assessment is None or bool(problems_in) or bool(assessment.get("human_review"))
-                     or risk_rank(sel.risk) >= risk_rank("high"))
+                     or risk_rank(sel.risk) >= risk_rank("high") or bool(extra_reviews))
     review_result = (needs.get("human-review") or {}).get("result", "missing")
     if review_needed and review_result != "success":
-        problems.append(f"human review required but the human-review job is {review_result!r}")
+        why = "; ".join((extra_reviews or [])[:3])
+        problems.append(f"human review required but the human-review job is {review_result!r}"
+                        + (f" ({why})" if why else ""))
 
-    for job in MUST_SUCCEED:
+    for job in (*MUST_SUCCEED, *require_jobs):
         if job in needs and needs[job].get("result") != "success":
             problems.append(f"job {job} finished with {needs[job].get('result')!r}")
+        elif job in require_jobs and job not in needs:
+            problems.append(f"job {job} is required but did not run")
     return problems, rows
 
 
@@ -69,6 +95,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--needs-json", default="{}")
     ap.add_argument("--fail-on-findings", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--allow-skipped", action="store_true")
+    ap.add_argument("--review-report", action="append", default=[], metavar="NAME=PATH",
+                    help="merge / dependency report (review_required + reasons); repeatable")
+    ap.add_argument("--require-job", action="append", default=[], metavar="JOB",
+                    help="a job from --needs-json that must have succeeded; repeatable")
     args = ap.parse_args(argv)
 
     cat = load_catalogue(args.catalogue)
@@ -85,8 +115,11 @@ def main(argv: list[str] | None = None) -> int:
         problems += check_assessment(cat, assessment)
     problems += check_results(cat, Path(args.results))
     results = read_results(Path(args.results))
+    extra_reviews, report_problems = read_review_reports(args.review_report)
+    problems += report_problems
     more, rows = evaluate(cat, assessment, [f"assessment: {p}" for p in a_problems], results, needs,
-                          fail_on_findings=args.fail_on_findings, allow_skipped=args.allow_skipped)
+                          fail_on_findings=args.fail_on_findings, allow_skipped=args.allow_skipped,
+                          extra_reviews=extra_reviews, require_jobs=tuple(args.require_job))
     problems += [p for p in more if p not in problems]
 
     lines = ["## Change-intel gate", "", "| Test | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
