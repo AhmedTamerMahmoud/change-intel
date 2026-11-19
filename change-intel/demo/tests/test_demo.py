@@ -143,12 +143,10 @@ def test_setup_demo_repo_vendored_engine_and_m3(tmp_path):
     (sample / "b.bin").write_bytes(b"\0\r\n")
     setup_demo_repo.to_lf(sample)
     assert (sample / "a.py").read_bytes() == b"x = 1\ny = 2\n" and (sample / "b.bin").read_bytes() == b"\0\r\n"
-    # 07 and 08 merge without a git conflict, and the merge check sees the gap
-    from change_intel.merge_check import check_merge
-    r = check_merge(dest, "demo/08-csrf-rollout", "demo/07-duplicate-note")
-    assert r["clean_merge"] is True
-    gaps = [f for f in r["findings"] if f["kind"] == "control_gap"]
-    assert gaps and "duplicate_note" in gaps[0]["title"] and "csrf_protect" in gaps[0]["title"]
+    # 07 and 08 merge without a git conflict (the merge check's finding on them: tests/engine/test_merge_check.py)
+    merge = subprocess.run(["git", "merge-tree", "--write-tree", "demo/08-csrf-rollout", "demo/07-duplicate-note"],
+                           cwd=dest, capture_output=True, text=True)
+    assert merge.returncode == 0, merge.stdout
     diff = subprocess.run(["git", "diff", "main", "demo/06-yaml-import"], cwd=dest, capture_output=True,
                           text=True, check=True).stdout
     assert "+pyyaml==5.3.1" in diff and "Loader=yaml.FullLoader" in diff

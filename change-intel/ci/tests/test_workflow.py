@@ -192,7 +192,7 @@ def test_human_review_fails_without_a_recorded_approval():
     """An environment without Required reviewers lets the job start by itself: it must check the approval record."""
     run = steps("human-review")[0]["run"]
     assert "actions/runs/$RUN_ID/approvals" in run and '.state == "approved"' in run
-    assert "$ENV.ENV_NAME" in run and "exit 1" in run
+    assert "env.ENV_NAME" in run and "$ENV.ENV_NAME" not in run and "exit 1" in run     # shellcheck SC2016
     assert "${{" not in run
     # the caller must grant what the job asks for, or GitHub refuses to start the workflow
     assert CALL["jobs"]["change-intel"]["permissions"] == {"contents": "read", "pull-requests": "write",

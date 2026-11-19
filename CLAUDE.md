@@ -4,6 +4,19 @@ Read this first. It is the shared context for everyone on the team and for their
 what we are building, the rules we work under, how to run everything, and where we stand.
 Last updated: 19 Nov 2026.
 
+> **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
+> [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
+> - Every pull request names its plan step in its description: `Plan step: 2.1`, or `Plan step: none (<why>)`
+>   for work outside the plan. The `plan check` workflow fails a PR without it.
+> - **Claude sessions:** before you change prompts, rules, categories, test triggers, the catalogue, the
+>   benchmark or the merge / dependency / fix logic, name the plan step it belongs to. If it belongs to no step,
+>   or to a step whose dependencies are not done, stop and ask the user; do not start it on your own.
+> - Method: tune on `dev` only; the holdout is scored once per milestone (17 Dec, 31 Dec), never used for tuning;
+>   3 repeats per model run; misses found in the live suite, M3 suite, feature pack or demo repo become new dev
+>   cases from other projects before anything is changed.
+> - Record each finished item in the plan's progress log and in section 6.
+> - Changing the plan needs the whole team's agreement and its own PR that edits the plan first.
+
 ## 1. What this is
 
 Our entry for the **AppSec AI Hackathon 2026** (1 Nov to 31 Dec 2026). Each team builds one AI agent.
@@ -408,6 +421,9 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 
 ## 8. Next steps (in order)
 
+**Accuracy work: [docs/accuracy-plan.md](docs/accuracy-plan.md) is binding** (see the top of this file). The list
+below is the earlier backlog, kept for context; where it overlaps the plan, the plan wins.
+
 1. **Hosted model: GLM-4.7** (approved by management, 18 Nov). Repeat the dev run 3 times (first run had
    1 fallback). Run the feature pack (`feature_pack/README.md`, ~$0.40 for `--repeat 3`): every feature end to
    end, with a canary check that no secret reaches the model. qwen3:8b stays the local, private default; its false alarms (33% on holdout) are the main
@@ -456,6 +472,8 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 ## 9. How we work
 
 - Branch + pull request for every change; CI must pass on Linux and Windows before merging.
+- Follow [docs/accuracy-plan.md](docs/accuracy-plan.md): name the plan step in every PR (`Plan step: ...`),
+  keep its order and method, and add each result to its progress log.
 - Keep the hard rule: guard tests must keep passing (`uv run pytest`).
 - Rerun `benchmark/score.py --model none --split dev` after any rule change and note the numbers in the PR.
 - Update section 6 of this file when results change.
