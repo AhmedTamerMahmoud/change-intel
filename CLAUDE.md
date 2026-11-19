@@ -50,7 +50,9 @@ change-intel/
     facts.py                  change facts: languages, dependency changes, Docker/IaC/CI files
     guard.py                  builds the final assessment, asserts the invariants
     policy.py                 reads the test catalogue
-    engine.py, cli.py         library API and `change-intel assess | check`
+    engine.py, cli.py         library API and `change-intel assess | merge-check | depfix | check`
+    merge_check.py            M3: logic bugs that appear only when two branches are merged
+    depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
                               semgrep/ (48 rules), check.py (rule runner, also a CLI)
@@ -58,6 +60,7 @@ change-intel/
   ci/                         GitHub Actions templates, gate/guard scripts, two-user authz tester
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
   benchmark/                  158 labelled cases, scorer, labelling guide, results/
+  feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
   tests/                      engine + rules tests
 ```
 
@@ -240,6 +243,22 @@ lost and the floor is unchanged. Category F1 0.723 → 0.835 (precision 63% → 
 definitions) was reverted: qwen3:8b then called 25 more CVE fixes neutral (detection 85.7%, file
 `20261115-195227_qwen3-8b.json`). Result file of the kept code: `20261115-211734_qwen3-8b.json`.
 
+**M3 first versions (18 Nov, branch `claude/peaceful-hopper-b7sz45`):** `change-intel merge-check` and
+`change-intel depfix`, both deterministic, no model needed, documented in `docs/m3-merge-check-and-depfix.md`.
+Tested on throw-away git repos (`tests/engine/test_merge_check.py`, `test_depfix.py`); **not yet measured on real
+history or in the benchmark**, and neither is wired into CI yet.
+
+**Engine review fixes (18 Nov, branch `claude/peaceful-hopper-b7sz45`, rules-only dev scores unchanged):** the model
+could not `get_diff` dotfiles (`.github/workflows/...` was read as `github/...`); a malformed verdict
+(`evidence: 5`) or any non-`LLMError` provider bug crashed the engine instead of falling back (now rules-only +
+human review); in on-disk mode (`--diff` + `--repo`) the model's `read_file` / `search_repo` could read `.git/config`
+(a CI checkout keeps its token there) and `.env` files (now withheld: `agent.private_path`); non-ASCII file names
+were left git-quoted (`vues_\303\251.py`), so Semgrep, facts and the model could not read them; the untrusted
+wrapper could be closed with `</UNTRUSTED>` / `</untrusted >`; guard invariants were `assert`s, which `python -O`
+removes (now `GuardViolation`, still an `AssertionError`). Regression tests: `tests/engine/test_hardening.py`.
+Note: rules-only dev numbers are now on 113 cases (6 CVE cases added 18 Nov): recall 70.5%, false alarms 0%,
+category F1 0.798, risk within one 82.3%, test recall 79.5%.
+
 **Remaining gaps:** false alarms are a few ordinary bug fixes / decoys labelled `security_fix`; CVE fixes
 have the lowest category F1 (0.75).
 Labels flagged for review by the benchmark owner (not changed): ghost-private-fields, nodebb-api-token,
@@ -324,7 +343,8 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 ## 8. Next steps (in order)
 
 1. **Hosted model: GLM-4.7** (approved by management, 18 Nov). Repeat the dev run 3 times (first run had
-   1 fallback). qwen3:8b stays the local, private default; its false alarms (33% on holdout) are the main
+   1 fallback). Run the feature pack (`feature_pack/README.md`, ~$0.40 for `--repeat 3`): every feature end to
+   end, with a canary check that no secret reaches the model. qwen3:8b stays the local, private default; its false alarms (33% on holdout) are the main
    gap on unseen data. Work on category recall and test-selection recall on dev only.
 2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
    dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
@@ -341,7 +361,8 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 5. **Safe fallback:** if the engine is unsure or fails, run all tests (already done in CI via the
    fail-closed wrapper; keep it).
 6. **Try it on real history** of one or two open-source projects: all tests vs selected tests.
-7. **Later (M3), team lead's two capabilities, designed but not built:**
+7. **M3, team lead's two capabilities, first versions built 18 Nov (see `docs/m3-merge-check-and-depfix.md`); next: try
+   them on real open-source history, add a benchmark of merge pairs and upgrade cases, wire into CI:**
    - *Merge logic-bug check:* two branches that each pass alone but break each other when merged,
      with no git conflict (e.g. one moves auth to per-route decorators, the other adds a route).
      Plan: map what each branch changed, flag where one uses what the other changed, assess and test

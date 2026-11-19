@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -77,12 +78,19 @@ def cmd_assess(args) -> int:
     if args.description:
         p = Path(args.description)
         desc = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else args.description
-    if args.diff:
-        change = Change.from_diff(args.diff, args.repo, args.id, desc)
-    elif args.repo and args.base and args.head:
-        change = Change.from_git(args.repo, args.base, args.head, args.id, desc)
-    else:
-        print("give --diff FILE, or --repo with --base and --head", file=sys.stderr)
+    try:
+        if args.diff:
+            change = Change.from_diff(args.diff, args.repo, args.id, desc)
+        elif args.repo and args.base and args.head:
+            change = Change.from_git(args.repo, args.base, args.head, args.id, desc)
+        else:
+            print("give --diff FILE, or --repo with --base and --head", file=sys.stderr)
+            return 2
+    except OSError as exc:
+        print(f"error: cannot read the change: {exc}", file=sys.stderr)
+        return 2
+    except subprocess.CalledProcessError as exc:
+        print(f"error: git failed: {(exc.stderr or b'').decode('utf-8', 'replace').strip()[:300]}", file=sys.stderr)
         return 2
     a, meta = assess_change(change, args.model, s)
     text = json.dumps(a, indent=2, ensure_ascii=False) + "\n"
@@ -116,6 +124,56 @@ def cmd_check(args) -> int:
         return 1
 
 
+def cmd_merge_check(args) -> int:
+    from .merge_check import MergeCheckError, check_merge, render_markdown, render_text
+    s = load_settings(Path(args.config) if args.config else None)
+    if args.no_semgrep:
+        s.semgrep = False
+    try:
+        r = check_merge(args.repo, args.a, args.b, model=args.model, settings=s, test_cmd=args.test_cmd,
+                        test_timeout=args.test_timeout)
+    except MergeCheckError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    text = json.dumps(r, indent=2, ensure_ascii=False, default=str) + "\n"
+    if args.out:
+        _write(args.out, text)
+    if args.summary:
+        _write(args.summary, render_markdown(r))
+    if args.text or args.out:
+        print(render_text(r))
+    else:
+        sys.stdout.write(text)
+    if args.fail_on and risk_rank(r["risk_level"]) >= risk_rank(args.fail_on):
+        return 3
+    return 0
+
+
+def cmd_depfix(args) -> int:
+    from . import depfix
+    s = load_settings(Path(args.config) if args.config else None)
+    try:
+        stages = [depfix.parse_stage(x) for x in args.stage]
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    provider = None
+    if args.model != "none":
+        try:
+            provider = provider_for(args.model, s.ollama, s.anthropic, s.openrouter)
+        except LLMError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    r = depfix.run_depfix(args.repo, args.package, stages=stages, to=args.to, fixed_in=args.fixed_in,
+                          provider=provider, max_repairs=args.max_repairs, timeout=args.timeout,
+                          out_dir=args.out_dir, ecosystem=args.ecosystem)
+    if args.json:
+        sys.stdout.write(json.dumps(r, indent=2, ensure_ascii=False, default=str) + "\n")
+    else:
+        print(depfix.render_text(r))
+    return 0 if r["status"] == "verified" else 4
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="change-intel", description="Security Change Intelligence Engine")
     ap.add_argument("--version", action="version", version=f"change-intel {__version__}")
@@ -140,6 +198,40 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--fail-on", choices=["low", "medium", "high", "critical"],
                    help="exit 3 when the risk is at least this level")
     a.set_defaults(fn=cmd_assess)
+
+    m = sub.add_parser("merge-check", help="find logic bugs that appear only when two branches are merged")
+    m.add_argument("--repo", required=True)
+    m.add_argument("--a", required=True, help="first branch / ref")
+    m.add_argument("--b", required=True, help="second branch / ref")
+    m.add_argument("--model", default="none")
+    m.add_argument("--test-cmd", help="test command to run on the merge result (and on each branch if it fails)")
+    m.add_argument("--test-timeout", type=int, default=900)
+    m.add_argument("--out", help="write the report JSON here")
+    m.add_argument("--summary", help="write a Markdown report here")
+    m.add_argument("--config")
+    m.add_argument("--no-semgrep", action="store_true")
+    m.add_argument("--text", action="store_true")
+    m.add_argument("--fail-on", choices=["low", "medium", "high", "critical"],
+                   help="exit 3 when the finding severity is at least this level")
+    m.set_defaults(fn=cmd_merge_check)
+
+    d = sub.add_parser("depfix", help="upgrade a vulnerable dependency to the smallest version that passes every stage")
+    d.add_argument("--repo", required=True)
+    d.add_argument("--package", required=True)
+    d.add_argument("--stage", action="append", default=[], metavar="NAME=COMMAND",
+                   help="verification stage, in order (install=..., build=..., test=..., scan=...). Needs one test*. "
+                        "{worktree} in the command is replaced by the throw-away checkout. scan* stages run only "
+                        "after the upgrade")
+    d.add_argument("--to", action="append", help="version to try (repeatable); default: look up the fix and releases")
+    d.add_argument("--fixed-in", help="first fixed version (default: OSV advisory lookup)")
+    d.add_argument("--ecosystem", choices=["pypi", "npm"])
+    d.add_argument("--model", default="none", help="model that may propose a code patch when the upgrade breaks a stage")
+    d.add_argument("--max-repairs", type=int, default=2)
+    d.add_argument("--timeout", type=int, default=900, help="seconds per stage")
+    d.add_argument("--out-dir", help="write depfix.json, PR.md and depfix.patch here")
+    d.add_argument("--config")
+    d.add_argument("--json", action="store_true")
+    d.set_defaults(fn=cmd_depfix)
 
     c = sub.add_parser("check", help="check that a model answers")
     c.add_argument("--model", required=True)

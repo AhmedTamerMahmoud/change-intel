@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 from .agent import assess_with_model
 from .change import Change
@@ -37,7 +36,11 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
         except LLMError as exc:
             errors.append(str(exc))
     if provider is not None:
-        verdict, model_errors, m = assess_with_model(provider, change, signals, catalogue, s.agent, facts)
+        try:
+            verdict, model_errors, m = assess_with_model(provider, change, signals, catalogue, s.agent, facts)
+        except Exception as exc:  # any provider/agent bug: rules-only result + human review, never a crash
+            verdict, model_errors = None, [f"model run failed: {type(exc).__name__}: {str(exc)[:200]}"]
+            m = {"usage": {"input_tokens": 0, "output_tokens": 0}}
         errors += model_errors
         u = m["usage"]
         cost = provider.cost(u) if hasattr(provider, "cost") else 0.0
