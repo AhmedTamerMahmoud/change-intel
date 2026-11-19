@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import __version__
 from .change import Change
-from .config import load_settings, risk_rank
+from .config import ConfigError, load_settings, risk_rank
 from .engine import assess_change
 from .llm import LLMError, provider_for
 
@@ -239,7 +239,18 @@ def main(argv: list[str] | None = None) -> int:
     c.set_defaults(fn=cmd_check)
 
     args = ap.parse_args(argv)
-    return args.fn(args)
+    # a Windows console (cp1252) cannot encode every file name or model sentence; printing must never crash
+    # after the outputs were written (the exit code would then report a failure that did not happen)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    try:
+        return args.fn(args)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

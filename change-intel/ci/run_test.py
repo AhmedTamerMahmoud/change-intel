@@ -35,7 +35,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_common import CI_DIR, PROJECT_DIR, Test, load_catalogue  # noqa: E402
+from ci_common import CI_DIR, PROJECT_DIR, Test, load_catalogue, safe_console  # noqa: E402
 
 PLACEHOLDER = re.compile(r"\{(target|reports|engine|policy|base|head|file|image|app_url|spec|n)\}")
 ZAP_WRK = "/zap/wrk"  # the reports folder, as the ZAP container sees it
@@ -361,6 +361,7 @@ def zap_image(lock_path: str | None) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     ap = argparse.ArgumentParser(description="Run one catalogue test by id")
     ap.add_argument("test_id")
     ap.add_argument("--target", default=".")

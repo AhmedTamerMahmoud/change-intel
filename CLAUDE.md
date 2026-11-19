@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 18 Nov 2026.
+Last updated: 19 Nov 2026.
 
 ## 1. What this is
 
@@ -256,6 +256,22 @@ git refused the patch. depfix now recounts hunk headers, drops a trailing explan
 to place by guessing (`placement_problems`), and gives a patch that does not apply one retry with git's error (no
 retry after a guard rejection). Open model-quality misses: A21 (weak reset token) is medium, not high, in all
 repeats; A15 (typosquat) and A13 change risk between repeats.
+
+**Live suite (19 Nov, branch `live-suite`, `change-intel/live_suite/`):** fresh code and odd inputs through the CLI and
+the CI scripts (not the benchmark; do not tune on it). Real security fixes from GitHub advisories published 6-19 Nov
+2026 (37 fixes, 27 of them also reversed as "reverts" that put the hole back, 12 benign commits; Python, JS/TS, Go),
+34 odd-input edge cases, 10 scripted model faults, 4 live depfix lookups. GLM-4.7, 3 repeats (file
+`live_suite/results/20261119-114807_openrouter-z-ai-glm-4.7.json`, $0.98, 70 min): fixes >= medium 96.4%, reverts
+>= medium 92.6%, benign false alarms 0%, right area 95.3%, same risk in all runs 90.8%; rules alone: fixes 8.1%,
+reverts 18.5%. Weakest: reverts called `weakens_control` only 75.3% (the model often calls a revert a `security_fix`;
+the risk is still right); `js-outstatic-token-to-other-host` (token sent to another host) is `low` in every run.
+Bugs found and fixed: a `gate.py` / CLI crash on a non-UTF-8 (cp1252) console made a passing gate exit 1; content
+rules were quadratic (a 640 KB diff took 79 s, a 1500-file change hung; now 2 s / 21 s, signals identical); a bad
+or missing `--config` gave a traceback or was silently ignored (now `error:` and exit 2); GLM-4.7 sometimes stalled
+on the evidence `"lines"` field (1 fallback of 228; reproduced 2 of 2) or wrote a word there: the verdict format now
+shows `"lines": "40-48"` and the validator drops anything that is not a line reference (3 of 3 clean after). That
+format line is a prompt change: dev was not rerun with GLM after it. Gap: a security test switched off with
+`@pytest.mark.skip` is rated `none` (no rule sees weakened tests).
 
 **Engine review fixes (18 Nov, branch `claude/peaceful-hopper-b7sz45`, rules-only dev scores unchanged):** the model
 could not `get_diff` dotfiles (`.github/workflows/...` was read as `github/...`); a malformed verdict

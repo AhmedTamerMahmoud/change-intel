@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_common import Catalogue, load_assessment, load_catalogue, risk_rank  # noqa: E402
+from ci_common import Catalogue, load_assessment, load_catalogue, risk_rank, safe_console  # noqa: E402
 
 RAN = {"passed", "findings", "not_applicable"}
 
@@ -95,6 +95,7 @@ def check_results(cat: Catalogue, folder: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     ap = argparse.ArgumentParser(description="Fail if a baseline test is missing.")
     ap.add_argument("--catalogue")
     ap.add_argument("--assessment")

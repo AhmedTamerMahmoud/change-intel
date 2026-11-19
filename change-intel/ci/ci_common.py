@@ -18,6 +18,7 @@ baseline test.
 from __future__ import annotations
 
 import json
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +36,16 @@ CATEGORIES = [
 ]
 RUNNERS = {"cmd", "each", "image", "zap", "authz"}
 SCHEMA_VERSION = 1
+
+
+def safe_console() -> None:
+    """Never crash on printing: a Windows console (cp1252) cannot encode the status icons or non-ASCII file names
+    from the change, and an UnicodeEncodeError would turn a passing gate into a failure."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
 
 
 def risk_rank(level: object) -> int:

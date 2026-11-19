@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_common import load_assessment, load_catalogue, risk_rank, select_tests  # noqa: E402
+from ci_common import load_assessment, load_catalogue, risk_rank, select_tests, safe_console  # noqa: E402
 from guard_check import check_assessment, check_catalogue, check_results, read_results  # noqa: E402
 
 MUST_SUCCEED = ("assess",)
@@ -61,6 +61,7 @@ def evaluate(cat, assessment, problems_in, results: dict[str, dict], needs: dict
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     ap = argparse.ArgumentParser(description="Final change-intel merge gate")
     ap.add_argument("--assessment", required=True)
     ap.add_argument("--results", required=True)

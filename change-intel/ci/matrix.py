@@ -22,7 +22,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_common import Catalogue, load_assessment, load_catalogue, select_tests, write_github_output  # noqa: E402
+from ci_common import (  # noqa: E402
+    Catalogue, load_assessment, load_catalogue, safe_console, select_tests, write_github_output,
+)
 
 
 def entry(cat: Catalogue, tid: str, baseline: bool, reason: str) -> dict:
@@ -55,6 +57,7 @@ def build(cat: Catalogue, assessment: dict | None, *, include_baseline: bool = T
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--assessment", help="assessment.json (omit with --baseline-only)")
     ap.add_argument("--catalogue", help="policy/tests.toml (default: the one next to ci/)")

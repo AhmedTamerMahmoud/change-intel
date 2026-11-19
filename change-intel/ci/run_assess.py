@@ -30,7 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import (  # noqa: E402
-    PROJECT_DIR, SCHEMA_VERSION, load_assessment, load_catalogue, write_github_output,
+    PROJECT_DIR, SCHEMA_VERSION, load_assessment, load_catalogue, safe_console, write_github_output,
 )
 
 
@@ -83,6 +83,7 @@ def fallback(change_id: str, baseline: list[str], model: str, errors: list[str])
 
 
 def main(argv: list[str] | None = None) -> int:
+    safe_console()
     ap = argparse.ArgumentParser(description="Run change-intel assess with a fail-closed fallback")
     ap.add_argument("--repo", required=True)
     ap.add_argument("--base", required=True)

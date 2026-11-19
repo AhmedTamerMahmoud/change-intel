@@ -129,3 +129,26 @@ def test_cli_bad_ref_and_missing_patch_are_clean_errors(tmp_path, capsys):
     assert cli_main(["assess", "--repo", str(tmp_path), "--base", "nope", "--head", "HEAD"]) == 2
     assert cli_main(["assess", "--diff", str(tmp_path / "missing.patch")]) == 2
     assert capsys.readouterr().err.count("error:") == 2
+
+
+@pytest.mark.parametrize("text", ["[agent]\nno_such_setting = 1\n", "[agent\nbroken = ", None])
+def test_bad_config_is_a_clear_error_not_a_traceback(tmp_path, capsys, text):
+    # live suite, 19 Nov: an unknown setting crashed with a traceback (exit 1); a missing --config file was
+    # silently ignored (the run used the defaults)
+    cfg = tmp_path / "config.toml"
+    if text is not None:
+        cfg.write_text(text, encoding="utf-8")
+    patch = tmp_path / "c.patch"
+    patch.write_text("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n", encoding="utf-8")
+    assert cli_main(["assess", "--diff", str(patch), "--config", str(cfg)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error:") and "Traceback" not in err
+
+
+def test_evidence_lines_keep_only_line_references():
+    """GLM-4.7 once wrote `"lines": "why"` (live suite, nltk fix): a stray word must not reach the report."""
+    from change_intel.agent import validate_verdict
+    ev = [{"file": "a.py", "lines": x, "why": "w"} for x in ("why", "40-48", "3, 7-9", "L12-L20", "   ")]
+    v = validate_verdict({"risk_level": "medium", "security_relevant": True, "explanation": "x",
+                          "categories": [{"name": "input_handling", "confidence": 0.9, "evidence": ev}]})
+    assert [e["lines"] for e in v["categories"][0]["evidence"]] == ["", "40-48", "3, 7-9", "L12-L20", ""]

@@ -154,6 +154,9 @@ def names_no_control(text: str) -> bool:
     return bool(t) and (bool(_NOTHING.match(t)) or t.strip(" .:;-()").lower().replace(" ", "_") in CATEGORIES)
 
 
+# evidence "lines": "12", "40-48", "3, 7-9", "L12-L20" (anything else, e.g. a stray word, is dropped)
+_LINE_REF = re.compile(r"^L?\d+(\s*[-,]\s*L?\d+)*$")
+
 # Field guide for replies constrained to JSON (the model sees the grammar, not the schema text).
 VERDICT_FORMAT = """Reply with ONE JSON object, fields in this order:
 - "what_changed": string
@@ -161,7 +164,7 @@ VERDICT_FORMAT = """Reply with ONE JSON object, fields in this order:
 - "change_type": "weakens_control" | "security_fix" | "security_neutral" | "not_security"
 - "risk_level": "none" | "low" | "medium" | "high" | "critical"
 - "security_relevant": true | false
-- "categories": [{"name": <category>, "confidence": 0.0-1.0, "evidence": [{"file": ..., "lines": ..., "why": ...}]}] (one evidence item each is enough; [] when no security area is touched)
+- "categories": [{"name": <category>, "confidence": 0.0-1.0, "evidence": [{"file": "path/of/file", "lines": "40-48", "why": ...}]}] (one evidence item each is enough; [] when no security area is touched)
 - "explanation": string (2-3 sentences, cite files and lines)
 - "suggested_tests": [{"id": <id from the list of extra tests>, "reason": ...}] (may be [])"""
 
@@ -248,7 +251,8 @@ def validate_verdict(args: dict) -> dict:
         raw_ev = c.get("evidence")
         for e in raw_ev if isinstance(raw_ev, list) else []:
             if isinstance(e, dict) and e.get("why"):
-                ev.append({"file": str(e.get("file", ""))[:200], "lines": str(e.get("lines", ""))[:40],
+                lines = str(e.get("lines", "")).strip()[:40]
+                ev.append({"file": str(e.get("file", ""))[:200], "lines": lines if _LINE_REF.match(lines) else "",
                            "why": str(e["why"])[:300]})
         cur = cats.setdefault(name, {"name": name, "confidence": conf, "evidence": []})
         cur["confidence"] = max(cur["confidence"], conf)
