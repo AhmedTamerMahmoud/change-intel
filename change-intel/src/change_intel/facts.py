@@ -389,6 +389,74 @@ def _template_lines(f: FilePatch) -> list[str]:
     return [ln.strip() for ln in _changed_lines(f) if TEMPLATE_RISKY.search(ln)]
 
 
+# ---------------------------------------------------------------- direction of a change (plan step 2.3)
+# Names that usually belong to a security check (compared lower-case with "_" removed). A name counts as
+# "removed" when the old side of a file has more of it than the new side, and "added" the other way round, so
+# a moved or reformatted check cancels out. This only tells the model where to look: it never sets risk. A
+# removed name is a good hint that a check went away; an added one is not always a new check (a trust-all
+# TLS manager or a reflected CORS origin also add such names).
+CHECK_NAME = re.compile(
+    r"auth|permission|permit|role|admin|owner|userid|currentuser|csrf|xsrf|ratelimit|limiter|verif|validat|"
+    r"sanitiz|escape|checktoken|loginrequired|issafe|safejoin|normpath|realpath|regenerate|proto|forbidden|"
+    r"denied|unauthori|samesite|httponly|trust|allowlist|blocklist|whitelist|blacklist|allowed|blocked|"
+    r"signature|encrypt|origin")
+_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+_STATUS = re.compile(r"\b40[13]\b")
+_LONG_STRING = re.compile(r"""(["'`])(?:\\.|(?!\1).)*\1""")
+_NOT_CODE_PATH = re.compile(r"(?:^|/)(?:i18n|locales?|translations?)/|\.(?:md|rst|txt|json|ya?ml|lock|po|csv)$", re.I)
+_NOT_CODE_LINE = re.compile(r"""^\s*(?:#|//|/\*|\*|<!--|import\b|from\s+\S+\s+import\b|using\b|package\b)|=\s*require\(""")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)")
+
+
+def _check_names(line: str) -> list[str]:
+    code = _LONG_STRING.sub(lambda m: m.group(0) if len(m.group(0)) < 40 else '""', line)
+    names = [w for w in _IDENT.findall(code) if CHECK_NAME.search(w.lower().replace("_", ""))]
+    return names + _STATUS.findall(code)
+
+
+def check_changes(change: Change, limit: int = 8) -> dict:
+    """Check-like names on the changed lines of code files (tests, docs, config text and imports skipped):
+    {"removed": [...], "added": [...]}, each item {"file", "line", "name", "text"}, plus the counts."""
+    old: dict[tuple[str, str], int] = {}
+    new: dict[tuple[str, str], int] = {}
+    where: dict[tuple[str, str, str], tuple[int, str, str]] = {}
+    for f in change.files:
+        if _TEST_PATH.search(f.path) or _NOT_CODE_PATH.search(f.path) or re.search(r"(?:^|/)test_[^/]*$|[._-](?:test|spec)\.\w+$", f.path):
+            continue
+        o = n = 0
+        for ln in f.text.split("\n"):
+            m = _HUNK.match(ln)
+            if m:
+                o, n = int(m[1]), int(m[2])
+                continue
+            if ln.startswith(("+++", "---", "diff --git", "\\")):
+                continue
+            tag, body = ln[:1], ln[1:]
+            if tag in "+-" and tag and not _NOT_CODE_LINE.search(body):
+                side, at = (old, o) if tag == "-" else (new, n)
+                for name in _check_names(body):
+                    k = (f.path, name.lower())
+                    side[k] = side.get(k, 0) + 1
+                    where.setdefault((tag, *k), (at, " ".join(body.split())[:120], name))
+            if tag == "-":
+                o += 1
+            elif tag == "+":
+                n += 1
+            else:
+                o += 1
+                n += 1
+
+    def items(a: dict, b: dict, tag: str) -> tuple[list[dict], int]:
+        diff = {k: a[k] - b.get(k, 0) for k in a if a[k] > b.get(k, 0)}
+        out = [{"file": k[0], "line": where[(tag, *k)][0], "name": where[(tag, *k)][2], "text": where[(tag, *k)][1]}
+               for k in sorted(diff, key=lambda k: where[(tag, *k)][0])]
+        return out[:limit], sum(diff.values())
+
+    removed, nr = items(old, new, "-")
+    added, na = items(new, old, "+")
+    return {"removed": removed, "added": added, "removed_count": nr, "added_count": na}
+
+
 def extract(change: Change) -> dict:
     flags: set[str] = set()
     reasons: dict[str, list[str]] = {}
@@ -481,6 +549,7 @@ def extract(change: Change) -> dict:
         "languages": sorted(languages),
         "deps": deps,
         "files": files,
+        "checks": check_changes(change),
     }
 
 
@@ -500,4 +569,12 @@ def summary(facts: dict, limit: int = 6) -> str:
               "templates"):
         if f in facts.get("flags", []):
             lines.append(f"{FLAG_DOCS[f]}: {facts['reasons'].get(f, '')}"[:200])
+    checks = facts.get("checks") or {}
+    for side, label in (("removed", "check-like names only the OLD code has (- lines)"),
+                        ("added", "check-like names only the NEW code has (+ lines)")):
+        items = checks.get(side) or []
+        if items:
+            shown = "; ".join(f"{i['name']} ({i['file']}:{i['line']})" for i in items[:limit])
+            more = checks.get(f"{side}_count", len(items)) - min(len(items), limit)
+            lines.append((f"{label}: {shown}" + (f" (+{more} more)" if more > 0 else ""))[:400])
     return "\n".join(lines)

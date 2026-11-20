@@ -269,3 +269,44 @@ def test_every_catalogue_test_has_an_estimated_runtime():
     assert missing == [], [t.id for t in missing]
     assert cat.minutes(cat.baseline) < cat.all_minutes()
     assert cat.minutes(["sast_semgrep", "sast_semgrep", "no_such_test"]) == cat.tests["sast_semgrep"].est_minutes
+
+
+# ---------------------------------------------------------------- direction of a change (plan step 2.3)
+from change_intel.facts import check_changes  # noqa: E402
+
+ROUTE_GUARD_REMOVED = diff("routes/notes.js", "@@ -10,3 +10,3 @@\n const x = 1\n"
+                           "-router.get('/all', requireRole('admin'), async (req, res) => {\n"
+                           "+router.get('/all', async (req, res) => {\n   res.json(await all())\n")
+
+
+def test_check_removed_from_a_line_that_stays():
+    c = check_changes(Change.from_text(ROUTE_GUARD_REMOVED))
+    assert [i["name"] for i in c["removed"]] == ["requireRole", "admin"]  # the role argument goes too
+    assert c["removed"][0]["file"] == "routes/notes.js" and c["removed"][0]["line"] == 11
+    assert c["added"] == [] and c["removed_count"] == 2
+
+
+def test_reversed_change_swaps_sides():
+    fix = diff("app.py", "@@ -1,2 +1,4 @@\n def view(order):\n+    if order.user_id != current_user.id:\n"
+                         "+        abort(403)\n     return order\n")
+    c = check_changes(Change.from_text(fix))
+    assert c["removed"] == [] and {i["name"] for i in c["added"]} >= {"current_user", "user_id", "403"}
+
+
+def test_moved_or_reformatted_check_cancels_out():
+    moved = diff("app.py", "@@ -1,4 +1,4 @@\n-@login_required\n def a():\n     pass\n+@login_required\n def b():\n")
+    assert check_changes(Change.from_text(moved))["removed"] == []
+
+
+def test_tests_docs_imports_and_comments_are_ignored():
+    text = (diff("tests/test_auth.py", "@@ -1,1 +1,1 @@\n-    verify_token(t)\n+    pass\n")
+            + diff("README.md", "@@ -1,1 +1,1 @@\n-Use requireRole for admins\n+Text\n")
+            + diff("app.js", "@@ -1,2 +1,1 @@\n-const { requireRole } = require('./auth')\n-// checks the admin role\n x()\n"))
+    c = check_changes(Change.from_text(text))
+    assert c["removed"] == [] and c["added"] == []
+
+
+def test_checks_reach_the_summary_but_not_the_flags():
+    f = extract(Change.from_text(ROUTE_GUARD_REMOVED))
+    assert "only the OLD code has" in summary(f) and "requireRole (routes/notes.js:11)" in summary(f)
+    assert not any(fl.startswith("check") for fl in f["flags"])  # never a test trigger or a risk floor
