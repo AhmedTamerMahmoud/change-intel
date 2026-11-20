@@ -103,3 +103,4 @@ Add one row per finished item (newest last). Keep the numbers as dev / holdout a
 | Date | Item | PR | Result |
 |---|---|---|---|
 | 19 Nov 2026 | plan agreed | (this file) | baseline in "Where we start" |
+| 20 Nov 2026 | 1.1 GLM-4.7 dev rerun, current code (`main` bf26b41), direct mode, 3 passes, 0 fallbacks | branch `claude/kind-galileo-4yz0gj` | dev: detection 97.0%, false alarms 0.9%, category F1 0.834, risk within one 97.6%, test recall 94.0%, same risk in all runs 93.8%; CVE fixes raised 94.6%; $0.92, 12.7 s per case (median 11.1 s). vs 18 Nov (`20261118-180855_...`, before the `"lines"` prompt change): 98.3 / 2.9 / 0.846 / 98.8 / 94.0, stability 94.7%. File `20261120-072747_openrouter-z-ai-glm-4.7.json`. Rules only, same code: 70.5 / 0.0 / 0.798 / 82.3 / 79.5 (`20261120-072704_none.json`), unchanged |

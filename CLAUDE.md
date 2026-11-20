@@ -406,6 +406,11 @@ the old tool loop on the 107 old cases scored 99.1 / 4.8 / 0.845 / 98.1 / 95.1, 
 An optional area classifier (`agent.classify_areas`, default off) was tested on the same cases, 3 passes: detection 96.2%,
 category F1 0.837, test recall 94.6%, +13% cost, 1 fallback. No gain, so it stays off. The OpenRouter request timeout
 is now 90 s (GLM has random slow spikes of 100-300 s). The holdout was not rerun.
+**Plan step 1.1 (20 Nov, branch `claude/kind-galileo-4yz0gj`):** GLM-4.7 rerun on dev with the current code
+(`main` bf26b41, includes the evidence `"lines"` prompt change), 113 cases, 3 passes, 0 fallbacks: detection 97.0%,
+false alarms 0.9%, category F1 0.834, risk within one 97.6%, test recall 94.0%, same risk in all runs 93.8%, CVE fixes
+raised 94.6%, $0.92 (file `20261120-072747_openrouter-z-ai-glm-4.7.json`). Within about one point of the 18 Nov run on
+every measure (fewer false alarms, slightly lower detection). Rules only unchanged (`20261120-072704_none.json`).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
