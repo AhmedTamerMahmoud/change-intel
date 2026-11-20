@@ -366,7 +366,7 @@ def _in_helm_chart(change: Change, f: FilePatch) -> bool:
 
 def _changed_lines(f: FilePatch) -> list[str]:
     """Added and removed lines of one file, without the +/- prefix."""
-    return [ln[1:] for ln in _diff_lines(f.text) if ln[:1] in "+-"]
+    return [ln[1:] for ln in _diff_lines(f.text) if ln[:1] in ("+", "-")]
 
 
 def _route_lines(f: FilePatch) -> list[str]:
@@ -579,7 +579,7 @@ def extract(change: Change) -> dict:
         if alive and _match(path, DOCKERFILE):
             files["dockerfiles"].append(path)
             flag("dockerfile", path)
-            if any(ln[1:].strip().upper().startswith("FROM ") for ln in _diff_lines(f.text) if ln[:1] in "+-"):
+            if any(ln[1:].strip().upper().startswith("FROM ") for ln in _diff_lines(f.text) if ln[:1] in ("+", "-")):
                 flag("dockerfile.base_image", f"FROM line changed in {path}")
         if alive and _match(path, COMPOSE):
             files["compose"].append(path)

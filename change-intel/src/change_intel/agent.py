@@ -12,6 +12,7 @@ import re
 import time
 
 from .change import Change, FilePatch
+from .facts import _diff_lines
 from .facts import summary as facts_summary
 from .config import CATEGORIES, CHANGE_TYPES, REVIEW_CHANGE_TYPES, RISKS, AgentSettings, risk_rank
 from .llm import LLMError, Provider, Refusal, Reply, ToolCallParseError
@@ -683,8 +684,8 @@ class Assessor:
         """[(path, whitespace-normalised changed line)] for every added or removed line of the change."""
         out = []
         for f in self.change.files:
-            for ln in f.text.splitlines():
-                if ln[:1] in "+-" and not ln.startswith(("+++", "---")):
+            for ln in _diff_lines(f.text):     # `---x` inside a hunk is a removed `--x`, not a header
+                if ln[:1] in ("+", "-"):
                     out.append((f.path, " ".join(ln[1:].split())))
         return out
 

@@ -310,7 +310,7 @@ def check_diff(diff: str, package: str, max_lines: int = MAX_PATCH_LINES) -> lis
             # package.json or a pytest `addopts` in pyproject.toml would switch the verification off
             pkg_re = re.compile(r"(?<![\w.-])" + re.escape(norm(package)).replace(r"\-", "[-_.]") + r"(?![\w-])", re.I)
             for ln in f.text.split("\n"):
-                if ln[:1] in "+-" and not ln.startswith(("+++", "---")) and ln[1:].strip() \
+                if ln[:1] in ("+", "-") and not ln.startswith(("+++", "---")) and ln[1:].strip() \
                         and not pkg_re.search(ln[1:].replace("_", "-").replace(".", "-")):
                     bad.append(f"{path}: changes a line that is not {package}'s version: {ln[1:70].strip()}")
                     break

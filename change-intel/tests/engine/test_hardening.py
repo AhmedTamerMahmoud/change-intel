@@ -234,3 +234,12 @@ def test_a_missing_sandbox_user_fails_the_command(tmp_path, monkeypatch):
         pytest.skip("Linux only")
     rc, out = proc.run_cmd(["true"], tmp_path, 30)
     assert rc == 127 and "does not exist" in out
+
+
+def test_area_classifier_sees_decrement_lines_inside_a_hunk():
+    """Review fix (20 Nov): `---attempts;` inside a hunk is the removed line `--attempts;`, not a file header."""
+    text = ("diff --git a/app.js b/app.js\n--- a/app.js\n+++ b/app.js\n@@ -1,3 +1,2 @@\n"
+            "---loginAttempts;\n+++count;\n x();\n")
+    a = Assessor.__new__(Assessor)
+    a.change = Change.from_text(text)
+    assert a._changed_lines() == [("app.js", "--loginAttempts;"), ("app.js", "++count;")]

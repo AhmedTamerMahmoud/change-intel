@@ -203,7 +203,7 @@ class Change:
             if t is not None:
                 return t
         return "\n".join(ln[1:] for ln in f.text.split("\n")[1:]
-                         if ln[:1] in "+ " and not ln.startswith("+++ "))
+                         if ln[:1] in ("+", " ") and not ln.startswith("+++ "))
 
     def search(self, query: str, limit: int = 40) -> list[str]:
         """Plain-text search in the head revision (or the diff when no repo). Returns 'path:line: text'."""

@@ -491,6 +491,9 @@ test (CLAUDE.md section 8 item 5). (8) Direct mode dropped OpenRouter's exact co
 a call reports none). (9) `model fallbacks` counted any error (a Semgrep timeout): now only runs where the model gave
 no verdict. Also fixed: depfix's note lost the Python requirement in newer uv output (DF13). Rules-only dev unchanged
 (`20261120-204010_none.json`); M3 depfix 65/65 MUST (`live_suite/results/20261120-204046_m3_none.json`).
+Follow-up: the area classifier's changed-line reader (`agent._changed_lines`, off by default) also took `--x` lines for headers,
+and `ln[:1] in "+-"` was true for empty lines (an empty string is in every string), so blank lines counted as changed
+lines in 6 places (agent, facts, depfix, change, live suite): fixed with a test; rules-only dev unchanged.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

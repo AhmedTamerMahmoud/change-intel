@@ -552,7 +552,7 @@ def run_dep(d: dict, work: Path) -> dict:
         manifests = set(d["files"])
         checks.append(check("only the manifest changed", "MUST", set(changed) <= manifests, ", ".join(changed)))
         diff = git(repo, "diff", "main", r["branch"])
-        others = [ln for ln in diff.splitlines() if ln[:1] in "+-" and ln[:3] not in ("+++", "---")
+        others = [ln for ln in diff.splitlines() if ln[:1] in ("+", "-") and ln[:3] not in ("+++", "---")
                   and d["package"] not in ln.lower()]
         checks.append(check("no other dependency line touched", "MUST", not others, "; ".join(others)[:200]))
         checks.append(check("advisories found (live OSV)", "MUST", bool(r.get("advisories")),
