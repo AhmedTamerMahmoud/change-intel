@@ -1,0 +1,67 @@
+From f24f38c6b2825f15628c07bf2892f1664eed9361
+Subject: Refs #37498 -- Moved GEOSGeometryBase._GEOS_CLASSES set up to a staticmethod.
+
+diff --git a/django/contrib/gis/geos/geometry.py b/django/contrib/gis/geos/geometry.py
+index 4949bdc..dda2305 100644
+--- a/django/contrib/gis/geos/geometry.py
++++ b/django/contrib/gis/geos/geometry.py
+@@ -40,32 +40,36 @@ class GEOSGeometryBase(GEOSBase):
+         # Setting the class type (e.g., Point, Polygon, etc.)
+         if type(self) in (GEOSGeometryBase, GEOSGeometry):
+             if cls is None:
+-                if GEOSGeometryBase._GEOS_CLASSES is None:
+-                    # Inner imports avoid import conflicts with GEOSGeometry.
+-                    from .collections import (
+-                        GeometryCollection,
+-                        MultiLineString,
+-                        MultiPoint,
+-                        MultiPolygon,
+-                    )
+-                    from .linestring import LinearRing, LineString
+-                    from .point import Point
+-                    from .polygon import Polygon
+-
+-                    GEOSGeometryBase._GEOS_CLASSES = {
+-                        0: Point,
+-                        1: LineString,
+-                        2: LinearRing,
+-                        3: Polygon,
+-                        4: MultiPoint,
+-                        5: MultiLineString,
+-                        6: MultiPolygon,
+-                        7: GeometryCollection,
+-                    }
+-                cls = GEOSGeometryBase._GEOS_CLASSES[self.geom_typeid]
++                cls = self._get_geos_classes()[self.geom_typeid]
+             self.__class__ = cls
+         self._post_init()
+ 
++    @staticmethod
++    def _get_geos_classes():
++        if GEOSGeometryBase._GEOS_CLASSES is None:
++            # Inner imports avoid import conflicts with GEOSGeometry.
++            from .collections import (
++                GeometryCollection,
++                MultiLineString,
++                MultiPoint,
++                MultiPolygon,
++            )
++            from .linestring import LinearRing, LineString
++            from .point import Point
++            from .polygon import Polygon
++
++            GEOSGeometryBase._GEOS_CLASSES = {
++                0: Point,
++                1: LineString,
++                2: LinearRing,
++                3: Polygon,
++                4: MultiPoint,
++                5: MultiLineString,
++                6: MultiPolygon,
++                7: GeometryCollection,
++            }
++        return GEOSGeometryBase._GEOS_CLASSES
++
+     def _post_init(self):
+         "Perform post-initialization setup."
+         # Setting the coordinate sequence for the geometry (will be None on

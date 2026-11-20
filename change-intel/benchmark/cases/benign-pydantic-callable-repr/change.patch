@@ -1,0 +1,41 @@
+From fa156283c7b3bfacf9be38c181dc5427b6c94425
+Subject: Fix display of `Callable` parameters in type representations (#14261)
+
+diff --git a/pydantic/_internal/_repr.py b/pydantic/_internal/_repr.py
+index 2f8166b..3a04425 100644
+--- a/pydantic/_internal/_repr.py
++++ b/pydantic/_internal/_repr.py
+@@ -111,7 +111,7 @@ def display_as_type(obj: Any) -> str:
+         if typing_objects.is_literal(typing_extensions.get_origin(obj)):
+             args = ', '.join(map(repr, typing_extensions.get_args(obj)))
+         else:
+-            args = ', '.join(map(display_as_type, typing_extensions.get_args(obj)))
++            args = ', '.join(map(_display_type_arg, typing_extensions.get_args(obj)))
+         try:
+             return f'{obj.__qualname__}[{args}]'
+         except AttributeError:
+@@ -120,3 +120,10 @@ def display_as_type(obj: Any) -> str:
+         return obj.__qualname__
+     else:
+         return repr(obj).replace('typing.', '').replace('typing_extensions.', '')
++
++
++def _display_type_arg(arg: Any) -> str:
++    # The parameters of `Callable[[int, str], bool]` are given as a list:
++    if isinstance(arg, list):
++        return f'[{", ".join(map(display_as_type, arg))}]'
++    return display_as_type(arg)
+diff --git a/tests/test_utils.py b/tests/test_utils.py
+index d6d4e2e..2064838 100644
+--- a/tests/test_utils.py
++++ b/tests/test_utils.py
+@@ -74,6 +74,9 @@ class LoggedVar(Generic[T]):
+         (LoggedVar(), 'LoggedVar'),
+         (LoggedVar[int], 'LoggedVar[int]'),
+         (LoggedVar[dict[int, str]], 'LoggedVar[dict[int, str]]'),
++        (Callable[[int, str], bool], 'Callable[[int, str], bool]'),
++        (Callable[[], int], 'Callable[[], int]'),
++        (Callable[..., int], 'Callable[..., int]'),
+     ],
+ )
+ def test_display_as_type(value, expected):

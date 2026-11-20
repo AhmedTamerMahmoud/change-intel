@@ -1,0 +1,54 @@
+From 725e2e127d78f0a9792600b09154349d9a3a08be
+Subject: Document non-browser authentication grants do not manage step-up authn
+
+diff --git a/docs/documentation/server_admin/topics/authentication/flows.adoc b/docs/documentation/server_admin/topics/authentication/flows.adoc
+index f6b8695..61688c2 100644
+--- a/docs/documentation/server_admin/topics/authentication/flows.adoc
++++ b/docs/documentation/server_admin/topics/authentication/flows.adoc
+@@ -436,6 +436,21 @@ An active login in such a flow reaches at least level 1 even if the session prev
+ A rejected interactive login ends on an error page.
+ A rejected login with `prompt=none` returns the error `unmet_authentication_requirements` if the login completed without user interaction, for example through the SSO session or a client certificate, or `login_required` if reaching the requested level requires user interaction.
+ 
++*ACR in non-browser authentication grants*
++
++In {project_name}, certain authentication grants involve requests sent directly to the token endpoint without using a browser to log in. For example, the OAuth 2.0 specification defines the Resource Owner Password Credential (ROPC) and Client Credentials grants. ROPC is suitable for clients capable of obtaining the resource owner's credentials (username and password) typically via an interactive form (note that ROPC is deprecated/removed in OAuth 2.1). The Client Credentials grant allows a client to request an access token using only its own credentials.
++
++{project_name} also supports extension grants, such as the link:{securing_apps_jwt_authorization_grant_link}[JWT Authorization Grant] and link:{securing_apps_token_exchange_link}[Token Exchange], which are governed by different specifications and allow clients to obtain access tokens through alternative methods. Generally, specifications for non-browser grants do not address Level of Authentication (LoA) or ACR management. Step-up authentication is only available for browser-based flows, and {project_name} assigns a default ACR of 1 (or its equivalent mapped name) for non-browser grants (Default Token Exchange can reuse the existing SSO-authenticated client session and return ACR 0, but it is a special case).
++
++The following authentication flows presented in the client <<_access-type, Capability config>> section do not manage step-up authentication. They are disabled by default and must be explicitly enabled by administrators for each client:
++
++* Direct access grants (Resource Owner Password Credential grant)
++* Service account roles (Client Credentials grant)
++* Standard Token Exchange
++* JWT Authorization Grant
++
++WARNING: The *Minimum ACR Value* configuration option in OIDC clients does not affect non-browser authentication grants. The access token will retain the default ACR level of 1 if the ACR mapper is executed. Administrators should avoid enabling these flows if they feel the grant does not meet the necessary security level for the client. Note that the ROPC grant uses its own Direct grant flow, which can be configured individually, for instance, to require OTP authentication.
++
+ [[_step-up-authentication-saml]]
+ ==== Step-up authentication for SAML
+ 
+diff --git a/docs/documentation/server_admin/topics/clients/oidc/con-advanced-settings.adoc b/docs/documentation/server_admin/topics/clients/oidc/con-advanced-settings.adoc
+index 7e98d71..b00a9f3 100644
+--- a/docs/documentation/server_admin/topics/clients/oidc/con-advanced-settings.adoc
++++ b/docs/documentation/server_admin/topics/clients/oidc/con-advanced-settings.adoc
+@@ -148,6 +148,7 @@ really requires level 2, the client is encouraged to check the presence of the `
+ To actually enforce the usage of a certain ACR on the {project_name} side, use the `Minimum ACR Value` setting.
+ This allows administrators to enforce ACRs even on applications that are not able to validate the requested `acr` claim inside the token.
+ 
++WARNING: The `Minimum ACR Value` configuration option in OIDC clients does not affect non-browser authentication flows: *Direct access grants*,  *Services account roles*, *Standard Token Exchange* and *JWT Authorization Grant*. Those grants should be enabled by administrators in the <<_access-type, Capability config>> client section and will authenticate with default ACR level `1` (Default Token Exchange can reuse the existing SSO-authenticated client session and return ACR 0). Do not enable them if the grant is not suitable for the client.
+ 
+ image:images/client-oidc-map-acr-to-loa.png[alt="ACR to LoA mapping"]
+ 
+diff --git a/js/apps/admin-ui/maven-resources/theme/keycloak.v2/admin/messages/messages_en.properties b/js/apps/admin-ui/maven-resources/theme/keycloak.v2/admin/messages/messages_en.properties
+index f6a8f39..19eaf38 100644
+--- a/js/apps/admin-ui/maven-resources/theme/keycloak.v2/admin/messages/messages_en.properties
++++ b/js/apps/admin-ui/maven-resources/theme/keycloak.v2/admin/messages/messages_en.properties
+@@ -1482,7 +1482,7 @@ authorizationEncryptedResponseAlgHelp=JWA Algorithm used for key management in e
+ deleteConfirmGroup_other=Are you sure you want to delete these groups?
+ scopePermissions.users.manage-description=Policies that decide if an administrator can manage all users in the realm
+ defaultACRValuesHelp=Default values to be used as voluntary ACR in case that there is no explicit ACR requested by 'claims' or 'acr_values' parameter in the OIDC request.
+-minimumACRValueHelp=Minimum ACR to be enforced by Keycloak. Overrides lower ACRs explicitly requested by 'acr_values' or 'claims', unless they are marked as essential.
++minimumACRValueHelp=Minimum ACR to be enforced by Keycloak for the OIDC request. Overrides lower ACRs explicitly requested by 'acr_values' or 'claims', unless they are marked as essential. Minimum ACR does not affect the non-browser authentication flows (direct access grants, service account roles, standard token exchange and JWT Authorization Grant).
+ minimumACRValueSamlHelp=Minimum ACR to be enforced by Keycloak. If the resulting authentication context for the request is as strong as this ACR the request is valid, otherwise Keycloak returns the NoAuthnContext status error.
+ membershipAttributeType=Membership attribute type
+ eventTypes.PUSHED_AUTHORIZATION_REQUEST.name=Pushed authorization request

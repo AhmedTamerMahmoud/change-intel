@@ -1,0 +1,72 @@
+From 3f21f79707acbc11556d6389159f908d6cd51ef9
+Subject: Fix `TypeError` in `RelatedField.get_choices()` when `to_representation` returns unhashable type (#9985)
+
+diff --git a/rest_framework/relations.py b/rest_framework/relations.py
+index 382aa95..bf162fa 100644
+--- a/rest_framework/relations.py
++++ b/rest_framework/relations.py
+@@ -198,9 +198,15 @@ class RelatedField(Field):
+         if cutoff is not None:
+             queryset = queryset[:cutoff]
+ 
+-        return {
+-            self.to_representation(item): self.display_value(item) for item in queryset
+-        }
++        result = {}
++        for item in queryset:
++            value = self.to_representation(item)
++            display = self.display_value(item)
++            try:
++                result[value] = display
++            except TypeError:
++                result[str(value)] = display
++        return result
+ 
+     @property
+     def choices(self):
+diff --git a/tests/test_relations.py b/tests/test_relations.py
+index 28f8e9d..dff0898 100644
+--- a/tests/test_relations.py
++++ b/tests/test_relations.py
+@@ -509,6 +509,41 @@ class TestManyRelatedField(APISimpleTestCase):
+         assert empty == self.field.get_value(mvd)
+ 
+ 
++class TestRelatedFieldGetChoicesUnhashable(APISimpleTestCase):
++    def test_get_choices_with_unhashable_to_representation(self):
++        """get_choices() should not raise TypeError when to_representation returns an unhashable type."""
++        queryset = MockQueryset([
++            MockObject(pk=1, name='foo'),
++            MockObject(pk=2, name='bar'),
++        ])
++
++        class DictRelatedField(serializers.RelatedField):
++            def to_representation(self, obj):
++                return {'id': obj.pk, 'name': obj.name}
++
++            def to_internal_value(self, data):
++                pass
++
++        field = DictRelatedField(read_only=True)
++        field.queryset = queryset
++        choices = field.get_choices()
++        assert choices == {
++            "{'id': 1, 'name': 'foo'}": '<MockObject name=foo, pk=1>',
++            "{'id': 2, 'name': 'bar'}": '<MockObject name=bar, pk=2>',
++        }
++
++    def test_get_choices_with_hashable_to_representation_unchanged(self):
++        """get_choices() should return original type keys when to_representation returns a hashable."""
++        queryset = MockQueryset([
++            MockObject(pk=1, name='foo'),
++            MockObject(pk=2, name='bar'),
++        ])
++        field = serializers.PrimaryKeyRelatedField(queryset=queryset)
++        choices = field.get_choices()
++        # Keys should remain ints (not stringified), preserving existing behavior
++        assert list(choices.keys()) == [1, 2]
++
++
+ class TestHyperlink:
+     def setup_method(self):
+         self.default_hyperlink = serializers.Hyperlink('http://example.com', 'test')

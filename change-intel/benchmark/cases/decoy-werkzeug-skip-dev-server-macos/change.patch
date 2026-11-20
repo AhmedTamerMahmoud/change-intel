@@ -1,0 +1,234 @@
+From 9a1b400db2062ee821db6917c7849bd615eec960
+Subject: skip dev server tests on macOS CI
+
+diff --git a/pyproject.toml b/pyproject.toml
+index 8c18c03..4886ea9 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -158,6 +158,7 @@ wheel_build_env = ".pkg"
+ constrain_package_deps = true
+ use_frozen_constraints = true
+ dependency_groups = ["tests"]
++pass_env = ["CI"]
+ commands = [[
+     "pytest", "-v", "--tb=short", "--basetemp={env_tmp_dir}",
+     {replace = "posargs", default = [], extend = true},
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 2185da8..9f7c270 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -18,8 +18,7 @@ from types import TracebackType
+ import ephemeral_port_reserve
+ import pytest
+ 
+-if t.TYPE_CHECKING:
+-    pass
++F = t.TypeVar("F", bound=t.Callable[..., t.Any])
+ 
+ 
+ class UnixSocketHTTPConnection(http.client.HTTPConnection):
+@@ -248,3 +247,12 @@ def dev_server(tmp_path: Path) -> cabc.Iterator[StartDevServer]:
+ def standard_app(dev_server: t.Callable[..., DevServerClient]) -> DevServerClient:
+     """Equivalent to ``dev_server("standard")``."""
+     return dev_server()
++
++
++def mark_dev_server(f: F) -> F:
++    return pytest.mark.dev_server(
++        pytest.mark.skipif(
++            sys.platform == "darwin" and "CI" in os.environ,
++            reason="very slow on macos>14 GitHub CI",
++        )(f)
++    )
+diff --git a/tests/middleware/test_http_proxy.py b/tests/middleware/test_http_proxy.py
+index 5e1f005..b361c8c 100644
+--- a/tests/middleware/test_http_proxy.py
++++ b/tests/middleware/test_http_proxy.py
+@@ -1,11 +1,11 @@
+-import pytest
++from conftest import mark_dev_server
+ 
+ from werkzeug.middleware.http_proxy import ProxyMiddleware
+ from werkzeug.test import Client
+ from werkzeug.wrappers import Response
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_http_proxy(standard_app):
+     app = ProxyMiddleware(
+         Response("ROOT"),
+diff --git a/tests/test_debug.py b/tests/test_debug.py
+index 712b820..49e33e3 100644
+--- a/tests/test_debug.py
++++ b/tests/test_debug.py
+@@ -4,6 +4,7 @@ import sys
+ from unittest import mock
+ 
+ import pytest
++from conftest import mark_dev_server
+ 
+ from werkzeug.debug import console
+ from werkzeug.debug import DebuggedApplication
+@@ -242,7 +243,7 @@ def test_get_machine_id():
+ 
+ 
+ @pytest.mark.parametrize("crash", (True, False))
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_basic(dev_server, crash):
+     c = dev_server(use_debugger=True)
+     r = c.request("/crash" if crash else "")
+diff --git a/tests/test_serving.py b/tests/test_serving.py
+index f0b5ee9..a9a34c7 100644
+--- a/tests/test_serving.py
++++ b/tests/test_serving.py
+@@ -14,6 +14,7 @@ from unittest.mock import Mock
+ from unittest.mock import patch
+ 
+ import pytest
++from conftest import mark_dev_server
+ 
+ from werkzeug import run_simple
+ from werkzeug._reloader import _find_stat_paths
+@@ -43,7 +44,7 @@ if t.TYPE_CHECKING:
+         ),
+     ],
+ )
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_server(
+     tmp_path_factory: pytest.TempPathFactory,
+     dev_server: StartDevServer,
+@@ -60,7 +61,7 @@ def test_server(
+     assert r.json["PATH_INFO"] == "/"
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_untrusted_host(standard_app: DevServerClient) -> None:
+     r = standard_app.request(
+         "http://missing.test:1337/index.html#ignore",
+@@ -73,28 +74,28 @@ def test_untrusted_host(standard_app: DevServerClient) -> None:
+     assert r.json["SERVER_PORT"] == port
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_double_slash_path(standard_app: DevServerClient) -> None:
+     r = standard_app.request("//double-slash")
+     assert "double-slash" not in r.json["HTTP_HOST"]
+     assert r.json["PATH_INFO"] == "/double-slash"
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_500_error(standard_app: DevServerClient) -> None:
+     r = standard_app.request("/crash")
+     assert r.status == 500
+     assert b"Internal Server Error" in r.data
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_ssl_dev_cert(tmp_path: Path, dev_server: StartDevServer) -> None:
+     client = dev_server(ssl_context=make_ssl_devcert(os.fspath(tmp_path)))
+     r = client.request()
+     assert r.json["wsgi.url_scheme"] == "https"
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_ssl_object(dev_server: StartDevServer) -> None:
+     client = dev_server(ssl_context="custom")
+     r = client.request()
+@@ -105,7 +106,7 @@ def test_ssl_object(dev_server: StartDevServer) -> None:
+ @pytest.mark.skipif(
+     os.name == "nt" and "CI" in os.environ, reason="unreliable on Windows during CI"
+ )
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_reloader_sys_path(
+     tmp_path: Path, dev_server: StartDevServer, reloader_type: str
+ ) -> None:
+@@ -183,7 +184,7 @@ def test_exclude_patterns(
+     assert not any(p.startswith(path_to_exclude) for p in paths)
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_wrong_protocol(standard_app: DevServerClient) -> None:
+     """An HTTPS request to an HTTP server doesn't show a traceback.
+     https://github.com/pallets/werkzeug/pull/838
+@@ -196,7 +197,7 @@ def test_wrong_protocol(standard_app: DevServerClient) -> None:
+     assert "Traceback" not in standard_app.read_log()
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_content_type_and_length(standard_app: DevServerClient) -> None:
+     r = standard_app.request()
+     assert "CONTENT_TYPE" not in r.json
+@@ -213,7 +214,7 @@ def test_port_is_int() -> None:
+ 
+ 
+ @pytest.mark.parametrize("send_length", [False, True])
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_chunked_request(
+     monkeypatch: pytest.MonkeyPatch, dev_server: StartDevServer, send_length: bool
+ ) -> None:
+@@ -256,7 +257,7 @@ def test_chunked_request(
+     assert environ["wsgi.input_terminated"]
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_multiple_headers_concatenated(standard_app: DevServerClient) -> None:
+     """A header key can be sent multiple times. The server will join all
+     the values with commas.
+@@ -280,7 +281,7 @@ def test_multiple_headers_concatenated(standard_app: DevServerClient) -> None:
+     assert data["HTTP_XYZ"] == "a ,b,c ,d"
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_multiline_header_folding(standard_app: DevServerClient) -> None:
+     """A header value can be split over multiple lines with a leading
+     tab. The server will remove the newlines and preserve the tabs.
+@@ -299,7 +300,7 @@ def test_multiline_header_folding(standard_app: DevServerClient) -> None:
+ 
+ 
+ @pytest.mark.parametrize("endpoint", ["", "crash"])
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_streaming_close_response(dev_server: StartDevServer, endpoint: str) -> None:
+     """When using HTTP/1.0, chunked encoding is not supported. Fall
+     back to Connection: close, but this allows no reliable way to
+@@ -310,7 +311,7 @@ def test_streaming_close_response(dev_server: StartDevServer, endpoint: str) ->
+     assert r.data == "".join(str(x) + "\n" for x in range(5)).encode()
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_streaming_chunked_response(dev_server: StartDevServer) -> None:
+     """When using HTTP/1.1, use Transfer-Encoding: chunked for streamed
+     responses, since it can distinguish the end of the response without
+@@ -323,7 +324,7 @@ def test_streaming_chunked_response(dev_server: StartDevServer) -> None:
+     assert r.data == "".join(str(x) + "\n" for x in range(5)).encode()
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_streaming_chunked_truncation(dev_server: StartDevServer) -> None:
+     """When using HTTP/1.1, chunked encoding allows the client to detect
+     content truncated by a prematurely closed connection.
+@@ -332,7 +333,7 @@ def test_streaming_chunked_truncation(dev_server: StartDevServer) -> None:
+         dev_server("streaming", threaded=True).request("/crash")
+ 
+ 
+-@pytest.mark.dev_server
++@mark_dev_server
+ def test_host_with_ipv6_scope(dev_server: StartDevServer) -> None:
+     client = dev_server(override_client_addr="fe80::1ff:fe23:4567:890a%eth2")
+     r = client.request("/crash")

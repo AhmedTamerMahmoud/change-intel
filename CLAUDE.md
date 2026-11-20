@@ -72,7 +72,7 @@ change-intel/
   policy/tests.toml           test catalogue: 3 baseline + 24 added tests, by category, risk and change facts
   ci/                         GitHub Actions templates, gate/guard scripts, two-user authz tester
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
-  benchmark/                  158 labelled cases, scorer, labelling guide, results/
+  benchmark/                  191 labelled cases, scorer, labelling guide, results/
   feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
   tests/                      engine + rules tests
 ```
@@ -165,9 +165,10 @@ Demo: see `change-intel/demo/README.md`. CI integration: `change-intel/ci/README
 
 ## 5. Benchmark and metrics
 
-158 cases (each a `change.patch` + `case.toml` with labels and source URL): 59 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs),
-50 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 31 benign real
-commits, 18 decoys (look risky, are safe). Split: **113 dev / 45 holdout.** (All results quoted below before 18 Nov are on the 107-case dev set.)
+191 cases (each a `change.patch` + `case.toml` with labels and source URL): 59 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs),
+50 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 51 benign real
+commits, 31 decoys (look risky, are safe; 20 benign + 13 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
+Split: **129 dev / 62 holdout** (31 harmless holdout cases). (Results before 20 Nov are on 113 dev cases, before 18 Nov on 107.)
 Labelling guide: `change-intel/benchmark/README.md`.
 
 | Metric | Target |

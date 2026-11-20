@@ -1,0 +1,49 @@
+From d9d05f104e3187bd42b4bc288234ef1523a2cc73
+Subject: Fixed #36642 -- Fixed capitalization of locale suggestions in makemessages.
+
+diff --git a/django/core/management/commands/makemessages.py b/django/core/management/commands/makemessages.py
+index 2a2d3ad..40a45f8 100644
+--- a/django/core/management/commands/makemessages.py
++++ b/django/core/management/commands/makemessages.py
+@@ -440,11 +440,17 @@ class Command(BaseCommand):
+                     if match:
+                         locale_parts = match.groupdict()
+                         language = locale_parts["language"].lower()
+-                        territory = (
+-                            locale_parts["territory"][:2].upper()
+-                            + locale_parts["territory"][2:]
++                        territory, x, private = locale_parts["territory"].partition(
++                            "-x-"
+                         )
+-                        proposed_locale = f"{language}_{territory}"
++                        # Two-letter subtags are region codes (e.g. GB), which
++                        # are uppercased. Others, such as scripts (e.g. Hans),
++                        # are title-cased.
++                        if len(territory) == 2:
++                            territory = territory.upper()
++                        else:
++                            territory = territory.title()
++                        proposed_locale = f"{language}_{territory}" + x + private
+                     else:
+                         # It could be a language in uppercase
+                         proposed_locale = locale.lower()
+diff --git a/tests/i18n/test_extraction.py b/tests/i18n/test_extraction.py
+index 8369f37..b7f353f 100644
+--- a/tests/i18n/test_extraction.py
++++ b/tests/i18n/test_extraction.py
+@@ -237,6 +237,15 @@ class BasicExtractorTests(ExtractorTests):
+         self.assertNotIn("processing locale pl-PL", out.getvalue())
+         self.assertIs(Path("locale/pl-PL/LC_MESSAGES/django.po").exists(), False)
+ 
++    def test_invalid_locale_mixed_case_script(self):
++        out = StringIO()
++        management.call_command(
++            "makemessages", locale=["zh-hans"], stdout=out, verbosity=1
++        )
++        self.assertIn("invalid locale zh-hans, did you mean zh_Hans?", out.getvalue())
++        self.assertNotIn("processing locale zh-hans", out.getvalue())
++        self.assertIs(Path("locale/zh-hans/LC_MESSAGES/django.po").exists(), False)
++
+     def test_invalid_locale_lower_country(self):
+         out = StringIO()
+         management.call_command(
