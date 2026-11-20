@@ -122,6 +122,12 @@ Consumers must read `categories ∪ unconfirmed_areas` where they need "every ar
 `facts` (optional, added 14 Nov): what the change touched, read from the diff by `src/change_intel/facts.py`.
 Catalogue tests whose `triggers` match `facts.flags` are always in `tests.added` (deterministic, like
 the baseline; the guard asserts it and CI re-applies the triggers).
+`facts.checks` (added 20 Nov, plan step 2.3): check-like names (auth, permission, role, validate, escape, csrf,
+origin, ...) that only the OLD side (`removed`) or only the NEW side (`added`) of a code file has, each
+`{"file", "line", "name", "text"}`, plus `removed_count` / `added_count`; tests, docs, config text, imports and
+comments are skipped, and a moved check cancels out. Shown to the model as a fact; it is not a flag, so it never
+triggers a test or sets the floor. A removed name is a good hint that a check went away; an added name is not
+always a new check (a trust-all TLS manager also adds one).
 Rules: `risk_level >= deterministic_floor`; `tests.baseline` always equals the catalogue baseline;
 `human_review` is true when risk_level >= high or the model output was invalid; with `--model none`
 the engine still produces a valid assessment from signals only (categories from signals, tests
