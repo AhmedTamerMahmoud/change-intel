@@ -166,8 +166,8 @@ Demo: see `change-intel/demo/README.md`. CI integration: `change-intel/ci/README
 ## 5. Benchmark and metrics
 
 191 cases (each a `change.patch` + `case.toml` with labels and source URL): 59 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs),
-50 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 51 benign real
-commits, 31 decoys (look risky, are safe; 20 benign + 13 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
+50 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 50 benign real
+commits, 32 decoys (look risky, are safe; 19 benign + 14 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
 Split: **129 dev / 62 holdout** (31 harmless holdout cases). (Results before 20 Nov are on 113 dev cases, before 18 Nov on 107.)
 Labelling guide: `change-intel/benchmark/README.md`.
 
@@ -412,6 +412,13 @@ is now 90 s (GLM has random slow spikes of 100-300 s). The holdout was not rerun
 false alarms 0.9%, category F1 0.834, risk within one 97.6%, test recall 94.0%, same risk in all runs 93.8%, CVE fixes
 raised 94.6%, $0.92 (file `20261120-072747_openrouter-z-ai-glm-4.7.json`). Within about one point of the 18 Nov run on
 every measure (fewer false alarms, slightly lower detection). Rules only unchanged (`20261120-072704_none.json`).
+**Plan step 1.4 baseline (20 Nov, after 1.2 labels and 1.3 cases; dev = 129 cases):** GLM-4.7, 3 passes, 0 fallbacks:
+detection 97.4%, false alarms 5.2%, category F1 0.859, risk within one 98.2%, test recall 94.9%, same risk in all runs
+93.0%, CVE fixes raised 95.3%, $1.04, 12.2 s per case (`20261120-092602_openrouter-z-ai-glm-4.7_relabelled.json`: same
+runs rescored after one new case was relabelled benign -> decoy; raw file `..._092602_...json`). Rules only: 70.5% / 0.0% /
+0.808 / 84.5% / 80.5% (`20261120-104543_none.json`). False alarms are 8 of 153 harmless runs: `decoy-express-pin-actions`
+medium 3/3 (it was low 3/3 in the 1.1 run, same code: model variance), `decoy-pydantic-bytesize-dos-cap` medium 3/3,
+`decoy-flask-subprocess-timeout` and `decoy-flask-tf-private-bucket` 1/3 each. This is the baseline for plan steps 2-5.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
