@@ -488,6 +488,41 @@ def path_guard_lines(change: Change, limit: int = 3) -> list[str]:
     return out
 
 
+def _import_names(package: str) -> set[str]:
+    """Names a package is likely imported by: the package name and its common spellings
+    (PyJWT -> jwt, python-jose -> jose, @scope/pkg -> pkg, node-cron -> node-cron / cron)."""
+    n = package.lower().strip()
+    base = n.rsplit("/", 1)[-1]
+    out = {n, base}
+    for pre in ("python-", "py-", "node-", "django-", "flask-"):
+        if base.startswith(pre) and len(base) > len(pre) + 1:
+            out.add(base[len(pre):])
+    if base.startswith("py") and len(base) > 4:
+        out.add(base[2:])
+    out |= {x.replace("-", "_") for x in out} | {x.replace("-", "") for x in out}
+    return {x for x in out if len(x) >= 3}
+
+
+def unused_new_dependencies(change: Change, added: list[dict]) -> list[str]:
+    """New direct dependencies that no changed code line (outside manifests and lockfiles) names.
+    A hint for the model only (unexplained new third-party code); the diff may not show every user."""
+    if not added:
+        return []
+    code = []
+    for f in change.files:
+        name = f.path.rsplit("/", 1)[-1]
+        if manifest_kind(f.path) or name in LOCKFILES:
+            continue
+        code += [ln[1:].lower() for ln in f.text.split("\n") if ln[:1] == "+" and not ln.startswith("+++")]
+    text = "\n".join(code)
+    out = []
+    for d in added:
+        names = _import_names(str(d.get("name", "")))
+        if names and not any(re.search(r"(?<![\w-])" + re.escape(x) + r"(?![\w-])", text) for x in names):
+            out.append(str(d["name"]))
+    return out
+
+
 def extract(change: Change) -> dict:
     checks = check_changes(change)
     flags: set[str] = set()
@@ -582,6 +617,10 @@ def extract(change: Change) -> dict:
     for line in path_guard_lines(change):
         flag("checks.path_guard", line)
 
+    unused = unused_new_dependencies(change, deps["added"])
+    if unused:
+        deps["unused"] = unused
+
     return {
         "flags": sorted(flags),
         "reasons": {k: "; ".join(v) for k, v in sorted(reasons.items())},
@@ -608,6 +647,10 @@ def summary(facts: dict, limit: int = 6) -> str:
               "templates"):
         if f in facts.get("flags", []):
             lines.append(f"{FLAG_DOCS[f]}: {facts['reasons'].get(f, '')}"[:200])
+    unused = facts.get("deps", {}).get("unused") or []
+    if unused:
+        lines.append("new dependencies that no changed code line uses (unexplained new third-party code): "
+                     + ", ".join(unused[:limit]))
     checks = facts.get("checks") or {}
     for side, label in (("removed", "check-like names only the OLD code has (- lines)"),
                         ("added", "check-like names only the NEW code has (+ lines)")):

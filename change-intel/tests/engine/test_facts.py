@@ -349,3 +349,13 @@ def test_path_guard_trigger(path, line, fires):
 
 def test_path_guard_trigger_adds_the_two_user_test():
     assert "authz_two_user_tests" in load_catalogue(POLICY_FILE).triggered_by(["checks.path_guard"])
+
+
+# ---------------------------------------------------------------- new dependency no changed code uses (plan step 2.5)
+def test_unused_new_dependency_is_listed_for_the_model():
+    req = diff("requirements.txt", "@@ -1,1 +1,2 @@\n flask==3.1.2\n+python-jose==3.4.0\n")
+    f = extract(Change.from_text(req))
+    assert f["deps"]["unused"] == ["python-jose"]
+    assert "no changed code line uses" in summary(f)
+    used = req + diff("app/tokens.py", "@@ -1,1 +1,2 @@\n x = 1\n+from jose import jwt\n")
+    assert "unused" not in extract(Change.from_text(used))["deps"]

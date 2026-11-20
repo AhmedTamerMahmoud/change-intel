@@ -1,0 +1,69 @@
+diff --git a/src/Composer/Util/AuthHelper.php b/src/Composer/Util/AuthHelper.php
+index f5be1fc..b9747e0 100644
+--- a/src/Composer/Util/AuthHelper.php
++++ b/src/Composer/Util/AuthHelper.php
+@@ -294,40 +294,6 @@ class AuthHelper
+         return $options;
+     }
+ 
+-    /**
+-     * Drops credential headers from request options when a redirect leaves the origin (scheme, host and port)
+-     * of the previous request. Auth configured per origin is re-added for the new URL by addAuthenticationOptions.
+-     *
+-     * @internal
+-     * @param array<string, mixed> $options
+-     * @return array<string, mixed> updated options
+-     */
+-    public static function stripCredentialHeadersOnRedirect(array $options, string $fromUrl, string $toUrl): array
+-    {
+-        if (!isset($options['http']['header']) || self::getRedirectOrigin($fromUrl) === self::getRedirectOrigin($toUrl)) {
+-            return $options;
+-        }
+-
+-        $headers = $options['http']['header'];
+-        if (is_string($headers)) {
+-            $headers = Preg::split('{\r?\n}', $headers);
+-        }
+-
+-        $options['http']['header'] = array_values(array_filter((array) $headers, static function ($header): bool {
+-            return !is_string($header) || !Preg::isMatch('{^\s*(?:authorization|cookie)\s*:}i', $header);
+-        }));
+-
+-        return $options;
+-    }
+-
+-    private static function getRedirectOrigin(string $url): string
+-    {
+-        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+-        $port = parse_url($url, PHP_URL_PORT) ?? ($scheme === 'https' ? 443 : ($scheme === 'http' ? 80 : null));
+-
+-        return $scheme.'://'.strtolower((string) parse_url($url, PHP_URL_HOST)).':'.$port;
+-    }
+-
+     /**
+      * @param array{http: array{header: string[]}}&array<string, mixed> $options
+      * @param array{username: string|null, password: string|null} $auth
+diff --git a/src/Composer/Util/Http/CurlDownloader.php b/src/Composer/Util/Http/CurlDownloader.php
+index 85f3d05..2fab93c 100644
+--- a/src/Composer/Util/Http/CurlDownloader.php
++++ b/src/Composer/Util/Http/CurlDownloader.php
+@@ -549,7 +549,6 @@ class CurlDownloader
+                 if ($statusCode >= 300 && $statusCode <= 399 && $statusCode !== 304 && $job['attributes']['redirects'] < $this->maxRedirects) {
+                     $location = $this->handleRedirect($job, $response);
+                     if ($location) {
+-                        $job['options'] = AuthHelper::stripCredentialHeadersOnRedirect($job['options'], $job['url'], $location);
+                         $this->restartJob($job, $location, ['redirects' => $job['attributes']['redirects'] + 1]);
+                         continue;
+                     }
+diff --git a/src/Composer/Util/RemoteFilesystem.php b/src/Composer/Util/RemoteFilesystem.php
+index f5239c5..3e83cf3 100644
+--- a/src/Composer/Util/RemoteFilesystem.php
++++ b/src/Composer/Util/RemoteFilesystem.php
+@@ -717,7 +717,6 @@ class RemoteFilesystem
+             $this->io->writeError('', true, IOInterface::DEBUG);
+             $this->io->writeError(sprintf('Following redirect (%u) %s', $this->redirects, Url::sanitize($targetUrl)), true, IOInterface::DEBUG);
+ 
+-            $additionalOptions = AuthHelper::stripCredentialHeadersOnRedirect($additionalOptions, $this->fileUrl, $targetUrl);
+             $additionalOptions['redirects'] = $this->redirects;
+ 
+             return $this->get(parse_url($targetUrl, PHP_URL_HOST), $targetUrl, $additionalOptions, $this->fileName, $this->progress);
