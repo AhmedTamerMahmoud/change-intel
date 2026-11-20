@@ -39,7 +39,8 @@ the finding is kept but downgraded to `medium` and says so. Python: only decorat
 style `@app.route` / `@router.get` routes). JS / TS: a route needs a literal path and a handler (client calls such as
 `axios.get(url, { params })` are not routes); scope is the file's folder, or the `app/api` / `pages/api` root for
 Next.js; Next.js `middleware.ts` matchers, `app.route("/x").get(...)` chains and routers mounted from other files are
-not followed. Until 20 Nov a control was ignored for a new route that shared no HTTP method with the protected ones;
+not followed. Django routes (`path(...)` in `urls.py`) are not routes for `control_gap` (only decorator-style
+Python routes are). Until 20 Nov a control was ignored for a new route that shared no HTTP method with the protected ones;
 that also hid a login check added to GET routes and a new DELETE route without it (M3 pairs MP02 / MP03). Now only the
 write-only-control / read-only-route case is exempt. With `--model`, the merge-result assessment calls the model three
 times (A, B, merged).

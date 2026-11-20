@@ -460,6 +460,9 @@ the 19 Nov method rule hid a login check rolled out on GET routes vs a new DELET
 write-only control (CSRF) vs a new read-only route is exempt. M3 planted pairs, rules only: structural 29/29, 0/25 clean
 pairs flagged (`live_suite/results/20261120-182126_m3_none.json`); real flask / click / hono pairs 0/30 flagged
 (`..._182137_...`); extra Juice Shop + dub history 0/30. No model, $0.
+**Plan step 3.2 (20 Nov, Abdelrahman's step, team to review):** 36 more real pairs in the M3 `real` set (netbox, Netflix
+dispatch, outline, linkwarden, hoppscotch, express; 66 in all): 0 findings on all 66, rules only
+(`live_suite/results/20261120-183427_m3_none.json`). Only 15 of the 66 touch route files; Django `urls.py` routes are not read.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

@@ -854,6 +854,13 @@ REAL_REPOS = [
     {"name": "flask", "url": "https://github.com/pallets/flask.git", "pairs": 12, "lang": "py"},
     {"name": "click", "url": "https://github.com/pallets/click.git", "pairs": 8, "lang": "py"},
     {"name": "hono", "url": "https://github.com/honojs/hono.git", "pairs": 10, "lang": "ts"},
+    # plan step 3.2: apps with many routes, other frameworks (Django, FastAPI, Koa, Next.js pages API, NestJS, Express)
+    {"name": "netbox", "url": "https://github.com/netbox-community/netbox.git", "pairs": 6, "lang": "py"},
+    {"name": "dispatch", "url": "https://github.com/Netflix/dispatch.git", "pairs": 6, "lang": "py"},
+    {"name": "outline", "url": "https://github.com/outline/outline.git", "pairs": 6, "lang": "ts"},
+    {"name": "linkwarden", "url": "https://github.com/linkwarden/linkwarden.git", "pairs": 6, "lang": "ts"},
+    {"name": "hoppscotch", "url": "https://github.com/hoppscotch/hoppscotch.git", "pairs": 6, "lang": "ts"},
+    {"name": "express", "url": "https://github.com/expressjs/express.git", "pairs": 6, "lang": "js"},
 ]
 
 # =========================================================================== depfix: real packages
