@@ -42,6 +42,7 @@ FLAG_DOCS = {
     "routes": "an HTTP route / endpoint was added, removed or changed",
     "templates": "template markup with expressions, raw output, scripts or forms changed",
     "checks.access": "a name of an access check (auth, permission, role, owner, session, ...) changed on code lines",
+    "checks.path_guard": "a file-path guard changed on code lines (allowed / blocked paths, safe path check, `..` segments)",
 }
 
 LANGUAGES = {
@@ -405,6 +406,14 @@ CHECK_NAME = re.compile(
 # only on the new side, the change edits an access decision, so the two-user access test runs whatever the
 # model says. Kept narrow on purpose: allow / deny / block lists are also used for CORS, hosts and input.
 ACCESS_NAME = re.compile(r"auth(?!or)|permission|permit|role|admin|owner|acl$|^acl|access|forbid|unauthori|login")
+# A file-path guard: an allow / block list of paths, a "path is safe / inside the root" check, or a test for
+# `..` / `.` segments (regex `\.{1,2}` / `\.\.`, encoded `%2e`). It decides which files a caller may reach, so a
+# change to it is an access-control change (plan step 2.2). Same names as the content rule `path-guard-changed`.
+PATH_GUARD = re.compile(
+    r"""(?i)\b\w*(?:safe|valid\w*|allow\w*|block\w*|deny|denied|forbidden|travers\w*|contain\w*)_?(?:file_?)?paths?\w*\s*\("""
+    r"""|\b\w*paths?_?(?:is_?)?(?:safe|valid\w*|allowed|blocked|denied|forbidden|inside|within)\w*\s*\("""
+    r"""|\b(?:blocked|allowed|denied|forbidden)_?paths?\b|\bsafe_join\(|\bsecure_filename\("""
+    r"""|\\\.\{1,2\}|\\\.\\\.|dot_?segments?|%2e""")
 _IDENT = re.compile(r"[A-Za-z_$][\w$]*")
 _STATUS = re.compile(r"\b40[13]\b")
 _LONG_STRING = re.compile(r"""(["'`])(?:\\.|(?!\1).)*\1""")
@@ -460,6 +469,23 @@ def check_changes(change: Change, limit: int = 8) -> dict:
     removed, nr = items(old, new, "-")
     added, na = items(new, old, "+")
     return {"removed": removed, "added": added, "removed_count": nr, "added_count": na}
+
+
+def path_guard_lines(change: Change, limit: int = 3) -> list[str]:
+    """Changed code lines (removed or added; tests, docs, comments and imports skipped) of a file-path guard."""
+    out = []
+    for f in change.files:
+        if _TEST_PATH.search(f.path) or _NOT_CODE_PATH.search(f.path) or re.search(r"(?:^|/)test_[^/]*$|[._-](?:test|spec)\.\w+$", f.path):
+            continue
+        for ln in f.text.split("\n"):
+            if ln.startswith(("+++", "---")) or ln[:1] not in ("+", "-"):
+                continue
+            body = ln[1:]
+            if not _NOT_CODE_LINE.search(body) and PATH_GUARD.search(body):
+                out.append(f"{f.path}: {' '.join(body.split())[:80]}")
+                if len(out) >= limit:
+                    return out
+    return out
 
 
 def extract(change: Change) -> dict:
@@ -553,6 +579,8 @@ def extract(change: Change) -> dict:
     for item in access["removed"] + access["added"]:
         if ACCESS_NAME.search(item["name"].lower().replace("_", "")):
             flag("checks.access", f"{item['name']} ({item['file']}:{item['line']})")
+    for line in path_guard_lines(change):
+        flag("checks.path_guard", line)
 
     return {
         "flags": sorted(flags),

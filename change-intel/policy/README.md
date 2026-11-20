@@ -33,7 +33,7 @@ assessment, the matrix or the results.
 | `sast_semgrep` | semgrep | **baseline: always** | — | git history | 1-4 min |
 | `sca_trivy` | trivy | **baseline: always** | — | — | 30 s - 2 min (vulnerability DB download included) |
 | `secrets_gitleaks` | gitleaks | **baseline: always** | — | git history | 5-30 s |
-| `authz_two_user_tests` | two-user harness | authorization, authentication; facts: `checks.access` | low | running app | 10-60 s plus app start |
+| `authz_two_user_tests` | two-user harness | authorization, authentication; facts: `checks.access`, `checks.path_guard` | low | running app | 10-60 s plus app start |
 | `authn_session_tests` | two-user harness | authentication | medium | running app | 10-30 s plus app start |
 | `sast_semgrep_deep` | semgrep | input_handling, data_access, crypto_secrets, authentication, security_config | low | git history | 2-8 min |
 | `dast_zap_baseline` | zap | security_config, input_handling, logging_errors, data_access; facts: `routes`, `templates`, `openapi` | low | running app | 2-5 min plus app start |

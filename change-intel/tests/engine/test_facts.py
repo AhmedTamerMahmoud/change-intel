@@ -329,3 +329,23 @@ def test_access_check_trigger(line, fires):
 def test_access_check_trigger_adds_the_two_user_test():
     cat = load_catalogue(POLICY_FILE)
     assert "authz_two_user_tests" in cat.triggered_by(["checks.access"])
+
+
+# ---------------------------------------------------------------- file-path guard trigger (plan step 2.2)
+@pytest.mark.parametrize("path,line,fires", [
+    ("gradio/utils.py", "    if any(is_in_or_equal(path, b) for b in blocked_paths):", True),
+    ("server/handlers.py", "    validate_path_is_safe(artifact_path)", True),
+    ("src/event.ts", "const DOT_SEGMENT_RE = /(?:^|\\/)\\.{1,2}(?:\\/|$)/", True),
+    ("app/files.py", "    return send_file(safe_join(ROOT, name))", True),
+    ("app/files.py", "    path = os.path.join(base, name)", False),          # a plain join is not a guard
+    ("src/app.js", "const views = path.join(__dirname, '../views')", False),  # a relative path is not a `..` check
+    ("tests/test_files.py", "    assert not is_path_safe('../x')", False),    # tests are skipped
+    ("src/files.js", "// allowed_paths are checked in the router", False),     # comments are skipped
+])
+def test_path_guard_trigger(path, line, fires):
+    f = extract(Change.from_text(diff(path, f"@@ -1,1 +1,1 @@\n-{line}\n+x = 1\n")))
+    assert ("checks.path_guard" in f["flags"]) is fires
+
+
+def test_path_guard_trigger_adds_the_two_user_test():
+    assert "authz_two_user_tests" in load_catalogue(POLICY_FILE).triggered_by(["checks.path_guard"])
