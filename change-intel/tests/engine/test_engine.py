@@ -182,30 +182,6 @@ def settings(tmp_path, monkeypatch):
     return s
 
 
-BASE_VERDICT = {"security_relevant": True, "risk_level": "medium", "categories": [], "explanation": "x",
-                "control_touched": "the populate() $where check"}
-
-
-@pytest.mark.parametrize("label", ["security_fix", "security_neutral", "not_security", None])
-def test_looser_direction_makes_a_weakening(label):
-    """Plan step 2.3: a control the model itself calls looser is a weakening, whatever label it picked."""
-    v = validate_verdict(BASE_VERDICT | {"direction": "looser", "change_type": label})
-    assert v["change_type"] == "weakens_control" and v["direction"] == "looser"
-    assert v["change_type_from_direction"] == (label or "none given")
-
-
-@pytest.mark.parametrize("direction", ["stricter", "same", "no_control", "sideways", None])
-def test_other_directions_never_change_the_label(direction):
-    for label in ("weakens_control", "security_fix", "security_neutral"):
-        v = validate_verdict(BASE_VERDICT | {"direction": direction, "change_type": label})
-        assert v["change_type"] == label and "change_type_from_direction" not in v
-
-
-def test_looser_without_a_named_control_changes_nothing():
-    v = validate_verdict(BASE_VERDICT | {"control_touched": "none", "direction": "looser", "change_type": "not_security"})
-    assert v["change_type"] == "not_security"
-
-
 SUBMIT = {"name": "submit_assessment", "arguments": {
     "security_relevant": True, "risk_level": "critical",
     "categories": [{"name": "data_access", "confidence": 0.9,
@@ -297,7 +273,7 @@ def test_forced_json_verdict_when_model_never_calls_the_tool(settings):
     fake = FakeProvider([{"text": "Looks risky."}, {"text": "Still thinking."}, {"text": answer}])
     a, meta = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
     assert a["risk_level"] == "critical" and a["errors"] == [] and a["change_type"] == "weakens_control"
-    assert fake.requests[-1]["format"]["required"][:4] == ["what_changed", "control_touched", "direction", "change_type"]
+    assert fake.requests[-1]["format"]["required"][:3] == ["what_changed", "control_touched", "change_type"]
     assert meta["trace"][-1]["step"] == "forced_json"
 
 

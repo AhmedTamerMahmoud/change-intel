@@ -22,8 +22,6 @@ SCHEMA_VERSION = 1
 CHANGE_TYPES = ("weakens_control", "security_fix", "security_neutral", "not_security")
 # Change types that set the risk to at least medium (a security fix must be reviewed and its tests re-run).
 REVIEW_CHANGE_TYPES = ("weakens_control", "security_fix")
-# The model's before/after answer for the control it names (plan step 2.3).
-DIRECTIONS = ("looser", "stricter", "same", "no_control")
 
 
 def risk_rank(level: str) -> int:

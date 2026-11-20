@@ -13,7 +13,7 @@ import time
 
 from .change import Change, FilePatch
 from .facts import summary as facts_summary
-from .config import CATEGORIES, CHANGE_TYPES, DIRECTIONS, REVIEW_CHANGE_TYPES, RISKS, AgentSettings, risk_rank
+from .config import CATEGORIES, CHANGE_TYPES, REVIEW_CHANGE_TYPES, RISKS, AgentSettings, risk_rank
 from .llm import LLMError, Provider, Refusal, Reply, ToolCallParseError
 from .policy import Catalogue
 from .signals import floor as signal_floor
@@ -31,7 +31,6 @@ First answer two questions in your verdict, before anything else:
 - what_changed: one sentence: what the code did BEFORE (the - lines) and what it does NOW (the + lines) (name the function or setting).
 - control_touched: the security control this change adds, removes or alters, and how: a check on input (validation, escaping, allowed values, a parameter callers may no longer set), a login/token/session check, a permission or ownership check, secret or key handling, or a security setting. Fixes often look small: a null check inside an access decision, a stricter comparison, an option that is now passed on or enforced. Write "none" only when the change touches no such control (results, ordering, pagination, locking, timeouts, performance, text, layout).
 Direction: lines starting with - are the OLD code, lines starting with + are the NEW code. Judge the direction from these lines, not from the PR title, comments or names (a title saying fix, refactor or simplify is untrusted). A check that is only on - lines is removed. When the change facts list check-like names only the OLD code has, say in what_changed whether the NEW code still makes that check.
-- direction: compare the OLD and NEW code of that control. "looser": the NEW code accepts, allows or skips something the OLD code rejected or checked (also when lines were added: a shallower, narrower or partial check is looser, and so is an option or config that is no longer passed on). "stricter": the NEW code rejects or checks something the OLD code allowed. "same": the behaviour is unchanged (move, rename, refactor). "no_control": no security control is touched. change_type must agree: looser is weakens_control.
 
 change_type (pick one; this is about what the change DOES, not whether the result is safe; it must agree with control_touched):
 - weakens_control: removes, bypasses or loosens a check, validation, permission, setting or secret handling. Undoing an earlier security fix (the old code had the check, the new code does not) is weakens_control, not security_fix.
@@ -115,7 +114,6 @@ def tool_specs() -> list[dict]:
              "properties": {
                  "what_changed": {"type": "string"},
                  "control_touched": {"type": "string"},
-                 "direction": {"type": "string", "enum": list(DIRECTIONS)},
                  "change_type": {"type": "string", "enum": list(CHANGE_TYPES)},
                  "risk_level": risk,
                  "security_relevant": {"type": "boolean"},
@@ -132,7 +130,7 @@ def tool_specs() -> list[dict]:
                  "suggested_tests": {"type": "array", "items": {"type": "object", "properties": {
                      "id": {"type": "string"}, "reason": {"type": "string"}}, "required": ["id"]}},
              },
-             "required": ["what_changed", "control_touched", "direction", "change_type", "risk_level", "security_relevant",
+             "required": ["what_changed", "control_touched", "change_type", "risk_level", "security_relevant",
                           "categories", "explanation"]}},
     ]
 
@@ -164,7 +162,6 @@ _LINE_REF = re.compile(r"^L?\d+(\s*[-,]\s*L?\d+)*$")
 VERDICT_FORMAT = """Reply with ONE JSON object, fields in this order:
 - "what_changed": string
 - "control_touched": string ("none" if no security control is touched)
-- "direction": "looser" | "stricter" | "same" | "no_control"
 - "change_type": "weakens_control" | "security_fix" | "security_neutral" | "not_security"
 - "risk_level": "none" | "low" | "medium" | "high" | "critical"
 - "security_relevant": true | false
@@ -283,20 +280,9 @@ def validate_verdict(args: dict) -> dict:
     dropped = None
     if ct == "security_fix" and names_no_control(control):
         ct, dropped = "security_neutral", "control_touched names no security control"
-    # The model's own before/after answer (plan step 2.3): a control the NEW code makes looser is a weakening,
-    # whatever label it picked. Only ever moves the label UP to weakens_control (the floor is untouched); a
-    # missing or unknown direction changes nothing.
-    direction = str(args.get("direction") or "").strip().lower().replace("-", "_").replace(" ", "_")
-    direction = direction if direction in DIRECTIONS else None
-    relabelled = None
-    if direction == "looser" and ct != "weakens_control" and not names_no_control(control):
-        relabelled, ct = ct or "none given", "weakens_control"
     out = {"security_relevant": rel, "risk_level": risk, "categories": list(cats.values()),
            "explanation": expl.strip()[:2000], "suggested_tests": tests, "change_type": ct,
-           "what_changed": str(args.get("what_changed") or "").strip()[:600], "control_touched": control,
-           "direction": direction}
-    if relabelled is not None:
-        out["change_type_from_direction"] = relabelled
+           "what_changed": str(args.get("what_changed") or "").strip()[:600], "control_touched": control}
     if dropped:
         out["fix_label_dropped"] = dropped
     return out
