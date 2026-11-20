@@ -433,6 +433,13 @@ after (a model "looser / stricter" question was tried, 53/66, reverted). Full de
 fallbacks: detection 96.8%, false alarms 3.9%, category F1 0.870, risk within one 97.9%, test recall 92.6%, $1.27
 (`20261120-125215_openrouter-z-ai-glm-4.7.json`); same 129 cases as 2.1: no harm. Rules only on 144: 65.6 / 0.0 / 0.794 /
 81.2 / 74.3 (`20261120-120700_none.json`). Remaining revert misses need knowledge outside the diff.
+**Plan step 2.2 (20 Nov, test selection; Abdelrahman's step, team to review):** new deterministic flag `checks.access`
+(an access-check name such as permission / role / admin / owner / login only the old or only the new code has) triggers
+`authz_two_user_tests`; `dast_zap_baseline` is now also selected for `data_access` (the open test-policy decision: team to
+confirm). Dev 144, GLM-4.7, 3 passes, 0 fallbacks: **test recall 94.0%** (was 92.6%; target 95% not met), detection 95.7%,
+false alarms 3.3%, category F1 0.864, risk within one 97.0%, $1.27 (`20261120-135124_openrouter-z-ai-glm-4.7.json`). ZAP misses
+8 -> 0; access-test misses 24 -> 26 from model variance (keystone called `not_security` this run). Rules only: test recall
+74.3 -> 80.6%, nothing else changed (`20261120-135105_none.json`).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
