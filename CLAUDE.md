@@ -72,7 +72,7 @@ change-intel/
   policy/tests.toml           test catalogue: 3 baseline + 24 added tests, by category, risk and change facts
   ci/                         GitHub Actions templates, gate/guard scripts, two-user authz tester
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
-  benchmark/                  158 labelled cases, scorer, labelling guide, results/
+  benchmark/                  191 labelled cases, scorer, labelling guide, results/
   feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
   tests/                      engine + rules tests
 ```
@@ -165,9 +165,10 @@ Demo: see `change-intel/demo/README.md`. CI integration: `change-intel/ci/README
 
 ## 5. Benchmark and metrics
 
-158 cases (each a `change.patch` + `case.toml` with labels and source URL): 59 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs),
-50 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 31 benign real
-commits, 18 decoys (look risky, are safe). Split: **113 dev / 45 holdout.** (All results quoted below before 18 Nov are on the 107-case dev set.)
+191 cases (each a `change.patch` + `case.toml` with labels and source URL): 59 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs),
+50 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 50 benign real
+commits, 32 decoys (look risky, are safe; 19 benign + 14 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
+Split: **129 dev / 62 holdout** (31 harmless holdout cases). (Results before 20 Nov are on 113 dev cases, before 18 Nov on 107.)
 Labelling guide: `change-intel/benchmark/README.md`.
 
 | Metric | Target |
@@ -340,10 +341,10 @@ category F1 0.798, risk within one 82.3%, test recall 79.5%.
 
 **Remaining gaps:** false alarms are a few ordinary bug fixes / decoys labelled `security_fix`; CVE fixes
 have the lowest category F1 (0.75).
-Labels flagged for review by the benchmark owner (not changed): ghost-private-fields, nodebb-api-token,
-webgoat-admin-permitall, webgoat-log-credentials, flask-ci-secrets-on-pr, parse-server-proto-pollution,
-struts-csrf, sequelize-replacements, label-studio-secret-key, flask-md5-passwords (dependencies not labelled),
-decoy-flask-rename-login-required, decoy-express-healthz-cors. Open test-policy
+The 12 labels flagged for review were decided 20 Nov (plan step 1.2, reason in each `case.toml` as `label_review`):
+3 changed (webgoat-admin-permitall + authentication; flask-ci-secrets-on-pr high -> medium, crypto_secrets dropped;
+struts-csrf security_config dropped), 11 kept. Rules-only dev on the new labels: category F1 0.812, test recall
+80.2% (other measures unchanged, `20261120-091045_none.json`). Open test-policy
 decision: add `data_access` to `dast_zap_baseline` (not made).
 
 **Holdout (45 cases), scored once with qwen3:8b (16 Nov, 3 repeats, `main` a6e3c9e, laptop RTX 5050 8 GB).**
@@ -406,6 +407,25 @@ the old tool loop on the 107 old cases scored 99.1 / 4.8 / 0.845 / 98.1 / 95.1, 
 An optional area classifier (`agent.classify_areas`, default off) was tested on the same cases, 3 passes: detection 96.2%,
 category F1 0.837, test recall 94.6%, +13% cost, 1 fallback. No gain, so it stays off. The OpenRouter request timeout
 is now 90 s (GLM has random slow spikes of 100-300 s). The holdout was not rerun.
+**Plan step 1.1 (20 Nov, branch `claude/kind-galileo-4yz0gj`):** GLM-4.7 rerun on dev with the current code
+(`main` bf26b41, includes the evidence `"lines"` prompt change), 113 cases, 3 passes, 0 fallbacks: detection 97.0%,
+false alarms 0.9%, category F1 0.834, risk within one 97.6%, test recall 94.0%, same risk in all runs 93.8%, CVE fixes
+raised 94.6%, $0.92 (file `20261120-072747_openrouter-z-ai-glm-4.7.json`). Within about one point of the 18 Nov run on
+every measure (fewer false alarms, slightly lower detection). Rules only unchanged (`20261120-072704_none.json`).
+**Plan step 1.4 baseline (20 Nov, after 1.2 labels and 1.3 cases; dev = 129 cases):** GLM-4.7, 3 passes, 0 fallbacks:
+detection 97.4%, false alarms 5.2%, category F1 0.859, risk within one 98.2%, test recall 94.9%, same risk in all runs
+93.0%, CVE fixes raised 95.3%, $1.04, 12.2 s per case (`20261120-092602_openrouter-z-ai-glm-4.7_relabelled.json`: same
+runs rescored after one new case was relabelled benign -> decoy; raw file `..._092602_...json`). Rules only: 70.5% / 0.0% /
+0.808 / 84.5% / 80.5% (`20261120-104543_none.json`). False alarms are 8 of 153 harmless runs: `decoy-express-pin-actions`
+medium 3/3 (it was low 3/3 in the 1.1 run, same code: model variance), `decoy-pydantic-bytesize-dos-cap` medium 3/3,
+`decoy-flask-subprocess-timeout` and `decoy-flask-tf-private-bucket` 1/3 each. This is the baseline for plan steps 2-5.
+**Plan step 2.1 (20 Nov, security areas):** dependency path rules are firm only when the change touches nothing but
+dependency files (new rule option `hint_unless_alone`; a manifest edited next to code is a hint), `path-input-surface`
+is a hint, and the prompt gives one example per area. Hints keep the floor and select the same tests. GLM-4.7, 3 passes,
+0 fallbacks: detection 97.0%, false alarms 5.2%, **category F1 0.896** (was 0.859), risk within one 97.7%, test recall
+93.2% (was 94.9%), same risk in all runs 91.5%, $1.09 (`20261120-105653_openrouter-z-ai-glm-4.7.json`). Rules only:
+category F1 0.808 -> 0.836, everything else unchanged (`20261120-105508_none.json`). The test-recall dip is model-side
+(two `not_security` runs; openrefine named `data_access`, which does not trigger the ZAP baseline: plan step 2.2).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

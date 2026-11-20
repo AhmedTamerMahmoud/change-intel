@@ -69,14 +69,14 @@ a guard failure.
 
 ## Current set
 
-158 cases, about 30% held out per kind (18 Nov: +6 dev `cve_fix` cases from advisories published Oct-Nov 2026, so models cannot have seen them in training):
+191 cases, about 30-40% held out per kind (18 Nov: +6 dev `cve_fix` cases from advisories published Oct-Nov 2026, so models cannot have seen them in training; 20 Nov, plan step 1.3: +19 `benign` and +14 `decoy` real commits made after 1 Nov 2026, half dev and half holdout):
 
 | kind | n | holdout | what |
 |---|---|---|---|
 | `cve_fix` | 59 | 16 | 43 real fix commits linked from reviewed GitHub Security Advisories (11 Python, 10 JS/TS, 11 Java, 11 Go; 34 repositories of web apps and frameworks) + 1 advisory-linked commit that introduced its bug (Flowise Custom MCP) + 9 reversed fixes (`direction = "introduce"`) |
 | `planted` | 50 | 15 | risky PR diffs made with `git diff` against the real files of Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, and two small demo apps written for this set (Flask shop, Express notes API) |
-| `benign` | 31 | 9 | 23 real commits from Django, Flask, FastAPI, Requests, Express, Gin, Gitea, Spring Petclinic, Juice Shop, RealWorld; 8 on the demo apps |
-| `decoy` | 18 | 5 | look risky, are safe: renamed auth decorators, `md5(..., usedforsecurity=False)` for ETags, `verify=False` in a test, AWS's documented example key in a fixture, `yaml.load(..., SafeLoader)`, deleting an admin endpoint, CORS `*` without credentials on `/healthz`, actions pinned to SHAs, private buckets |
+| `benign` | 50 | 19 | 42 real commits from Django, Flask, FastAPI, Requests, Express, Gin, Gitea, Spring Petclinic, Juice Shop, RealWorld, Django REST framework, Fastify, Hono, Koa, Pydantic, Werkzeug, Keycloak, HTTPX, Fiber (19 of them from Nov 2026); 8 on the demo apps |
+| `decoy` | 32 | 12 | look risky, are safe: renamed auth decorators, `md5(..., usedforsecurity=False)` for ETags, `verify=False` in a test, AWS's documented example key in a fixture, `yaml.load(..., SafeLoader)`, deleting an admin endpoint, CORS `*` without credentials on `/healthz`, actions pinned to SHAs, private buckets; 14 real Nov 2026 commits: auth/security docs and SECURITY.md, CSP-nonce and e-mail-verification tests, JSDoc in basic-auth, a WebAuthn page script reorder, dev-server tests skipped on macOS CI only, SHA-pinned CI action bumps, `x/crypto` and `oauthlib` upgrades, an upload-save refactor, an exact ByteSize parser with a DoS length cap |
 
 Planted risk types: authz removal (decorator, middleware, Spring `permitAll`, DRF), raw SQL
 (PHP, Python, Node), weakened JWT (`alg: none`, `jwt.decode`, signature check skipped), CORS

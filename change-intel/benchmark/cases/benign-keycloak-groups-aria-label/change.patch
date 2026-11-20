@@ -1,0 +1,61 @@
+From a6b68af760e829235127b1cf6b5c03d670a41c27
+Subject: Name the direct membership checkboxes in the Account Console Groups page (#54773)
+
+diff --git a/js/apps/account-ui/maven-resources/theme/keycloak.v3/account/messages/messages_en.properties b/js/apps/account-ui/maven-resources/theme/keycloak.v3/account/messages/messages_en.properties
+index 55cc569..748b285 100644
+--- a/js/apps/account-ui/maven-resources/theme/keycloak.v3/account/messages/messages_en.properties
++++ b/js/apps/account-ui/maven-resources/theme/keycloak.v3/account/messages/messages_en.properties
+@@ -24,6 +24,7 @@ signOut=Sign out
+ options=Options
+ linkedEmpty=No linked providers
+ directMembership=Direct membership
++groupDirectMembership=Direct membership of {{path}}
+ accept=Accept
+ error-invalid-length-too-short='{{0}}' must have minimal length of {{1}}.
+ resourceSharedWith_one=Resource is shared with <0>{{username}}</0>
+diff --git a/js/apps/account-ui/src/groups/Groups.tsx b/js/apps/account-ui/src/groups/Groups.tsx
+index c84135d..905b9fc 100644
+--- a/js/apps/account-ui/src/groups/Groups.tsx
++++ b/js/apps/account-ui/src/groups/Groups.tsx
+@@ -125,6 +125,9 @@ export const Groups = () => {
+                   >
+                     <Checkbox
+                       id={`${appIndex}-checkbox-directMembership`}
++                      aria-label={t("groupDirectMembership", {
++                        path: group.path,
++                      })}
+                       isChecked={group.id != null}
+                       isDisabled={true}
+                     />
+diff --git a/js/apps/account-ui/test/groups.spec.ts b/js/apps/account-ui/test/groups.spec.ts
+index cb08eff..2587d83 100644
+--- a/js/apps/account-ui/test/groups.spec.ts
++++ b/js/apps/account-ui/test/groups.spec.ts
+@@ -45,4 +45,27 @@ test.describe("Groups", () => {
+       page.locator("#groups-list li").filter({ hasText: /\/\S+$/ }),
+     ).toHaveCount(4);
+   });
++
++  test("names each direct membership checkbox after its group", async ({
++    page,
++  }) => {
++    await using testBed = await createTestBed(groupsRealm);
++    await waitForRealmReady();
++
++    await login(page, testBed.realm, "alice", "alice");
++    await page.getByTestId("groups").click();
++
++    await expect(
++      page.getByRole("checkbox", {
++        name: "Direct membership of /one",
++        exact: true,
++      }),
++    ).toBeVisible();
++    await expect(
++      page.getByRole("checkbox", {
++        name: "Direct membership of /one/subgroup",
++        exact: true,
++      }),
++    ).toBeVisible();
++  });
+ });

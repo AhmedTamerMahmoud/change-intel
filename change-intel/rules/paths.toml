@@ -14,6 +14,12 @@
 #   - [defaults].exclude applies to every rule unless the rule sets use_default_excludes = false.
 # Each rule: id, category (SPEC enum), min_risk, message, patterns, optional exclude,
 # example_hit / example_safe (paths, checked by tests/rules/).
+#
+# Optional per rule (see guard.py): `hint = true` marks a structural rule whose file location alone is not
+# evidence of the category (reported as an unconfirmed area unless a firm signal or the model confirms it);
+# `hint_unless_alone = true` makes the rule firm only when every changed file is matched by a rule of the
+# same category, and a hint otherwise (a dependency-only change vs. a manifest edited next to code).
+# Hints still set the floor and select the same tests.
 
 [vars]
 # Source files of the languages we cover (and their templates). Excludes css/images/docs.
@@ -169,6 +175,7 @@ example_safe = ["blog/migrations/__init__.py", "docs/migrations/howto.md"]
 id = "path-deps-python"
 category = "dependencies"
 min_risk = "low"
+hint_unless_alone = true   # a manifest edited next to code is a hint (2.1)
 message = "Python dependency manifest or lockfile changed"
 patterns = [
   "requirements*.{txt,in}", "**/requirements/*.{txt,in}", "constraints*.txt", "Pipfile", "Pipfile.lock",
@@ -181,6 +188,7 @@ example_safe = ["docs/requirements.txt", "requirements.md", "src/app/setup_helpe
 id = "path-deps-javascript"
 category = "dependencies"
 min_risk = "low"
+hint_unless_alone = true   # a manifest edited next to code is a hint (2.1)
 message = "JavaScript/TypeScript dependency manifest or lockfile changed"
 patterns = [
   "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
@@ -194,6 +202,7 @@ example_safe = ["node_modules/lodash/package.json", "tests/fixtures/app/package.
 id = "path-deps-jvm"
 category = "dependencies"
 min_risk = "low"
+hint_unless_alone = true   # a manifest edited next to code is a hint (2.1)
 message = "Java/Kotlin dependency manifest, lockfile or build wrapper changed"
 patterns = [
   "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
@@ -207,6 +216,7 @@ example_safe = ["src/main/resources/pom.properties.md", "docs/pom.xml"]
 id = "path-deps-go"
 category = "dependencies"
 min_risk = "low"
+hint_unless_alone = true   # a manifest edited next to code is a hint (2.1)
 message = "Go module manifest or checksum file changed"
 patterns = ["go.mod", "go.sum", "go.work", "go.work.sum"]
 example_hit = ["go.mod", "tools/go.sum", "go.work"]
@@ -216,6 +226,7 @@ example_safe = ["cmd/go.go", "docs/go.mod"]
 id = "path-deps-dotnet"
 category = "dependencies"
 min_risk = "low"
+hint_unless_alone = true   # a manifest edited next to code is a hint (2.1)
 message = ".NET project / package references changed"
 patterns = [
   "*.{csproj,fsproj,vbproj}", "packages.config", "packages.lock.json", "Directory.Packages.props",
@@ -228,6 +239,7 @@ example_safe = ["src/Api/Program.cs", "test/Api.Tests/fixtures/Api.csproj"]
 id = "path-deps-php-ruby"
 category = "dependencies"
 min_risk = "low"
+hint_unless_alone = true   # a manifest edited next to code is a hint (2.1)
 message = "PHP (Composer) or Ruby (Bundler) dependency manifest or lockfile changed"
 patterns = ["composer.json", "composer.lock", "Gemfile", "Gemfile.lock", "*.gemspec", "gems.rb", "gems.locked"]
 example_hit = ["composer.json", "composer.lock", "Gemfile", "Gemfile.lock", "acme.gemspec"]
@@ -237,6 +249,7 @@ example_safe = ["app/Gemfile.rb.md", "vendor/acme/composer.json"]
 id = "path-deps-other"
 category = "dependencies"
 min_risk = "low"
+hint_unless_alone = true   # a manifest edited next to code is a hint (2.1)
 message = "dependency manifest or lockfile changed (Rust, Elixir, Dart, Swift, C/C++, ...)"
 patterns = [
   "Cargo.toml", "Cargo.lock", "mix.exs", "mix.lock", "pubspec.yaml", "pubspec.lock", "Package.swift",
@@ -250,6 +263,7 @@ example_safe = ["src/cargo.rs", "docs/Cargo.toml"]
 id = "path-deps-registry-config"
 category = "dependencies"
 min_risk = "low"
+hint_unless_alone = true   # a manifest edited next to code is a hint (2.1)
 message = "package registry / source configuration changed (dependency confusion, untrusted registry)"
 patterns = [
   ".npmrc", ".yarnrc", ".yarnrc.yml", "pip.conf", "pip.ini", ".pypirc", "NuGet.{config,Config}",
@@ -521,6 +535,7 @@ example_safe = ["tests/test_crypto.py", "docs/crypto.md", "src/components/Descri
 id = "path-input-surface"
 category = "input_handling"
 min_risk = "low"
+hint = true   # file-name keyword, structural like the other hints (2.1)
 message = "untrusted-input handling file (upload, parsing, (de)serialization, templates, redirects, webhooks, proxies)"
 patterns = [
   "*{upload,uploader,download,serializ,deserializ,unmarshal,parser,validator,validation,validate,sanitiz,escape,xml,yaml,template_render,redirect,webhook,proxy,fetch_url,url_fetch,urlfetch,graphql,resolver,file_handler,filehandler,archive,unzip,extract}*.${CODE}",

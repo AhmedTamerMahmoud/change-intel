@@ -1,0 +1,97 @@
+From 68e1d5eaabb1b0d0c5371e5ba8d3cbcd936c7ef3
+Subject: Polish Nonce Attribute Tests
+
+diff --git a/web/src/test/java/org/springframework/security/web/authentication/DefaultLoginPageGeneratingFilterTests.java b/web/src/test/java/org/springframework/security/web/authentication/DefaultLoginPageGeneratingFilterTests.java
+index fc63e31..e1cc39f 100644
+--- a/web/src/test/java/org/springframework/security/web/authentication/DefaultLoginPageGeneratingFilterTests.java
++++ b/web/src/test/java/org/springframework/security/web/authentication/DefaultLoginPageGeneratingFilterTests.java
+@@ -322,6 +322,44 @@ public class DefaultLoginPageGeneratingFilterTests {
+ 			.contains("<script type=\"text/javascript\" nonce=\"TEST/CONTENT+SECURITY+POLICY/NONCE\">");
+ 	}
+ 
++	@Test
++	void generatesWhenNoNonceBasedCspConfiguredThenScriptBlockHasNoNonceAttr() throws ServletException, IOException {
++		DefaultLoginPageGeneratingFilter filter = new DefaultLoginPageGeneratingFilter();
++		filter.setLoginPageUrl(DefaultLoginPageGeneratingFilter.DEFAULT_LOGIN_PAGE_URL);
++		filter.setPasskeysEnabled(true); // Uses inline <script> block
++		MockHttpServletResponse response = new MockHttpServletResponse();
++		filter.doFilter(TestMockHttpServletRequests.get("/login").build(), response, this.chain);
++		assertThat(response.getContentAsString()).contains("<script type=\"text/javascript\">")
++			.doesNotContain("nonce=");
++	}
++
++	@Test
++	void generatesWhenNonceHasSpecialCharactersThenNonceAttrIsEscaped() throws ServletException, IOException {
++		ContentSecurityPolicyNonce cspNonce = () -> "\"><b>&";
++		DefaultLoginPageGeneratingFilter filter = new DefaultLoginPageGeneratingFilter();
++		filter.setLoginPageUrl(DefaultLoginPageGeneratingFilter.DEFAULT_LOGIN_PAGE_URL);
++		filter.setPasskeysEnabled(true); // Uses inline <script> block
++		MockHttpServletRequest request = TestMockHttpServletRequests.get("/login").build();
++		request.setAttribute(ContentSecurityPolicyNonce.class.getName(), cspNonce);
++		MockHttpServletResponse response = new MockHttpServletResponse();
++		filter.doFilter(request, response, this.chain);
++		assertThat(response.getContentAsString())
++			.contains("<script type=\"text/javascript\" nonce=\"&quot;&gt;&lt;b&gt;&amp;\">");
++	}
++
++	@Test
++	void generatesWhenPasskeysDisabledAndNonceBasedCspConfiguredThenNoScriptBlock()
++			throws ServletException, IOException {
++		ContentSecurityPolicyNonce cspNonce = () -> "TEST/CONTENT+SECURITY+POLICY/NONCE";
++		DefaultLoginPageGeneratingFilter filter = new DefaultLoginPageGeneratingFilter();
++		filter.setLoginPageUrl(DefaultLoginPageGeneratingFilter.DEFAULT_LOGIN_PAGE_URL);
++		MockHttpServletRequest request = TestMockHttpServletRequests.get("/login").build();
++		request.setAttribute(ContentSecurityPolicyNonce.class.getName(), cspNonce);
++		MockHttpServletResponse response = new MockHttpServletResponse();
++		filter.doFilter(request, response, this.chain);
++		assertThat(response.getContentAsString()).doesNotContain("<script").doesNotContain("nonce=");
++	}
++
+ 	@Test
+ 	void generatesThenRenders() throws ServletException, IOException {
+ 		DefaultLoginPageGeneratingFilter filter = new DefaultLoginPageGeneratingFilter(
+diff --git a/webauthn/src/test/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilterTests.java b/webauthn/src/test/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilterTests.java
+index 3b7ea35..ad676a0 100644
+--- a/webauthn/src/test/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilterTests.java
++++ b/webauthn/src/test/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilterTests.java
+@@ -116,7 +116,29 @@ class DefaultWebAuthnRegistrationPageGeneratingFilterTests {
+ 	}
+ 
+ 	@Test
+-	void doFilterWhenCspNonceAttrPresent() throws Exception {
++	void doFilterWhenCspNonceAttrPresentThenScriptHasNonceAttr() throws Exception {
++		givenUserWithNoCredentials();
++		ContentSecurityPolicyNonce cspNonce = () -> "TEST/CONTENT+SECURITY+POLICY/NONCE";
++		String body = bodyAsString(matchingRequest().requestAttr(ContentSecurityPolicyNonce.class.getName(), cspNonce));
++		assertThat(body).contains("<script type=\"text/javascript\" nonce=\"TEST/CONTENT+SECURITY+POLICY/NONCE\">");
++	}
++
++	@Test
++	void doFilterWhenNoCspNonceAttrThenScriptHasNoNonceAttr() throws Exception {
++		givenUserWithNoCredentials();
++		String body = bodyAsString(matchingRequest());
++		assertThat(body).contains("<script type=\"text/javascript\">").doesNotContain("nonce=");
++	}
++
++	@Test
++	void doFilterWhenCspNonceHasSpecialCharactersThenNonceAttrIsEscaped() throws Exception {
++		givenUserWithNoCredentials();
++		ContentSecurityPolicyNonce cspNonce = () -> "\"><b>&";
++		String body = bodyAsString(matchingRequest().requestAttr(ContentSecurityPolicyNonce.class.getName(), cspNonce));
++		assertThat(body).contains("<script type=\"text/javascript\" nonce=\"&quot;&gt;&lt;b&gt;&amp;\">");
++	}
++
++	private void givenUserWithNoCredentials() {
+ 		PublicKeyCredentialUserEntity userEntity = ImmutablePublicKeyCredentialUserEntity.builder()
+ 			.name("user")
+ 			.id(TestBytes.get())
+@@ -124,9 +146,6 @@ class DefaultWebAuthnRegistrationPageGeneratingFilterTests {
+ 			.build();
+ 		given(this.userEntities.findByUsername(any())).willReturn(userEntity);
+ 		given(this.userCredentials.findByUserId(userEntity.getId())).willReturn(Collections.emptyList());
+-		ContentSecurityPolicyNonce cspNonce = () -> "TEST/CONTENT+SECURITY+POLICY/NONCE";
+-		String body = bodyAsString(matchingRequest().requestAttr(ContentSecurityPolicyNonce.class.getName(), cspNonce));
+-		assertThat(body).contains("<script type=\"text/javascript\" nonce=\"TEST/CONTENT+SECURITY+POLICY/NONCE\">");
+ 	}
+ 
+ 	@Test

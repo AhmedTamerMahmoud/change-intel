@@ -1,0 +1,98 @@
+From 1e40cc1354854b1a4a94ad1ccdc0f75c66ec7cb4
+Subject: Cache UTC `TzInfo` instance (#14256)
+
+diff --git a/pydantic-core/src/input/datetime.rs b/pydantic-core/src/input/datetime.rs
+index ebf2f2a..b4a0b56 100644
+--- a/pydantic-core/src/input/datetime.rs
++++ b/pydantic-core/src/input/datetime.rs
+@@ -4,6 +4,7 @@ use pyo3::prelude::*;
+ use pyo3::IntoPyObjectExt;
+ use pyo3::exceptions::PyValueError;
+ use pyo3::pyclass::CompareOp;
++use pyo3::sync::PyOnceLock;
+ use pyo3::types::PyDateAccess;
+ use pyo3::types::PyTimeAccess;
+ use pyo3::types::PyTuple;
+@@ -401,10 +402,7 @@ impl EitherTime<'_> {
+ 
+ fn time_as_tzinfo<'py>(py: Python<'py>, time: &Time) -> PyResult<Option<Bound<'py, PyTzInfo>>> {
+     match time.tz_offset {
+-        Some(offset) => {
+-            let tz_info: TzInfo = offset.try_into()?;
+-            Ok(Some(Bound::new(py, tz_info)?.into_any().cast_into()?))
+-        }
++        Some(offset) => Ok(Some(TzInfo::new(py, offset)?.into_bound(py).into_any().cast_into()?)),
+         None => Ok(None),
+     }
+ }
+@@ -729,18 +727,32 @@ pub fn float_as_duration(input: impl ToErrorValue, total_seconds: f64) -> ValRes
+ }
+ 
+ #[pyclass(module = "pydantic_core._pydantic_core", extends = PyTzInfo, frozen)]
+-#[derive(Clone)]
+ #[cfg_attr(debug_assertions, derive(Debug))]
+ pub struct TzInfo {
+     seconds: i32,
+ }
+ 
++static UTC_TZINFO: PyOnceLock<Py<TzInfo>> = PyOnceLock::new();
++
++impl TzInfo {
++    /// Create a `TzInfo` for the given offset in seconds.
++    pub fn new(py: Python<'_>, seconds: i32) -> PyResult<Py<Self>> {
++        if seconds == 0 {
++            Ok(UTC_TZINFO
++                .get_or_try_init(py, || Py::new(py, Self { seconds: 0 }))?
++                .clone_ref(py))
++        } else {
++            Py::new(py, Self::try_from(seconds)?)
++        }
++    }
++}
++
+ #[pymethods]
+ impl TzInfo {
+     #[new]
+     #[pyo3(signature = (seconds = 0.0))]
+-    fn py_new(seconds: f32) -> PyResult<Self> {
+-        Self::try_from(seconds.trunc() as i32)
++    fn py_new(py: Python<'_>, seconds: f32) -> PyResult<Py<Self>> {
++        Self::new(py, seconds.trunc() as i32)
+     }
+ 
+     #[allow(unused_variables)]
+@@ -809,7 +821,7 @@ impl TzInfo {
+     }
+ 
+     fn __deepcopy__(&self, py: Python, _memo: &Bound<'_, PyDict>) -> PyResult<Py<Self>> {
+-        Py::new(py, self.clone())
++        Self::new(py, self.seconds)
+     }
+ 
+     pub fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+diff --git a/pydantic-core/tests/test_tzinfo.py b/pydantic-core/tests/test_tzinfo.py
+index 9c59a86..2709880 100644
+--- a/pydantic-core/tests/test_tzinfo.py
++++ b/pydantic-core/tests/test_tzinfo.py
+@@ -239,6 +239,21 @@ def test_pickle(tz, pickler, unpickler, proto):
+     assert tz.utcoffset(None) == unpickled.utcoffset(None)
+ 
+ 
++def test_utc_instance_is_shared() -> None:
++    utc = TzInfo(0)
++    assert TzInfo(0) is utc
++    assert TzInfo() is utc
++    assert copy.copy(utc) is utc
++    assert copy.deepcopy(utc) is utc
++    assert pickle.loads(pickle.dumps(utc)) is utc
++
++    v = SchemaValidator(core_schema.datetime_schema())
++    assert v.validate_python('2015-10-21T15:28:00Z').tzinfo is utc
++    assert v.validate_python('2015-10-21T15:28:00+00:00').tzinfo is utc
++    assert v.validate_json('"2015-10-21T15:28:00Z"').tzinfo is utc
++    assert SchemaValidator(core_schema.time_schema()).validate_python('15:28:00Z').tzinfo is utc
++
++
+ def test_tzinfo_could_be_reused():
+     value = SchemaValidator(core_schema.datetime_schema()).validate_python('2015-10-21T15:28:00.000000+01:00')
+ 

@@ -1,0 +1,36 @@
+From 75ff8e3ea18485589816881c6278bc9783e56602
+Subject: fix(utils/types): keep JSONParsed cheap for non-recursive types (#5658)
+
+diff --git a/src/utils/types.test.ts b/src/utils/types.test.ts
+index 1b1ffd1..7a0d020 100644
+--- a/src/utils/types.test.ts
++++ b/src/utils/types.test.ts
+@@ -207,6 +207,13 @@ describe('JSONParsed', () => {
+       type Actual = JSONParsed<Deep>
+       expectTypeOf<Actual>().toEqualTypeOf<Deep>()
+     })
++
++    it('Should keep the parsed type of a self-referential object', () => {
++      type Tree = { children: Tree[] }
++      type Actual = JSONParsed<Tree>['children'][number]
++      expectTypeOf<Actual>().toEqualTypeOf<JSONParsed<Tree>>()
++      expectTypeOf<Actual>().not.toEqualTypeOf<JSONValue>()
++    })
+   })
+ 
+   describe('Set/Map', () => {
+diff --git a/src/utils/types.ts b/src/utils/types.ts
+index 66ccf64..97ce840 100644
+--- a/src/utils/types.ts
++++ b/src/utils/types.ts
+@@ -100,8 +100,8 @@ type JSONParsedStep<T, TError, TSeen> = T extends {
+                   [
+                     K in keyof OmitSymbolKeys<T> as IsInvalid<T[K]> extends true ? never : K
+                   ]: boolean extends IsInvalid<T[K]>
+-                    ? JSONParsedInner<T[K], TError, TSeen> | undefined
+-                    : JSONParsedInner<T[K], TError, TSeen>
++                    ? JSONParsedInner<T[K], TError, never> | undefined
++                    : JSONParsedInner<T[K], TError, never>
+                 }
+             : T extends unknown
+               ? T extends TError

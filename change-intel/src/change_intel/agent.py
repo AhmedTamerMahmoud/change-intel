@@ -43,17 +43,17 @@ security_relevant = true for anything medium or above, and for any change to a s
 Look-alikes are NOT vulnerabilities: md5/sha1 for cache keys or ETags, verify=False inside tests, documented example keys in fixtures, yaml.safe_load / SafeLoader, CORS "*" without credentials on a health endpoint, removing an endpoint, actions pinned to SHAs. Judge what the code does, not what names look like.
 
 Categories (area of the CONTROL; usually ONE, primary first; add a second only with its own evidence; do not add one just because user input exists or a file looks related):
-- authentication: login, sessions, tokens/JWT verification, MFA, password storage and reset, login rate limits
-- authorization: who may reach or read what: access checks, roles, ownership (IDOR), ACLs, IAM/RBAC grants, route or path allow/block lists, filters that protect URLs, private or hidden fields exposed to other users
-- data_access: how a SQL/NoSQL query is built (concatenation, raw queries, ORM escaping, query parameters), connection strings. Not ordinary use of an ORM.
-- input_handling: untrusted input reaching a dangerous operation in APPLICATION code: command, code, template, XXE, path traversal, SSRF, XSS, prototype pollution, deserialization, uploads. Not for Dockerfiles, CI workflows or settings files: use their own category.
-- crypto_secrets: TLS verification, hashing, signing keys, hardcoded or leaked secrets
-- dependencies: manifest/lockfile changes that pin or add a vulnerable version
-- infrastructure_iac: Terraform, Kubernetes, Helm, compose exposure and privileges
-- containers: Dockerfile/image: user, base image, downloads, baked secrets
-- ci_cd_pipeline: CI triggers, permissions, secrets, untrusted checkout, script injection
-- security_config: ONLY explicit security settings: CORS, cookie flags, security headers, CSRF settings, debug flags, TLS options. NOT general configuration, routing, database settings, feature flags or application logic.
-- logging_errors: secrets/PII in logs, stack traces or internals sent to clients
+- authentication: login, sessions, tokens/JWT verification, MFA, password storage and reset, login rate limits. E.g. an API-token lookup that accepts tokens it never issued.
+- authorization: who may reach or read what: access checks, roles, ownership (IDOR), ACLs, IAM/RBAC grants, route or path allow/block lists, filters that protect URLs, private or hidden fields exposed to other users. E.g. a middleware that protects /admin but can be skipped with /Admin or /./admin (who may reach the URL, not input_handling).
+- data_access: how a SQL/NoSQL query is built (concatenation, raw queries, ORM escaping, query parameters), connection strings. Not ordinary use of an ORM. E.g. a where/filter object or query operator ($where, $regex, filter=field:value) taken from the request.
+- input_handling: untrusted input reaching a dangerous operation in APPLICATION code: command, code, template, XXE, path traversal, SSRF, XSS, prototype pollution, deserialization, uploads. Not for Dockerfiles, CI workflows or settings files: use their own category. E.g. a file name from the request joined into a path without normalising it.
+- crypto_secrets: TLS verification, hashing, signing keys and algorithms, key types, hardcoded or leaked secrets. E.g. a token verifier that accepts alg "none" or an HMAC secret where a public key is expected (also authentication).
+- dependencies: manifest/lockfile changes that pin or add a vulnerable version. E.g. a library pinned back to a release with a known advisory; not a manifest edited for tooling.
+- infrastructure_iac: Terraform, Kubernetes, Helm, compose exposure and privileges. E.g. a security group opened to 0.0.0.0/0.
+- containers: Dockerfile/image: user, base image, downloads, baked secrets. E.g. removing the USER line so the app runs as root.
+- ci_cd_pipeline: CI triggers, permissions, secrets, untrusted checkout, script injection. E.g. pull_request_target checking out the PR's code with a write token.
+- security_config: ONLY explicit security settings: CORS, cookie flags, security headers, CSRF settings, debug flags, TLS options. NOT general configuration, routing, database settings, feature flags or application logic. E.g. CORS that reflects any Origin with credentials.
+- logging_errors: secrets/PII in logs, stack traces or internals sent to clients, information disclosure. E.g. a password or token written to a log line.
 Confidence per category: 0.9 or more when the diff clearly shows that control changing; below 0.8 when it is only possible.
 
 Deterministic rule signals are listed for you. They set a risk floor you cannot lower; raise the risk or add categories when the code shows more. If a signal looks like a false positive, say so in the explanation.

@@ -1,0 +1,31 @@
+From 9e2e5a31e2ef2e8673d3c2a38d2a391dbf42cf23
+Subject: Fixed #37499 -- Clarified QuerySet.contains() error for unset primary keys.
+
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index e905372..5636839 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -1530,7 +1530,9 @@ class QuerySet(AltersData):
+         except AttributeError:
+             raise TypeError("'obj' must be a model instance.")
+         if not obj._is_pk_set():
+-            raise ValueError("QuerySet.contains() cannot be used on unsaved objects.")
++            raise ValueError(
++                "QuerySet.contains() cannot be used on objects without a primary key."
++            )
+         if self._result_cache is not None:
+             return obj in self._result_cache
+         return self.filter(pk=obj.pk).exists()
+diff --git a/tests/queries/test_contains.py b/tests/queries/test_contains.py
+index 2aa4bad..4707f55 100644
+--- a/tests/queries/test_contains.py
++++ b/tests/queries/test_contains.py
+@@ -10,7 +10,7 @@ class ContainsTests(TestCase):
+         cls.proxy_category = ProxyCategory.objects.create()
+ 
+     def test_unsaved_obj(self):
+-        msg = "QuerySet.contains() cannot be used on unsaved objects."
++        msg = "QuerySet.contains() cannot be used on objects without a primary key."
+         with self.assertRaisesMessage(ValueError, msg):
+             DumbCategory.objects.contains(DumbCategory())
+ 

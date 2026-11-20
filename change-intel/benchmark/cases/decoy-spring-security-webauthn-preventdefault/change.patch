@@ -1,0 +1,48 @@
+From cb99644b41558ab836fca9d94c8840b83568f629
+Subject: Polish preventDefault Registration
+
+diff --git a/webauthn/src/main/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilter.java b/webauthn/src/main/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilter.java
+index a36a53e..2ac0fb6 100644
+--- a/webauthn/src/main/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilter.java
++++ b/webauthn/src/main/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilter.java
+@@ -168,8 +168,8 @@ public class DefaultWebAuthnRegistrationPageGeneratingFilter extends OncePerRequ
+ 							},
+ 						}
+ 						document.addEventListener("DOMContentLoaded", () => {
+-							setupRegistration({{csrfHeaders}}, "{{contextPath}}", ui)
+ 							document.getElementById("register-form").addEventListener("submit", (e) => e.preventDefault())
++							setupRegistration({{csrfHeaders}}, "{{contextPath}}", ui)
+ 						})
+ 					//-->
+ 					</script>
+diff --git a/webauthn/src/test/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilterTests.java b/webauthn/src/test/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilterTests.java
+index a573f4d..3b7ea35 100644
+--- a/webauthn/src/test/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilterTests.java
++++ b/webauthn/src/test/java/org/springframework/security/web/webauthn/registration/DefaultWebAuthnRegistrationPageGeneratingFilterTests.java
+@@ -196,8 +196,8 @@ class DefaultWebAuthnRegistrationPageGeneratingFilterTests {
+ 										},
+ 									}
+ 									document.addEventListener("DOMContentLoaded", () => {
+-										setupRegistration({"X-CSRF-TOKEN" : "CSRF_TOKEN"}, "", ui)
+ 										document.getElementById("register-form").addEventListener("submit", (e) => e.preventDefault())
++										setupRegistration({"X-CSRF-TOKEN" : "CSRF_TOKEN"}, "", ui)
+ 									})
+ 								//-->
+ 								</script>
+@@ -279,9 +279,13 @@ class DefaultWebAuthnRegistrationPageGeneratingFilterTests {
+ 		given(this.userCredentials.findByUserId(userEntity.getId())).willReturn(Arrays.asList(credential));
+ 		String body = bodyAsString(matchingRequest());
+ 		assertThat(body).contains("<script type=\"text/javascript\" src=\"/login/webauthn.js\"></script>");
+-		assertThat(body).containsIgnoringWhitespaces("""
+-				document.addEventListener("DOMContentLoaded", () => {
+-					setupRegistration({"X-CSRF-TOKEN" : "CSRF_TOKEN"}, "",""");
++		assertThat(body).contains(
++				"""
++									document.addEventListener("DOMContentLoaded", () => {
++										document.getElementById("register-form").addEventListener("submit", (e) => e.preventDefault())
++										setupRegistration({"X-CSRF-TOKEN" : "CSRF_TOKEN"}, "", ui)
++									})
++						""");
+ 	}
+ 
+ 	@Test

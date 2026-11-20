@@ -1,0 +1,42 @@
+From f9c0ec57191006f7a45e06969e1c08c110eeeb0b
+Subject: Document that authentication should not depend on the HTTP method (#10105)
+
+diff --git a/docs/api-guide/authentication.md b/docs/api-guide/authentication.md
+index c69caa9..7d3f16b 100644
+--- a/docs/api-guide/authentication.md
++++ b/docs/api-guide/authentication.md
+@@ -328,6 +328,11 @@ If the `.authenticate_header()` method is not overridden, the authentication sch
+ !!! note
+     When your custom authenticator is invoked by the request object's `.user` or `.auth` properties, you may see an `AttributeError` re-raised as a `WrappedAttributeError`. This is necessary to prevent the original exception from being suppressed by the outer property access. Python will not recognize that the `AttributeError` originates from your custom authenticator and will instead assume that the request object does not have a `.user` or `.auth` property. These errors should be fixed or otherwise handled by your authenticator.
+ 
++!!! warning
++    Don't make the result of `.authenticate()` depend on the HTTP method, for example by accepting a credential for `POST` requests but not for `GET` requests. Rules like that belong in a [permission class][permission].
++
++    REST framework sometimes makes a copy of the current request with a different method, for example when it renders the browsable API or `AdminRenderer`, or builds the response to an `OPTIONS` request. Permissions are checked again for the copy, but authentication is not, so the copy keeps the `request.user` and `request.auth` of the original request.
++
+ ### Example
+ 
+ The following example will authenticate any incoming request as the user given by the username in a custom request header named 'X-USERNAME'.
+diff --git a/docs/api-guide/renderers.md b/docs/api-guide/renderers.md
+index a12a883..c543eec 100644
+--- a/docs/api-guide/renderers.md
++++ b/docs/api-guide/renderers.md
+@@ -211,6 +211,9 @@ Note that views that have nested or list serializers for their input won't work
+                 model = Account
+ 
+ 
++!!! warning
++    When it renders a `400 Bad Request` response, `AdminRenderer` simulates a `GET` request so it can show the detail or list representation next to the errors. Permissions are checked again for that `GET`, but authentication is not, so it keeps the `request.user` and `request.auth` of the original request. Rules that depend on the HTTP method belong in a [permission class][permissions], not in an [authentication class][authentication].
++
+ **.media_type**: `text/html`
+ 
+ **.format**: `'admin'`
+@@ -520,6 +523,8 @@ Comma-separated values are a plain-text tabular data format, that can be easily
+ [html-and-forms]: ../topics/html-and-forms.md
+ [browser-accept-headers]: http://www.gethifi.com/blog/browser-rest-http-accept-headers
+ [testing]: testing.md
++[permissions]: permissions.md
++[authentication]: authentication.md
+ [HATEOAS]: http://timelessrepo.com/haters-gonna-hateoas
+ [quote]: https://roy.gbiv.com/untangled/2008/rest-apis-must-be-hypertext-driven
+ [application/vnd.github+json]: https://developer.github.com/v3/media/
