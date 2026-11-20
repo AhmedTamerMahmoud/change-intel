@@ -41,6 +41,7 @@ FLAG_DOCS = {
     "openapi": "an OpenAPI / Swagger definition changed",
     "routes": "an HTTP route / endpoint was added, removed or changed",
     "templates": "template markup with expressions, raw output, scripts or forms changed",
+    "checks.access": "a name of an access check (auth, permission, role, owner, session, ...) changed on code lines",
 }
 
 LANGUAGES = {
@@ -400,6 +401,10 @@ CHECK_NAME = re.compile(
     r"sanitiz|escape|checktoken|loginrequired|issafe|safejoin|normpath|realpath|regenerate|proto|forbidden|"
     r"denied|unauthori|samesite|httponly|trust|allowlist|blocklist|whitelist|blacklist|allowed|blocked|"
     r"signature|encrypt|origin")
+# The subset of check names that are about WHO may do what (plan step 2.2): when one of them is only on the old or
+# only on the new side, the change edits an access decision, so the two-user access test runs whatever the
+# model says. Kept narrow on purpose: allow / deny / block lists are also used for CORS, hosts and input.
+ACCESS_NAME = re.compile(r"auth(?!or)|permission|permit|role|admin|owner|acl$|^acl|access|forbid|unauthori|login")
 _IDENT = re.compile(r"[A-Za-z_$][\w$]*")
 _STATUS = re.compile(r"\b40[13]\b")
 _LONG_STRING = re.compile(r"""(["'`])(?:\\.|(?!\1).)*\1""")
@@ -458,6 +463,7 @@ def check_changes(change: Change, limit: int = 8) -> dict:
 
 
 def extract(change: Change) -> dict:
+    checks = check_changes(change)
     flags: set[str] = set()
     reasons: dict[str, list[str]] = {}
     files = {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": []}
@@ -543,13 +549,18 @@ def extract(change: Change) -> dict:
         if tmpl:
             flag("templates", f"{path}: {tmpl[0][:80]}")
 
+    access = check_changes(change, limit=1000)
+    for item in access["removed"] + access["added"]:
+        if ACCESS_NAME.search(item["name"].lower().replace("_", "")):
+            flag("checks.access", f"{item['name']} ({item['file']}:{item['line']})")
+
     return {
         "flags": sorted(flags),
         "reasons": {k: "; ".join(v) for k, v in sorted(reasons.items())},
         "languages": sorted(languages),
         "deps": deps,
         "files": files,
-        "checks": check_changes(change),
+        "checks": checks,
     }
 
 

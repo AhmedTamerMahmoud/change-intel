@@ -309,4 +309,23 @@ def test_tests_docs_imports_and_comments_are_ignored():
 def test_checks_reach_the_summary_but_not_the_flags():
     f = extract(Change.from_text(ROUTE_GUARD_REMOVED))
     assert "only the OLD code has" in summary(f) and "requireRole (routes/notes.js:11)" in summary(f)
-    assert not any(fl.startswith("check") for fl in f["flags"])  # never a test trigger or a risk floor
+    assert "checks.access" in f["flags"]  # requireRole is an access check (plan step 2.2 trigger); never a floor
+
+
+# ---------------------------------------------------------------- access-check trigger (plan step 2.2)
+@pytest.mark.parametrize("line,fires", [
+    ("    if not request.user.has_permission('orders.view'):", True),
+    ("@PreAuthorize(\"hasRole('ADMIN')\")", True),
+    ("    if not is_owner(request.user, order): raise Http404", True),
+    ("    post.authors = load_authors(post)", False),        # authors is not auth
+    ("app.use(cors({ AllowOrigins: '*' }))", False),        # allow lists are also CORS / hosts / input
+    ("    validate_request_keyword_denylist(body)", False),
+])
+def test_access_check_trigger(line, fires):
+    f = extract(Change.from_text(diff("app/views.py", f"@@ -1,2 +1,1 @@\n-{line}\n x = 1\n")))
+    assert ("checks.access" in f["flags"]) is fires
+
+
+def test_access_check_trigger_adds_the_two_user_test():
+    cat = load_catalogue(POLICY_FILE)
+    assert "authz_two_user_tests" in cat.triggered_by(["checks.access"])

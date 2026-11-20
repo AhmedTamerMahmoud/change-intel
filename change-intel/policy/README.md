@@ -33,10 +33,10 @@ assessment, the matrix or the results.
 | `sast_semgrep` | semgrep | **baseline: always** | — | git history | 1-4 min |
 | `sca_trivy` | trivy | **baseline: always** | — | — | 30 s - 2 min (vulnerability DB download included) |
 | `secrets_gitleaks` | gitleaks | **baseline: always** | — | git history | 5-30 s |
-| `authz_two_user_tests` | two-user harness | authorization, authentication | low | running app | 10-60 s plus app start |
+| `authz_two_user_tests` | two-user harness | authorization, authentication; facts: `checks.access` | low | running app | 10-60 s plus app start |
 | `authn_session_tests` | two-user harness | authentication | medium | running app | 10-30 s plus app start |
 | `sast_semgrep_deep` | semgrep | input_handling, data_access, crypto_secrets, authentication, security_config | low | git history | 2-8 min |
-| `dast_zap_baseline` | zap | security_config, input_handling, logging_errors; facts: `routes`, `templates`, `openapi` | low | running app | 2-5 min plus app start |
+| `dast_zap_baseline` | zap | security_config, input_handling, logging_errors, data_access; facts: `routes`, `templates`, `openapi` | low | running app | 2-5 min plus app start |
 | `dast_zap_full` | zap | input_handling | high | running app | 10-30 min plus app start |
 | `dast_zap_api` | zap | facts only: `openapi`, `routes` | low | running app | 2-10 min plus app start (grows with the number of endpoints) |
 | `secrets_gitleaks_history` | gitleaks | crypto_secrets | medium | git history | 10 s - 3 min (grows with history) |
@@ -65,7 +65,7 @@ Coverage by category (added tests, lowest trigger first):
 |---|---|
 | `authentication` | `authz_two_user_tests` (low+), `sast_semgrep_deep` (low+), `authn_session_tests` (medium+) |
 | `authorization` | `authz_two_user_tests` (low+) |
-| `data_access` | `sast_semgrep_deep` (low+) |
+| `data_access` | `sast_semgrep_deep` (low+), `dast_zap_baseline` (low+) |
 | `input_handling` | `sast_semgrep_deep` (low+), `dast_zap_baseline` (low+), `dast_zap_full` (high+) |
 | `crypto_secrets` | `sast_semgrep_deep` (low+), `sast_semgrep_crypto` (low+), `secrets_gitleaks_history` (medium+) |
 | `dependencies` | `sca_osv_scanner` (low+), `sca_trivy_all` (medium+) |
