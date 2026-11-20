@@ -212,7 +212,9 @@ def parse_diff(text: str) -> list[FileDiff]:
     cur: FileDiff | None = None
     old_no = new_no = 0
     old_left = new_left = 0
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    # only CRLF is a line break: git keeps a lone CR inside a line, and splitting on it would let one CR end the
+    # hunk early and hide the added lines after it from every rule
+    lines = text.replace("\r\n", "\n").split("\n")
     i = 0
     while i < len(lines):
         raw = lines[i]
@@ -236,9 +238,16 @@ def parse_diff(text: str) -> list[FileDiff]:
                 new_no += 1
                 old_left -= 1
                 new_left -= 1
-            else:  # malformed hunk: stop counting, re-read this line as a header
-                old_left = new_left = 0
+            elif raw.startswith(("diff --git ", "@@")) or (raw.startswith("--- ") and i + 1 < len(lines)
+                                                             and lines[i + 1].startswith("+++ ")):
+                old_left = new_left = 0   # the hunk was shorter than its header said: re-read this as a header
                 continue
+            else:  # an unexpected line inside a hunk: keep it as context, do not stop reading the hunk
+                cur.lines.append(Line(" ", raw, old_no, new_no))
+                old_no += 1
+                new_no += 1
+                old_left -= 1
+                new_left -= 1
             i += 1
             continue
 

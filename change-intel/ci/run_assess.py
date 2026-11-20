@@ -13,8 +13,8 @@ Model choice (SPEC: model input default `none`, Anthropic when the secret is set
 Fork pull requests never receive secrets, so they always get the rules-only assessment.
 
 Fail-closed: if the engine crashes, times out, or writes something that is not a valid assessment,
-this script writes a fallback assessment (baseline tests only, risk medium, human_review true, the
-error recorded) and exits 0, so the baseline scans and the human-review gate still run. The
+this script writes a fallback assessment (every catalogue test, risk medium, human_review true, the
+error recorded) and exits 0, so every scan and the human-review gate still run. The
 engine's own failure is visible in `errors`, in the PR comment and in the job summary.
 """
 
@@ -69,7 +69,10 @@ def engine_command(args, model: str, provider: str) -> list[str]:
     return cmd
 
 
-def fallback(change_id: str, baseline: list[str], model: str, errors: list[str]) -> dict:
+def fallback(change_id: str, baseline: list[str], model: str, errors: list[str],
+             every_test: list[str] | None = None) -> dict:
+    """The assessment CI uses when the engine failed: risk medium, human review, and every catalogue test (the
+    engine could not say which ones the change needs, so none is left out: CLAUDE.md "safe fallback")."""
     return {
         "schema": SCHEMA_VERSION,
         "change_id": change_id,
@@ -78,9 +81,11 @@ def fallback(change_id: str, baseline: list[str], model: str, errors: list[str])
         "deterministic_floor": "none",
         "categories": [],
         "signals": [],
-        "explanation": ("The change-intel engine could not assess this change, so CI fell back to "
-                        "the mandatory baseline scans and requires a human security review."),
-        "tests": {"baseline": list(baseline), "added": []},
+        "explanation": ("The change-intel engine could not assess this change, so CI runs every test in the "
+                        "catalogue (fail closed) and requires a human security review."),
+        "tests": {"baseline": list(baseline),
+                  "added": [{"id": t, "reason": "engine failed: fail closed, every catalogue test runs",
+                             "categories": []} for t in (every_test or []) if t not in baseline]},
         "human_review": True,
         "model": model,
         "errors": errors,
@@ -141,9 +146,10 @@ def main(argv: list[str] | None = None) -> int:
         assessment = None
         errors.append("engine wrote no assessment")
     if errors or assessment is None:
-        assessment = fallback(change_id, cat.baseline, model if provider != "default" else "none", errors)
+        assessment = fallback(change_id, cat.baseline, model if provider != "default" else "none", errors,
+                              cat.added_ids)
         out.write_text(json.dumps(assessment, indent=2) + "\n", encoding="utf-8")
-        print("FALLBACK: wrote a baseline-only assessment with human_review=true", file=sys.stderr)
+        print("FALLBACK: every catalogue test runs, human_review=true", file=sys.stderr)
         for e in errors:
             print(f"  {e}", file=sys.stderr)
     print(f"assessment: risk {assessment['risk_level']}, human_review {assessment['human_review']}, "

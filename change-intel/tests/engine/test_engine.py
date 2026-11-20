@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -665,6 +664,25 @@ def test_direct_mode_one_json_request_no_tools(settings):
     first = fake.requests[0]["messages"][0]["content"]
     assert "Full diff:" in first and '"control_touched"' in first and meta["trace"][0]["step"] == "verdict_1"
     assert meta["model_verdict"]["control_touched"] == "login check removed"
+
+
+@pytest.mark.parametrize("costs,expected", [((0.0012,), 0.0012), ((0.0012, 0.0003), 0.0015), ((0.0012, None), None)])
+def test_direct_mode_keeps_the_exact_reported_cost(settings, costs, expected):
+    """Review fix (20 Nov): direct mode (the default for OpenRouter) dropped the price OpenRouter reports, so every
+    "exact cost" was an estimate from the price table. One call without a price drops the exact total."""
+    answer = json.dumps(SUBMIT["arguments"] | {"change_type": "weakens_control", "what_changed": "check removed",
+                                               "control_touched": "login check removed"})
+    replies = []
+    for i, c in enumerate(costs):
+        u = {"input_tokens": 100, "output_tokens": 20}
+        if c is not None:
+            u["cost_usd"] = c
+        replies.append({"text": "not json" if i < len(costs) - 1 else answer, "usage": u})
+    fake = _direct(replies)
+    fake.cost = lambda usage: usage.get("cost_usd", "estimated")
+    _, meta = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
+    assert meta["usage"]["input_tokens"] == 100 * len(costs)
+    assert meta["usage"]["cost_usd"] == (expected if expected is not None else "estimated")
 
 
 def test_direct_mode_off_by_setting_uses_tool_loop(settings):

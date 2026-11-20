@@ -474,6 +474,23 @@ RC02 / RC09 now `reachable` instead of `unknown`). Files `live_suite/results/202
 "not affected" in `reach` (objects a package returns, deleted / moved files in a fix, changed lines compared against the
 whole file); merge check: `api` routers, path-scoped `use`, TS generics, evidence file; `checks.access` now catches
 authorize / requireLogin / hasAccess. Same summary numbers after (details in the plan's progress log).
+**Whole-project review fixes (20 Nov, `Plan step: none`, security / CI; team to review):** 9 findings, all fixed with tests.
+(1) The gate trusted any `result.json` in the downloaded artifacts, so a test job running the PR's code could forge another
+test's pass: now only `change-intel-test-<id>/<id>/result.json` with the same id counts, two files for one id fail closed.
+(2) A lone CR in an added line ended the hunk in `rules/check.py`, hiding the risky lines after it (floor medium -> none):
+only CRLF is a line break now, and a stray line inside a hunk stays context. (3) Semgrep targets are passed as `./path`
+(the reported `--exclude=*` file did not reproduce: Semgrep scans explicit targets anyway; kept as hardening). (4) In
+on-disk mode a symlink (`docs/x -> ../.git/config`, or out of the repo) let `read_file` / `search_repo` send a token to the
+model: symlinks are never followed and private files are checked on the real path (`change.private_path`). (5) depfix
+accepted a model patch that changed `scripts.test`, pytest `addopts` or added a `conftest.py`: every changed manifest line
+must now be the package's own, and `conftest.py` / `sitecustomize.py` / `*.pth` may not change. (6) In the nightly depfix
+job a package's install script could read the model key from the engine's `/proc/<pid>/environ` (same user, and the
+runner user has sudo): project commands now run as `change-intel-project` (no sudo) via `CHANGE_INTEL_PROJECT_USER`
+(**not yet run on GitHub**). (7) When the engine failed, CI ran the baseline only; the fallback now runs every catalogue
+test (CLAUDE.md section 8 item 5). (8) Direct mode dropped OpenRouter's exact cost: it is now kept (an estimate only when
+a call reports none). (9) `model fallbacks` counted any error (a Semgrep timeout): now only runs where the model gave
+no verdict. Also fixed: depfix's note lost the Python requirement in newer uv output (DF13). Rules-only dev unchanged
+(`20261120-204010_none.json`); M3 depfix 65/65 MUST (`live_suite/results/20261120-204046_m3_none.json`).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

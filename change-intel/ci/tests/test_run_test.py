@@ -289,7 +289,7 @@ def test_zap_api_scan_with_a_spec_but_no_app_fails_closed(tmp_path, monkeypatch)
 
 
 def test_needs_app_without_url_is_skipped(tmp_path):
-    cat = write_catalogue(tmp_path, f'[tests.dast]\nrunner = "authz"\nneeds_app = true\nauthz_args = ["{{app_url}}"]\n')
+    cat = write_catalogue(tmp_path, '[tests.dast]\nrunner = "authz"\nneeds_app = true\nauthz_args = ["{app_url}"]\n')
     rc, result = run(tmp_path, cat, "dast")
     assert result["status"] == "skipped" and rc == 1
     rc, result = run(tmp_path, cat, "dast", "--allow-skipped")
@@ -425,11 +425,11 @@ commands = [["{PY}", "-c", "import os; print(os.environ.get('GH_TOKEN', 'none'))
 
 
 def test_app_test_without_its_config_is_skipped_not_passed(tmp_path):
-    cat = write_catalogue(tmp_path, f'''[tests.authz]
+    cat = write_catalogue(tmp_path, '''[tests.authz]
 runner = "authz"
 needs_app = true
 applies_to = [".change-intel/authz.toml"]
-authz_args = ["{{app_url}}"]
+authz_args = ["{app_url}"]
 ''')
     rc, result = run(tmp_path, cat, "authz", "--app-url", "http://127.0.0.1:9")
     assert result["status"] == "skipped" and "authz.toml" in result["detail"] and rc == 1

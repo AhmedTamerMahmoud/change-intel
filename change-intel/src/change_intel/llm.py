@@ -395,7 +395,7 @@ class OpenRouterProvider:
         return Reply(text, calls, usage, None, "tool_use" if calls else (choice.get("finish_reason") or "end_turn"))
 
     def cost(self, usage: dict) -> float:
-        if usage.get("cost_usd"):
+        if usage.get("cost_usd") is not None:     # the provider's own price, a reported 0.0 included
             return round(usage["cost_usd"], 6)
         p = self.cfg.prices.get(self.model)
         if not p:

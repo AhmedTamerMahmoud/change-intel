@@ -298,13 +298,8 @@ def _untrusted(text: str) -> str:
 
 # Files the model may never read or search, whatever the change: git internals (a CI checkout keeps its token in
 # .git/config) and files that usually hold secrets. Their changed lines still reach the rules, never a model tool.
-_PRIVATE = re.compile(
-    r"(^|/)\.git(/|$)|(^|/)(\.env(\.[^/]*)?|\.netrc|\.npmrc|\.pypirc|\.htpasswd|\.git-credentials|\.dockercfg|"
-    r"id_(rsa|dsa|ecdsa|ed25519)[^/]*|credentials(\.[^/]*)?|[^/]*\.(pem|key|p12|pfx|jks|keystore|kdbx))$", re.IGNORECASE)
-
-
-def private_path(path: str) -> bool:
-    return bool(_PRIVATE.search(path.replace("\\", "/").lstrip("/")))
+# private files (.git, .env, keys) are withheld from the model; the rule lives with the file access in change.py
+from .change import private_path  # noqa: E402
 
 
 def _signal_line(s: dict) -> str:
@@ -475,8 +470,7 @@ class Assessor:
     # ------------------------------------------------------------------ direct mode
     def _structured(self, system: str, messages: list[dict], schema: dict, step) -> Reply:
         r = self.p.structured(system, messages, schema)
-        for k in ("input_tokens", "output_tokens"):
-            self.usage[k] += int(r.usage.get(k, 0) or 0)
+        self._add_usage(r)
         self.trace.append({"step": step, "text": r.text[:2000], "usage": r.usage, "tool_calls": []})
         return r
 
@@ -651,11 +645,22 @@ class Assessor:
             # broken tool-call JSON: ask once more with a nudge
             messages.append({"role": "user", "content": "Your last tool call was not valid JSON. Try again."})
             r = self.p.chat(system_prompt(), messages, tools)
-        for k in ("input_tokens", "output_tokens", "cache_read", "cache_write"):
-            self.usage[k] += int(r.usage.get(k, 0) or 0)
-        if r.usage.get("cost_usd"):  # providers that report the exact price (OpenRouter)
-            self.usage["cost_usd"] = round(self.usage.get("cost_usd", 0.0) + float(r.usage["cost_usd"]), 6)
+        self._add_usage(r)
         return r
+
+    def _add_usage(self, r: Reply) -> None:
+        """Tokens of one call, and the exact price when the provider reports it (OpenRouter). Both the tool loop and
+        direct mode (the default) count the same way. The exact total is kept only while every call reported its
+        price; one call without it drops the total, so the provider's price table is used instead of a sum that
+        silently leaves calls out."""
+        self.calls = getattr(self, "calls", 0) + 1
+        for k in ("input_tokens", "output_tokens", "cache_read", "cache_write", "reasoning_tokens"):
+            if k in self.usage or r.usage.get(k):
+                self.usage[k] = self.usage.get(k, 0) + int(r.usage.get(k, 0) or 0)
+        if r.usage.get("cost_usd") is not None and (self.calls == 1 or "cost_usd" in self.usage):
+            self.usage["cost_usd"] = round(self.usage.get("cost_usd", 0.0) + float(r.usage["cost_usd"]), 6)
+        else:
+            self.usage.pop("cost_usd", None)
 
     def run(self) -> tuple[dict | None, list[str]]:
         """(verdict or None, errors)."""

@@ -170,8 +170,17 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: false
+      - name: Sandbox user for the project's own commands
+        # install / build / test run the project's code and its new dependency versions. They run as this user
+        # (no sudo, cannot read this job's processes or files), so a package's install script cannot read the model
+        # key from /proc of the engine process, which a same-user child could (the runner user has passwordless sudo)
+        run: |
+          set -euo pipefail
+          id change-intel-project >/dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash change-intel-project
+          sudo -n -u change-intel-project true
       - name: change-intel depfix / mitigate
         env:
+          CHANGE_INTEL_PROJECT_USER: change-intel-project
           ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
           PACKAGE: ${{ matrix.package }}
           ECOSYSTEM: ${{ matrix.ecosystem }}

@@ -152,3 +152,85 @@ def test_evidence_lines_keep_only_line_references():
     v = validate_verdict({"risk_level": "medium", "security_relevant": True, "explanation": "x",
                           "categories": [{"name": "input_handling", "confidence": 0.9, "evidence": ev}]})
     assert [e["lines"] for e in v["categories"][0]["evidence"]] == ["", "40-48", "3, 7-9", "L12-L20", ""]
+
+
+def test_semgrep_targets_can_never_be_read_as_options(tmp_path, monkeypatch):
+    """Review fix (20 Nov): in on-disk mode a changed file named `--something` is passed as `./--something`."""
+    import subprocess as sp
+    from pathlib import Path
+
+    from change_intel import signals
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return sp.CompletedProcess(cmd, 0, stdout='{"results": []}', stderr="")
+    repo = tmp_path / "r"
+    repo.mkdir()
+    (repo / "--exclude=x").write_text("a = 1\n")
+    change = Change.from_text("diff --git a/--exclude=x b/--exclude=x\nnew file mode 100644\n--- /dev/null\n"
+                              "+++ b/--exclude=x\n@@ -0,0 +1 @@\n+a = 1\n")
+    change.repo = repo
+    monkeypatch.setattr(signals.shutil, "which", lambda name: "/usr/bin/semgrep")
+    monkeypatch.setattr(signals.subprocess, "run", fake_run)
+    signals.semgrep_signals(change, Path(__file__).resolve().parents[2] / "rules")
+    assert "./--exclude=x" in seen["cmd"] and "--exclude=x" not in seen["cmd"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
+def test_symlinks_never_reach_private_files_or_leave_the_repo(tmp_path):
+    """Review fix (20 Nov): in on-disk mode a symlink with a harmless name (`docs/notes.txt -> ../.git/config`, or a
+    link out of the repo) let read_file / search_repo send a token to the model."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "config").write_text("[remote]\n  token=SECRET123\n")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "notes.txt").symlink_to("../.git/config")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("token=SECRET456\n")
+    (repo / "docs" / "out.txt").symlink_to(outside)
+    (repo / "linked").symlink_to(repo / "docs")
+    (repo / "app.py").write_text("print('ok')\n")
+    (repo / ".env").write_text("KEY=SECRET789\n")
+    c = Change.from_text("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x\n+print('ok')\n")
+    c.repo = repo
+    assert c.read_head("app.py") == "print('ok')\n"
+    for p in ("docs/notes.txt", "docs/out.txt", "linked/notes.txt", ".env"):
+        assert c.read_head(p) is None, p
+    for q in ("SECRET123", "SECRET456", "SECRET789"):
+        assert c.search(q) == [], q
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the sandbox user is Linux only")
+def test_project_commands_run_as_the_sandbox_user(tmp_path, monkeypatch):
+    """Review fix (20 Nov): with CHANGE_INTEL_PROJECT_USER the project's commands run as another user (sudo -u),
+    with a clean environment and no key, and the working copy is handed back afterwards."""
+    import pwd
+    import subprocess as sp
+
+    from change_intel import proc
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return sp.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    user = pwd.getpwuid(os.getuid()).pw_name          # any existing user: the commands are only recorded
+    monkeypatch.setenv("CHANGE_INTEL_PROJECT_USER", user)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-secret")
+    monkeypatch.setattr(proc.subprocess, "run", fake_run)
+    assert proc.run_cmd(["pytest", "-q"], wt, 30) == (0, "ok")
+    chown_in, run, chown_back = [c for c in calls if c[:2] == ["sudo", "-n"]]
+    assert chown_in[2:4] == ["chown", "-R"] and chown_back[2:4] == ["chown", "-R"]
+    assert run[2:6] == ["-u", user, "--", "env"] and run[-2:] == ["pytest", "-q"]
+    assert "-i" in run and not any("sk-secret" in a for a in run)
+
+
+def test_a_missing_sandbox_user_fails_the_command(tmp_path, monkeypatch):
+    from change_intel import proc
+    monkeypatch.setenv("CHANGE_INTEL_PROJECT_USER", "no-such-user-ci-x")
+    if sys.platform == "win32":
+        pytest.skip("Linux only")
+    rc, out = proc.run_cmd(["true"], tmp_path, 30)
+    assert rc == 127 and "does not exist" in out

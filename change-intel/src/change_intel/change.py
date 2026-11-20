@@ -59,6 +59,25 @@ def _strip(p: str) -> str | None:
     return p[2:] if p[:2] in ("a/", "b/") else p
 
 
+_PRIVATE = re.compile(
+    r"(^|/)\.git(/|$)|(^|/)(\.env(\.[^/]*)?|\.netrc|\.npmrc|\.pypirc|\.htpasswd|\.git-credentials|\.dockercfg|"
+    r"id_(rsa|dsa|ecdsa|ed25519)[^/]*|credentials(\.[^/]*)?|[^/]*\.(pem|key|p12|pfx|jks|keystore|kdbx))$", re.IGNORECASE)
+
+
+def private_path(path: str) -> bool:
+    return bool(_PRIVATE.search(path.replace("\\", "/").lstrip("/")))
+
+
+def _via_symlink(root: Path, rel: str) -> bool:
+    """Whether any part of `rel` under `root` is a symbolic link."""
+    p = root
+    for part in [x for x in rel.split("/") if x and x != "."]:
+        p = p / part
+        if p.is_symlink():
+            return True
+    return False
+
+
 def split_diff(text: str) -> list[FilePatch]:
     """Split a unified diff (git or plain) into per-file patches with line bookkeeping."""
     text = text.replace("\r\n", "\n")
@@ -169,8 +188,9 @@ class Change:
             return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
         root = self.repo.resolve()
         target = (root / path).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
-            return None
+        if not target.is_relative_to(root) or not target.is_file() or _via_symlink(root, path) \
+                or private_path(target.relative_to(root).as_posix()):
+            return None      # a symlink (`docs/x -> ../.git/config`) or a private file is never read
         try:
             return target.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -206,6 +226,8 @@ class Change:
                 dirnames[:] = [d for d in dirnames if d not in {".git", "node_modules", ".venv", "vendor", "dist", "build"}]
                 for name in filenames:
                     fp = Path(dirpath, name)
+                    if fp.is_symlink() or private_path(fp.relative_to(root).as_posix()):
+                        continue      # symlinks can point at .git/config or outside the repo; private files stay out
                     try:
                         if fp.stat().st_size > 1_000_000:
                             continue

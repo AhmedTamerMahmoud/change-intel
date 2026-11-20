@@ -330,7 +330,9 @@ def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dic
         "guard_invariant": _ratio(sum(1 for r in runs if r["guard_ok"]), n),
         "engine_errors": sum(1 for r in runs if r.get("error")),
         # model asked for but its answer was not used (API error, no credit, invalid output): rules answered
-        "model_fallbacks": sum(1 for r in runs if (r.get("assessment") or {}).get("errors")),
+        "model_fallbacks": sum(1 for r in runs if r.get("model_fallback") is True
+                               or ("model_fallback" not in r                     # result files before 20 Nov
+                                   and (r.get("assessment") or {}).get("errors"))),
         "seconds_mean": round(statistics.mean(secs), 3) if secs else None,
         "seconds_median": round(statistics.median(secs), 3) if secs else None,
         "seconds_p95": round(sorted(secs)[max(0, int(len(secs) * 0.95) - 1)], 3) if secs else None,
@@ -399,6 +401,10 @@ def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: boo
                 "guard_ok": not violations, "guard_violations": violations, "error": err,
                 "seconds": seconds, "usage": (meta or {}).get("usage", {}) or {},
                 "assessment": a,
+                # the model was asked and gave no usable verdict, so the rules answered (other errors, such as a
+                # Semgrep timeout, are not model fallbacks)
+                "model_fallback": bool(meta) and "model_verdict" in meta and meta["model_verdict"] is None
+                                  and (a or {}).get("model") not in (None, "none"),
             }
             runs.append(rec)
             if _out_of_credit(runs):

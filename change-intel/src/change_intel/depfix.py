@@ -49,6 +49,8 @@ PROTECTED = re.compile(
 SKIP_RE = re.compile(r"pytest\.mark\.(skip|xfail)|@unittest\.skip|pytest\.skip\(|\bxfail\b|@(Ignore|Disabled)\b|"
                      r"\bxit\(|\bxdescribe\(|\.skip\(|\bit\.only\(|\bdescribe\.only\(|t\.Skip\(|ignore-vuln|"
                      r"--no-audit|nosec\b|nosemgrep|# *noqa: *S", re.I)
+# files that change how tests are collected (pytest hooks) or how Python starts: a model patch must never add one
+TEST_HOOKS = {"conftest.py", "sitecustomize.py", "usercustomize.py"}
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
              "Pipfile.lock", "pdm.lock", "Cargo.lock", "go.sum", "Gemfile.lock", "composer.lock"}
 MAX_PATCH_LINES = 200
@@ -300,7 +302,18 @@ def check_diff(diff: str, package: str, max_lines: int = MAX_PATCH_LINES) -> lis
             if ln.startswith("+") and not ln.startswith("+++") and SKIP_RE.search(ln):
                 bad.append(f"{path}: adds a skip / ignore marker: {ln[1:70].strip()}")
                 break
+        if name in TEST_HOOKS or name.endswith(".pth"):
+            bad.append(f"{path}: files that change how tests are collected or how Python starts must not change")
+            continue
         if manifest_kind(path) is not None:
+            # every changed line of a manifest must be about the package being upgraded: `"test": "echo ok"` in
+            # package.json or a pytest `addopts` in pyproject.toml would switch the verification off
+            pkg_re = re.compile(r"(?<![\w.-])" + re.escape(norm(package)).replace(r"\-", "[-_.]") + r"(?![\w-])", re.I)
+            for ln in f.text.split("\n"):
+                if ln[:1] in "+-" and not ln.startswith(("+++", "---")) and ln[1:].strip() \
+                        and not pkg_re.search(ln[1:].replace("_", "-").replace(".", "-")):
+                    bad.append(f"{path}: changes a line that is not {package}'s version: {ln[1:70].strip()}")
+                    break
             for d in dependency_changes(f):
                 if norm(d["name"]) != norm(package):
                     bad.append(f"{path}: changes another dependency ({d['name']})")
@@ -866,10 +879,15 @@ def _run_in(wt, repo, base, files, tracked, rep, package, stages, to, fixed_in, 
 def _reason(output: str) -> str:
     """The line of a stage's output that best says why it failed (a Python version requirement first)."""
     lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    # the requirement itself (`Python>=3.10`), wherever the tool wrapped it: newer uv prints "the current Python
+    # version (3.9.25) does not satisfy" on one line and "Python>=3.10 and ..." on the next
+    need = re.search(r"(?i)\bpython\s*(?:[<>!~]=?|==)\s*\d+(?:\.\d+)*", output)
     for pattern in (r"(?i)\bpython\s*(?:version)?\s*[<>=(]|requires-python|python_requires",
                     r"\b\w+(?:Error|Exception)\b", r"(?i)error|failed|not satisf|unsatisfiable|ERR!"):
         for ln in (lines if "python" in pattern else reversed(lines)):
             if re.search(pattern, ln):
+                if "python" in pattern and need and need.group(0).replace(" ", "") not in ln.replace(" ", ""):
+                    ln = f"{ln} (needs {need.group(0).replace(' ', '')})"
                 return ln[:220]
     return (lines[-1] if lines else "no output")[:220]
 

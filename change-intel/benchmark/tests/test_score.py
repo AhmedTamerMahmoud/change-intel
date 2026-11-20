@@ -307,3 +307,16 @@ def test_real_catalogue_has_an_estimate_for_every_test():
     missing = [t for t in cat.tests if not cat.est_minutes.get(t)]
     assert missing == [], f"add est_minutes to: {missing}"
     assert cat.minutes(cat.baseline) < cat.all_minutes()
+
+
+def test_model_fallbacks_count_only_runs_where_the_model_gave_no_verdict():
+    """Review fix (20 Nov): a Semgrep note in `errors` is not a model fallback; old result files still count."""
+    from score import compute_metrics
+    base = {"kind": "benign", "label": {"kind": "benign", "security_relevant": False, "categories": [],
+                                         "risk_level": "none", "required_tests": []},
+            "predicted": {"risk_level": "none", "security_relevant": False, "categories": [],
+                          "unconfirmed_areas": [], "tests_added": []}, "guard_ok": True, "usage": {}, "seconds": 1}
+    runs = [{**base, "model_fallback": False, "assessment": {"errors": ["semgrep failed: timeout"]}},
+            {**base, "model_fallback": True, "assessment": {"errors": ["model gave no verdict"]}},
+            {**base, "assessment": {"errors": ["model x"]}}]
+    assert compute_metrics(runs)["model_fallbacks"] == 2
