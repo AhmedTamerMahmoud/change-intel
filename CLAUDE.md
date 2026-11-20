@@ -419,6 +419,13 @@ runs rescored after one new case was relabelled benign -> decoy; raw file `..._0
 0.808 / 84.5% / 80.5% (`20261120-104543_none.json`). False alarms are 8 of 153 harmless runs: `decoy-express-pin-actions`
 medium 3/3 (it was low 3/3 in the 1.1 run, same code: model variance), `decoy-pydantic-bytesize-dos-cap` medium 3/3,
 `decoy-flask-subprocess-timeout` and `decoy-flask-tf-private-bucket` 1/3 each. This is the baseline for plan steps 2-5.
+**Plan step 2.1 (20 Nov, security areas):** dependency path rules are firm only when the change touches nothing but
+dependency files (new rule option `hint_unless_alone`; a manifest edited next to code is a hint), `path-input-surface`
+is a hint, and the prompt gives one example per area. Hints keep the floor and select the same tests. GLM-4.7, 3 passes,
+0 fallbacks: detection 97.0%, false alarms 5.2%, **category F1 0.896** (was 0.859), risk within one 97.7%, test recall
+93.2% (was 94.9%), same risk in all runs 91.5%, $1.09 (`20261120-105653_openrouter-z-ai-glm-4.7.json`). Rules only:
+category F1 0.808 -> 0.836, everything else unchanged (`20261120-105508_none.json`). The test-recall dip is model-side
+(two `not_security` runs; openrefine named `data_access`, which does not trigger the ZAP baseline: plan step 2.2).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
