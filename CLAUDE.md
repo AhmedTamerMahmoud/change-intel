@@ -340,10 +340,10 @@ category F1 0.798, risk within one 82.3%, test recall 79.5%.
 
 **Remaining gaps:** false alarms are a few ordinary bug fixes / decoys labelled `security_fix`; CVE fixes
 have the lowest category F1 (0.75).
-Labels flagged for review by the benchmark owner (not changed): ghost-private-fields, nodebb-api-token,
-webgoat-admin-permitall, webgoat-log-credentials, flask-ci-secrets-on-pr, parse-server-proto-pollution,
-struts-csrf, sequelize-replacements, label-studio-secret-key, flask-md5-passwords (dependencies not labelled),
-decoy-flask-rename-login-required, decoy-express-healthz-cors. Open test-policy
+The 12 labels flagged for review were decided 20 Nov (plan step 1.2, reason in each `case.toml` as `label_review`):
+3 changed (webgoat-admin-permitall + authentication; flask-ci-secrets-on-pr high -> medium, crypto_secrets dropped;
+struts-csrf security_config dropped), 11 kept. Rules-only dev on the new labels: category F1 0.812, test recall
+80.2% (other measures unchanged, `20261120-091045_none.json`). Open test-policy
 decision: add `data_access` to `dast_zap_baseline` (not made).
 
 **Holdout (45 cases), scored once with qwen3:8b (16 Nov, 3 repeats, `main` a6e3c9e, laptop RTX 5050 8 GB).**
