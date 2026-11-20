@@ -18,8 +18,8 @@ checked out or written to a branch) and looks for what git cannot see. Exit code
 | Finding | Meaning |
 |---|---|
 | `removed_symbol_used` | A deletes or renames a function / class / export, B's *new* code uses it (critical when the name looks security-related) |
-| `signature_mismatch` | A changes a Python function's or class constructor's parameters, B's new call fits the old signature but not the new one (compatible changes, e.g. a new default argument, and calls that were already wrong are not flagged). Methods are only matched to `obj.name(...)` calls |
-| `control_gap` | A puts a control (decorator) on >= 2 existing routes, B adds a route in the same area without it. The "auth moved to per-route decorators, other branch adds a route" case |
+| `signature_mismatch` | A changes a Python function's or class constructor's parameters, B's new call fits the old signature but not the new one (compatible changes, e.g. a new default argument, and calls that were already wrong are not flagged). Methods are only matched to `obj.name(...)` calls. JS / TS (plan step 3.1): exported functions and arrow consts; required = parameters without a default, `?` or `...`; a call with too few arguments (`undefined` reaches the check) or too many (silently dropped) is flagged, `medium` (`high` for a security-named function); spread calls and `x.name(...)` are skipped |
+| `control_gap` | A puts a control on >= 2 existing routes, B adds a route in the same area without it. The "auth moved to per-route decorators, other branch adds a route" case. Python: decorators. JS / TS (plan step 3.1, `merge_js.py`): Express / Hono / Koa-router middleware (`router.get("/x", requireAuth, h)`, arrays), Fastify hooks (`{ preHandler: [...] }`), NestJS method decorators and `@UseGuards(X)`, Next.js route handlers (`app/**/route.ts`, `pages/api/**`: wrappers such as `withAuth(...)` and security-named calls in the body such as `await auth()`). A control from `router.use(X)` before the route or from a class decorator counts. Exempt only: a control rolled out over write routes alone (CSRF) and a new read-only route (GET / HEAD / OPTIONS) |
 | `duplicate_definition` | both add a function with the same name to one file; the later one silently wins |
 | `syntax_error` | the merged file does not parse though each branch does |
 | `emergent_risk` | the engine rates the combination higher, or in a new security area, than either branch alone |
@@ -29,13 +29,19 @@ Output: verdict `ok | review | block` (`review` also for a textual conflict), `r
 (`full_test_suite_on_merge_result` whenever there is a finding; added on top of the baseline).
 Textual conflicts are reported as `clean_merge: false` with the file list (git blocks those already).
 
-Coverage: deep checks for Python (ast); removed-export check for JS/TS; the merge-result assessment and the test
+Coverage: deep checks for Python (ast); for JS/TS removed exports, route-control gaps and signature changes (a
+masking scanner, no parser dependency); test files (`*.test.*`, `__tests__/`, `test/`) are skipped. The merge-result assessment and the test
 run work for any language. Findings are evidence-based (file, line, text of both sides) and each one only comes
 from something added by one branch that depends on something changed by the other.
 
 Known limits: matching is by name, without types or dataflow. When the name is defined more than once in the repo
-the finding is kept but downgraded to `medium` and says so. Only decorators count as "controls" (Flask / FastAPI
-style `@app.route` / `@router.get` routes). With `--model`, the merge-result assessment calls the model three
+the finding is kept but downgraded to `medium` and says so. Python: only decorators count as "controls" (Flask / FastAPI
+style `@app.route` / `@router.get` routes). JS / TS: a route needs a literal path and a handler (client calls such as
+`axios.get(url, { params })` are not routes); scope is the file's folder, or the `app/api` / `pages/api` root for
+Next.js; Next.js `middleware.ts` matchers, `app.route("/x").get(...)` chains and routers mounted from other files are
+not followed. Until 20 Nov a control was ignored for a new route that shared no HTTP method with the protected ones;
+that also hid a login check added to GET routes and a new DELETE route without it (M3 pairs MP02 / MP03). Now only the
+write-only-control / read-only-route case is exempt. With `--model`, the merge-result assessment calls the model three
 times (A, B, merged).
 
 ## 2. Dependency auto-fix

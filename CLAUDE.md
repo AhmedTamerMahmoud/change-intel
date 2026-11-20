@@ -65,6 +65,7 @@ change-intel/
     policy.py                 reads the test catalogue
     engine.py, cli.py         library API and `change-intel assess | merge-check | depfix | check`
     merge_check.py            M3: logic bugs that appear only when two branches are merged
+    merge_js.py               JS / TS routes, controls and signatures for the merge check (plan step 3.1)
     depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
@@ -453,6 +454,12 @@ Dev 158, GLM-4.7, 3 passes, 0 fallbacks, on the final labels: **detection 96.7%,
 risk within one 97.3%, test recall 96.4%**, same risk in all runs 93.0%, $1.40
 (`20261120-161154_openrouter-z-ai-glm-4.7_relabelled.json`; raw file `..._161154_...json`). All 14 new cases right.
 Rules only, dev 158: 68.3 / 0.0 / 0.802 / 82.9 / 84.1 (`20261120-180253_none.json`).
+**Plan step 3.1 (20 Nov, merge check for JS / TS; Abdelrahman's step, team to review):** `merge_js.py` finds route-control
+gaps in Express / Hono / Fastify / NestJS / Next.js and changed parameters of exported JS / TS functions. Fixed on the way:
+the 19 Nov method rule hid a login check rolled out on GET routes vs a new DELETE route (MP02 / MP03 missed); now only a
+write-only control (CSRF) vs a new read-only route is exempt. M3 planted pairs, rules only: structural 29/29, 0/25 clean
+pairs flagged (`live_suite/results/20261120-182126_m3_none.json`); real flask / click / hono pairs 0/30 flagged
+(`..._182137_...`); extra Juice Shop + dub history 0/30. No model, $0.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

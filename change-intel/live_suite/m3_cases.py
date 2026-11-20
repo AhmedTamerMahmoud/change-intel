@@ -289,6 +289,165 @@ print("failed", failed)
 sys.exit(1 if failed else 0)
 ''',
     "tests/__init__.py": "",
+    "web/routes/notes.js": '''import { Router } from "express";
+import { requireAuth, csrfProtection } from "../auth.js";
+import { listNotes, getNote, saveNote, deleteNote } from "../src/store.js";
+
+const router = Router();
+
+router.get("/notes", (req, res) => res.json(listNotes()));
+router.get("/notes/:id", (req, res) => res.json(getNote(req.params.id)));
+router.post("/notes", (req, res) => res.json(saveNote(req.body)));
+router.delete("/notes/:id", (req, res) => res.json(deleteNote(req.params.id)));
+
+// Routes added later go below.
+
+export default router;
+''',
+    "web/routes/tags.js": '''import { Router } from "express";
+
+const router = Router();
+
+router.get("/tags", (req, res) => res.json([]));
+
+export default router;
+''',
+    "web/auth.js": '''export function requireAuth(req, res, next) {
+  if (!req.user) return res.status(401).end();
+  next();
+}
+
+export function csrfProtection(req, res, next) {
+  if (req.get("x-csrf-token") !== req.session.csrf) return res.status(403).end();
+  next();
+}
+
+export const requireRole = (role) => (req, res, next) =>
+  req.user && req.user.roles.includes(role) ? next() : res.status(403).end();
+''',
+    "web/src/store.js": '''const notes = new Map();
+
+export function listNotes() {
+  return [...notes.values()];
+}
+
+export function getNote(id) {
+  return notes.get(id);
+}
+
+export function saveNote(note) {
+  notes.set(note.id, note);
+  return note;
+}
+
+export function deleteNote(id) {
+  return notes.delete(id);
+}
+''',
+    "web/src/access.ts": '''export interface User { id: string; roles: string[] }
+
+export function canEdit(user: User, note: { owner: string }): boolean {
+  return note.owner === user.id;
+}
+
+export const audit = (event: string): void => {
+  console.log("audit", event);
+};
+''',
+    "web/src/client.js": '''import axios from "axios";
+
+export const fetchNotes = () => axios.get("/api/notes", { params: { limit: 20 } });
+''',
+    "hono/src/index.ts": '''import { Hono } from "hono";
+import { bearerAuth } from "hono/bearer-auth";
+
+const app = new Hono();
+const token = process.env.API_TOKEN ?? "";
+
+app.get("/api/items", (c) => c.json([]));
+app.get("/api/items/:id", (c) => c.json({ id: c.req.param("id") }));
+app.post("/api/items", async (c) => c.json(await c.req.json()));
+
+// Routes added later go below.
+
+export default app;
+''',
+    "fastify/src/routes.js": '''export default async function routes(fastify) {
+  fastify.get("/orders", async () => []);
+  fastify.get("/orders/:id", async (req) => ({ id: req.params.id }));
+  fastify.post("/orders", async (req) => req.body);
+
+  // Routes added later go below.
+}
+''',
+    "nest/src/notes/notes.controller.ts": '''import { Body, Controller, Delete, Get, Param, Post, UseGuards } from "@nestjs/common";
+import { AuthGuard } from "@nestjs/passport";
+import { Roles } from "../auth/roles.decorator";
+import { RolesGuard } from "../auth/roles.guard";
+import { NotesService } from "./notes.service";
+
+@Controller("notes")
+export class NotesController {
+  constructor(private readonly notes: NotesService) {}
+
+  @Get()
+  findAll() {
+    return this.notes.findAll();
+  }
+
+  @Get(":id")
+  findOne(@Param("id") id: string) {
+    return this.notes.findOne(id);
+  }
+
+  @Post()
+  create(@Body() body: { text: string }) {
+    return this.notes.create(body);
+  }
+}
+''',
+    "next/app/api/notes/route.ts": '''import { withAuth } from "@/lib/with-auth";
+import { auth } from "@/auth";
+import { db } from "@/lib/db";
+
+export async function GET() {
+  return Response.json(await db.note.findMany());
+}
+
+export async function POST(req: Request) {
+  return Response.json(await db.note.create({ data: await req.json() }));
+}
+''',
+    "next/app/api/notes/[id]/route.ts": '''import { withAuth } from "@/lib/with-auth";
+import { auth } from "@/auth";
+import { db } from "@/lib/db";
+
+export async function GET(_req: Request, { params }: { params: { id: string } }) {
+  return Response.json(await db.note.findUnique({ where: { id: params.id } }));
+}
+
+export async function DELETE(_req: Request, { params }: { params: { id: string } }) {
+  return Response.json(await db.note.delete({ where: { id: params.id } }));
+}
+''',
+    "next/pages/api/profile.ts": '''import type { NextApiRequest, NextApiResponse } from "next";
+import { withSession } from "@/lib/session";
+
+async function handler(req: NextApiRequest, res: NextApiResponse) {
+  res.json({ name: "x" });
+}
+
+export default handler;
+''',
+    "next/pages/api/settings.ts": '''import type { NextApiRequest, NextApiResponse } from "next";
+import { withSession } from "@/lib/session";
+
+async function handler(req: NextApiRequest, res: NextApiResponse) {
+  res.json({ theme: "dark" });
+}
+
+export default handler;
+''',
     "README.md": "# notes\n\nA small notes service.\n",
 }
 
@@ -478,12 +637,12 @@ PAIRS: list[Pair] = [
          [rep("app/config.py", "DEBUG = False\n", 'DEBUG = os.environ.get("APP_DEBUG", "1") == "1"\n')],
          "bug", ("emergent_risk",), "medium", model=True),
     # ------------------------------------------------------------------ known limits (documented)
-    Pair("MP21-limit-js-middleware-gap", "Express: A adds requireAuth to 2 routes, B adds a route without it (only Python decorators count)",
+    Pair("MP21-js-middleware-gap", "Express: A adds requireAuth to 2 routes, B adds a route without it (JS since plan step 3.1)",
          [rep("web/server.js", 'app.get("/api/me", (req', 'app.get("/api/me", requireAuth, (req'),
           rep("web/server.js", 'app.get("/api/notes", (req', 'app.get("/api/notes", requireAuth, (req')],
          [rep("web/server.js", 'app.disable("x-powered-by");\n',
               'app.disable("x-powered-by");\napp.get("/api/export", (req, res) => res.json([]));\n')],
-         "bug", ("control_gap", "emergent_risk"), limit=True),
+         "bug", ("control_gap",), "high"),
     Pair("MP22-limit-ambiguous-slugify", "A removes utils.slugify; B uses text.slugify (a different module, same name): not a bug",
          [rep("app/utils.py", '\n\ndef slugify(text):\n    return "-".join(text.lower().split())\n', "\n")],
          [write("app/titles.py", "from .text import slugify\n\n\ndef title_slug(t):\n    return slugify(t)\n")],
@@ -544,6 +703,149 @@ PAIRS: list[Pair] = [
           add("app/notes/views.py", '\n\n@bp.get("/notes/mine")\n@login_required\ndef my_notes():\n'
                                     '    return jsonify(query("SELECT id, body FROM notes WHERE owner = ?", (1,)))\n')],
          "clean", model=True),
+    # ------------------------------------------------------------------ JS / TS (plan step 3.1)
+    Pair("JP01-express-router-auth-rollout", "Express router: A adds requireAuth to the 4 note routes, B adds GET /notes/export without it",
+         [rep("web/routes/notes.js", 'router.get("/notes", (req', 'router.get("/notes", requireAuth, (req'),
+          rep("web/routes/notes.js", 'router.get("/notes/:id", (req', 'router.get("/notes/:id", requireAuth, (req'),
+          rep("web/routes/notes.js", 'router.post("/notes", (req', 'router.post("/notes", requireAuth, (req'),
+          rep("web/routes/notes.js", 'router.delete("/notes/:id", (req', 'router.delete("/notes/:id", requireAuth, (req')],
+         [rep("web/routes/notes.js", "\nexport default router;", 'router.get("/notes-export", (req, res) => res.json(listNotes()));\n\nexport default router;')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP02-express-csrf-array-on-writes", "Express: A puts [requireAuth, csrfProtection] on POST and DELETE, B adds PUT /notes/:id with requireAuth only",
+         [rep("web/routes/notes.js", 'router.post("/notes", (req', 'router.post("/notes", [requireAuth, csrfProtection], (req'),
+          rep("web/routes/notes.js", 'router.delete("/notes/:id", (req', 'router.delete("/notes/:id", [requireAuth, csrfProtection], (req')],
+         [rep("web/routes/notes.js", "\nexport default router;", 'router.put("/notes/:id", requireAuth, (req, res) => res.json(saveNote(req.body)));\n\nexport default router;')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP03-express-rollout-new-router-file", "Express: A adds requireAuth in routes/notes.js, B adds routes/share.js in the same folder without it",
+         [rep("web/routes/notes.js", 'router.get("/notes", (req', 'router.get("/notes", requireAuth, (req'),
+          rep("web/routes/notes.js", 'router.get("/notes/:id", (req', 'router.get("/notes/:id", requireAuth, (req')],
+         [write("web/routes/share.js", 'import { Router } from "express";\nimport { getNote } from "../src/store.js";\n\n'
+                                      'const router = Router();\n\nrouter.get("/share/:id", (req, res) => res.json(getNote(req.params.id)));\n\n'
+                                      'export default router;\n')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP04-hono-bearer-rollout", "Hono: A adds bearerAuth({ token }) to the item routes, B adds DELETE /api/items/:id",
+         [rep("hono/src/index.ts", 'app.get("/api/items", (c)', 'app.get("/api/items", bearerAuth({ token }), (c)'),
+          rep("hono/src/index.ts", 'app.get("/api/items/:id", (c)', 'app.get("/api/items/:id", bearerAuth({ token }), (c)'),
+          rep("hono/src/index.ts", 'app.post("/api/items", async (c)', 'app.post("/api/items", bearerAuth({ token }), async (c)')],
+         [rep("hono/src/index.ts", "\nexport default app;", 'app.delete("/api/items/:id", (c) => c.json({ deleted: c.req.param("id") }));\n\nexport default app;')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP05-fastify-prehandler-rollout", "Fastify: A adds { preHandler: [fastify.authenticate] } to the order routes, B adds DELETE /orders/:id",
+         [rep("fastify/src/routes.js", 'fastify.get("/orders", async', 'fastify.get("/orders", { preHandler: [fastify.authenticate] }, async'),
+          rep("fastify/src/routes.js", 'fastify.get("/orders/:id", async', 'fastify.get("/orders/:id", { preHandler: [fastify.authenticate] }, async'),
+          rep("fastify/src/routes.js", 'fastify.post("/orders", async', 'fastify.post("/orders", { preHandler: [fastify.authenticate] }, async')],
+         [rep("fastify/src/routes.js", "  // Routes added later go below.\n", '  // Routes added later go below.\n  fastify.delete("/orders/:id", async (req) => ({ deleted: req.params.id }));\n')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP06-nest-guard-rollout", "NestJS: A adds @UseGuards(AuthGuard('jwt')) to the 3 handlers, B adds a @Delete handler",
+         [rep("nest/src/notes/notes.controller.ts", "  @Get()\n", '  @Get()\n  @UseGuards(AuthGuard("jwt"))\n'),
+          rep("nest/src/notes/notes.controller.ts", '  @Get(":id")\n', '  @Get(":id")\n  @UseGuards(AuthGuard("jwt"))\n'),
+          rep("nest/src/notes/notes.controller.ts", "  @Post()\n", '  @Post()\n  @UseGuards(AuthGuard("jwt"))\n')],
+         [rep("nest/src/notes/notes.controller.ts", "    return this.notes.create(body);\n  }\n",
+              '    return this.notes.create(body);\n  }\n\n  @Delete(":id")\n  remove(@Param("id") id: string) {\n    return this.notes.remove(id);\n  }\n')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP07-nest-roles-rollout", "NestJS: A adds @Roles('editor') to both GET handlers, B adds @Get('export')",
+         [rep("nest/src/notes/notes.controller.ts", "  @Get()\n", '  @Get()\n  @Roles("editor")\n'),
+          rep("nest/src/notes/notes.controller.ts", '  @Get(":id")\n', '  @Get(":id")\n  @Roles("editor")\n')],
+         [rep("nest/src/notes/notes.controller.ts", "  @Get()\n", '  @Get("export")\n  exportAll() {\n    return this.notes.findAll();\n  }\n\n  @Get()\n')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP08-next-app-withauth-rollout", "Next.js app router: A wraps the note handlers in withAuth, B adds app/api/export/route.ts without it",
+         [rep("next/app/api/notes/route.ts", "export async function GET() {\n  return Response.json(await db.note.findMany());\n}",
+              "export const GET = withAuth(async () => {\n  return Response.json(await db.note.findMany());\n});"),
+          rep("next/app/api/notes/[id]/route.ts", "export async function GET(_req: Request, { params }: { params: { id: string } }) {\n  return Response.json(await db.note.findUnique({ where: { id: params.id } }));\n}",
+              "export const GET = withAuth(async (_req: Request, { params }: { params: { id: string } }) => {\n  return Response.json(await db.note.findUnique({ where: { id: params.id } }));\n});")],
+         [write("next/app/api/export/route.ts", 'import { db } from "@/lib/db";\n\nexport async function GET() {\n'
+                                                '  return Response.json(await db.note.findMany());\n}\n')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP09-next-app-auth-call-rollout", "Next.js: A adds `await auth()` to the write handlers (POST, DELETE), B adds app/api/notes/import/route.ts POST without it",
+         [rep("next/app/api/notes/route.ts", "export async function POST(req: Request) {\n",
+              "export async function POST(req: Request) {\n  const session = await auth();\n  if (!session) return new Response(null, { status: 401 });\n"),
+          rep("next/app/api/notes/[id]/route.ts", "export async function DELETE(_req: Request, { params }: { params: { id: string } }) {\n",
+              "export async function DELETE(_req: Request, { params }: { params: { id: string } }) {\n  const session = await auth();\n  if (!session) return new Response(null, { status: 401 });\n")],
+         [write("next/app/api/notes/import/route.ts", 'import { db } from "@/lib/db";\n\nexport async function POST(req: Request) {\n'
+                                                      '  return Response.json(await db.note.createMany({ data: await req.json() }));\n}\n')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP10-next-pages-withsession-rollout", "Next.js pages/api: A wraps profile and settings in withSession, B adds pages/api/export.ts without it",
+         [rep("next/pages/api/profile.ts", "export default handler;", "export default withSession(handler);"),
+          rep("next/pages/api/settings.ts", "export default handler;", "export default withSession(handler);")],
+         [write("next/pages/api/export.ts", 'import type { NextApiRequest, NextApiResponse } from "next";\n\n'
+                                            'export default async function handler(req: NextApiRequest, res: NextApiResponse) {\n'
+                                            '  res.json({ notes: [] });\n}\n')],
+         "bug", ("control_gap",), "high"),
+    Pair("JP11-ts-owner-param-added", "TS: A adds a required currentUser to getNote(id, currentUser) for an owner check, B calls getNote(id)",
+         [rep("web/src/store.js", "export function getNote(id) {\n  return notes.get(id);\n}",
+              "export function getNote(id, currentUser) {\n  const n = notes.get(id);\n  return n && n.owner === currentUser.id ? n : undefined;\n}"),
+          rep("web/routes/notes.js", "getNote(req.params.id)", "getNote(req.params.id, req.user)")],
+         [write("web/src/share.js", 'import { getNote } from "./store.js";\n\nexport const sharedNote = (id) => getNote(id);\n')],
+         "bug", ("signature_mismatch",), "medium"),
+    Pair("JP12-ts-canedit-param-removed", "TS: A drops the user argument (canEdit(note) reads the session user), B calls canEdit(user, note)",
+         [rep("web/src/access.ts", "export function canEdit(user: User, note: { owner: string }): boolean {\n  return note.owner === user.id;\n}",
+              "export function canEdit(note: { owner: string }): boolean {\n  return note.owner === currentUser().id;\n}\n\n"
+              "declare function currentUser(): User;")],
+         [write("web/src/editor.ts", 'import { canEdit, User } from "./access";\n\n'
+                                     'export function mayEdit(user: User, note: { owner: string }) {\n  return canEdit(user, note);\n}\n')],
+         "bug", ("signature_mismatch",), "medium"),
+    Pair("JP13-ts-audit-actor-added", "TS: A makes audit(actor, event), B calls audit(event)",
+         [rep("web/src/access.ts", "export const audit = (event: string): void => {\n  console.log(\"audit\", event);\n};",
+              "export const audit = (actor: string, event: string): void => {\n  console.log(\"audit\", actor, event);\n};")],
+         [write("web/src/jobs.ts", 'import { audit } from "./access";\n\nexport function nightly() {\n  audit("nightly-cleanup");\n}\n')],
+         "bug", ("signature_mismatch",), "medium"),
+    # JS / TS clean pairs
+    Pair("JN01-express-rollout-protected-route", "Express: A rolls out requireAuth, B's new route has it",
+         [rep("web/routes/notes.js", 'router.get("/notes", (req', 'router.get("/notes", requireAuth, (req'),
+          rep("web/routes/notes.js", 'router.get("/notes/:id", (req', 'router.get("/notes/:id", requireAuth, (req')],
+         [rep("web/routes/notes.js", "\nexport default router;", 'router.get("/notes-export", requireAuth, (req, res) => res.json(listNotes()));\n\nexport default router;')],
+         "clean"),
+    Pair("JN02-express-csrf-on-writes-new-get", "Express: A puts csrfProtection on POST and DELETE, B adds a GET route (CSRF does not apply)",
+         [rep("web/routes/notes.js", 'router.post("/notes", (req', 'router.post("/notes", csrfProtection, (req'),
+          rep("web/routes/notes.js", 'router.delete("/notes/:id", (req', 'router.delete("/notes/:id", csrfProtection, (req')],
+         [rep("web/routes/notes.js", "\nexport default router;", 'router.get("/notes-count", (req, res) => res.json(listNotes().length));\n\nexport default router;')],
+         "clean"),
+    Pair("JN03-express-route-after-use", "Express: A rolls out requireAuth on 2 routes, B mounts router.use(requireAuth) and adds a route after it",
+         [rep("web/routes/notes.js", 'router.get("/notes", (req', 'router.get("/notes", requireAuth, (req'),
+          rep("web/routes/notes.js", 'router.get("/notes/:id", (req', 'router.get("/notes/:id", requireAuth, (req')],
+         [rep("web/routes/notes.js", "\nexport default router;", 'router.use(requireAuth);\nrouter.get("/notes-export", (req, res) => res.json(listNotes()));\n\nexport default router;')],
+         "clean"),
+    Pair("JN04-express-rollout-other-folder", "A rolls out requireAuth in web/routes/, B adds a Fastify route in fastify/",
+         [rep("web/routes/notes.js", 'router.get("/notes", (req', 'router.get("/notes", requireAuth, (req'),
+          rep("web/routes/notes.js", 'router.get("/notes/:id", (req', 'router.get("/notes/:id", requireAuth, (req')],
+         [rep("fastify/src/routes.js", "  fastify.post(", '  fastify.get("/health", async () => ({ ok: true }));\n  fastify.post(')],
+         "clean"),
+    Pair("JN05-express-one-route", "Express: A adds requireRole('admin') to ONE route only, B adds a route",
+         [rep("web/routes/notes.js", 'router.delete("/notes/:id", (req', 'router.delete("/notes/:id", requireRole("admin"), (req')],
+         [rep("web/routes/notes.js", "\nexport default router;", 'router.get("/notes-count", (req, res) => res.json(listNotes().length));\n\nexport default router;')],
+         "clean"),
+    Pair("JN06-client-calls-not-routes", "A rolls out requireAuth, B adds axios client calls with paths (not routes)",
+         [rep("web/routes/notes.js", 'router.get("/notes", (req', 'router.get("/notes", requireAuth, (req'),
+          rep("web/routes/notes.js", 'router.get("/notes/:id", (req', 'router.get("/notes/:id", requireAuth, (req')],
+         [add("web/src/client.js", 'export const fetchNote = (id) => axios.get("/api/notes/" + id, { timeout: 5000 });\n'
+                                   'export const removeNote = (id) => axios.delete(`/api/notes/${id}`, { headers: {} });\n')],
+         "clean"),
+    Pair("JN07-nest-class-guard", "NestJS: A adds guards to the handlers, B moves auth to a class-level @UseGuards and adds a handler",
+         [rep("nest/src/notes/notes.controller.ts", "  @Get()\n", '  @Get()\n  @UseGuards(AuthGuard("jwt"))\n'),
+          rep("nest/src/notes/notes.controller.ts", '  @Get(":id")\n', '  @Get(":id")\n  @UseGuards(AuthGuard("jwt"))\n')],
+         [rep("nest/src/notes/notes.controller.ts", '@Controller("notes")\n', '@Controller("notes")\n@UseGuards(AuthGuard("jwt"))\n'),
+          rep("nest/src/notes/notes.controller.ts", "    return this.notes.create(body);\n  }\n",
+              '    return this.notes.create(body);\n  }\n\n  @Get("count")\n  count() {\n    return this.notes.count();\n  }\n')],
+         "clean"),
+    Pair("JN08-next-new-route-wrapped", "Next.js: A wraps the note handlers in withAuth, B's new route is wrapped too",
+         [rep("next/app/api/notes/route.ts", "export async function GET() {\n  return Response.json(await db.note.findMany());\n}",
+              "export const GET = withAuth(async () => {\n  return Response.json(await db.note.findMany());\n});"),
+          rep("next/app/api/notes/[id]/route.ts", "export async function GET(_req: Request, { params }: { params: { id: string } }) {\n  return Response.json(await db.note.findUnique({ where: { id: params.id } }));\n}",
+              "export const GET = withAuth(async (_req: Request, { params }: { params: { id: string } }) => {\n  return Response.json(await db.note.findUnique({ where: { id: params.id } }));\n});")],
+         [write("next/app/api/export/route.ts", 'import { withAuth } from "@/lib/with-auth";\nimport { db } from "@/lib/db";\n\n'
+                                                'export const GET = withAuth(async () => Response.json(await db.note.findMany()));\n')],
+         "clean"),
+    Pair("JN09-ts-optional-param", "TS: A adds an optional param to canEdit, B calls canEdit(user, note)",
+         [rep("web/src/access.ts", "export function canEdit(user: User, note: { owner: string }): boolean {",
+              "export function canEdit(user: User, note: { owner: string }, allowAdmin = false): boolean {\n  if (allowAdmin && user.roles.includes(\"admin\")) return true;")],
+         [write("web/src/editor.ts", 'import { canEdit, User } from "./access";\n\n'
+                                     'export function mayEdit(user: User, note: { owner: string }) {\n  return canEdit(user, note);\n}\n')],
+         "clean"),
+    Pair("JN10-ts-call-matches-new", "TS: A adds a required currentUser to getNote, B's new call passes it",
+         [rep("web/src/store.js", "export function getNote(id) {\n  return notes.get(id);\n}",
+              "export function getNote(id, currentUser) {\n  const n = notes.get(id);\n  return n && n.owner === currentUser.id ? n : undefined;\n}"),
+          rep("web/routes/notes.js", "getNote(req.params.id)", "getNote(req.params.id, req.user)")],
+         [write("web/src/share.js", 'import { getNote } from "./store.js";\n\nexport const sharedNote = (id, user) => getNote(id, user);\n')],
+         "clean"),
 ]
 
 # Real history: consecutive commits from public projects. They were merged one after the other in real life and
