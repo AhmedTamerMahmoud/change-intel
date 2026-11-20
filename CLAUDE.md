@@ -440,6 +440,9 @@ confirm). Dev 144, GLM-4.7, 3 passes, 0 fallbacks: **test recall 94.0%** (was 92
 false alarms 3.3%, category F1 0.864, risk within one 97.0%, $1.27 (`20261120-135124_openrouter-z-ai-glm-4.7.json`). ZAP misses
 8 -> 0; access-test misses 24 -> 26 from model variance (keystone called `not_security` this run). Rules only: test recall
 74.3 -> 80.6%, nothing else changed (`20261120-135105_none.json`).
+Follow-up: new flag `checks.path_guard` (allowed / blocked paths, safe-path check, `..` segments on code lines) also triggers
+the two-user test; fires on 6 dev path-guard CVE cases, no harmless one. Replayed on the GLM runs: test recall 96.8%
+(**simulated; not yet a model run**, to be measured with the next larger change). Rules only: 83.3% (`20261120-150649_none.json`).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
