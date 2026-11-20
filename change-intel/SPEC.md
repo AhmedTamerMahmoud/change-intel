@@ -130,6 +130,10 @@ One flag comes from it (plan step 2.2): `checks.access` when a removed or added 
 (auth but not author, permission, permit, role, admin, owner, acl, access, forbid, unauthori, login); it
 triggers `authz_two_user_tests`. A removed name is a good hint that a check went away; an added name is not
 always a new check (a trust-all TLS manager also adds one).
+A second flag, `checks.path_guard` (plan step 2.2), is set when a changed code line touches a file-path guard
+(allowed / blocked paths, a safe-path or traversal check, `safe_join` / `secure_filename`, a `..` segment test); it
+also triggers `authz_two_user_tests`. `deps.unused` (plan step 2.5) lists added dependencies that no added code line
+names (import-name variants are tried); it is shown to the model only and never sets the floor or selects a test.
 Rules: `risk_level >= deterministic_floor`; `tests.baseline` always equals the catalogue baseline;
 `human_review` is true when risk_level >= high or the model output was invalid; with `--model none`
 the engine still produces a valid assessment from signals only (categories from signals, tests
