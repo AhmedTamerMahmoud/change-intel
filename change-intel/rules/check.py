@@ -296,6 +296,9 @@ class PathRule:
     example_hit: list[str]
     example_safe: list[str]
     hint: bool = False   # structural-role rule: the file location alone is not evidence of the category
+    # firm only when every changed file is matched by a rule of the same category (e.g. a dependency-only
+    # change); when the change also touches other files, the signal is a hint (a manifest edited next to code)
+    hint_unless_alone: bool = False
 
     def matches(self, path: str) -> bool:
         return path_matches(path, self.patterns) and not path_matches(path, self.exclude)
@@ -400,8 +403,11 @@ def load_rules(rules_dir: str | Path = RULES_DIR) -> Rules:
         _check_common(r, "paths.toml")
         if not _as_list(r.get("patterns")):
             raise RuleError(f"paths.toml {r['id']}: no patterns")
-        if not isinstance(r.get("hint", False), bool):
-            raise RuleError(f"paths.toml {r['id']}: 'hint' must be true or false")
+        for key in ("hint", "hint_unless_alone"):
+            if not isinstance(r.get(key, False), bool):
+                raise RuleError(f"paths.toml {r['id']}: '{key}' must be true or false")
+        if r.get("hint") and r.get("hint_unless_alone"):
+            raise RuleError(f"paths.toml {r['id']}: set 'hint' or 'hint_unless_alone', not both")
         ex = _expand_vars(_as_list(r.get("exclude")), pvars, f"paths.toml {r['id']}")
         if r.get("use_default_excludes", True):
             ex = p_default_ex + ex
@@ -416,6 +422,7 @@ def load_rules(rules_dir: str | Path = RULES_DIR) -> Rules:
                 example_hit=_as_list(r.get("example_hit")),
                 example_safe=_as_list(r.get("example_safe")),
                 hint=bool(r.get("hint", False)),
+                hint_unless_alone=bool(r.get("hint_unless_alone", False)),
             )
         )
 
@@ -543,10 +550,18 @@ def _norm(text: str) -> str:
 
 def scan_path_rules(files: list[FileDiff], rules: Rules) -> list[dict]:
     out = []
+    hits: list[tuple[PathRule, str]] = []
     for f in files:
         for rule in rules.path_rules:
             if any(rule.matches(p) for p in f.paths):
+                hits.append((rule, f.path))
                 out.append(_signal("path", rule, f.path, None))
+    # `hint_unless_alone` rules are firm only when every changed file is covered by a rule of their category
+    for i, (rule, _) in enumerate(hits):
+        if rule.hint_unless_alone:
+            covered = {p for r, p in hits if r.category == rule.category}
+            if any(f.path not in covered for f in files):
+                out[i]["hint"] = True
     return out
 
 

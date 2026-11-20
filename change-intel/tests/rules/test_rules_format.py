@@ -119,7 +119,8 @@ def test_rule_files_are_ascii():
 
 
 HINT_IDS = {"path-routes", "path-config-node", "path-config-python-web", "path-config-jvm", "path-config-dotnet",
-            "path-config-php-ruby", "path-middleware", "path-data-access", "path-db-migration"}
+            "path-config-php-ruby", "path-middleware", "path-data-access", "path-db-migration",
+            "path-input-surface"}   # plan step 2.1: a file-name keyword is structural
 
 
 def test_hint_is_a_bool_on_every_path_rule(rules):
@@ -158,3 +159,10 @@ def test_hint_must_be_bool(check, tmp_path):
                                            'hint = "yes"\nmessage = "m"\npatterns = ["*.x"]\n', encoding="utf-8")
     with pytest.raises(check.RuleError, match="x-hint"):
         check.load_rules(tmp_path)
+
+
+def test_dependency_path_rules_are_hint_unless_alone(rules):
+    # plan step 2.1: a manifest edited next to code is a hint, a dependency-only change stays firm
+    deps = {r.id for r in rules.path_rules if r.category == "dependencies"}
+    assert deps and deps == {r.id for r in rules.path_rules if r.hint_unless_alone}
+    assert not any(r.hint and r.hint_unless_alone for r in rules.path_rules)

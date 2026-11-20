@@ -288,3 +288,41 @@ def test_rule_option_validation(check, tmp_path):
     (tmp_path / "content.toml").write_text((RULES_DIR / "content.toml").read_text() + bad)
     with pytest.raises(check.RuleError, match="x-bad"):
         check.load_rules(tmp_path)
+
+
+DEPS_BUMP = """diff --git a/requirements.txt b/requirements.txt
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1 +1 @@
+-flask==3.0.2
++flask==3.0.3
+"""
+CODE_EDIT = """diff --git a/app/views.py b/app/views.py
+--- a/app/views.py
++++ b/app/views.py
+@@ -1 +1 @@
+-x = 1
++x = 2
+"""
+
+
+def _deps(check, rules, text):
+    return [s for s in check.scan(check.parse_diff(text), rules) if s["category"] == "dependencies"]
+
+
+def test_dependency_only_change_is_a_firm_signal(check, rules):
+    sigs = _deps(check, rules, DEPS_BUMP)
+    assert sigs and not any(s.get("hint") for s in sigs)
+
+
+def test_manifest_next_to_code_is_a_hint_with_the_same_floor(check, rules):
+    alone = _deps(check, rules, DEPS_BUMP)
+    mixed = _deps(check, rules, DEPS_BUMP + CODE_EDIT)
+    assert mixed and all(s.get("hint") is True for s in mixed)
+    assert [s["min_risk"] for s in mixed] == [s["min_risk"] for s in alone]
+
+
+def test_manifest_and_lockfile_together_stay_firm(check, rules):
+    lock = DEPS_BUMP.replace("requirements.txt", "poetry.lock")
+    sigs = _deps(check, rules, DEPS_BUMP + lock)
+    assert len(sigs) == 2 and not any(s.get("hint") for s in sigs)
