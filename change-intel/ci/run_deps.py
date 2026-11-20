@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     if raw.exists():
         raw.unlink()
     cmd = engine_prefix(args.engine_cmd, args.engine_dir) + [
-        "reach", "--repo", args.repo, "--all", "--changed-since", args.base, "--model", args.model,
+        "reach", "--repo", args.repo, "--all", "--changed-since", args.base, "--model", args.model, "--model-adds-only",
         "--out", str(raw)]
     error = None
     # `reach --all` reads the files on disk: they must be the PR head, or the answer is about other code

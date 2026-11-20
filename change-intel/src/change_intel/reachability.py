@@ -4,8 +4,10 @@
 
 For each advisory (OSV) that covers the version in the manifest:
   1. which functions / classes of the package are vulnerable: OSV structured data first (Go `imports[].symbols`,
-     `affected_functions`), then names in the advisory text, then (optional) the model, which sees only the public
-     advisory and the list of the package's APIs the project uses (names, never code), and may only pick from it;
+     `affected_functions`), then the advisory's fix commits (plan step 3.3, `fixsym.py`: the functions the fix
+     changed and everything in the package that refers to them), then names in the advisory text, then (optional)
+     the model, which sees only the public advisory and the list of the package's APIs the project uses (names, never
+     code), and may only pick from it;
   2. where the project imports and uses the package: Python by AST (aliases, `from x import y`, attribute chains),
      JS / TS by its `import` / `require` lines and `alias.member` uses;
   3. a verdict per advisory, worst first:
@@ -225,6 +227,7 @@ def osv_full(ecosystem: str, package: str, version: str, fetch: Fetch = _http) -
         out.append({"id": v.get("id", "?"), "aliases": v.get("aliases", [])[:5],
                     "summary": (v.get("summary") or "")[:300], "details": (v.get("details") or "")[:4000],
                     "severity": _severity(v), "symbols": sorted(symbols), "fixed": fixed[:5],
+                    "refs": [r.get("url", "") for r in v.get("references", []) if r.get("url")][:40],
                     "ranges": [r.get("events", []) for a in affected for r in a.get("ranges", [])
                                if r.get("type", "ECOSYSTEM") in ("ECOSYSTEM", "SEMVER")],
                     "versions": {x for a in affected for x in a.get("versions", [])}})
@@ -334,20 +337,37 @@ def model_pick(provider, adv: dict, apis: list[str]) -> tuple[list[dict], list[s
 
 # =========================================================================== verdict
 
+def _fix_match(api: str, names: set[str], modules: list[str]) -> bool:
+    """A project API (yaml.load, lodash.zipObjectDeep, minimist) against names from the package's own code: the
+    last part, any length (`_.set` is `set`), or the whole name for a package called as a function."""
+    tail = api.rsplit(".", 1)[-1]
+    return tail in names or any(api.lower() == m.lower() and m.rsplit(".", 1)[-1] in names for m in modules)
+
+
 def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=None,
-                    min_confidence: float = 0.6) -> dict:
+                    min_confidence: float = 0.6, fix=None, model_adds_only: bool = False) -> dict:
+    """`fix`: a fixsym.FixResult for this advisory's alias group (plan step 3.3), or None. `model_adds_only`: the
+    model may add vulnerable APIs (towards `reachable`) but its reading never makes an advisory "not affected"."""
     code_uses = [u for u in uses if not u.get("import")]
     apis = sorted({u["api"] for u in code_uses})
     names = set(adv["symbols"])
     # `known`: the vulnerable APIs are named with enough authority that "none of them is used" may be read as "not
-    # affected". OSV's structured symbols or the model's reading count; names guessed from the text do not (they can
-    # prove `reachable`, never `safe`): a false "not affected" is the one answer this tool must not give lightly.
+    # affected". OSV's structured symbols, a complete fix-commit analysis, or (unless model_adds_only) the model's
+    # reading count; names guessed from the text do not (they can prove `reachable`, never `safe`): a false "not
+    # affected" is the one answer this tool must not give lightly.
     source, known = ("osv", True) if names else (None, False)
+    vuln: set[str] = set()
     if not names:
         names, _ = text_names(adv, modules)
         source = "advisory text" if names else None
     vuln = {a for a in apis if any(_matches(a, n, modules) for n in names)}
-    firm = set(vuln)          # named by OSV or the advisory itself (before the model's reading)
+    if fix is not None and fix.names and not adv["symbols"]:
+        from_fix = {a for a in apis if _fix_match(a, fix.names, modules)}
+        if from_fix - vuln or fix.complete:
+            source = "fix commit" + (f" + {source}" if source else "")
+        vuln |= from_fix
+        known = known or fix.complete
+    firm = set(vuln)          # named by OSV, the fix commit or the advisory itself (before the model's reading)
     note = None
     if provider is not None and apis and not adv["symbols"]:
         picks, m_names, note = model_pick(provider, adv, apis)
@@ -356,9 +376,9 @@ def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=No
         if chosen - vuln:
             source = (source + " + model") if source else "model"
         vuln |= chosen
-        if m_names:             # the model named the vulnerable functions: "none of them used" is informative
+        if m_names and not model_adds_only:   # the model named the vulnerable functions: "none used" is informative
             known = True
-            names |= set(m_names)
+        names |= set(m_names)
     sites = [u for u in code_uses if u["api"] in vuln]
     prod = [u for u in sites if not u["test"]]
     if not uses:
@@ -374,13 +394,17 @@ def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=No
     return {"id": adv["id"], "aliases": adv["aliases"], "summary": adv["summary"], "severity": adv["severity"],
             "fixed": adv["fixed"], "verdict": verdict, "vulnerable_apis": sorted(vuln), "firm_apis": sorted(firm),
             "names_from": source,
-            "names": sorted(names)[:30], "sites": [{k: u[k] for k in ("file", "line", "api", "call", "text")}
+            "names": sorted(names)[:30],
+            "fix_commits": {"commits": fix.commits, "complete": fix.complete, "changed": fix.changed[:10],
+                            "notes": fix.notes[:5]} if fix is not None else None,
+            "sites": [{k: u[k] for k in ("file", "line", "api", "call", "text")}
                                                    for u in sorted(prod or sites, key=lambda u: (u["file"], u["line"]))][:30],
             "note": note}
 
 
 def analyze(repo: str | Path, package: str, *, ecosystem: str | None = None, version: str | None = None,
-            provider=None, fetch: Fetch = _http, advisories: list[dict] | None = None) -> dict:
+            provider=None, fetch: Fetch = _http, advisories: list[dict] | None = None,
+            fix_commits: bool = True, model_adds_only: bool = False, fix_cache: Path | None = None) -> dict:
     root = Path(repo).resolve()
     r = git(root, "ls-files", "-z", check=False)
     files = [f for f in r.stdout.split("\0") if f] if r.returncode == 0 else \
@@ -412,12 +436,39 @@ def analyze(repo: str | Path, package: str, *, ecosystem: str | None = None, ver
             rep["notes"].append(f"could not reach the advisory database ({type(exc).__name__})")
             return rep
     mods = import_names(package, eco)
-    rep["advisories"] = [assess_advisory(a, uses, mods, provider) for a in advisories]
+    fixes = _fix_results(advisories, package, eco, mods, fix_cache, version) if fix_commits and uses else {}
+    rep["advisories"] = [assess_advisory(a, uses, mods, provider, fix=fixes.get(a["id"]),
+                                         model_adds_only=model_adds_only) for a in advisories]
     rep["advisories"].sort(key=lambda a: VERDICTS.index(a["verdict"]))
     rep["verdict"] = rep["advisories"][0]["verdict"] if rep["advisories"] else "no_advisories"
     if rep["verdict"] == "not_imported":
         rep["notes"].append("not imported by the project's own code; another dependency may still call it at run time")
     return rep
+
+
+def _fix_results(advisories: list[dict], package: str, ecosystem: str, modules: list[str],
+                 root: Path | None = None, version: str | None = None) -> dict:
+    """advisory id -> fixsym.FixResult. Advisories that are aliases of each other (GHSA-x and PYSEC-y) share one
+    analysis over the union of their fix-commit links."""
+    from . import fixsym
+    groups: list[tuple[set[str], list[dict]]] = []
+    for a in advisories:
+        ids = {a["id"], *a.get("aliases", [])}
+        hit = [g for g in groups if g[0] & ids]
+        merged = (ids.union(*(g[0] for g in hit)), [a] + [x for g in hit for x in g[1]])
+        groups = [g for g in groups if g not in hit] + [merged]
+    out: dict = {}
+    memo: dict = {}
+    for _ids, advs in groups:
+        if not any(a.get("refs") for a in advs):
+            continue
+        try:
+            res = fixsym.analyze(advs, package, ecosystem, modules, root=root, memo=memo, version=version)
+        except Exception as exc:  # the fix-commit reading is extra evidence: a failure leaves the other sources
+            res = fixsym.FixResult(notes=[f"fix-commit analysis failed: {type(exc).__name__}: {str(exc)[:120]}"])
+        for a in advs:
+            out[a["id"]] = res
+    return out
 
 
 # =========================================================================== every direct dependency (CI)
@@ -498,7 +549,7 @@ def osv_vulnerable(deps: list[dict], fetch: Fetch = _http) -> dict[int, int]:
 
 
 def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=None, fetch: Fetch = _http,
-                max_packages: int = 40) -> dict:
+                max_packages: int = 40, fix_commits: bool = True, model_adds_only: bool = False) -> dict:
     """Every direct dependency with a known advisory: reachability, and whether this change added or changed it
     (`changed_since` = the base commit). Only names and versions go to OSV."""
     root = Path(repo).resolve()
@@ -528,7 +579,8 @@ def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=
         if len(rep["packages"]) >= max_packages:
             rep["notes"].append(f"more than {max_packages} vulnerable packages: the rest were not analysed")
             break
-        one = analyze(root, d["name"], ecosystem=d["ecosystem"], version=d["version"], provider=provider, fetch=fetch)
+        one = analyze(root, d["name"], ecosystem=d["ecosystem"], version=d["version"], provider=provider, fetch=fetch,
+                      fix_commits=fix_commits, model_adds_only=model_adds_only)
         rep["packages"].append({
             "package": d["name"], "ecosystem": d["ecosystem"], "version": d["version"], "file": d["file"],
             "dev": d["dev"], "advisories": vulnerable[i],

@@ -91,24 +91,46 @@ isolated one (`{worktree}` in a command is replaced by the checkout path).
 ## 3. Reachability (19 Nov 2026)
 
 ```bash
-uv run change-intel reach --repo ../some-repo --package pyyaml [--model openrouter:z-ai/glm-4.7] [--json] [--fail-on-reachable]
+uv run change-intel reach --repo ../some-repo --package pyyaml [--model openrouter:z-ai/glm-4.7] [--model-adds-only] [--no-fix-commits] [--json] [--fail-on-reachable]
 ```
 
 Read-only. Answers "does this project call the vulnerable part of the dependency?" for every OSV advisory that covers
 the version in the manifest (only the package name and version are sent to OSV):
 
 1. **Which APIs are vulnerable:** OSV's structured symbols when present (Go `imports[].symbols`, `affected_functions`),
-   else names in the advisory text (code spans, `name()`, snake_case / CamelCase words, "the X function"), plus the
-   optional model, which sees the public advisory and the *names* of the package APIs the project uses (never its
-   code) and may only pick names from that list (confidence >= 0.6).
+   else the advisory's **fix commits** (plan step 3.3, `fixsym.py`, below), plus names in the advisory text (code
+   spans, `name()`, snake_case / CamelCase words, "the X function"), plus the optional model, which sees the public
+   advisory and the *names* of the package APIs the project uses (never its code) and may only pick names from that
+   list (confidence >= 0.6).
 2. **Where the project uses the package:** Python by AST (aliases, `from x import y`, attribute chains), JS / TS by
    its `import` / `require` lines and `alias.member` / direct calls. Test files are marked.
 3. **Verdict per advisory**, worst first: `reachable` (file:line given), `unknown` (used, but nothing firm says which
    API is vulnerable: assume reachable), `test_only`, `imported_not_affected`, `not_imported`.
 
 **Safety rule:** names guessed from the advisory text can prove `reachable`, never "safe". `imported_not_affected`
-needs OSV's structured symbols or the model's reading; otherwise the answer is `unknown`. (Without this rule, 5 of 11
-reachable live cases were called "not affected".) The verdict only orders the work; CI keeps scanning the dependency.
+needs OSV's structured symbols, a complete fix-commit analysis, or the model's reading (not with `--model-adds-only`,
+which CI always passes: there the model can only add, so it never clears a review); otherwise the answer is `unknown`.
+(Without this rule, 5 of 11 reachable live cases were called "not affected".) The verdict only orders the work; CI
+keeps scanning the dependency.
+
+**Fix commits (plan step 3.3).** OSV almost never lists the vulnerable functions of a Python or npm package, but
+nearly every advisory links the GitHub commit that fixed it. `reach` fetches each linked commit with its parent
+(`git fetch --depth=2`, public code, cached in `~/.cache/change-intel/` or `$CHANGE_INTEL_CACHE`), finds the functions,
+methods, classes and named statements the fix changed in the package's own source (Python by `ast`; JS / TS with the
+merge check's masking scanner), then downloads the **version the project uses** from the registry (a py3 wheel, else
+the sdist; the npm tarball) and walks its code backwards by name: everything that refers to a changed function,
+transitively; a changed method marks its class; a module-level `Cls.register(...)` belongs to `Cls`; parameters and
+locals shadow; a JS function holding >= 10 named functions (lodash's `runInContext`) is module scope; property
+accesses with built-in names (`x.length`) and built-in globals are ignored. The walk runs on the installed version
+because callers change between releases (requests 2.25 calls `extract_zipped_paths` on every HTTPS request; the
+release its fix was made on does not: walking the fix's parent called a `Session` user "not affected").
+"Not affected" is allowed only when the analysis is **complete**: every linked commit fetched, the fix changes only
+Python / JS source of the package (no C, Cython or other code), every changed line sits in a named function, class or
+assignment, every changed function exists in the installed version, and no changed private function is unreferenced
+(it may be called through a registry or a string). Aliases (GHSA-x and PYSEC-y) share one analysis. The walk is by
+name, so it over-approximates (the safe direction): PyYAML's `safe_load` calls `load`, which defaults to the fixed
+`FullLoader`, so a `safe_load`-only project is `reachable` (no data-flow). `--no-fix-commits` skips all of this
+(no GitHub or registry access).
 
 Limits: no data-flow (a call counts whatever its arguments are); method calls on objects the package returns
 (`env = Environment(); env.from_string(...)`) are not followed, only the constructor is seen; template files and

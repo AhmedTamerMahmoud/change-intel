@@ -186,7 +186,8 @@ def cmd_reach(args) -> int:
             return 2
     if args.all:
         r = reachability.analyze_all(args.repo, changed_since=args.changed_since, provider=provider,
-                                     max_packages=args.max_packages)
+                                     max_packages=args.max_packages, fix_commits=not args.no_fix_commits,
+                                     model_adds_only=args.model_adds_only)
         text = json.dumps(r, indent=2, ensure_ascii=False, default=sorted) + "\n"
         if args.out:
             _write(args.out, text)
@@ -206,7 +207,8 @@ def cmd_reach(args) -> int:
     if not args.package:
         print("error: give --package, or --all", file=sys.stderr)
         return 2
-    r = reachability.analyze(args.repo, args.package, ecosystem=args.ecosystem, version=args.version, provider=provider)
+    r = reachability.analyze(args.repo, args.package, ecosystem=args.ecosystem, version=args.version, provider=provider,
+                             fix_commits=not args.no_fix_commits, model_adds_only=args.model_adds_only)
     if args.out:
         _write(args.out, json.dumps(r, indent=2, ensure_ascii=False, default=sorted) + "\n")
     if args.json:
@@ -315,6 +317,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", help="write the report JSON here")
     r.add_argument("--json", action="store_true")
     r.add_argument("--fail-on-reachable", action="store_true", help="exit 3 when reachable or unknown")
+    r.add_argument("--no-fix-commits", action="store_true",
+                   help="do not fetch the advisories' fix commits from GitHub to find the vulnerable functions")
+    r.add_argument("--model-adds-only", action="store_true",
+                   help="the model may add vulnerable APIs but never makes an advisory 'not affected' (used in CI)")
     r.add_argument("--config")
     r.set_defaults(fn=cmd_reach)
 

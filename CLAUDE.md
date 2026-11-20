@@ -66,6 +66,7 @@ change-intel/
     engine.py, cli.py         library API and `change-intel assess | merge-check | depfix | check`
     merge_check.py            M3: logic bugs that appear only when two branches are merged
     merge_js.py               JS / TS routes, controls and signatures for the merge check (plan step 3.1)
+    fixsym.py                 vulnerable functions from advisories' fix commits, for `reach` (plan step 3.3)
     depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
@@ -463,6 +464,12 @@ pairs flagged (`live_suite/results/20261120-182126_m3_none.json`); real flask / 
 **Plan step 3.2 (20 Nov, Abdelrahman's step, team to review):** 36 more real pairs in the M3 `real` set (netbox, Netflix
 dispatch, outline, linkwarden, hoppscotch, express; 66 in all): 0 findings on all 66, rules only
 (`live_suite/results/20261120-183427_m3_none.json`). Only 15 of the 66 touch route files; Django `urls.py` routes are not read.
+**Plan step 3.3 (20 Nov, Abdelrahman's step, team to review):** `reach` reads each advisory's fix commit (GitHub), finds the
+changed functions and walks the installed version's code (PyPI / npm) back to the project's calls; "not affected" only
+when that analysis is complete. `--model-adds-only` (CI): the model can add, never clear a review. M3 reach, rules only:
+`unknown` projects 6/15 -> 0/15, advisories 147 -> 35; 0 reachable projects called safe; right verdict 13/15 (unchanged;
+RC02 / RC09 now `reachable` instead of `unknown`). Files `live_suite/results/20261120-183858_m3_none.json` (before),
+`..._190420_...` (after). Needs github.com, pypi.org / files.pythonhosted.org / registry.npmjs.org and api.osv.dev.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
