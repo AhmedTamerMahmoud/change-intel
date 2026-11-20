@@ -206,3 +206,62 @@ def test_fix_commit_links():
     a = {"refs": ["https://github.com/a/b/commit/" + "1" * 40, "https://github.com/a/b/pull/3",
                   "https://github.com/A/B/commit/" + "1" * 40 + "#diff", "https://gitlab.com/x/y/commit/" + "2" * 40]}
     assert F.fix_commits([a]) == [("a/b", "1" * 40)]
+
+
+# --------------------------------------------------------------------------- review fixes (20 Nov)
+
+def test_a_function_moved_out_by_the_fix_counts_as_changed(tmp_path):
+    """The fix deletes the module holding the vulnerable function (moved elsewhere): its old lines still count."""
+    lib = "def safe_join(a, b):\n    return a + '/' + b\n"
+    users = "from .paths import safe_join\n\n\ndef serve(p):\n    return safe_join('/srv', p)\n\n\ndef other():\n    return 1\n"
+    r = run(tmp_path, {"mylib/paths.py": lib, "mylib/files.py": users},
+            {"mylib/paths.py": None, "mylib/safe.py": lib.replace("return a", "assert '..' not in b\n    return a"),
+             "mylib/files.py": users.replace(".paths", ".safe")},
+            {"mylib/paths.py": lib, "mylib/files.py": users})
+    assert {"safe_join", "serve"} <= r.names and "other" not in r.names
+
+
+def test_a_flipped_return_is_a_change_even_when_both_texts_exist_elsewhere(tmp_path):
+    lib = ("def is_safe_path(p):\n    if '..' in p:\n        return True\n    return False\n\n\n"
+           "def serve(p):\n    return is_safe_path(p)\n\n\ndef ok():\n    return True\n\n\ndef no():\n    return False\n")
+    fixed = lib.replace("    if '..' in p:\n        return True\n", "    if '..' in p:\n        return False\n")
+    r = run(tmp_path, {"mylib/core.py": lib}, {"mylib/core.py": fixed}, {"mylib/core.py": lib})
+    assert r.complete and {"is_safe_path", "serve"} <= r.names
+
+
+def test_js_member_function_reaches_its_object_and_the_export(tmp_path):
+    """express: `res.location = function location()` reaches `res`, then the app factory that exports it."""
+    response = ("var res = Object.create(proto);\nmodule.exports = res;\n"
+                "res.location = function location(url) {\n  return this.set('Location', url);\n};\n"
+                "res.redirect = function redirect(url) {\n  this.location(url);\n};\n")
+    app = ("var res = require('./response');\nexports = module.exports = createApplication;\n"
+           "function createApplication() {\n  var app = {};\n  app.response = Object.create(res);\n  return app;\n}\n")
+    fixed = response.replace("  return this.set('Location', url);", "  return this.set('Location', encode(url));")
+    index = "module.exports = require('./lib/express');\n"
+    r = run(tmp_path, {"index.js": index, "lib/response.js": response, "lib/express.js": app},
+            {"index.js": index, "lib/response.js": fixed, "lib/express.js": app},
+            {"package/package.json": '{"name": "express", "main": "index.js"}', "package/index.js": index,
+             "package/lib/response.js": response, "package/lib/express.js": app},
+            module="express", eco="npm", package="express")
+    assert {"location", "res", "createApplication", "<mod:lib/express>", "express"} <= r.names
+
+
+def test_js_file_exports_are_modules_not_the_package(tmp_path):
+    """lodash's npm package has one file per function (`module.exports = chunk`): only the main file is `lodash`."""
+    files = {"package/package.json": '{"main": "lodash.js"}', "package/lodash.js": JS,
+             "package/template.js": "function template(s) { return s; }\nmodule.exports = template;\n",
+             "package/core.js": "var lodash = {};\nlodash.chunk = function chunk(a) { return a; };\n"
+                                "module.exports = lodash;\n"}
+    g = F.js_graph(files, "lodash")
+    names = {n.name for n in g.nodes.values()}
+    assert "<mod:template>" in names and "<mod:core>" in names
+    tpl = next(n for n in g.nodes.values() if n.name == "<mod:template>")
+    assert tpl.refs == {"template"}
+
+
+def test_package_called_as_a_function_is_never_cleared_by_the_fix_analysis():
+    a = {"id": "GHSA-x", "aliases": [], "summary": "Open redirect", "details": "", "severity": None,
+         "symbols": [], "fixed": [], "refs": []}
+    fix = F.FixResult(names={"location"}, changed=["r.js:location"], complete=True)
+    uses = [{"api": "express", "file": "s.js", "line": 2, "call": "express()", "text": "", "test": False}]
+    assert assess_advisory(a, uses, ["express"], fix=fix)["verdict"] == "unknown"

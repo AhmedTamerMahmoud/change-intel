@@ -121,12 +121,18 @@ merge check's masking scanner), then downloads the **version the project uses** 
 the sdist; the npm tarball) and walks its code backwards by name: everything that refers to a changed function,
 transitively; a changed method marks its class; a module-level `Cls.register(...)` belongs to `Cls`; parameters and
 locals shadow; a JS function holding >= 10 named functions (lodash's `runInContext`) is module scope; property
-accesses with built-in names (`x.length`) and built-in globals are ignored. The walk runs on the installed version
+accesses with built-in names (`x.length`) and built-in globals are ignored; `obj.name = function` reaches `obj` (express's
+`res.location` reaches `res`); JS files form a module graph (`require('./x')` / `import ... from './x'` refers to that
+file's export, only the `package.json` main file's export is named after the package, and a JS module's own top-level
+names are private to it unless exported). A project that calls the package itself as a function (`express()`) reaches
+most of it through returned objects that a name match cannot see, so for it the fix analysis proves `reachable`,
+never "not affected". The walk runs on the installed version
 because callers change between releases (requests 2.25 calls `extract_zipped_paths` on every HTTPS request; the
 release its fix was made on does not: walking the fix's parent called a `Session` user "not affected").
 "Not affected" is allowed only when the analysis is **complete**: every linked commit fetched, the fix changes only
-Python / JS source of the package (no C, Cython or other code), every changed line sits in a named function, class or
-assignment, every changed function exists in the installed version, and no changed private function is unreferenced
+Python / JS source of the package (no C, Cython or other code), every changed line (compared in place; a deleted or moved
+file keeps its old lines) sits in a named function, class or assignment, every changed function exists in the installed
+version, and no changed private function is unreferenced
 (it may be called through a registry or a string). Aliases (GHSA-x and PYSEC-y) share one analysis. The walk is by
 name, so it over-approximates (the safe direction): PyYAML's `safe_load` calls `load`, which defaults to the fixed
 `FullLoader`, so a `safe_load`-only project is `reachable` (no data-flow). `--no-fix-commits` skips all of this

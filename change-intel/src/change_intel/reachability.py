@@ -366,7 +366,11 @@ def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=No
         if from_fix - vuln or fix.complete:
             source = "fix commit" + (f" + {source}" if source else "")
         vuln |= from_fix
-        known = known or fix.complete
+        # a project that calls the package itself (`express()`, `minimist(argv)`) reaches most of its code through
+        # objects that call returns (`res.redirect(...)`), which a name match cannot see: the fix analysis may then
+        # prove `reachable`, never "not affected"
+        bare = any(u["api"].lower() in {m.lower() for m in modules} for u in code_uses)
+        known = known or (fix.complete and not bare)
     firm = set(vuln)          # named by OSV, the fix commit or the advisory itself (before the model's reading)
     note = None
     if provider is not None and apis and not adv["symbols"]:

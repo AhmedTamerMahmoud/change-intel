@@ -324,6 +324,7 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
     out over write routes only and the new route only reads (a CSRF check does not belong on a new GET route).
     Routes whose methods are not spelled out count as answering any method."""
     rollouts: dict[str, set[str]] = {}   # decorator -> directories where X rolled it out
+    x_files: dict[str, set[str]] = {}    # decorator -> files where X rolled it out (for the evidence)
     methods: dict[str, frozenset[str] | None] = {}   # decorator -> methods of the routes that gained it
     for f in x.paths((".py",)):
         if not (f.old_path and f.new_path):
@@ -342,6 +343,7 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
         for d, n in gained.items():
             if n >= 2:
                 rollouts.setdefault(d, set()).add(str(PurePosixPath(f.new_path).parent))
+                x_files.setdefault(d, set()).add(f.new_path)
                 methods[d] = _any_method(methods.get(d, frozenset()), gained_methods[d])
     if not rollouts:
         return []
@@ -365,7 +367,8 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
                         f"without it. After the merge the new route is the only one without the control, and git "
                         f"reports no conflict.",
                         [{"branch": y.name, "file": f.path, "line": v["line"], "text": f"def {_bare(q)}(...)"},
-                         {"branch": x.name, "file": f.path, "text": f"@{d} added to the existing routes"}],
+                         {"branch": x.name, "file": ", ".join(sorted(x_files.get(d, {f.path}))[:3]),
+                          "text": f"@{d} added to the existing routes"}],
                         "authorization" if SECURITY_WORDS.search(d) else "security_config"))
     return out
 
@@ -429,6 +432,7 @@ def _control_rollout_js(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
     same scope that answers one of those methods and does not get D (on the route or from a `use(D)` / class
     decorator before it)."""
     rollouts: dict[str, set[str]] = {}
+    x_files: dict[str, set[str]] = {}
     methods: dict[str, frozenset[str] | None] = {}
     gained_by_scope: dict[tuple[str, str], int] = {}
     gained_methods: dict[str, frozenset[str] | None] = {}
@@ -444,6 +448,7 @@ def _control_rollout_js(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
                 continue
             for d in set(r.controls) - set(old.controls) - old.inherited:
                 gained_by_scope[(d, scope)] = gained_by_scope.get((d, scope), 0) + 1
+                x_files.setdefault(d, set()).add(f.new_path)
                 gained_methods[d] = _any_method(gained_methods.get(d, frozenset()), r.methods)
     for (d, scope), n in gained_by_scope.items():
         if n >= 2:
@@ -471,7 +476,8 @@ def _control_rollout_js(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
                         f"without it. After the merge the new route is the only one without the control, and git "
                         f"reports no conflict.",
                         [{"branch": y.name, "file": f.path, "line": r.line, "text": k},
-                         {"branch": x.name, "file": f.path, "text": f"`{d}` added to the existing routes"}],
+                         {"branch": x.name, "file": ", ".join(sorted(x_files.get(d, {f.path}))[:3]),
+                          "text": f"`{d}` added to the existing routes"}],
                         "authorization" if SECURITY_WORDS.search(d) else "security_config"))
     return out
 
@@ -521,11 +527,15 @@ def _signature_js(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
 
 def _added_lines_with_numbers(f: FilePatch):
     no = 0
+    in_hunk = False     # `+++x` inside a hunk is an added `++x` line, only before the first `@@` is it a header
     for ln in f.text.split("\n"):
         m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", ln)
         if m:
             no = int(m.group(1))
-        elif ln.startswith("+") and not ln.startswith("+++"):
+            in_hunk = True
+        elif not in_hunk:
+            continue
+        elif ln.startswith("+"):
             yield no, ln[1:]
             no += 1
         elif ln.startswith(" "):

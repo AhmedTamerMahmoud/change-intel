@@ -27,7 +27,7 @@ VERBS = {"get", "post", "put", "delete", "patch", "head", "options", "all"}
 NEXT_VERBS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 NEST_ROUTE = {"Get", "Post", "Put", "Delete", "Patch", "Head", "Options", "All"}
 # objects whose .get / .post are HTTP clients or containers, never route definitions
-CLIENTS = {"axios", "http", "https", "fetch", "request", "client", "api", "agent", "supertest", "cy", "ky", "got",
+CLIENTS = {"axios", "http", "https", "fetch", "request", "client", "agent", "supertest", "cy", "ky", "got",
            "superagent", "instance", "httpClient", "$http", "res", "req", "ctx", "c", "headers", "params", "query",
            "searchParams", "cache", "map", "store", "session", "cookies", "url", "form", "formData", "storage"}
 # middleware that parses or serves, not a control
@@ -130,14 +130,15 @@ def _close(m: str, i: int) -> int:
     return len(m)
 
 
-def split_args(m: str, start: int, end: int) -> list[tuple[int, int]]:
-    """Top-level comma-separated spans of m[start:end]."""
+def split_args(m: str, start: int, end: int, angle: bool = False) -> list[tuple[int, int]]:
+    """Top-level comma-separated spans of m[start:end]. `angle`: also nest in TypeScript generics
+    (`Record<string, string>` is one parameter); the `>` of `=>` closes nothing."""
     spans, depth, a = [], 0, start
     for j in range(start, end):
         c = m[j]
-        if c in "([{":
+        if c in "([{" or angle and c == "<":
             depth += 1
-        elif c in ")]}":
+        elif c in ")]}" or angle and c == ">" and m[j - 1:j] != "=":
             depth -= 1
         elif c == "," and depth == 0:
             spans.append((a, j))
@@ -204,17 +205,23 @@ class Route:
 
 def _call_routes(src: str, m: str, lits: dict[int, str]) -> list[Route]:
     out: list[Route] = []
-    uses: list[tuple[int, str, list[str]]] = []   # (offset, object, controls) of obj.use(...) mounts
+    uses: list[tuple[int, str, str, list[str]]] = []   # (offset, object, path prefix, controls) of obj.use(...)
     for mm in re.finditer(rf"(?<![\w$.])({IDENT})\s*\.\s*(use|{'|'.join(sorted(VERBS))})\s*\(", m):
         obj, verb = mm.group(1), mm.group(2)
-        if obj in CLIENTS or obj.lower().endswith(("client", "api", "http", "cache", "map", "store")):
+        # `api` / `adminApi` are often routers (`const api = express.Router()`): not skipped; a client call is
+        # still rejected below (a literal path and a handler after it are required)
+        if obj in CLIENTS or obj.lower().endswith(("client", "cache", "map", "store")):
             continue
         open_ = mm.end() - 1
         args = split_args(m, open_ + 1, _close(m, open_))
         if verb == "use":
+            first = args[0][0] + (len(m[args[0][0]:args[0][1]]) - len(m[args[0][0]:args[0][1]].lstrip())) if args else -1
+            prefix = lits.get(first, "") if first in lits else ""
+            if args and m[args[0][0]:args[0][1]].strip().startswith(("'", '"', "`")) and first not in lits:
+                continue          # a computed path: which routes it covers is unknown, so it protects none
             ctrls = [c for a, b in args for c in _controls_in(m, a, b)
                      if (a, b) != args[0] or not m[a:b].strip().startswith(("'", '"', "`"))]
-            uses.append((mm.start(), obj, ctrls))
+            uses.append((mm.start(), obj, prefix, ctrls))
             continue
         if len(args) < 2:
             continue
@@ -229,8 +236,11 @@ def _call_routes(src: str, m: str, lits: dict[int, str]) -> list[Route]:
         out.append(Route(f"{obj}.{verb} {lits[p0]}", meth, ctrls, _lineno(src, mm.start()), mm.start()))
     for r in out:
         obj = r.key.split(".", 1)[0]
-        for off, o, ctrls in uses:
-            if o == obj and off < r.offset:
+        path = r.key.split(" ", 1)[1] if " " in r.key else ""
+        for off, o, prefix, ctrls in uses:
+            # `router.use("/admin", requireAuth)` covers /admin and /admin/..., not /account
+            covers = not prefix or prefix == "/" or path == prefix or path.startswith(prefix.rstrip("/") + "/")
+            if o == obj and off < r.offset and covers:
                 r.inherited |= set(ctrls)
     return out
 
@@ -428,7 +438,7 @@ _FN = re.compile(rf"\bexport\s+(?:default\s+)?(?:async\s+)?function\s*\*?\s*({ID
 def _param_info(m: str, open_: int) -> dict | None:
     close = _close(m, open_)
     after = m[close + 1:close + 40].lstrip()
-    spans = split_args(m, open_ + 1, close)
+    spans = split_args(m, open_ + 1, close, angle=True)
     req, total, rest = 0, 0, False
     for a, b in spans:
         t = m[a:b].strip()
@@ -442,7 +452,7 @@ def _param_info(m: str, open_: int) -> dict | None:
         for j, c in enumerate(t):
             if c in "([{<":
                 depth += 1
-            elif c in ")]}>":
+            elif c in ")]}" or c == ">" and t[j - 1:j] != "=":
                 depth -= 1
             elif depth == 0 and (c == "=" and t[j + 1:j + 2] != ">" or c == "?" and t[j + 1:j + 2] == ":"):
                 optional = True

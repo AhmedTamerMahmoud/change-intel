@@ -470,6 +470,10 @@ when that analysis is complete. `--model-adds-only` (CI): the model can add, nev
 `unknown` projects 6/15 -> 0/15, advisories 147 -> 35; 0 reachable projects called safe; right verdict 13/15 (unchanged;
 RC02 / RC09 now `reachable` instead of `unknown`). Files `live_suite/results/20261120-183858_m3_none.json` (before),
 `..._190420_...` (after). Needs github.com, pypi.org / files.pythonhosted.org / registry.npmjs.org and api.osv.dev.
+**Review fixes (20 Nov, after a code review of steps 2.2-3.3):** 9 bugs fixed with regression tests, 3 of them could give a false
+"not affected" in `reach` (objects a package returns, deleted / moved files in a fix, changed lines compared against the
+whole file); merge check: `api` routers, path-scoped `use`, TS generics, evidence file; `checks.access` now catches
+authorize / requireLogin / hasAccess. Same summary numbers after (details in the plan's progress log).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

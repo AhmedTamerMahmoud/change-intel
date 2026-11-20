@@ -366,7 +366,7 @@ def _in_helm_chart(change: Change, f: FilePatch) -> bool:
 
 def _changed_lines(f: FilePatch) -> list[str]:
     """Added and removed lines of one file, without the +/- prefix."""
-    return [ln[1:] for ln in f.text.split("\n") if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+    return [ln[1:] for ln in _diff_lines(f.text) if ln[:1] in "+-"]
 
 
 def _route_lines(f: FilePatch) -> list[str]:
@@ -405,7 +405,8 @@ CHECK_NAME = re.compile(
 # The subset of check names that are about WHO may do what (plan step 2.2): when one of them is only on the old or
 # only on the new side, the change edits an access decision, so the two-user access test runs whatever the
 # model says. Kept narrow on purpose: allow / deny / block lists are also used for CORS, hosts and input.
-ACCESS_NAME = re.compile(r"auth(?!or)|permission|permit|role|admin|owner|acl$|^acl|access|forbid|unauthori|login")
+ACCESS_NAME = re.compile(r"auth(?!or(?!i[sz]))|permission|permit|role|admin|owner|acl$|^acl|access|forbid|unauthori|"
+                         r"login")   # authorize / isAuthorized / PreAuthorize count; author / authorship do not
 # A file-path guard: an allow / block list of paths, a "path is safe / inside the root" check, or a test for
 # `..` / `.` segments (regex `\.{1,2}` / `\.\.`, encoded `%2e`). It decides which files a caller may reach, so a
 # change to it is an access-control change (plan step 2.2). Same names as the content rule `path-guard-changed`.
@@ -422,15 +423,27 @@ _NOT_CODE_LINE = re.compile(r"""^\s*(?:#|//|/\*|\*|<!--|import\b|from\s+\S+\s+im
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)")
 
 
-def _check_names(line: str) -> list[str]:
+def _check_names(line: str, pattern: re.Pattern = CHECK_NAME) -> list[str]:
     code = _LONG_STRING.sub(lambda m: m.group(0) if len(m.group(0)) < 40 else '""', line)
-    names = [w for w in _IDENT.findall(code) if CHECK_NAME.search(w.lower().replace("_", ""))]
-    return names + _STATUS.findall(code)
+    names = [w for w in _IDENT.findall(code) if pattern.search(w.lower().replace("_", ""))]
+    return names + (_STATUS.findall(code) if pattern is CHECK_NAME else [])
 
 
-def check_changes(change: Change, limit: int = 8) -> dict:
+def _diff_lines(text: str):
+    """The lines of one file's diff from its first hunk on: `---x` / `+++x` inside a hunk is code (a removed
+    `--attempts;`), only before the first `@@` is it a header."""
+    seen_hunk = False
+    for ln in text.split("\n"):
+        if ln.startswith("@@"):
+            seen_hunk = True
+        if seen_hunk:
+            yield ln
+
+
+def check_changes(change: Change, limit: int = 8, pattern: re.Pattern = CHECK_NAME) -> dict:
     """Check-like names on the changed lines of code files (tests, docs, config text and imports skipped):
-    {"removed": [...], "added": [...]}, each item {"file", "line", "name", "text"}, plus the counts."""
+    {"removed": [...], "added": [...]}, each item {"file", "line", "name", "text"}, plus the counts.
+    `pattern` picks the names (default: check names; the access-test trigger scans with ACCESS_NAME)."""
     old: dict[tuple[str, str], int] = {}
     new: dict[tuple[str, str], int] = {}
     where: dict[tuple[str, str, str], tuple[int, str, str]] = {}
@@ -438,17 +451,17 @@ def check_changes(change: Change, limit: int = 8) -> dict:
         if _TEST_PATH.search(f.path) or _NOT_CODE_PATH.search(f.path) or re.search(r"(?:^|/)test_[^/]*$|[._-](?:test|spec)\.\w+$", f.path):
             continue
         o = n = 0
-        for ln in f.text.split("\n"):
+        for ln in _diff_lines(f.text):
             m = _HUNK.match(ln)
             if m:
                 o, n = int(m[1]), int(m[2])
                 continue
-            if ln.startswith(("+++", "---", "diff --git", "\\")):
+            if ln.startswith("\\"):
                 continue
             tag, body = ln[:1], ln[1:]
             if tag in "+-" and tag and not _NOT_CODE_LINE.search(body):
                 side, at = (old, o) if tag == "-" else (new, n)
-                for name in _check_names(body):
+                for name in _check_names(body, pattern):
                     k = (f.path, name.lower())
                     side[k] = side.get(k, 0) + 1
                     where.setdefault((tag, *k), (at, " ".join(body.split())[:120], name))
@@ -477,8 +490,8 @@ def path_guard_lines(change: Change, limit: int = 3) -> list[str]:
     for f in change.files:
         if _TEST_PATH.search(f.path) or _NOT_CODE_PATH.search(f.path) or re.search(r"(?:^|/)test_[^/]*$|[._-](?:test|spec)\.\w+$", f.path):
             continue
-        for ln in f.text.split("\n"):
-            if ln.startswith(("+++", "---")) or ln[:1] not in ("+", "-"):
+        for ln in _diff_lines(f.text):
+            if ln[:1] not in ("+", "-"):
                 continue
             body = ln[1:]
             if not _NOT_CODE_LINE.search(body) and PATH_GUARD.search(body):
@@ -513,7 +526,7 @@ def unused_new_dependencies(change: Change, added: list[dict]) -> list[str]:
         name = f.path.rsplit("/", 1)[-1]
         if manifest_kind(f.path) or name in LOCKFILES:
             continue
-        code += [ln[1:].lower() for ln in f.text.split("\n") if ln[:1] == "+" and not ln.startswith("+++")]
+        code += [ln[1:].lower() for ln in _diff_lines(f.text) if ln[:1] == "+"]
     text = "\n".join(code)
     out = []
     for d in added:
@@ -566,8 +579,7 @@ def extract(change: Change) -> dict:
         if alive and _match(path, DOCKERFILE):
             files["dockerfiles"].append(path)
             flag("dockerfile", path)
-            if any(ln[1:].strip().upper().startswith("FROM ") for ln in f.text.split("\n")
-                   if ln[:1] in "+-" and not ln.startswith(("+++", "---"))):
+            if any(ln[1:].strip().upper().startswith("FROM ") for ln in _diff_lines(f.text) if ln[:1] in "+-"):
                 flag("dockerfile.base_image", f"FROM line changed in {path}")
         if alive and _match(path, COMPOSE):
             files["compose"].append(path)
@@ -610,7 +622,8 @@ def extract(change: Change) -> dict:
         if tmpl:
             flag("templates", f"{path}: {tmpl[0][:80]}")
 
-    access = check_changes(change, limit=1000)
+    # every name is scanned with ACCESS_NAME (requireLogin, hasAccess, checkAcl are not "check names" for the model)
+    access = check_changes(change, limit=1000, pattern=ACCESS_NAME)
     for item in access["removed"] + access["added"]:
         if ACCESS_NAME.search(item["name"].lower().replace("_", "")):
             flag("checks.access", f"{item['name']} ({item['file']}:{item['line']})")

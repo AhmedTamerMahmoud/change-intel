@@ -320,6 +320,12 @@ def test_checks_reach_the_summary_but_not_the_flags():
     ("    post.authors = load_authors(post)", False),        # authors is not auth
     ("app.use(cors({ AllowOrigins: '*' }))", False),        # allow lists are also CORS / hosts / input
     ("    validate_request_keyword_denylist(body)", False),
+    # review fixes (20 Nov): authorize-words and names that are not "check names" for the model
+    ("    if (!isAuthorized(user)) return res.sendStatus(403);", True),
+    ("    requireLogin(req);", True),
+    ("    if not has_access(user, doc): abort(404)", True),
+    ("    checkAcl(user, 'notes:write')", True),
+    ("    book.author = form.author", False),
 ])
 def test_access_check_trigger(line, fires):
     f = extract(Change.from_text(diff("app/views.py", f"@@ -1,2 +1,1 @@\n-{line}\n x = 1\n")))
@@ -359,3 +365,11 @@ def test_unused_new_dependency_is_listed_for_the_model():
     assert "no changed code line uses" in summary(f)
     used = req + diff("app/tokens.py", "@@ -1,1 +1,2 @@\n x = 1\n+from jose import jwt\n")
     assert "unused" not in extract(Change.from_text(used))["deps"]
+
+
+def test_decrement_lines_inside_a_hunk_are_code_not_headers():
+    """A removed `--attempts;` is `---attempts;` in the diff: inside a hunk it is code, and the lines after it keep
+    their numbers (review fix, 20 Nov)."""
+    text = diff("app/limit.js", "@@ -10,3 +10,1 @@\n---loginAttempts;\n-  verifyToken(t);\n x();\n")
+    c = check_changes(Change.from_text(text))
+    assert [(i["name"], i["line"]) for i in c["removed"]] == [("verifyToken", 11)]

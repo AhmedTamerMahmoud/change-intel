@@ -215,3 +215,34 @@ def test_signature_not_flagged(tmp_path, new_lib, call):
     repo = make_repo(tmp_path, {"src/store.js": lib}, {"src/store.js": new_lib},
                      {"src/share.js": f'import {{ getNote }} from "./store.js";\nexport const s = (id, u, args) => {call};\n'})
     assert not [f for f in check_merge(repo, "a", "b")["findings"] if f["kind"] == "signature_mismatch"]
+
+
+# =========================================================================== review fixes (20 Nov)
+
+def test_a_router_named_api_is_parsed_and_clients_still_are_not():
+    assert "api.get /a" in J.routes("r.js", 'const api = express.Router();\napi.get("/a", requireAuth, (q, s) => 1);\n')
+    assert J.routes("r.js", 'axios.get("/x", { params: 1 });\napiClient.get("/y", cb);\n') == {}
+
+
+def test_path_scoped_use_only_covers_its_prefix():
+    rs = J.routes("r.js", 'app.use("/admin", requireAuth);\napp.post("/account/delete", h);\n'
+                          'app.get("/admin/x", h);\napp.get("/administrator", h);\napp.get("/admin", h);\n')
+    assert rs["app.post /account/delete"].inherited == set() and rs["app.get /administrator"].inherited == set()
+    assert rs["app.get /admin/x"].inherited == {"requireAuth"} and rs["app.get /admin"].inherited == {"requireAuth"}
+
+
+def test_typescript_generics_and_function_types_in_parameters():
+    sig = J.signatures("export function load(opts: Record<string, string>) {}\n"
+                       "export function f(cb: (x: number) => void = noop) {}\n"
+                       "export function g(a: Map<string, Array<number>>, b?: string) {}\n")
+    assert (sig["load"]["required"], sig["load"]["total"]) == (1, 1)
+    assert sig["f"]["required"] == 0 and (sig["g"]["required"], sig["g"]["total"]) == (1, 2)
+
+
+def test_control_gap_evidence_names_the_files_x_changed(tmp_path):
+    h = "export async function GET() {\n  return Response.json([]);\n}\n"
+    w = "export const GET = withAuth(async () => {\n  return Response.json([]);\n});\n"
+    repo = make_repo(tmp_path, {"app/api/a/route.ts": h, "app/api/b/route.ts": h},
+                     {"app/api/a/route.ts": w, "app/api/b/route.ts": w}, {"app/api/c/route.ts": h})
+    g = gaps(check_merge(repo, "a", "b"))
+    assert g and g[0]["evidence"][1]["file"] == "app/api/a/route.ts, app/api/b/route.ts"

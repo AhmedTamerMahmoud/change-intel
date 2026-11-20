@@ -22,6 +22,7 @@ from __future__ import annotations
 import ast
 import bisect
 import os
+import posixpath
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -135,32 +136,54 @@ def _read_many(repo: Path, rev: str, paths: list[str]) -> dict[str, str]:
     return out
 
 
-def _changed_lines(repo: Path, sha: str) -> dict[str, tuple[set[int], set[int], set[int]]]:
-    """path -> (old lines removed or changed, new lines added, old lines after which something was only inserted)."""
+@dataclass
+class FileChange:
+    old: set[int] = field(default_factory=set)       # old lines removed or changed
+    new: set[int] = field(default_factory=set)       # new lines added
+    inserts: set[int] = field(default_factory=set)   # old lines after which something was only inserted
+    pairs: list[tuple[int, int]] = field(default_factory=list)   # (old, new) at the same place in one hunk
+    status: str = "modified"                         # modified | added | deleted
+
+
+def _changed_lines(repo: Path, sha: str) -> dict[str, FileChange]:
+    """path -> what the commit changed in it. A deleted file keeps its old path and all its removed lines (a fix that
+    moves the vulnerable function elsewhere still marks it changed)."""
     r = _git(repo, "diff", "--unified=0", "--no-renames", "--no-color", f"{sha}^", sha)
-    out: dict[str, tuple[set[int], set[int]]] = {}
-    cur = None
+    out: dict[str, FileChange] = {}
+    cur: str | None = None
+    old_path: str | None = None
+    in_header = False
     for ln in r.stdout.decode(errors="replace").splitlines():
         if ln.startswith("diff --git "):
-            cur = None
-        elif ln.startswith("+++ "):
-            p = ln[4:].strip()
-            cur = p[2:] if p.startswith("b/") else None
-        elif ln.startswith("--- ") and cur is None:
-            p = ln[4:].strip()
-            if p.startswith("a/"):
-                cur = p[2:]
-        elif ln.startswith("@@") and cur:
+            cur, old_path, in_header = None, None, True
+            continue
+        if in_header:       # `---` / `+++` are headers only before the first hunk (`---x` inside one is code)
+            if ln.startswith("--- "):
+                p = ln[4:].strip()
+                old_path = p[2:] if p.startswith("a/") else None
+            elif ln.startswith("+++ "):
+                p = ln[4:].strip()
+                if p.startswith("b/"):
+                    cur = p[2:]
+                    out.setdefault(cur, FileChange()).status = "added" if old_path is None else "modified"
+                elif old_path:
+                    cur = old_path
+                    out.setdefault(cur, FileChange()).status = "deleted"
+            if not ln.startswith("@@"):
+                continue
+            in_header = False
+        if ln.startswith("@@") and cur:
             m = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", ln)
             if not m:
                 continue
             o, oc, n, nc = int(m.group(1)), int(m.group(2) or 1), int(m.group(3)), int(m.group(4) or 1)
-            old, new, ins = out.setdefault(cur, (set(), set(), set()))
+            fc = out.setdefault(cur, FileChange())
             if oc:
-                old.update(range(o, o + oc))
+                fc.old.update(range(o, o + oc))
             else:
-                ins.add(o)
-            new.update(range(n, n + nc))
+                fc.inserts.add(o)
+            fc.new.update(range(n, n + nc))
+            fc.pairs += [(o + i, n + i) for i in range(min(oc, nc))]
     return out
 
 
@@ -176,6 +199,7 @@ class Node:
     cls: str | None = None    # for a method: the id of its class
     refs: set[str] = field(default_factory=set)
     wrapper: bool = False     # a JS function that wraps a whole library (module scope)
+    private: bool = False     # a JS module's own top-level name: only its own file can refer to it
 
 
 @dataclass
@@ -332,6 +356,9 @@ _JS_METHOD = re.compile(r"^[ \t]*(?:(?:static|async|get|set|public|private|prote
 _JS_CLASS = re.compile(r"\bclass\s+([A-Za-z_$][\w$]*)[^{]*\{")
 
 
+_MEMBER_OWNER = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)(?:\s*\.\s*prototype)?\s*\.\s*[A-Za-z_$][\w$]*\s*=\s*$")
+
+
 def _stmt_end(m: str, i: int, comma: bool = False) -> int:
     """End of the expression starting at i: `;`, a closing bracket, a line end that does not continue, or (for one
     declarator of `var a = 1, b = 2`) a top-level comma."""
@@ -355,12 +382,48 @@ def _stmt_end(m: str, i: int, comma: bool = False) -> int:
     return len(m)
 
 
+def _mod_key(path: str) -> str:
+    """`package/lib/response.js` -> `<mod:lib/response>` (the npm tarball's `package/` prefix and `/index` dropped)."""
+    p = re.sub(r"^package/", "", path)
+    p = re.sub(r"\.(?:[cm]?[jt]sx?)$", "", p)
+    p = re.sub(r"/index$", "", p)
+    return f"<mod:{p}>"
+
+
+def _main_file(files: dict[str, str]) -> str | None:
+    import json
+    for pj in ("package.json", "package/package.json"):
+        if pj in files:
+            try:
+                main = json.loads(files[pj]).get("main") or "index.js"
+            except (ValueError, AttributeError):
+                main = "index.js"
+            base = pj[: -len("package.json")]
+            main = re.sub(r"^\./", "", str(main))
+            for cand in (main, main + ".js", main.rstrip("/") + "/index.js"):
+                if base + cand in files:
+                    return base + cand
+    for cand in ("index.js", "package/index.js"):
+        if cand in files:
+            return cand
+    return None
+
+
+_REQUIRE = re.compile(r"""\brequire\(\s*(['"])(\.{1,2}/[^'"]*)\1\s*\)|\bfrom\s+(['"])(\.{1,2}/[^'"]*)\3""")
+
+
 def js_graph(files: dict[str, str], package: str, g: Graph | None = None) -> Graph:
     """Functions, methods, classes and named assignments of JS / TS files, with the identifiers in each (nested
-    function bodies belong to the nested node). `module.exports = function ...` / `export default` is named after
-    the package, which is how a project that calls `require(pkg)(...)` refers to it."""
+    function bodies belong to the nested node). A file's export (`module.exports = ...`, `export default`) is a node
+    named `<mod:path>`; `require('./x')` / `import ... from './x'` refers to it. The package's main file's export is
+    named after the package, which is how a project that calls `require(pkg)(...)` refers to it."""
     g = g or Graph()
+    main = _main_file(files)
     for path, src in files.items():
+        if not path.endswith(JS_EXT):
+            continue
+        package_export = path == main
+        export_name = package if package_export else _mod_key(path)
         m, _ = merge_js.mask(src)
         g.lines[path] = m.splitlines()
         line_starts = [0] + [i + 1 for i, c in enumerate(m) if c == "\n"]
@@ -381,15 +444,20 @@ def js_graph(files: dict[str, str], package: str, g: Graph | None = None) -> Gra
                 before = m[max(0, f.start() - 80):f.start()]
                 a = re.search(r"(?:module\.exports|export\s+default)\s*=?\s*$|([A-Za-z_$][\w$]*)\s*[:=]\s*"
                               r"(?:[A-Za-z_$][\w$.]*\((?:[^()=;]{0,40},\s*)?)*$", before)
-                name = (package if a and a.group(1) is None else a.group(1)) if a else None
+                name = (export_name if a and a.group(1) is None else a.group(1)) if a else None
             spans.append((f.start(), merge_js._close(m, b), name, None))
             fn_spans.add(spans[-1][:2])
+        # `module.exports = createApplication`, `export default router`: what the package itself is when a project
+        # calls or uses it whole (the export is named after the package)
+        for f in re.finditer(r"(?<![\w$.])(?:module\.exports|export\s+default)\s*=?\s*(?!function\b|async\b|class\b|\()"
+                             r"(?=[A-Za-z_$])", m):
+            spans.append((f.start(), _stmt_end(m, f.end()), export_name, None))
         for f in re.finditer(r"(?:module\.exports\s*=|export\s+default)\s*(?:async\s+)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>", m):
             a = m.find("=>", f.start())
             rest = m[a + 2:]
             k = a + 2 + (len(rest) - len(rest.lstrip()))
             end = merge_js._close(m, k) if k < len(m) and m[k] == "{" else _stmt_end(m, k)
-            spans.append((f.start(), end, package, None))
+            spans.append((f.start(), end, export_name, None))
             fn_spans.add(spans[-1][:2])
         for c in _JS_CLASS.finditer(m):
             b = c.end() - 1
@@ -431,10 +499,10 @@ def js_graph(files: dict[str, str], package: str, g: Graph | None = None) -> Gra
                 if arrow:
                     k = rhs + arrow.end()
                     end = merge_js._close(m, k) if k < len(m) and m[k] == "{" else _stmt_end(m, k)
-                    spans.append((a.start(), end, "module.exports" in m[a.start():rhs] and package or nm, None))
+                    spans.append((a.start(), end, "module.exports" in m[a.start():rhs] and export_name or nm, None))
                     fn_spans.add(spans[-1][:2])
                 continue      # a function expression: _JS_FUNC names it
-            name = package if re.match(r"module\.exports\s*=", m[a.start():rhs]) else nm
+            name = export_name if re.match(r"module\.exports\s*=", m[a.start():rhs]) else nm
             start = rhs if "." in head and name != package else a.start()   # `obj.name = x`: x is the reference
             decl = re.match(r"(?:var|let|const)\b", m[a.start():rhs]) or re.search(r",\s*$", m[max(0, a.start() - 40):a.start()])
             spans.append((start, _stmt_end(m, rhs, comma=bool(decl)), name, None))
@@ -450,8 +518,34 @@ def js_graph(files: dict[str, str], package: str, g: Graph | None = None) -> Gra
             if (s0, e0) in wrappers and n0.cls is None:
                 n0.name, n0.wrapper = None, True    # module scope in disguise: its own code is nobody's reference
         cls_ids = {n.name: n.id for s, e, n in nodes if n.cls is None and any(x[3] == n.name for x in spans)}
+        top_ids: dict[str, str] = {}
         for s, e, n in nodes:
-            n.cls = cls_ids.get(n.cls) if n.cls else None
+            if n.name and n.cls is None:
+                top_ids.setdefault(n.name, n.id)
+        for s, e, n in nodes:
+            if n.cls:
+                n.cls = cls_ids.get(n.cls)
+            else:
+                # `res.location = function ...`, `Foo.prototype.bar = ...`: like a method, it reaches its object
+                # (express's `res`, then what exports it), as a method reaches its class
+                # only a function defined on the object; `lodash.template = template` just registers an alias
+                ow = _MEMBER_OWNER.search(m[max(0, s - 160):s]) if (s, e) in fn_spans else None
+                owner = ow.group(1) if ow else None
+                n.cls = top_ids.get(owner) if owner and owner != n.name and owner not in JS_KEYWORDS else None
+        # In a JS module (require / import / export), a top-level declaration is private to its file: another file
+        # reaches it only through what the file exports (`<mod:...>`, exported names). A plain script shares one
+        # global scope, so there nothing is private. Methods and `obj.name = ...` properties stay global (they are
+        # called on objects across files).
+        if re.search(r"\brequire\s*\(|^\s*import\b|\bexport\b|\bmodule\.exports\b|\bexports\.", m, re.M):
+            exported = set(re.findall(r"\bexport\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+"
+                                      r"([A-Za-z_$][\w$]*)", m))
+            exported |= set(re.findall(r"(?<![\w$])(?:module\.)?exports\s*\.\s*([A-Za-z_$][\w$]*)\s*=", m))
+            for blk in re.findall(r"\bexport\s*\{([^}]*)\}|\bmodule\.exports\s*=\s*\{([^}]*)\}", m):
+                exported |= set(_JS_IDENT.findall(" ".join(blk))) - JS_KEYWORDS
+            for s0, e0, n0 in nodes:
+                n0.private = bool(n0.name) and n0.cls is None and n0.name not in exported \
+                    and not n0.name.startswith("<mod:") and n0.name != package \
+                    and not _MEMBER_OWNER.search(m[max(0, s0 - 160):s0])
         # names declared inside a function (parameters, var / let / const) shadow the package's names of the same
         # spelling: `var includes = arrayIncludes` inside baseUniq is not a reference to lodash's `includes`
         locals_: dict[str, set[str]] = {}
@@ -507,6 +601,14 @@ def js_graph(files: dict[str, str], package: str, g: Graph | None = None) -> Gra
             if target is not None and word != target.name and word not in shadow:
                 target.refs.add(word)
             # identifiers outside every node are module-level code: they are not anyone's reference
+        # `var res = require('./response')`: the node holding it refers to that file's export (`<mod:lib/response>`)
+        for rq in _REQUIRE.finditer(src):
+            rel = rq.group(2) or rq.group(4)
+            target_key = _mod_key(posixpath.normpath(posixpath.join(posixpath.dirname(path), rel)))
+            holder = min((n for s0, e0, n in nodes if s0 <= rq.start() <= e0 and n.name and not n.wrapper),
+                         key=lambda n: n.end - n.start, default=None)
+            if holder is not None:
+                holder.refs.add(target_key)
     return g
 
 
@@ -546,7 +648,8 @@ def _graph(repo: Path, rev: str, ecosystem: str, modules: list[str], package: st
     key = (str(repo), rev)
     if key in memo:
         return memo[key]
-    paths = [p for p in _tree_files(repo, rev) if _in_package(p, ecosystem, modules)]
+    paths = [p for p in _tree_files(repo, rev) if _in_package(p, ecosystem, modules)
+             or ecosystem == "npm" and p == "package.json"]
     files = _read_many(repo, rev, paths)
     if sum(len(s) for s in files.values()) > MAX_SOURCE_BYTES:
         memo[key] = (None, f"package source too large to walk ({len(files)} files)")
@@ -617,12 +720,14 @@ def analyze(advisories: list[dict], package: str, ecosystem: str, modules: list[
                     complete = False
                     res.notes.append(f"{p}: does not parse")
                     continue
-                old_lines, new_lines, inserts = changed[p]
+                fc = changed[p]
                 old_names = {n.name for n in old_g.by_file.get(p, []) if n.name}
-                new_text = {_norm_line(t) for t in new_g.lines.get(p, [])}
-                old_text = {_norm_line(t) for t in old_g.lines.get(p, [])}
-                old_lines = {ln for ln in old_lines if _norm_line(old_g.text(p, ln)) not in new_text}
-                new_lines = {ln for ln in new_lines if _norm_line(new_g.text(p, ln)) not in old_text}
+                # a line that only lost or gained a trailing `,` / `;` at the same place (`a = 1;` -> `a = 1,` when a
+                # declarator is added after it) is no change; compared in place, never against the whole file
+                same = [(o, n) for o, n in fc.pairs if _norm_line(old_g.text(p, o)) == _norm_line(new_g.text(p, n))]
+                old_lines = fc.old - {o for o, _ in same}
+                new_lines = fc.new - {n for _, n in same}
+                inserts = fc.inserts
                 for at in inserts:            # inserted inside a function: that function changed
                     a1, a2 = old_g.innermost(p, at), old_g.innermost(p, at + 1)
                     if a1 is not None and a1 is a2 and a1.name:
@@ -752,7 +857,8 @@ def registry_source(package: str, ecosystem: str, version: str, modules: list[st
         local.write_bytes(r.content)
     data = local.read_bytes()
     out: dict[str, str] = {}
-    want = (lambda p: p.endswith(JS_EXT) and not re.search(r"(^|/)node_modules/|\.min\.js$|\.d\.ts$", p)
+    want = (lambda p: p == "package/package.json" or p.endswith(JS_EXT)
+            and not re.search(r"(^|/)node_modules/|\.min\.js$|\.d\.ts$", p)
             and not TEST_PATH.search(p)) if ecosystem == "npm" else \
         (lambda p: _in_package(p, "pypi", modules))
     total = 0
@@ -782,9 +888,11 @@ def _norm_line(t: str) -> str:
 
 def _closure(g: Graph, start: list[str]) -> tuple[set[str], set[str]]:
     referrers: dict[str, list[Node]] = {}
+    in_file: dict[tuple[str, str], list[Node]] = {}
     for n in g.nodes.values():
         for r in n.refs:
             referrers.setdefault(r, []).append(n)
+            in_file.setdefault((n.file, r), []).append(n)
     seen: set[str] = set()
     names: set[str] = set()
     queue = list(start)
@@ -804,7 +912,7 @@ def _closure(g: Graph, start: list[str]) -> tuple[set[str], set[str]]:
         if n.cls and n.name.startswith("__") and n.name.endswith("__"):
             continue          # `__init__` reaches its class only; every class has one
         names.add(n.name)
-        for r in referrers.get(n.name, []):
+        for r in (in_file.get((n.file, n.name), []) if n.private else referrers.get(n.name, [])):
             if r.id not in seen:
                 queue.append(r.id)
     return names, private_dead
