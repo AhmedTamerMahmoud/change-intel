@@ -390,6 +390,8 @@ class OpenRouterProvider:
                  "reasoning_tokens": (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0}
         if u.get("cost") is not None:
             usage["cost_usd"] = float(u["cost"])
+        if data.get("provider"):
+            usage["provider"] = str(data["provider"])[:60]   # which hosting provider answered
         return Reply(text, calls, usage, None, "tool_use" if calls else (choice.get("finish_reason") or "end_turn"))
 
     def cost(self, usage: dict) -> float:
