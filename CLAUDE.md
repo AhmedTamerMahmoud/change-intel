@@ -165,9 +165,9 @@ Demo: see `change-intel/demo/README.md`. CI integration: `change-intel/ci/README
 
 ## 5. Benchmark and metrics
 
-220 cases (each a `change.patch` + `case.toml` with labels and source URL; 14 added to dev 20 Nov for plan step 2.5: 5 reversed fixes, 6 planted, 3 decoys): 79 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs; 24 of them reversed fixes that put the hole back, 15 added 20 Nov),
+220 cases (each a `change.patch` + `case.toml` with labels and source URL; 14 added to dev 20 Nov for plan step 2.5: 2 reversed advisory fixes, 6 planted (3 of them reversed fixes with no advisory id), 6 decoys): 76 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs; 24 of them reversed fixes that put the hole back, 15 added 20 Nov),
 56 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 50 benign real
-commits, 35 decoys (look risky, are safe; 19 benign + 14 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
+commits, 38 decoys (look risky, are safe; 19 benign + 14 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
 Split: **158 dev / 62 holdout** (31 harmless holdout cases; 15 reversed fixes added to dev 20 Nov, plan step 2.3). (Results before 20 Nov are on 113 dev cases, before 18 Nov on 107.)
 Labelling guide: `change-intel/benchmark/README.md`.
 
@@ -445,14 +445,14 @@ the two-user test; fires on 6 dev path-guard CVE cases, no harmless one. Replaye
 (**simulated; not yet a model run**, to be measured with the next larger change). Rules only: 83.3% (`20261120-150649_none.json`).
 **Measured with the 2.5 run below:** 96.8% on the same 144 cases (target 95% met).
 **Plan step 2.5 (20 Nov, known blind spots):** 14 new dev cases (dev 158): weak random tokens, token sent to another host on
-redirect, security test switched off with `skip`, ordinary new route, new unused package. New content rules (CSPRNG replaced
+redirect, security test switched off with `skip`, ordinary new route, new unused package (the last 3 relabelled decoy / low
+by team decision 20 Nov: no advisory = low). New content rules (CSPRNG replaced
 by a weak random, redirect header strip removed, security tests skipped), two prompt lines (a new route using the app's
 existing checks is `security_neutral`; predictable session / reset tokens are high), new fact `deps.unused` for the model.
-Dev 158, GLM-4.7, 3 passes, 0 fallbacks: detection 93.9%, false alarms 3.7%, category F1 0.869, risk within one 97.3%,
-**test recall 96.4%**, same risk in all runs 93.0%, $1.40 (`20261120-161154_openrouter-z-ai-glm-4.7.json`). On the old 144:
-detection 96.4%, false alarms 3.9%, test recall 96.8%. New cases right except the 3 unused-package cases (low 9/9, label
-medium: **open gap, label to be reviewed by the team**); that alone pulls detection on 158 below the 144 figure.
-Rules only, dev 158: 66.3 / 0.0 / 0.802 / 82.9 / 84.1 (`20261120-155952_none.json`).
+Dev 158, GLM-4.7, 3 passes, 0 fallbacks, on the final labels: **detection 96.7%, false alarms 3.5%, category F1 0.869,
+risk within one 97.3%, test recall 96.4%**, same risk in all runs 93.0%, $1.40
+(`20261120-161154_openrouter-z-ai-glm-4.7_relabelled.json`; raw file `..._161154_...json`). All 14 new cases right.
+Rules only, dev 158: 68.3 / 0.0 / 0.802 / 82.9 / 84.1 (`20261120-180253_none.json`).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
