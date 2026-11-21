@@ -392,3 +392,16 @@ def test_decrement_lines_inside_a_hunk_are_code_not_headers():
     text = diff("app/limit.js", "@@ -10,3 +10,1 @@\n---loginAttempts;\n-  verifyToken(t);\n x();\n")
     c = check_changes(Change.from_text(text))
     assert [(i["name"], i["line"]) for i in c["removed"]] == [("verifyToken", 11)]
+
+
+def test_check_names_is_linear_on_backslashes_and_unclosed_quotes():
+    """21 Nov: `(?:\\.|(?!\1).)*` backtracked exponentially (a changed line of rules/content.toml stalled the merge check
+    for 10+ minutes; 20 backslash pairs after an open quote took 36 s)."""
+    import time
+    from change_intel.facts import _LONG_STRING, _check_names
+    line = 'role = "' + "\\\\" * 5000 + "x"
+    t = time.perf_counter()
+    _check_names(line)
+    assert time.perf_counter() - t < 1.0
+    assert _LONG_STRING.sub("Q", 'a = "it\\"s" + b') == "a = Q + b"
+    assert _check_names('if not user.is_admin: raise Forbidden("x" * 50)') == ["is_admin", "Forbidden"]
