@@ -1,0 +1,30 @@
+# Example caller for the nightly full scan: put this in the TARGET repository as
+# .github/workflows/security-nightly.yml, next to a copy of change-intel-nightly.yml (or point `uses:` at the copy in
+# another repo, pinned to a commit SHA).
+#
+# Every pull request runs only the tests its change needs; this runs every catalogue test once a night on the whole
+# default branch, so anything the per-change selection skipped is still checked within a day. A red run means a
+# test found something (or broke): the run summary lists which.
+
+name: security nightly full scan
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # 02:17 UTC every night
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: change-intel-nightly
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    uses: ./.github/workflows/change-intel-nightly.yml # zizmor: ignore[self-repository] (the "./" form is what actionlint and the docs show)
+    permissions:
+      contents: read
+    with:
+      # Start the app for the ZAP / two-user / session tests (leave empty to skip those):
+      app-start: ""
+      app-url: ""

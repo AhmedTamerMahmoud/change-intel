@@ -83,7 +83,7 @@ All tools free and open source, versions pinned in `ci/tools.lock.toml`.
 | 2 | Per-language SAST packs and native tools, changed files only | **Done (15 Nov)**: Semgrep packs for Python, JS/TS, Java/Kotlin, Go, PHP + Bandit; self-test per test (`ci/selftest/`) |
 | 3 | Containers and IaC: image build + Trivy image scan, Kubernetes checks | **Done (16 Nov)**: demo patch `04-dockerfile-change` triggers the image scan; image builds scoped to changed build contexts; `iac_kube_linter`; self-test per container/IaC test |
 | 4 | DAST variants: ZAP API scan from OpenAPI, baseline vs full by risk | **Done (16 Nov)**: demo patch `05-new-endpoint` triggers the ZAP baseline and the ZAP API scan from the `routes` / `openapi` facts; full scan stays high-risk only |
-| 5 | Minutes-saved metric, `not_needed_tests` labels, nightly full scan workflow | **Minutes-saved metric done (18 Nov)**: `est_minutes` per test, line in the benchmark report. `not_needed_tests` labels and the nightly full scan are still open |
+| 5 | Minutes-saved metric, `not_needed_tests` labels, nightly full scan workflow | **Done (21 Nov)**: minutes saved from measured runtimes (`policy/measured_minutes.toml`, accuracy plan step 5.1); `not_needed_tests` labels on every case and the `unneeded tests run` report line (5.2); nightly full scan `ci/github/change-intel-nightly.yml` (every catalogue test on the whole default branch, PR #26) |
 
 First languages: Python, JavaScript/TypeScript, Java (best covered by the benchmark). Confirm with the
 team.
@@ -205,4 +205,4 @@ team.
   per change (82.3%)**. Most of the cost avoided is the full ZAP scan (22 min) and the deep SAST and image scans.
 - Caveat for the presentation: "all tests" is the whole catalogue run on every change, not what a team runs today.
   Measure real runtimes in CI before quoting this as pipeline time.
-- Still open in phase 5: `not_needed_tests` labels (measure over-selection) and the nightly full-scan workflow.
+- Phase 5 done 21 Nov: `not_needed_tests` labels (over-selection), measured runtimes, nightly full-scan workflow.

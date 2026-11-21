@@ -2,6 +2,7 @@
 
     python ci/matrix.py --assessment assessment.json [--catalogue policy/tests.toml]
                         [--exclude-baseline | --baseline-only] [--github-output "$GITHUB_OUTPUT"]
+    python ci/matrix.py --all [--github-output "$GITHUB_OUTPUT"]     # every catalogue test (nightly full scan)
 
 Prints {"include": [{"id": ..., "tool": ..., "baseline": true, ...}, ...]} on stdout.
 
@@ -64,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--exclude-baseline", action="store_true", help="only the added tests")
     g.add_argument("--baseline-only", action="store_true", help="only the baseline tests")
+    g.add_argument("--all", action="store_true",
+                   help="every catalogue test except `nightly = false` ones, no assessment (nightly full scan)")
     ap.add_argument("--github-output", help="append matrix=..., count=..., has_tests=... here")
     args = ap.parse_args(argv)
 
@@ -74,6 +77,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     assessment = None
+    if args.all:
+        include = [entry(cat, t, t in cat.baseline, "nightly full scan: every test") for t, spec in cat.tests.items()
+                   if spec.nightly]
+        text = json.dumps({"include": include}, separators=(",", ":"))
+        print(text)
+        write_github_output({"matrix": text, "count": str(len(include)),
+                             "has_tests": "true" if include else "false"}, args.github_output)
+        return 0
     if not args.baseline_only:
         if not args.assessment:
             ap.error("--assessment is required unless --baseline-only")
