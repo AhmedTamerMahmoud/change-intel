@@ -1,0 +1,44 @@
+From e27687a8ed4149d36009049ed9e10704314b699b
+Subject: Document the trace log level and the identity data it emits (#1976)
+
+diff --git a/helm-chart/README.md b/helm-chart/README.md
+index d9386af..daeca89 100644
+--- a/helm-chart/README.md
++++ b/helm-chart/README.md
+@@ -317,6 +317,7 @@ Example for overriding image names:
+ | `dumpLogs`                                | Enable dumping of logs         | `false`                                                                                                                                                                                                                                          |
+ | `headless`                                | Enable running in headless mode               | `false`                                                                                                                                                                                                                                          |
+ | `license`                                 | License key for the Pro/Enterprise edition    | `""`                                                                                                                                                                                                                                             |
++| `logLevel`                                | Log verbosity for the Hub, sniffer and tracer. One of `error`, `warning`, `info`, `debug`, `trace`. `trace` logs per-request authorization detail, including the OIDC subject and group memberships, so treat it as a diagnostic setting rather than a steady-state one. | `warning`                                                                                                                                                                                                                                        |
+ | `scripting.enabled`                       | Enables scripting. Also gates the scripting API: when `false` the Hub answers `/scripts`, `/scripts/exec`, `/jobs` and the AI assistant with 409, and the dashboard hides the scripting UI. Scripting is deployment-wide rather than a per-role capability, so this is the only switch that closes it. | `false` |
+ | `scripting.env`                           | Environment variables for the scripting      | `{}`                                                                                                                                                                                                                                             |
+ | `scripting.source`                        | Source directory of the scripts                | `""`                                                                                                                                                                                                                                             |
+diff --git a/skills/install/references/helm-values.md b/skills/install/references/helm-values.md
+index b3aeba8..e2c68fd 100644
+--- a/skills/install/references/helm-values.md
++++ b/skills/install/references/helm-values.md
+@@ -371,9 +371,23 @@ tap:
+ headless: false                      # Suppress browser auto-open
+ license: ""                          # Kubeshark Pro license key
+ timezone: ""                         # Override timezone
+-logLevel: warning                    # Log level: debug, info, warning, error
++logLevel: warning                    # Log level: trace, debug, info, warning, error
+ 
+ kube:
+   configPath: ""                     # Custom kubeconfig path
+   context: ""                        # Kubernetes context name
+ ```
++
++### Log levels
++
++`logLevel` applies to the Hub, the sniffer and the tracer, since the chart passes the same
++value to every container. Levels, least verbose first: `error`, `warning` (default), `info`,
++`debug`, `trace`.
++
++`trace` is for diagnosing a specific problem, not for running a deployment. It adds a
++per-request narrative of authentication and authorization: the resolved role, capabilities
++and namespace scope, and from the OIDC tokens the subject, issuer, audience, the names of
++the claims present and the value of the configured roles claim. That means the subject
++identifier and the caller's group memberships reach the container logs and anything
++collecting them. Token payloads are not logged in full, and neither are signatures.
++Turn it on to answer a question, then turn it back down.

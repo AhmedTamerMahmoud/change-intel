@@ -1,0 +1,525 @@
+From 88659f7388fc6c86125e60475aa83810171145b7
+Subject: fix: use peer/cert auth for local connections (#470)
+
+diff --git a/server/internal/api/apiv1/validate.go b/server/internal/api/apiv1/validate.go
+index 29ebe42..f6a2a1b 100644
+--- a/server/internal/api/apiv1/validate.go
++++ b/server/internal/api/apiv1/validate.go
+@@ -24,23 +24,6 @@ import (
+ 	"github.com/pgEdge/control-plane/server/internal/validation"
+ )
+ 
+-// validateAuthFileGUCs rejects postgresql_conf settings that would make
+-// user-supplied pg_hba_conf/pg_ident_conf entries ineffective. When hba_file
+-// or ident_file is set, Patroni ignores the pg_hba/pg_ident arrays it manages,
+-// so the control-plane-generated file (including user entries) would never be
+-// written. GUC names are case-insensitive in PostgreSQL, so we compare lower.
+-func validateAuthFileGUCs(conf map[string]any, path validation.Path) []error {
+-	var errs []error
+-	for key := range conf {
+-		switch strings.ToLower(strings.TrimSpace(key)) {
+-		case "hba_file", "ident_file":
+-			err := fmt.Errorf("%q is not allowed: it overrides the control-plane-managed pg_hba.conf/pg_ident.conf and would make pg_hba_conf/pg_ident_conf entries ineffective", key)
+-			errs = append(errs, validation.NewError(err, path.AppendMapKey(key)))
+-		}
+-	}
+-	return errs
+-}
+-
+ func validateConfLibraries(conf map[string]any, path validation.Path) []error {
+ 	// param names are case-insensitive, so comparison is done after casting to lowercase
+ 	for key, val := range conf {
+@@ -159,9 +142,8 @@ func validateDatabaseSpec(orchestrator config.Orchestrator, databaseID string, s
+ 		}
+ 	}
+ 
+-	// Reject postgresql_conf GUCs that would make user-supplied pg_hba/pg_ident
+-	// entries ineffective or remove spock, then validate the entries themselves.
+-	errs = append(errs, validateAuthFileGUCs(spec.PostgresqlConf, validation.NewPath("postgresql_conf"))...)
++	// Reject postgresql_conf GUCs that would remove spock, then validate the
++	// pg_hba/pg_ident entries themselves.
+ 	errs = append(errs, validateConfLibraries(spec.PostgresqlConf, validation.NewPath("postgresql_conf"))...)
+ 	errs = append(errs, validatePgHbaConf(spec.PgHbaConf, validation.NewPath("pg_hba_conf"))...)
+ 	errs = append(errs, validatePgIdentConf(spec.PgIdentConf, validation.NewPath("pg_ident_conf"))...)
+@@ -327,7 +309,6 @@ func validateNode(
+ 		}
+ 	}
+ 
+-	errs = append(errs, validateAuthFileGUCs(node.PostgresqlConf, path.Append("postgresql_conf"))...)
+ 	errs = append(errs, validateConfLibraries(node.PostgresqlConf, path.Append("postgresql_conf"))...)
+ 	errs = append(errs, validatePgHbaConf(node.PgHbaConf, path.Append("pg_hba_conf"))...)
+ 	errs = append(errs, validatePgIdentConf(node.PgIdentConf, path.Append("pg_ident_conf"))...)
+diff --git a/server/internal/database/dump_roles.go b/server/internal/database/dump_roles.go
+index 0cb6ce2..461b39e 100644
+--- a/server/internal/database/dump_roles.go
++++ b/server/internal/database/dump_roles.go
+@@ -74,7 +74,6 @@ func (r *DumpRolesResource) Create(ctx context.Context, rc *resource.Context) er
+ 		"pg_dumpall",
+ 		"--roles-only",
+ 		"--username=pgedge",
+-		"--host=localhost",
+ 		fmt.Sprintf("--port=%d", primary.ConnectionInfo.AdminPort),
+ 	}
+ 	var dump strings.Builder
+diff --git a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/enable_fast_basebackup.yaml b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/enable_fast_basebackup.yaml
+index f74e551..69b6f2d 100644
+--- a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/enable_fast_basebackup.yaml
++++ b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/enable_fast_basebackup.yaml
+@@ -89,15 +89,17 @@ postgresql:
+     ssl_cert_file: /var/lib/pgsql/18/storefront-n1-689qacsi/certificates/postgres/server.crt
+     ssl_key_file: /var/lib/pgsql/18/storefront-n1-689qacsi/certificates/postgres/server.key
+     track_io_timing: "on"
++    unix_socket_permissions: "0700"
+     wal_log_hints: "on"
+     wal_sender_timeout: 5s
+   pg_hba:
+-  - local   all             all                                     trust
+-  - host    all             all             127.0.0.1/32            trust
+-  - host    all             all             ::1/128                 trust
+-  - local   replication     all                                     trust
+-  - host    replication     all             127.0.0.1/32            trust
+-  - host    replication     all             ::1/128                 trust
++  - local   all             pgedge                                  peer map=local_superuser
++  - local   all             patroni_replicator                         reject
++  - local   replication     pgedge,patroni_replicator                         reject
++  - hostssl all             pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl all             pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.10.0.2/32            cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 10.10.0.2/32            cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.10.0.3/32            cert clientcert=verify-full
+@@ -106,8 +108,12 @@ postgresql:
+   - hostssl replication     pgedge,patroni_replicator 10.10.0.4/32            cert clientcert=verify-full
+   - host    all             pgedge,patroni_replicator 0.0.0.0/0               reject
+   - host    all             pgedge,patroni_replicator ::/0                    reject
++  - host    replication     pgedge,patroni_replicator 0.0.0.0/0               reject
++  - host    replication     pgedge,patroni_replicator ::/0                    reject
+   - host    all             all             0.0.0.0/0               scram-sha-256
+   - host    all             all             ::/0                    scram-sha-256
++  pg_ident:
++  - local_superuser postgres                pgedge
+   use_pg_rewind: true
+   remove_data_directory_on_rewind_failure: true
+   remove_data_directory_on_diverged_timelines: true
+diff --git a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/in-place_restore.yaml b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/in-place_restore.yaml
+index ba78ee5..63738ed 100644
+--- a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/in-place_restore.yaml
++++ b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/in-place_restore.yaml
+@@ -94,25 +94,31 @@ postgresql:
+     ssl_cert_file: /opt/pgedge/certificates/postgres/server.crt
+     ssl_key_file: /opt/pgedge/certificates/postgres/server.key
+     track_io_timing: "on"
++    unix_socket_permissions: "0700"
+     wal_log_hints: "on"
+     wal_sender_timeout: 5s
+   pg_hba:
+-  - local   all             all                                     trust
+-  - host    all             all             127.0.0.1/32            trust
+-  - host    all             all             ::1/128                 trust
+-  - local   replication     all                                     trust
+-  - host    replication     all             127.0.0.1/32            trust
+-  - host    replication     all             ::1/128                 trust
++  - local   all             pgedge                                  peer map=local_superuser
++  - local   all             patroni_replicator                         reject
++  - local   replication     pgedge,patroni_replicator                         reject
++  - hostssl all             pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl all             pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - host    all             pgedge,patroni_replicator 0.0.0.0/0               reject
+   - host    all             pgedge,patroni_replicator ::/0                    reject
++  - host    replication     pgedge,patroni_replicator 0.0.0.0/0               reject
++  - host    replication     pgedge,patroni_replicator ::/0                    reject
+   - host    all             all             172.17.0.1/32           md5
+   - host    all             all             172.17.0.1/16           reject
+   - host    all             all             0.0.0.0/0               scram-sha-256
+   - host    all             all             ::/0                    scram-sha-256
++  pg_ident:
++  - local_superuser postgres                pgedge
+   use_pg_rewind: true
+   remove_data_directory_on_rewind_failure: true
+   remove_data_directory_on_diverged_timelines: true
+diff --git a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/minimal_swarm.yaml b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/minimal_swarm.yaml
+index d05d6ea..ac03cad 100644
+--- a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/minimal_swarm.yaml
++++ b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/minimal_swarm.yaml
+@@ -89,25 +89,31 @@ postgresql:
+     ssl_cert_file: /opt/pgedge/certificates/postgres/server.crt
+     ssl_key_file: /opt/pgedge/certificates/postgres/server.key
+     track_io_timing: "on"
++    unix_socket_permissions: "0700"
+     wal_log_hints: "on"
+     wal_sender_timeout: 5s
+   pg_hba:
+-  - local   all             all                                     trust
+-  - host    all             all             127.0.0.1/32            trust
+-  - host    all             all             ::1/128                 trust
+-  - local   replication     all                                     trust
+-  - host    replication     all             127.0.0.1/32            trust
+-  - host    replication     all             ::1/128                 trust
++  - local   all             pgedge                                  peer map=local_superuser
++  - local   all             patroni_replicator                         reject
++  - local   replication     pgedge,patroni_replicator                         reject
++  - hostssl all             pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl all             pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - host    all             pgedge,patroni_replicator 0.0.0.0/0               reject
+   - host    all             pgedge,patroni_replicator ::/0                    reject
++  - host    replication     pgedge,patroni_replicator 0.0.0.0/0               reject
++  - host    replication     pgedge,patroni_replicator ::/0                    reject
+   - host    all             all             172.17.0.1/32           md5
+   - host    all             all             172.17.0.1/16           reject
+   - host    all             all             0.0.0.0/0               scram-sha-256
+   - host    all             all             ::/0                    scram-sha-256
++  pg_ident:
++  - local_superuser postgres                pgedge
+   use_pg_rewind: true
+   remove_data_directory_on_rewind_failure: true
+   remove_data_directory_on_diverged_timelines: true
+diff --git a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/minimal_systemd.yaml b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/minimal_systemd.yaml
+index eaafa2c..3f63af4 100644
+--- a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/minimal_systemd.yaml
++++ b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/minimal_systemd.yaml
+@@ -89,15 +89,17 @@ postgresql:
+     ssl_cert_file: /var/lib/pgsql/18/storefront-n1-689qacsi/certificates/postgres/server.crt
+     ssl_key_file: /var/lib/pgsql/18/storefront-n1-689qacsi/certificates/postgres/server.key
+     track_io_timing: "on"
++    unix_socket_permissions: "0700"
+     wal_log_hints: "on"
+     wal_sender_timeout: 5s
+   pg_hba:
+-  - local   all             all                                     trust
+-  - host    all             all             127.0.0.1/32            trust
+-  - host    all             all             ::1/128                 trust
+-  - local   replication     all                                     trust
+-  - host    replication     all             127.0.0.1/32            trust
+-  - host    replication     all             ::1/128                 trust
++  - local   all             pgedge                                  peer map=local_superuser
++  - local   all             patroni_replicator                         reject
++  - local   replication     pgedge,patroni_replicator                         reject
++  - hostssl all             pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl all             pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.10.0.2/32            cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 10.10.0.2/32            cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.10.0.3/32            cert clientcert=verify-full
+@@ -106,8 +108,12 @@ postgresql:
+   - hostssl replication     pgedge,patroni_replicator 10.10.0.4/32            cert clientcert=verify-full
+   - host    all             pgedge,patroni_replicator 0.0.0.0/0               reject
+   - host    all             pgedge,patroni_replicator ::/0                    reject
++  - host    replication     pgedge,patroni_replicator 0.0.0.0/0               reject
++  - host    replication     pgedge,patroni_replicator ::/0                    reject
+   - host    all             all             0.0.0.0/0               scram-sha-256
+   - host    all             all             ::/0                    scram-sha-256
++  pg_ident:
++  - local_superuser postgres                pgedge
+   use_pg_rewind: true
+   remove_data_directory_on_rewind_failure: true
+   remove_data_directory_on_diverged_timelines: true
+diff --git a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/user_pg_hba_pg_ident_and_scram.yaml b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/user_pg_hba_pg_ident_and_scram.yaml
+index 7f93c2c..d4593ef 100644
+--- a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/user_pg_hba_pg_ident_and_scram.yaml
++++ b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/user_pg_hba_pg_ident_and_scram.yaml
+@@ -89,26 +89,31 @@ postgresql:
+     ssl_cert_file: /opt/pgedge/certificates/postgres/server.crt
+     ssl_key_file: /opt/pgedge/certificates/postgres/server.key
+     track_io_timing: "on"
++    unix_socket_permissions: "0700"
+     wal_log_hints: "on"
+     wal_sender_timeout: 5s
+   pg_hba:
+-  - local   all             all                                     trust
+-  - host    all             all             127.0.0.1/32            trust
+-  - host    all             all             ::1/128                 trust
+-  - local   replication     all                                     trust
+-  - host    replication     all             127.0.0.1/32            trust
+-  - host    replication     all             ::1/128                 trust
++  - local   all             pgedge                                  peer map=local_superuser
++  - local   all             patroni_replicator                         reject
++  - local   replication     pgedge,patroni_replicator                         reject
++  - hostssl all             pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl all             pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - host    all             pgedge,patroni_replicator 0.0.0.0/0               reject
+   - host    all             pgedge,patroni_replicator ::/0                    reject
++  - host    replication     pgedge,patroni_replicator 0.0.0.0/0               reject
++  - host    replication     pgedge,patroni_replicator ::/0                    reject
+   - host testdb myapp_user 10.0.0.0/8 scram-sha-256
+   - hostssl all myapp_user 203.0.113.0/24 scram-sha-256
+   - host    all             all             0.0.0.0/0               scram-sha-256
+   - host    all             all             ::/0                    scram-sha-256
+   pg_ident:
++  - local_superuser postgres                pgedge
+   - ssl_users CN=alice,O=example alice
+   use_pg_rewind: true
+   remove_data_directory_on_rewind_failure: true
+diff --git a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/with_backup_config.yaml b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/with_backup_config.yaml
+index 34a3c05..785d992 100644
+--- a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/with_backup_config.yaml
++++ b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/with_backup_config.yaml
+@@ -89,25 +89,31 @@ postgresql:
+     ssl_cert_file: /opt/pgedge/certificates/postgres/server.crt
+     ssl_key_file: /opt/pgedge/certificates/postgres/server.key
+     track_io_timing: "on"
++    unix_socket_permissions: "0700"
+     wal_log_hints: "on"
+     wal_sender_timeout: 5s
+   pg_hba:
+-  - local   all             all                                     trust
+-  - host    all             all             127.0.0.1/32            trust
+-  - host    all             all             ::1/128                 trust
+-  - local   replication     all                                     trust
+-  - host    replication     all             127.0.0.1/32            trust
+-  - host    replication     all             ::1/128                 trust
++  - local   all             pgedge                                  peer map=local_superuser
++  - local   all             patroni_replicator                         reject
++  - local   replication     pgedge,patroni_replicator                         reject
++  - hostssl all             pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl all             pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - host    all             pgedge,patroni_replicator 0.0.0.0/0               reject
+   - host    all             pgedge,patroni_replicator ::/0                    reject
++  - host    replication     pgedge,patroni_replicator 0.0.0.0/0               reject
++  - host    replication     pgedge,patroni_replicator ::/0                    reject
+   - host    all             all             172.17.0.1/32           md5
+   - host    all             all             172.17.0.1/16           reject
+   - host    all             all             0.0.0.0/0               scram-sha-256
+   - host    all             all             ::/0                    scram-sha-256
++  pg_ident:
++  - local_superuser postgres                pgedge
+   use_pg_rewind: true
+   remove_data_directory_on_rewind_failure: true
+   remove_data_directory_on_diverged_timelines: true
+diff --git a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/with_restore_config.yaml b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/with_restore_config.yaml
+index 4d61a50..fc4df72 100644
+--- a/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/with_restore_config.yaml
++++ b/server/internal/orchestrator/common/golden_test/TestPatroniConfigGenerator/with_restore_config.yaml
+@@ -94,25 +94,31 @@ postgresql:
+     ssl_cert_file: /opt/pgedge/certificates/postgres/server.crt
+     ssl_key_file: /opt/pgedge/certificates/postgres/server.key
+     track_io_timing: "on"
++    unix_socket_permissions: "0700"
+     wal_log_hints: "on"
+     wal_sender_timeout: 5s
+   pg_hba:
+-  - local   all             all                                     trust
+-  - host    all             all             127.0.0.1/32            trust
+-  - host    all             all             ::1/128                 trust
+-  - local   replication     all                                     trust
+-  - host    replication     all             127.0.0.1/32            trust
+-  - host    replication     all             ::1/128                 trust
++  - local   all             pgedge                                  peer map=local_superuser
++  - local   all             patroni_replicator                         reject
++  - local   replication     pgedge,patroni_replicator                         reject
++  - hostssl all             pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator 127.0.0.1/32            cert clientcert=verify-full
++  - hostssl all             pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
++  - hostssl replication     pgedge,patroni_replicator ::1/128                 cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 172.17.0.1/32           cert clientcert=verify-full
+   - hostssl all             pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - hostssl replication     pgedge,patroni_replicator 10.128.165.128/26       cert clientcert=verify-full
+   - host    all             pgedge,patroni_replicator 0.0.0.0/0               reject
+   - host    all             pgedge,patroni_replicator ::/0                    reject
++  - host    replication     pgedge,patroni_replicator 0.0.0.0/0               reject
++  - host    replication     pgedge,patroni_replicator ::/0                    reject
+   - host    all             all             172.17.0.1/32           md5
+   - host    all             all             172.17.0.1/16           reject
+   - host    all             all             0.0.0.0/0               scram-sha-256
+   - host    all             all             ::/0                    scram-sha-256
++  pg_ident:
++  - local_superuser postgres                pgedge
+   use_pg_rewind: true
+   remove_data_directory_on_rewind_failure: true
+   remove_data_directory_on_diverged_timelines: true
+diff --git a/server/internal/orchestrator/common/patroni_config_generator.go b/server/internal/orchestrator/common/patroni_config_generator.go
+index 8c32e1f..31b1dcd 100644
+--- a/server/internal/orchestrator/common/patroni_config_generator.go
++++ b/server/internal/orchestrator/common/patroni_config_generator.go
+@@ -70,7 +70,7 @@ type PatroniConfigGenerator struct {
+ 	// inserted in the user zone after the CP rules and before the catch-all.
+ 	PgHbaConf []string `json:"pg_hba_conf,omitempty"`
+ 	// PgIdentConf are user-supplied pg_ident.conf entries (one mapping per
+-	// element). The CP writes no pg_ident entries of its own.
++	// element), appended after the CP-authored map (see pgIdent()).
+ 	PgIdentConf []string `json:"pg_ident_conf,omitempty"`
+ 	// PostgresCertsDir is the Postgres certificates directory.
+ 	PostgresCertsDir string `json:"postgres_certs_dir"`
+@@ -382,52 +382,45 @@ func (p *PatroniConfigGenerator) authentication() *patroni.Authentication {
+ 
+ func (p *PatroniConfigGenerator) pgHba(systemAddresses []string, extraEntries []hba.Entry, passwordAuthMethod hba.AuthMethod) *[]string {
+ 	entries := []string{
+-		// Trust local connections
++		// Local (Unix socket): peer-authenticated for pgedge, mapped to
++		// whichever OS-level tooling runs as the same user as Postgres itself
++		// (e.g. pgBackRest — the map is named for the OS user, not the tool,
++		// since anything running as that user qualifies). Every other local
++		// combination for the system roles is explicitly rejected below, and
++		// every other OS account has no matching local rule at all, so it's
++		// denied by default. Database "all" does not match replication
++		// connections in pg_hba.conf, so replication needs its own line.
+ 		hba.Entry{
+-			Type:       hba.EntryTypeLocal,
+-			Database:   "all",
+-			User:       "all",
+-			AuthMethod: hba.AuthMethodTrust,
++			Type:        hba.EntryTypeLocal,
++			Database:    "all",
++			User:        "pgedge",
++			AuthMethod:  hba.AuthMethodPeer,
++			AuthOptions: "map=local_superuser",
+ 		}.String(),
+ 		hba.Entry{
+-			Type:       hba.EntryTypeHost,
+-			Database:   "all",
+-			User:       "all",
+-			Address:    "127.0.0.1/32",
+-			AuthMethod: hba.AuthMethodTrust,
+-		}.String(),
+-		hba.Entry{
+-			Type:       hba.EntryTypeHost,
++			Type:       hba.EntryTypeLocal,
+ 			Database:   "all",
+-			User:       "all",
+-			Address:    "::1/128",
+-			AuthMethod: hba.AuthMethodTrust,
++			User:       "patroni_replicator",
++			AuthMethod: hba.AuthMethodReject,
+ 		}.String(),
+ 		hba.Entry{
+ 			Type:       hba.EntryTypeLocal,
+ 			Database:   "replication",
+-			User:       "all",
+-			AuthMethod: hba.AuthMethodTrust,
+-		}.String(),
+-		hba.Entry{
+-			Type:       hba.EntryTypeHost,
+-			Database:   "replication",
+-			User:       "all",
+-			Address:    "127.0.0.1/32",
+-			AuthMethod: hba.AuthMethodTrust,
+-		}.String(),
+-		hba.Entry{
+-			Type:       hba.EntryTypeHost,
+-			Database:   "replication",
+-			User:       "all",
+-			Address:    "::1/128",
+-			AuthMethod: hba.AuthMethodTrust,
++			User:       "pgedge,patroni_replicator",
++			AuthMethod: hba.AuthMethodReject,
+ 		}.String(),
+ 	}
+ 
++	// Certificate-authenticated addresses for the system roles: the given
++	// system addresses plus loopback. Loopback is required in addition to
++	// systemAddresses because Patroni's own self-connection (heartbeat,
++	// REST API) and the control plane's own admin connection under systemd
++	// both dial localhost rather than a system address.
++	certAddresses := append([]string{"127.0.0.1/32", "::1/128"}, systemAddresses...)
++
+ 	// Reject connections for system users except for SSL connections from the
+-	// given system addresses.
+-	for _, address := range systemAddresses {
++	// given system or loopback addresses.
++	for _, address := range certAddresses {
+ 		entries = append(entries,
+ 			hba.Entry{
+ 				Type:        hba.EntryTypeHostSSL,
+@@ -462,6 +455,23 @@ func (p *PatroniConfigGenerator) pgHba(systemAddresses []string, extraEntries []
+ 			Address:    "::/0",
+ 			AuthMethod: hba.AuthMethodReject,
+ 		}.String(),
++		// "all" does not match replication connections, so it needs its own
++		// reject pair too -- otherwise a user-supplied host replication entry
++		// for these roles would go unmatched by anything above it.
++		hba.Entry{
++			Type:       hba.EntryTypeHost,
++			Database:   "replication",
++			User:       "pgedge,patroni_replicator",
++			Address:    "0.0.0.0/0",
++			AuthMethod: hba.AuthMethodReject,
++		}.String(),
++		hba.Entry{
++			Type:       hba.EntryTypeHost,
++			Database:   "replication",
++			User:       "pgedge,patroni_replicator",
++			Address:    "::/0",
++			AuthMethod: hba.AuthMethodReject,
++		}.String(),
+ 	)
+ 
+ 	for _, entry := range extraEntries {
+@@ -469,8 +479,14 @@ func (p *PatroniConfigGenerator) pgHba(systemAddresses []string, extraEntries []
+ 	}
+ 
+ 	// User-supplied pg_hba entries form a zone after the CP's system-user rules
+-	// and before the catch-all. By this point system users are already matched
+-	// or rejected, so user rules cannot affect CP-internal connectivity.
++	// and before the catch-all. By this point every combination of the system
++	// roles (pgedge, patroni_replicator) with either connection type (local,
++	// host) and either database selector (all, replication) has already been
++	// matched or rejected above, so user rules in this zone cannot affect
++	// CP-internal connectivity. This protection only applies when Patroni is
++	// managing pg_hba.conf at all — the hba_file/ident_file postgresql_conf
++	// GUCs let an operator replace the generated file entirely, bypassing
++	// this zone (and everything else here) if they choose to.
+ 	// p.PgHbaConf already has node-level entries prepended ahead of the
+ 	// database-level entries.
+ 	entries = append(entries, p.PgHbaConf...)
+@@ -497,13 +513,18 @@ func (p *PatroniConfigGenerator) pgHba(systemAddresses []string, extraEntries []
+ 	return &entries
+ }
+ 
+-// pgIdent returns the user-supplied pg_ident.conf entries, or nil when there
+-// are none. The CP writes no pg_ident entries of its own.
++// pgIdent returns the pg_ident.conf entries: the CP-authored map backing the
++// "local" peer rule in pgHba(), followed by any user-supplied entries.
+ func (p *PatroniConfigGenerator) pgIdent() *[]string {
+-	if len(p.PgIdentConf) == 0 {
+-		return nil
++	entries := []string{
++		hba.IdentEntry{
++			MapName:          "local_superuser",
++			SystemUsername:   "postgres",
++			PostgresUsername: "pgedge",
++		}.String(),
+ 	}
+-	return &p.PgIdentConf
++	entries = append(entries, p.PgIdentConf...)
++	return &entries
+ }
+ 
+ // mapIPv4Addresses return IPv4-mapped IPv6 (aka 4in6) versions of every IPv4
+diff --git a/server/internal/postgres/gucs.go b/server/internal/postgres/gucs.go
+index 518aeb2..245aeb0 100644
+--- a/server/internal/postgres/gucs.go
++++ b/server/internal/postgres/gucs.go
+@@ -60,6 +60,7 @@ func DefaultGUCs(version *ds.PgEdgeVersion, peerInstanceIDs []string) map[string
+ 		"shared_preload_libraries":     "pg_stat_statements,snowflake,spock",
+ 		"track_commit_timestamp":       "on",
+ 		"track_io_timing":              "on",
++		"unix_socket_permissions":      "0700",
+ 		"wal_level":                    "logical",
+ 		"wal_log_hints":                "on",
+ 		"wal_sender_timeout":           "5s",

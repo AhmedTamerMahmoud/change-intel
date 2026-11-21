@@ -38,7 +38,7 @@ def validate_case(case_dir: Path, known_tests: set[str] | None = None) -> tuple[
         case = load_case(case_dir)
     except CaseError as exc:
         return [f"{name}: {exc}"], [], info
-    info.update(id=case.id, kind=case.kind, split=case.split)
+    info.update(id=case.id, kind=case.kind, split=case.split, added_by=case.extra.get("added_by"))
     e = errors.append
 
     for key, val in (("id", case.id), ("kind", case.kind), ("split", case.split), ("project", case.project),
@@ -144,6 +144,8 @@ def validate_case(case_dir: Path, known_tests: set[str] | None = None) -> tuple[
 def check_split(infos: list[dict], low: float = HOLDOUT_RANGE[0], high: float = HOLDOUT_RANGE[1]) -> list[str]:
     """Holdout share overall and per kind must be within [low, high]."""
     errors = []
+    # plan step 7.1's cases (live suite commits, `added_by = "7.1"`) are split by project into dev / holdout2 on their own
+    infos = [i for i in infos if i.get("split") != "holdout2" and i.get("added_by") != "7.1"]
     total = len(infos)
     if not total:
         return ["no cases found"]
