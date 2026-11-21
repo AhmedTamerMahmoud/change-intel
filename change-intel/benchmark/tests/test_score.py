@@ -362,3 +362,8 @@ def test_not_needed_labels_follow_the_rules_and_never_take_a_required_test():
     facts = N.file_facts(N.patch_files("diff --git a/package.json b/package.json\n--- a/package.json\n"
                                        "+++ b/package.json\n@@ -1 +1 @@\n-a\n+b\n"))
     assert facts["deps"] and facts["app"]          # a dependency change changes the running app: ZAP not ruled out
+
+
+def test_holdout2_is_sealed_and_never_in_all(capsys):
+    assert score.main(["--split", "holdout2", "--no-save", "--quiet"]) == 2
+    assert "sealed" in capsys.readouterr().err

@@ -1,0 +1,368 @@
+From d27997d62aaffe85f905cce4cbe8cdebbd5e24eb
+Subject: auth/aws: VerifyToken now requires the audience, identity, host, and
+
+diff --git a/auth/aws/doc.go b/auth/aws/doc.go
+index 3dc527b..6d17d36 100644
+--- a/auth/aws/doc.go
++++ b/auth/aws/doc.go
+@@ -6,4 +6,11 @@ SPDX-License-Identifier: Apache-2.0
+ // Package aws provides utilities for generating and verifying Chainguard
+ // tokens backed by AWS identity credentials via the AWS STS
+ // GetCallerIdentity API.
++//
++// VerifyToken treats a token as proof of an AWS identity only when the
++// audience and identity binding headers — along with the host and date
++// headers it relies on — are covered by the request's SigV4 signature, and
++// when the request targets the expected STS host with a fresh, non-future
++// timestamp. This prevents a GetCallerIdentity request signed for another
++// relying party from being replayed against this verifier.
+ package aws
+diff --git a/auth/aws/generate.go b/auth/aws/generate.go
+index 5bfcef0..60b178d 100644
+--- a/auth/aws/generate.go
++++ b/auth/aws/generate.go
+@@ -24,6 +24,15 @@ const (
+ 	idHeader  = `Chainguard-Identity`
+ )
+ 
++// emptyBodySHA256 is the SHA-256 of an empty body, hex-encoded — the payload
++// hash for the bodyless GetCallerIdentity request.
++const emptyBodySHA256 = `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` //nolint:gosec
++
++// bindingHeaders are the Chainguard headers the generator signs to bind a token
++// to an audience and identity. The verifier requires the same set to be covered
++// by the signature; deriving both sides from this one list prevents drift.
++var bindingHeaders = []string{audHeader, idHeader}
++
+ // GenerateToken creates token using the supplied AWS credentials that can prove the user's AWS identity. Audience and identity are
+ // the Chainguard STS url (e.g https://issuer.enforce.dev) and the UID of the Chainguard assumable identity to assume via STS.
+ func GenerateToken(ctx context.Context, creds aws.Credentials, audience, identity string) (string, error) {
+@@ -39,15 +48,12 @@ func GenerateToken(ctx context.Context, creds aws.Credentials, audience, identit
+ 	req.Header.Add(idHeader, identity)
+ 
+ 	const (
+-		// hashInit is the sha256 hash of an empty buffer, hex encoded.
+-		hashInit = `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` //nolint:gosec
+-
+ 		// STS service details for signing
+ 		svc    = `sts`
+ 		region = `us-east-1`
+ 	)
+ 
+-	err = v4.NewSigner().SignHTTP(ctx, creds, req, hashInit, svc, region, timeNow())
++	err = v4.NewSigner().SignHTTP(ctx, creds, req, emptyBodySHA256, svc, region, timeNow())
+ 	if err != nil {
+ 		return "", fmt.Errorf("failed to sign GetCallerIdentity request with AWS credentials: %w", err)
+ 	}
+diff --git a/auth/aws/verify.go b/auth/aws/verify.go
+index ad91d7e..5db2bf9 100644
+--- a/auth/aws/verify.go
++++ b/auth/aws/verify.go
+@@ -16,6 +16,8 @@ import (
+ 	"io"
+ 	"net/http"
+ 	"net/url"
++	"slices"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/chainguard-dev/clog"
+@@ -27,15 +29,62 @@ var (
+ 	ErrInvalidAudience                  = errors.New("audience header in token does not match expected audience")
+ 	ErrInvalidIdentity                  = errors.New("identity header in token does not match expected identity")
+ 	ErrInvalidEncoding                  = errors.New("invalid token encoding")
+-	ErrInvalidVerificationConfiguration = errors.New("verifcation was incorrectly configured")
++	ErrInvalidVerificationConfiguration = errors.New("verification was incorrectly configured")
++
++	// Added with the SignedHeaders binding fix. Callers that branch on
++	// VerifyToken errors with errors.Is should handle these explicitly rather
++	// than letting them fall into a generic "unknown error" bucket.
++	ErrUnsignedBindingHeaders = errors.New("a required header is not covered by the request signature")
++	ErrInvalidRequest         = errors.New("token is not a well-formed GetCallerIdentity request")
++	ErrTokenFutureDated       = errors.New("token timestamp is in the future")
+ )
+ 
++// defaultAllowedClockSkew bounds how far a token's X-Amz-Date may be ahead of
++// the verifier's clock before it is rejected as future-dated. It is the default
++// for the configurable per-verification skew (see WithAllowedClockSkew) and
++// matches AWS SigV4's own tolerance.
++const defaultAllowedClockSkew = 5 * time.Minute
++
++// Header keys (canonical form) we read from the decoded request, and the layout
++// of the X-Amz-Date timestamp. (audHeader/idHeader are defined in generate.go.)
++const (
++	authorizationHeader = "Authorization"
++	hostHeader          = "Host"
++	amzDateHeader       = "X-Amz-Date"
++	amzDateFormat       = "20060102T150405Z"
++)
++
++// requiredSignedHeaders are the lower-cased header names that must appear in the
++// request's SigV4 SignedHeaders before VerifyToken trusts the request: the
++// Chainguard binding headers plus the SigV4-intrinsic host and date. Derived
++// from generate.go's bindingHeaders (computed once) so the generator and
++// verifier cannot drift, and so we don't re-lowercase constants on every call.
++var requiredSignedHeaders = func() []string {
++	hs := append([]string{hostHeader, amzDateHeader}, bindingHeaders...)
++	for i := range hs {
++		hs[i] = strings.ToLower(hs[i])
++	}
++	return hs
++}()
++
++// noDuplicateHeaders must each appear at most once in the decoded request: a
++// duplicate would let our checks read one value while STS validates or uses
++// another, since the request is re-serialized and forwarded verbatim.
++var noDuplicateHeaders = append([]string{authorizationHeader, amzDateHeader}, bindingHeaders...)
++
+ type VerifiedClaims struct {
+ 	UserID  string `json:"UserId"`
+ 	Arn     string `json:"Arn"`
+ 	Account string `json:"Account"`
+ }
+ 
++// VerifyToken verifies a Chainguard token backed by an AWS STS
++// GetCallerIdentity request and returns the caller's verified AWS identity.
++//
++// By default only tokens addressed to the global endpoint "sts.amazonaws.com"
++// are accepted; tokens signed against a regional, FIPS, or partition (GovCloud,
++// China) endpoint must opt in with WithExpectedSTSHost, otherwise VerifyToken
++// rejects them with ErrInvalidRequest before contacting STS.
+ func VerifyToken(ctx context.Context, token string, opts ...VerifyOption) (*VerifiedClaims, error) {
+ 	conf, err := newConfigFromOptions(opts...)
+ 	if err != nil {
+@@ -43,25 +92,49 @@ func VerifyToken(ctx context.Context, token string, opts ...VerifyOption) (*Veri
+ 		return nil, ErrInvalidVerificationConfiguration
+ 	}
+ 
+-	var req *http.Request
+-	{
+-		decoded, err := base64.URLEncoding.DecodeString(token)
+-		if err != nil {
+-			return nil, ErrInvalidEncoding
+-		}
+-		r := bufio.NewReader(bytes.NewReader(decoded))
+-		req, err = http.ReadRequest(r)
+-		if err != nil {
+-			return nil, ErrInvalidEncoding
++	req, err := decodeRequest(token, conf.stsURL)
++	if err != nil {
++		if errors.Is(err, ErrInvalidVerificationConfiguration) {
++			clog.FromContext(ctx).With("sts_url", conf.stsURL).Errorf("invalid verification configuration. invalid sts url: %v", err)
+ 		}
++		return nil, err
++	}
+ 
+-		// NB: If RequestURI is set on an outbound http.Request the client will error. This field
+-		// is set because of how we serial and then parse the request so we need to unset it here.
+-		req.RequestURI = ""
+-		req.URL, err = url.Parse(conf.stsURL)
+-		if err != nil {
+-			clog.FromContext(ctx).With("sts_url", conf.stsURL).Errorf("invalid verification configuration. invalid sts url: %v", err)
+-			return nil, ErrInvalidVerificationConfiguration
++	// The checks below are defense-in-depth PRE-FILTERS; they do NOT verify the
++	// SigV4 signature. req.Host is whatever the serialized request advertised
++	// (request-line authority or Host header) and the SignedHeaders list is
++	// parsed from the human-readable Authorization header — neither is locally
++	// authenticated. The cryptographic guarantee that the audience/identity/host
++	// were actually signed comes only from AWS STS recomputing the canonical
++	// request and rejecting a mismatch. Requiring these names in SignedHeaders
++	// rejects a request signed for a different relying party (which never signed
++	// them) before we incur the STS round-trip.
++
++	// A duplicated required header would let our checks read one value while STS
++	// validates/uses another (all values are forwarded verbatim).
++	for _, h := range noDuplicateHeaders {
++		if len(req.Header.Values(h)) > 1 {
++			clog.WarnContext(ctx, "verification failed because of a duplicated request header", "header", h)
++			return nil, ErrInvalidRequest
++		}
++	}
++	// Constrain to the exact GetCallerIdentity shape our generator produces, so
++	// signed requests of other shapes (presigned GET URLs, a different host) are
++	// not repurposed here.
++	if req.Method != http.MethodPost {
++		clog.WarnContext(ctx, "verification failed because of unexpected request method", "method", req.Method)
++		return nil, ErrInvalidRequest
++	}
++	if req.Host != conf.expectedSTSHost {
++		clog.WarnContext(ctx, "verification failed because of unexpected request host", "host", req.Host, "expected", conf.expectedSTSHost)
++		return nil, ErrInvalidRequest
++	}
++	// Every header whose value we trust below must be covered by the signature.
++	signed := signedHeaderNames(req.Header.Get(authorizationHeader))
++	for _, h := range requiredSignedHeaders {
++		if !slices.Contains(signed, h) {
++			clog.WarnContext(ctx, "verification failed because a required header is not covered by the request signature", "header", h, "signed_headers", signed)
++			return nil, ErrUnsignedBindingHeaders
+ 		}
+ 	}
+ 
+@@ -74,18 +147,25 @@ func VerifyToken(ctx context.Context, token string, opts ...VerifyOption) (*Veri
+ 		return nil, ErrInvalidIdentity
+ 	}
+ 
+-	timestamp, err := time.Parse("20060102T150405Z", req.Header.Get("X-Amz-Date"))
++	timestamp, err := time.Parse(amzDateFormat, req.Header.Get(amzDateHeader))
+ 	if err != nil {
+ 		clog.WarnContextf(ctx, "verification failed because of a poorly formatted x-amz-date header format: %v", err)
+ 		return nil, ErrInvalidEncoding
+ 	}
+ 	expiry, now := timestamp.Add(15*time.Minute), conf.time()
++	if timestamp.After(now.Add(conf.allowedClockSkew)) {
++		// A future-dated X-Amz-Date would otherwise trivially satisfy the
++		// expiry check below; reject it (real AWS STS independently rejects
++		// large clock skew).
++		clog.WarnContext(ctx, "verification failed because the token timestamp is in the future", "timestamp", timestamp, "now", now)
++		return nil, ErrTokenFutureDated
++	}
+ 	if expiry.Before(now) {
+ 		// According to AWS docs
+ 		// > The signed portions (using AWS Signatures) of requests are valid within 15 minutes of the timestamp in the request.
+ 		// If the signature timestamp is already older than 15 minutes the token is expired and we reject it.
+ 		// c.f https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-authenticating-requests.html
+-		clog.ErrorContext(ctx, "verification failed because of expired token")
++		clog.WarnContext(ctx, "verification failed because of expired token")
+ 		return nil, ErrTokenExpired
+ 	}
+ 
+@@ -117,3 +197,54 @@ func VerifyToken(ctx context.Context, token string, opts ...VerifyOption) (*Veri
+ 
+ 	return &response.GetCallerIdentityResponse.GetCallerIdentityResult, nil
+ }
++
++// decodeRequest base64-decodes the token, parses the serialized HTTP request,
++// and repoints it at the configured STS endpoint so it can be forwarded.
++func decodeRequest(token, stsURL string) (*http.Request, error) {
++	decoded, err := base64.URLEncoding.DecodeString(token)
++	if err != nil {
++		return nil, ErrInvalidEncoding
++	}
++	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(decoded)))
++	if err != nil {
++		return nil, ErrInvalidEncoding
++	}
++	// RequestURI is set by parsing a serialized request but must be cleared
++	// before an http.Client will re-send it.
++	req.RequestURI = ""
++	u, err := url.Parse(stsURL)
++	if err != nil {
++		return nil, ErrInvalidVerificationConfiguration
++	}
++	req.URL = u
++	return req, nil
++}
++
++// signedHeaderNames extracts the lower-cased header names from the SignedHeaders
++// component of a SigV4 Authorization header, e.g. given
++//
++//	AWS4-HMAC-SHA256 Credential=..., SignedHeaders=accept;host;x-amz-date, Signature=...
++//
++// it returns ["accept", "host", "x-amz-date"]. It returns nil if the header is
++// absent, has no SignedHeaders component, or — fail closed — carries more than
++// one SignedHeaders component (malformed; the AWS signer never emits that).
++//
++// Names are lower-cased so callers can compare against lower-case header names
++// (AWS canonicalizes SignedHeaders to lower case, but we normalize defensively
++// rather than rely on it). Elements are deliberately NOT whitespace-trimmed:
++// the canonical form has no spaces, so a spaced element fails the membership
++// check (fail closed), and such a request would not validate at STS anyway.
++func signedHeaderNames(authorization string) []string {
++	var names []string
++	for part := range strings.SplitSeq(authorization, ",") {
++		rest, ok := strings.CutPrefix(strings.TrimSpace(part), "SignedHeaders=")
++		if !ok {
++			continue
++		}
++		if names != nil {
++			return nil // more than one SignedHeaders= component is malformed
++		}
++		names = strings.Split(strings.ToLower(rest), ";")
++	}
++	return names
++}
+diff --git a/auth/aws/verify_options.go b/auth/aws/verify_options.go
+index 2646baf..90d35a5 100644
+--- a/auth/aws/verify_options.go
++++ b/auth/aws/verify_options.go
+@@ -16,14 +16,28 @@ type verifyConf struct {
+ 	allowedAudiences sets.Set[string]
+ 	identity         string
+ 
+-	time   func() time.Time
+-	stsURL string
++	time             func() time.Time
++	stsURL           string
++	expectedSTSHost  string
++	allowedClockSkew time.Duration
+ }
+ 
++const (
++	defaultAudience        = "https://issuer.enforce.dev"
++	defaultExpectedSTSHost = "sts.amazonaws.com"
++	// stsQuery is the GetCallerIdentity query string shared by the default STS
++	// URL and any host-derived one, so the endpoint we connect to and the host
++	// the signature must cover cannot silently drift.
++	stsQuery      = "/?Action=GetCallerIdentity&Version=2011-06-15"
++	defaultSTSURL = "https://" + defaultExpectedSTSHost + stsQuery
++)
++
+ func newDefaultConfig() *verifyConf {
+ 	return &verifyConf{
+-		allowedAudiences: sets.New("https://issuer.enforce.dev"),
+-		stsURL:           "https://sts.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15",
++		allowedAudiences: sets.New(defaultAudience),
++		stsURL:           defaultSTSURL,
++		expectedSTSHost:  defaultExpectedSTSHost,
++		allowedClockSkew: defaultAllowedClockSkew,
+ 		time:             time.Now,
+ 	}
+ }
+@@ -49,6 +63,12 @@ func (c *verifyConf) valid() error {
+ 	if c.stsURL == "" {
+ 		return errors.New("must specify AWS STS endpoint url")
+ 	}
++	if c.expectedSTSHost == "" {
++		return errors.New("must specify expected AWS STS host")
++	}
++	if c.allowedClockSkew < 0 {
++		return errors.New("allowed clock skew must not be negative")
++	}
+ 	return nil
+ }
+ 
+@@ -66,6 +86,34 @@ func WithIdentity(id string) VerifyOption {
+ 	}
+ }
+ 
++// WithExpectedSTSHost sets the STS host a token's GetCallerIdentity request must
++// be addressed to: both the host required in the signed request (compared
++// against the request's Host header) and the endpoint VerifyToken forwards to.
++// It defaults to "sts.amazonaws.com"; override it to verify identities whose
++// tokens are signed against a regional, FIPS, or GovCloud/China-partition STS
++// endpoint (all of which use https://<host>/?Action=GetCallerIdentity&Version=2011-06-15).
++//
++// The value must be a lowercase, port-less hostname with no trailing dot,
++// matching the host as it appears in the SigV4 canonical request. It assumes the
++// forwarded endpoint host equals the signed host; deployments where they differ
++// (PrivateLink/VPC-interface endpoints, egress proxies) are not yet supported.
++func WithExpectedSTSHost(host string) VerifyOption {
++	return func(c *verifyConf) {
++		c.expectedSTSHost = host
++		c.stsURL = "https://" + host + stsQuery
++	}
++}
++
++// WithAllowedClockSkew sets how far a token's X-Amz-Date may be ahead of the
++// verifier's clock before it is rejected as future-dated. It defaults to
++// defaultAllowedClockSkew (5 minutes, matching AWS SigV4's tolerance). Increase
++// it for environments with looser clock synchronization.
++func WithAllowedClockSkew(skew time.Duration) VerifyOption {
++	return func(c *verifyConf) {
++		c.allowedClockSkew = skew
++	}
++}
++
+ // Unexported testing options
+ 
+ func withSTSURL(url string) VerifyOption {

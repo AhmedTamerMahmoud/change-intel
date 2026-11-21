@@ -1,0 +1,302 @@
+diff --git a/src/utils/formatComment.ts b/src/utils/formatComment.ts
+index f457287..83c8dce 100644
+--- a/src/utils/formatComment.ts
++++ b/src/utils/formatComment.ts
+@@ -1,3 +1,21 @@
+ export function addPrefixForComment(comment: string) {
+   return `🤖AI Review:\n\n${comment}`;
+ }
++
++/**
++ * Escape special characters for shell arguments
++ * This is used for any string that needs to be passed as a shell argument
++ */
++export function escapeShellArg(arg: string) {
++  return arg.replace(/"/g, '\\"').replace(/`/g, '\\`').replace(/\$/g, '\\$');
++}
++
++export function escapeComment(comment: string) {
++  return escapeShellArg(comment);
++}
++
++export function formatComment(comment: string) {
++  const escapedComment = escapeComment(comment);
++
++  return addPrefixForComment(escapedComment);
++}
+diff --git a/src/utils/getGitHandler.ts b/src/utils/getGitHandler.ts
+index 423a266..6949f75 100644
+--- a/src/utils/getGitHandler.ts
++++ b/src/utils/getGitHandler.ts
+@@ -1,4 +1,4 @@
+-import { execFileSync } from 'child_process';
++import { execSync } from 'child_process';
+ import {
+   type FileChange,
+   getIgnorePatterns,
+@@ -14,9 +14,8 @@ const getFileChanges = (
+   baseBranch: string,
+   currentBranch: string,
+ ): FileChange[] => {
+-  const numstatOutput = execFileSync(
+-    'git',
+-    ['-C', folderPath, 'diff', '--numstat', `${baseBranch}..${currentBranch}`],
++  const numstatOutput = execSync(
++    `git -C "${folderPath}" diff --numstat ${baseBranch}..${currentBranch}`,
+     { encoding: 'utf-8' },
+   ).trim();
+ 
+@@ -36,7 +35,7 @@ const getFileChanges = (
+ };
+ 
+ export const getCurrentBranch = (folderPath: string) => {
+-  return execFileSync('git', ['-C', folderPath, 'rev-parse', '--abbrev-ref', 'HEAD'], {
++  return execSync(`git -C "${folderPath}" rev-parse --abbrev-ref HEAD`, {
+     encoding: 'utf-8',
+   }).trim();
+ };
+@@ -48,7 +47,7 @@ export const getLocalBranches = ({
+   folderPath: string;
+   branchName: string;
+ }) => {
+-  return execFileSync('git', ['-C', folderPath, 'branch', '--list', branchName], {
++  return execSync(`git -C "${folderPath}" branch --list "${branchName}"`, {
+     encoding: 'utf-8',
+   }).trim();
+ };
+@@ -56,7 +55,7 @@ export const getLocalBranches = ({
+ export const fetchSpecificBranch = (folderPath: string, branchName: string): boolean => {
+   try {
+     // Fetch the specific branch from origin
+-    execFileSync('git', ['-C', folderPath, 'fetch', 'origin', branchName], {
++    execSync(`git -C "${folderPath}" fetch origin ${branchName}`, {
+       encoding: 'utf-8',
+     });
+ 
+@@ -74,7 +73,7 @@ export const getRemoteBranches = ({
+   folderPath: string;
+   branchName: string;
+ }) => {
+-  return execFileSync('git', ['-C', folderPath, 'branch', '-r', '--list', `*/${branchName}`], {
++  return execSync(`git -C "${folderPath}" branch -r --list "*/${branchName}"`, {
+     encoding: 'utf-8',
+   }).trim();
+ };
+@@ -89,9 +88,8 @@ const getFileDiff = (
+   filePath: string,
+ ): string => {
+   try {
+-    return execFileSync(
+-      'git',
+-      ['-C', folderPath, 'diff', `${baseBranch}..${currentBranch}`, '--', filePath],
++    return execSync(
++      `git -C "${folderPath}" diff ${baseBranch}..${currentBranch} -- "${filePath}"`,
+       { encoding: 'utf-8' },
+     );
+   } catch (error) {
+@@ -311,7 +309,7 @@ export async function getGitRepoInfo(folderPath: string): Promise<ValidationResu
+  */
+ function checkIsGitRepo(folderPath: string): boolean {
+   try {
+-    execFileSync('git', ['-C', folderPath, 'rev-parse', '--is-inside-work-tree'], {
++    execSync(`git -C "${folderPath}" rev-parse --is-inside-work-tree`, {
+       encoding: 'utf-8',
+       stdio: 'pipe',
+     });
+@@ -327,9 +325,8 @@ function checkIsGitRepo(folderPath: string): boolean {
+ function checkBranchPushedToRemote(folderPath: string, branchName: string): boolean {
+   try {
+     // Check if remote branch exists
+-    const remoteBranches = execFileSync(
+-      'git',
+-      ['-C', folderPath, 'branch', '-r', '--list', `origin/${branchName}`],
++    const remoteBranches = execSync(
++      `git -C "${folderPath}" branch -r --list "origin/${branchName}"`,
+       {
+         encoding: 'utf-8',
+       },
+@@ -340,17 +337,13 @@ function checkBranchPushedToRemote(folderPath: string, branchName: string): bool
+     }
+ 
+     // Check if local branch and remote branch are in sync
+-    const localCommit = execFileSync('git', ['-C', folderPath, 'rev-parse', branchName], {
++    const localCommit = execSync(`git -C "${folderPath}" rev-parse ${branchName}`, {
+       encoding: 'utf-8',
+     }).trim();
+ 
+-    const remoteCommit = execFileSync(
+-      'git',
+-      ['-C', folderPath, 'rev-parse', `origin/${branchName}`],
+-      {
+-        encoding: 'utf-8',
+-      },
+-    ).trim();
++    const remoteCommit = execSync(`git -C "${folderPath}" rev-parse origin/${branchName}`, {
++      encoding: 'utf-8',
++    }).trim();
+ 
+     return localCommit === remoteCommit;
+   } catch {
+@@ -363,7 +356,7 @@ function checkBranchPushedToRemote(folderPath: string, branchName: string): bool
+  */
+ function getRemoteUrl(folderPath: string): string | null {
+   try {
+-    return execFileSync('git', ['-C', folderPath, 'remote', 'get-url', 'origin'], {
++    return execSync(`git -C "${folderPath}" remote get-url origin`, {
+       encoding: 'utf-8',
+     }).trim();
+   } catch {
+diff --git a/src/utils/githubProvider/cliProvider.ts b/src/utils/githubProvider/cliProvider.ts
+index 702c0c1..df0e879 100644
+--- a/src/utils/githubProvider/cliProvider.ts
++++ b/src/utils/githubProvider/cliProvider.ts
+@@ -1,8 +1,8 @@
+-import { execFileSync } from 'child_process';
++import { execSync } from 'child_process';
+ import { BaseGitHubDiffProvider } from './baseProvider.js';
+ import { getPRNumberFromUrl, getRepoInfoFromUrl } from '../parseGithubUrl.js';
+ import { formatGitDiffOutput } from '../formatDiff.js';
+-import { addPrefixForComment } from '../formatComment.js';
++import { formatComment, escapeShellArg } from '../formatComment.js';
+ import type { GitHubFileChange } from '../../types/githubProvider.js';
+ 
+ /**
+@@ -15,15 +15,9 @@ export class CliGitHubDiffProvider extends BaseGitHubDiffProvider {
+    */
+   protected async getFilesList(prUrl: string): Promise<GitHubFileChange[]> {
+     try {
+-      const filesJson = execFileSync('gh', [
+-        'pr',
+-        'view',
+-        prUrl,
+-        '--json',
+-        'files',
+-        '--jq',
+-        '.files | map({ path: .path, changes: (.additions + .deletions) })',
+-      ]).toString();
++      const filesJson = execSync(
++        `gh pr view ${prUrl} --json files --jq '.files | map({ path: .path, changes: (.additions + .deletions) })'`,
++      ).toString();
+ 
+       return JSON.parse(filesJson) as GitHubFileChange[];
+     } catch (error) {
+@@ -42,14 +36,9 @@ export class CliGitHubDiffProvider extends BaseGitHubDiffProvider {
+       let combinedDiff = '';
+ 
+       for (const file of files) {
+-        // JSON.stringify produces a valid jq string literal, so an attacker-controlled
+-        // filename cannot break out of the jq filter.
+-        const patch = execFileSync('gh', [
+-          'api',
+-          `repos/${owner}/${repo}/pulls/${prNumber}/files`,
+-          '--jq',
+-          `.[] | select(.filename == ${JSON.stringify(file.path)}) | .patch`,
+-        ]).toString();
++        const patch = execSync(
++          `gh api repos/${owner}/${repo}/pulls/${prNumber}/files --jq '.[] | select(.filename == "${file.path}") | .patch'`,
++        ).toString();
+ 
+         if (patch && patch.trim() !== '') {
+           combinedDiff += formatGitDiffOutput(file.path, patch);
+@@ -76,17 +65,12 @@ export class CliGitHubDiffProvider extends BaseGitHubDiffProvider {
+     try {
+       const { owner, repo } = getRepoInfoFromUrl(prUrl);
+       const prNumber = getPRNumberFromUrl(prUrl);
+-      const formattedComment = addPrefixForComment(commentMessage);
++      const formattedComment = formatComment(commentMessage);
+ 
+       // Use gh api to add comment
+-      execFileSync('gh', [
+-        'api',
+-        '-X',
+-        'POST',
+-        '-F',
+-        `body=${formattedComment}`,
+-        `/repos/${owner}/${repo}/issues/${prNumber}/comments`,
+-      ]);
++      execSync(
++        `gh api -X POST -F body="${formattedComment}" /repos/${owner}/${repo}/issues/${prNumber}/comments`,
++      );
+ 
+       return 'Comment added successfully';
+     } catch (error) {
+@@ -115,32 +99,16 @@ export class CliGitHubDiffProvider extends BaseGitHubDiffProvider {
+     try {
+       const { owner, repo } = getRepoInfoFromUrl(prUrl);
+       const prNumber = getPRNumberFromUrl(prUrl);
+-      const commitId = execFileSync('gh', [
+-        'api',
+-        `repos/${owner}/${repo}/pulls/${prNumber}`,
+-        '--jq',
+-        '.head.sha',
+-      ])
++      const commitId = execSync(`gh api repos/${owner}/${repo}/pulls/${prNumber} --jq '.head.sha'`)
+         .toString()
+         .trim();
+ 
+-      const formattedComment = addPrefixForComment(commentMessage);
++      const formattedComment = formatComment(commentMessage);
+ 
+       // Use gh api to add line comment
+-      execFileSync('gh', [
+-        'api',
+-        '-X',
+-        'POST',
+-        '-F',
+-        `body=${formattedComment}`,
+-        '-F',
+-        `commit_id=${commitId}`,
+-        '-F',
+-        `path=${filePath}`,
+-        '-F',
+-        `line=${line}`,
+-        `/repos/${owner}/${repo}/pulls/${prNumber}/comments`,
+-      ]);
++      execSync(
++        `gh api -X POST -F body="${formattedComment}" -F commit_id="${commitId}" -F path="${filePath}" -F line=${line} /repos/${owner}/${repo}/pulls/${prNumber}/comments`,
++      );
+ 
+       return 'Line comment added successfully';
+     } catch (error) {
+@@ -175,31 +143,23 @@ export class CliGitHubDiffProvider extends BaseGitHubDiffProvider {
+     milestone?: string;
+   }): Promise<string> {
+     try {
+-      // Build gh CLI args with optional --draft flag
+-      const args = [
+-        'pr',
+-        'create',
+-        '--repo',
+-        `${owner}/${repo}`,
+-        '--title',
+-        title,
+-        '--body',
+-        body,
+-        '--base',
+-        baseBranch,
+-        '--head',
+-        currentBranch,
+-      ];
++      // Build gh CLI command with optional --draft flag
++      let command =
++        `gh pr create --repo "${escapeShellArg(owner)}/${escapeShellArg(repo)}" ` +
++        `--title "${escapeShellArg(title)}" ` +
++        `--body "${escapeShellArg(body)}" ` +
++        `--base "${escapeShellArg(baseBranch)}" ` +
++        `--head "${escapeShellArg(currentBranch)}"`;
+ 
+       if (draft) {
+-        args.push('--draft');
++        command += ' --draft';
+       }
+ 
+       if (milestone) {
+-        args.push('--milestone', milestone);
++        command += ` --milestone "${escapeShellArg(milestone)}"`;
+       }
+ 
+-      const result = execFileSync('gh', args).toString();
++      const result = execSync(command).toString();
+       return result.trim();
+     } catch (error) {
+       console.error('Error creating PR:', error);

@@ -42,8 +42,9 @@ def test_case_enums_and_patch(case):
 
 
 def test_split_about_30_percent_per_kind():
+    """On the original cases; plan step 7.1's cases are split by project into dev / holdout2."""
     for kind in KINDS:
-        items = [c for c in CASES if c.kind == kind]
+        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") != "7.1"]
         share = sum(c.split == "holdout" for c in items) / len(items)
         assert 0.2 <= share <= 0.4, (kind, share)
 
@@ -228,3 +229,15 @@ def test_parse_plain_unified_diff_multiple_hunks():
 def test_parse_rejects_broken(text):
     with pytest.raises(PatchError):
         parse_patch(text)
+
+
+def test_step7_cases_are_split_by_project_and_holdout2_projects_appear_nowhere_else():
+    import json
+    from pathlib import Path
+    split = json.loads((Path(__file__).resolve().parents[1] / "holdout2_split.json").read_text(encoding="utf-8"))["projects"]
+    step7 = [c for c in CASES if c.extra.get("added_by") == "7.1"]
+    assert len(step7) >= 60
+    for c in step7:
+        assert c.split == split[c.project.lower()], c.id
+    h2 = {c.project.lower() for c in CASES if c.split == "holdout2"}
+    assert not {c.project.lower() for c in CASES if c.split != "holdout2"} & h2

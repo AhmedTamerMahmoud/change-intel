@@ -1,0 +1,168 @@
+From 34f90432a1794b28e52802670efcd01963f716d6
+Subject: Merge commit from fork
+
+diff --git a/src/hono-base.ts b/src/hono-base.ts
+index c403e3f..fc95565 100644
+--- a/src/hono-base.ts
++++ b/src/hono-base.ts
+@@ -26,6 +26,7 @@ import type {
+   Schema,
+ } from './types'
+ import { COMPOSED_HANDLER } from './utils/constants'
++import { createMountedRequest } from './utils/mount'
+ import { getPath, getPathNoStrict, mergePath } from './utils/url'
+ 
+ const notFoundHandler: NotFoundHandler = (c) => {
+@@ -379,18 +380,13 @@ class Hono<
+           } catch {} // Do nothing
+           return [c.env, executionContext]
+         }
+-    replaceRequest ||= (() => {
+-      const mergedPath = mergePath(this._basePath, path)
+-      const pathPrefixLength = mergedPath === '/' ? 0 : mergedPath.length
+-      return (request) => {
+-        const url = new URL(request.url)
+-        url.pathname = this.getPath(request).slice(pathPrefixLength) || '/'
+-        return new Request(url, request)
+-      }
+-    })()
++    const mergedPath = mergePath(this._basePath, path)
++    const defaultReplaceRequest = (c: Context): Request =>
++      createMountedRequest(c, mergedPath.replace(/\/$/, ''), mergePath(mergedPath, '*'))
+ 
+     const handler: MiddlewareHandler = async (c, next) => {
+-      const res = await applicationHandler(replaceRequest(c.req.raw), ...getOptions(c))
++      const request = replaceRequest ? replaceRequest(c.req.raw) : defaultReplaceRequest(c)
++      const res = await applicationHandler(request, ...getOptions(c))
+ 
+       if (res) {
+         return res
+diff --git a/src/middleware/mount/index.ts b/src/middleware/mount/index.ts
+index a0841d6..a8abdfb 100644
+--- a/src/middleware/mount/index.ts
++++ b/src/middleware/mount/index.ts
+@@ -6,6 +6,7 @@
+ import type { Context, ExecutionContext } from '../../context'
+ import { routePath } from '../../helper/route'
+ import type { MiddlewareHandler } from '../../types'
++import { createMountedRequest } from '../../utils/mount'
+ 
+ // eslint-disable-next-line @typescript-eslint/no-explicit-any
+ type ApplicationHandler = (request: Request, ...args: any) => Response | Promise<Response>
+@@ -19,11 +20,9 @@ type MountOptions =
+     }
+ 
+ const defaultReplaceRequest = (c: Context): Request => {
++  const path = routePath(c)
+   // e.g. `/another-app/*` (basePath is already merged) -> `/another-app`
+-  const pathPrefix = routePath(c).replace(/\/\*$/, '')
+-  const url = new URL(c.req.raw.url)
+-  url.pathname = c.req.path.slice(pathPrefix.length) || '/'
+-  return new Request(url, c.req.raw)
++  return createMountedRequest(c, path.replace(/\/?\*$/, ''), path)
+ }
+ 
+ const defaultGetOptions = (c: Context): unknown[] => {
+@@ -42,6 +41,7 @@ const defaultGetOptions = (c: Context): unknown[] => {
+  * @param {Function} applicationHandler - other Request Handler
+  * @param {MountOptions} [options] - options of `mount()`
+  * @returns {MiddlewareHandler} handler to register with `app.all()`
++ * @throws {Error} If the route ends with a wildcard inside a segment (e.g. `/assets*`), or automatic request rewriting encounters duplicate path parameter names.
+  *
+  * @example
+  * ```ts
+diff --git a/src/utils/mount.ts b/src/utils/mount.ts
+new file mode 100644
+index 0000000..42adcec
+--- /dev/null
++++ b/src/utils/mount.ts
+@@ -0,0 +1,54 @@
++import type { Context } from '../context'
++import { GET_MATCH_RESULT } from '../request/constants'
++import { getPattern, splitRoutingPath, stripPathPrefix } from './url'
++
++const getPathPrefixLength = (c: Context, pathPrefix: string, routePath: string): number => {
++  if (!/[:*]/.test(pathPrefix)) {
++    return pathPrefix.length
++  }
++
++  const path = c.req.path
++  const matchResult = c.req[GET_MATCH_RESULT]
++  const paramNames = new Set<string>()
++  let length = 0
++  for (const part of splitRoutingPath(pathPrefix)) {
++    const pattern = getPattern(part)
++    if (pattern && pattern !== '*') {
++      const name = pattern[1]
++      if (paramNames.has(name)) {
++        throw new Error(`mount(): Duplicate path parameter "${name}" in "${routePath}".`)
++      }
++      paramNames.add(name)
++    }
++    if (pattern && pattern !== '*' && pattern[2] !== true) {
++      const value =
++        matchResult.length === 2
++          ? matchResult[1][matchResult[0][c.req.routeIndex][1][pattern[1]]]
++          : matchResult[0][c.req.routeIndex][1][pattern[1]]
++      length += value.length + 1
++    } else if (pattern || part.endsWith('*')) {
++      const end = path.indexOf('/', length + 1)
++      length = end === -1 ? path.length : end
++    } else {
++      length += part.length + 1
++    }
++  }
++  return length
++}
++
++export const createMountedRequest = (
++  c: Context,
++  pathPrefix: string,
++  routePath: string
++): Request => {
++  if (/[^/]\*$/.test(routePath)) {
++    throw new Error(`mount(): Wildcard must follow "/" in "${routePath}".`)
++  }
++  const url = new URL(c.req.raw.url)
++  url.pathname = stripPathPrefix(
++    url.pathname,
++    c.req.path,
++    getPathPrefixLength(c, pathPrefix, routePath)
++  )
++  return new Request(url, c.req.raw)
++}
+diff --git a/src/utils/url.ts b/src/utils/url.ts
+index 9e607fa..f442379 100644
+--- a/src/utils/url.ts
++++ b/src/utils/url.ts
+@@ -158,6 +158,30 @@ export const getPathNoStrict = (request: Request): string => {
+   return result.length > 1 && result.at(-1) === '/' ? result.slice(0, -1) : result
+ }
+ 
++// Cut the rest of the path from the raw pathname, not from the decoded one, so that decoded
++// characters are never parsed as URL syntax again (`%5C` -> `\\` -> `/`, `%2E%2E` -> `..`).
++export const stripPathPrefix = (
++  rawPath: string,
++  decodedPath: string,
++  prefixLength: number
++): string => {
++  if (rawPath.at(-1) === '/' && decodedPath.at(-1) !== '/') {
++    rawPath = rawPath.slice(0, -1) // `strict: false` dropped it from the decoded path
++  }
++  let index = 0
++  for (
++    let i = decodedPath.indexOf('/');
++    i !== -1 && i < prefixLength;
++    i = decodedPath.indexOf('/', i + 1)
++  ) {
++    index = rawPath.indexOf('/', index + 1)
++    if (index === -1) {
++      return '/'
++    }
++  }
++  return rawPath.slice(index) || '/'
++}
++
+ /**
+  * Merge paths.
+  * @param {string[]} ...paths - The paths to merge.

@@ -1,0 +1,79 @@
+diff --git a/pkg/cloudauth/rpc_authenticator.go b/pkg/cloudauth/rpc_authenticator.go
+index 7b4bff5..2425715 100644
+--- a/pkg/cloudauth/rpc_authenticator.go
++++ b/pkg/cloudauth/rpc_authenticator.go
+@@ -123,11 +123,8 @@ func (a *RPCAuthenticator) Authenticate(ctx context.Context, r *http.Request) (*
+ 		// Invalid JWT format, fall through to cert check
+ 	}
+ 
+-	// Fall back to TLS client certificate. Only trust a cert that the TLS
+-	// layer verified against the cluster CA (VerifiedChains non-empty); a
+-	// presented-but-unverified cert must never yield a cert identity, which
+-	// grants RBAC-bypassing privileges in Authorize.
+-	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.PeerCertificates) > 0 {
++	// Fall back to TLS client certificate
++	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+ 		cert := r.TLS.PeerCertificates[0]
+ 		return &rpc.Identity{
+ 			Subject: cert.Subject.CommonName,
+diff --git a/pkg/rpc/authenticator.go b/pkg/rpc/authenticator.go
+index 1fce5a4..69291a8 100644
+--- a/pkg/rpc/authenticator.go
++++ b/pkg/rpc/authenticator.go
+@@ -125,11 +125,8 @@ func (n *NoOpAuthenticator) Authenticate(ctx context.Context, r *http.Request) (
+ type LocalOnlyAuthenticator struct{}
+ 
+ func (l *LocalOnlyAuthenticator) Authenticate(ctx context.Context, r *http.Request) (*Identity, error) {
+-	// Check for TLS client certificate. Only trust a cert that the TLS layer
+-	// verified against the cluster CA (VerifiedChains non-empty); a
+-	// presented-but-unverified cert must never yield a cert identity, which
+-	// grants RBAC-bypassing privileges in Authorize.
+-	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.PeerCertificates) > 0 {
++	// Check for TLS client certificate
++	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+ 		cert := r.TLS.PeerCertificates[0]
+ 		return &Identity{
+ 			Subject: cert.Subject.CommonName,
+diff --git a/pkg/rpc/state.go b/pkg/rpc/state.go
+index e084e72..a8c2c89 100644
+--- a/pkg/rpc/state.go
++++ b/pkg/rpc/state.go
+@@ -398,13 +398,18 @@ func (s *State) setupServerTls(so *stateOptions) error {
+ 		if so.requireClientCerts {
+ 			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+ 		} else {
+-			// VerifyClientCertIfGiven: a client is not required to present a
+-			// cert (JWT/OIDC callers authenticate via the Authorization header),
+-			// but if one IS presented it MUST chain to ClientCAs. This ensures
+-			// r.TLS.PeerCertificates only ever holds a cert that has been
+-			// verified against the cluster CA, so authenticators that derive an
+-			// identity from the cert cannot be fooled by a self-signed forgery.
+-			tlsCfg.ClientAuth = tls.VerifyClientCertIfGiven
++			tlsCfg.ClientAuth = tls.RequestClientCert
++		}
++		tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
++			// Standard certificate validation only
++			// The authenticator can use r.TLS to access certificates later in ServeHTTP
++			/* Too noisy, disabled for now.
++			if len(cs.PeerCertificates) != 0 {
++				cert := cs.PeerCertificates[0]
++				s.log.Info("verified client connection", "subject", cert.Subject)
++			}
++			*/
++			return nil
+ 		}
+ 	}
+ 
+@@ -435,9 +440,9 @@ type connectionKey struct{}
+ type CurrentConnectionInfo struct {
+ 	PeerSubject string
+ 	// PeerCertificate is the client certificate presented during the mTLS
+-	// handshake, if any. When a CA is configured the server uses
+-	// tls.VerifyClientCertIfGiven, so any cert present here has already been
+-	// verified to chain to the cluster CA (r.TLS.VerifiedChains is non-empty).
++	// handshake, if any. The server is configured with tls.RequestClientCert,
++	// which requests but does not verify the cert, so handlers that rely on it
++	// for authorization must verify it (e.g. that it chains to the cluster CA).
+ 	PeerCertificate *x509.Certificate
+ }
+ 

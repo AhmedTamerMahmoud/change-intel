@@ -1,0 +1,77 @@
+diff --git a/.github/resources/scripts/deploy-kfp.sh b/.github/resources/scripts/deploy-kfp.sh
+index ef8a1c6..02a1c79 100755
+--- a/.github/resources/scripts/deploy-kfp.sh
++++ b/.github/resources/scripts/deploy-kfp.sh
+@@ -189,9 +189,6 @@ if [ "${MULTI_USER}" == "true" ]; then
+ 
+   echo "Applying network policy to allow user namespace access to kubeflow services..."
+   kubectl apply -f test_data/kubernetes/seaweedfs/allow-user-namespace-access.yaml
+-
+-  echo "Applying shared pipeline RBAC for test user..."
+-  kubectl apply -f test_data/kubernetes/seaweedfs/shared-pipeline-rbac.yaml
+ fi
+ 
+ # Wait for profile controller to reconcile and verify pipeline integration
+diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml
+index 79e6345..b1da413 100644
+--- a/.pre-commit-config.yaml
++++ b/.pre-commit-config.yaml
+@@ -41,7 +41,7 @@ repos:
+         name: isort
+         entry: isort --profile google
+   - repo: https://github.com/google/yapf
+-    rev: "v0.40.2"
++    rev: "v0.32.0"
+     hooks:
+       - id: yapf
+   - repo: https://github.com/pycqa/docformatter
+diff --git a/backend/src/apiserver/server/pipeline_server.go b/backend/src/apiserver/server/pipeline_server.go
+index cbd21e4..e41b3ae 100644
+--- a/backend/src/apiserver/server/pipeline_server.go
++++ b/backend/src/apiserver/server/pipeline_server.go
+@@ -1262,21 +1262,8 @@ func (s *BasePipelineServer) canAccessPipeline(ctx context.Context, pipelineId s
+ 			resourceAttributes.Name = pipeline.Name
+ 		}
+ 	}
+-	// Skip authorization for read-only operations on shared pipelines in multi-user mode.
+-	// Write operations (create, update, delete) on shared pipelines must still be authorized
+-	// against the KFP system namespace, since shared pipelines have no namespace of their own.
++	// Skip authentication if the namespace is empty to enable shared pipelines in multi-user mode
+ 	if s.resourceManager.IsEmptyNamespace(resourceAttributes.Namespace) {
+-		if resourceAttributes.Verb == common.RbacResourceVerbGet || resourceAttributes.Verb == common.RbacResourceVerbList {
+-			return nil
+-		}
+-		resourceAttributes.Namespace = common.GetPodNamespace()
+-		resourceAttributes.Group = common.RbacPipelinesGroup
+-		resourceAttributes.Version = common.RbacPipelinesVersion
+-		resourceAttributes.Resource = common.RbacResourceTypePipelines
+-		err := s.resourceManager.IsAuthorized(ctx, resourceAttributes)
+-		if err != nil {
+-			return util.Wrapf(err, "Failed to access shared pipeline %s. Check if you have permission to %s shared pipelines", pipelineId, resourceAttributes.Verb)
+-		}
+ 		return nil
+ 	}
+ 	resourceAttributes.Group = common.RbacPipelinesGroup
+diff --git a/test_data/kubernetes/seaweedfs/shared-pipeline-rbac.yaml b/test_data/kubernetes/seaweedfs/shared-pipeline-rbac.yaml
+deleted file mode 100644
+index 650a478..0000000
+--- a/test_data/kubernetes/seaweedfs/shared-pipeline-rbac.yaml
++++ /dev/null
+@@ -1,17 +0,0 @@
+-# Grants the default-editor service account in the user namespace permission to
+-# manage shared pipelines. Shared pipelines have no namespace, so authorization
+-# is checked against the KFP system namespace (kubeflow). This RoleBinding allows
+-# the test user to create, update, and delete shared pipelines.
+-apiVersion: rbac.authorization.k8s.io/v1
+-kind: RoleBinding
+-metadata:
+-  name: shared-pipeline-edit
+-  namespace: kubeflow
+-roleRef:
+-  apiGroup: rbac.authorization.k8s.io
+-  kind: ClusterRole
+-  name: kubeflow-edit
+-subjects:
+-- kind: ServiceAccount
+-  name: default-editor
+-  namespace: kubeflow-user-example-com

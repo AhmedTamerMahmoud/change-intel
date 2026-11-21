@@ -24,7 +24,7 @@ CATEGORIES = (
 )
 RISK_LEVELS = ("none", "low", "medium", "high", "critical")
 KINDS = ("cve_fix", "planted", "benign", "decoy")
-SPLITS = ("dev", "holdout")
+SPLITS = ("dev", "holdout", "holdout2")   # holdout2: sealed fresh holdout of plan step 7 (live suite commits)
 DIRECTIONS = ("fix", "introduce")
 
 MAX_CHANGED_LINES = 400
@@ -113,7 +113,7 @@ def case_dirs(root: Path = CASES_DIR) -> list[Path]:
 
 
 def load_cases(root: Path = CASES_DIR, split: str | None = None, ids: list[str] | None = None) -> list[Case]:
-    """Load cases, optionally filtered by split ('dev'/'holdout'; None or 'all' = both) and ids.
+    """Load cases, optionally filtered by split ('dev' / 'holdout' / 'holdout2'; None or 'all' = every split) and ids.
 
     An id filter entry matches a case id exactly, or as a glob (``planted-*``)."""
     cases = [load_case(d) for d in case_dirs(root)]

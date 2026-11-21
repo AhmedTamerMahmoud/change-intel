@@ -1,0 +1,25 @@
+diff --git a/web/handler.go b/web/handler.go
+index 4c698a1..83c2ef0 100644
+--- a/web/handler.go
++++ b/web/handler.go
+@@ -61,11 +61,6 @@ func NewHandler(config Config) *Handler {
+ 
+ func (s *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 	pathname := r.URL.Path
+-	localPath := filepath.FromSlash(strings.TrimPrefix(pathname, "/"))
+-	if strings.IndexByte(localPath, 0) >= 0 || (localPath != "" && !filepath.IsLocal(localPath)) {
+-		http.Error(w, "Bad Request", http.StatusBadRequest)
+-		return
+-	}
+ 	switch pathname {
+ 	case "/@hmr", "/@refresh", "/@prefresh", "/@vdr":
+ 		s.ServeInternalJS(w, r, pathname[2:])
+@@ -76,7 +71,7 @@ func (s *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 		s.ServeHmrWS(w, r)
+ 	default:
+-		filename := filepath.Join(s.config.AppDir, localPath)
++		filename := filepath.Join(s.config.AppDir, pathname)
+ 		fi, err := os.Lstat(filename)
+ 		if err == nil && fi.IsDir() {
+ 			if pathname != "/" && !strings.HasSuffix(pathname, "/") {

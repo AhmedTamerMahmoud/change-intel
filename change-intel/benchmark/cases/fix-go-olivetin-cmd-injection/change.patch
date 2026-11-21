@@ -1,0 +1,70 @@
+From 4ef86abee7aac4e4ec4a3200c7ca491ca3501065
+Subject: security: GHSA-vc6p-m6vx-6cwq (HIGH) harden shellAfterCompleted execution
+
+diff --git a/service/internal/executor/executor.go b/service/internal/executor/executor.go
+index 24848a0..ec3658f 100644
+--- a/service/internal/executor/executor.go
++++ b/service/internal/executor/executor.go
+@@ -1251,24 +1251,56 @@ func shellAfterCompletedAction(req *ExecutionRequest) (*config.Action, bool) {
+ 	return req.Binding.Action, true
+ }
+ 
++func substituteShellAfterCompletedEnvRefs(command string) string {
++	replacements := []struct{ old, new string }{
++		{"{{ output }}", `"$OUTPUT"`},
++		{"{{output}}", `"$OUTPUT"`},
++		{"{{ exitCode }}", `"$EXITCODE"`},
++		{"{{exitCode}}", `"$EXITCODE"`},
++		{"{{ exitCode}}", `"$EXITCODE"`},
++		{"{{exitCode }}", `"$EXITCODE"`},
++	}
++
++	for _, replacement := range replacements {
++		command = strings.ReplaceAll(command, replacement.old, replacement.new)
++	}
++
++	return command
++}
++
++func parseShellAfterCompletedCommand(req *ExecutionRequest, commandTemplate string, args map[string]string) (string, error) {
++	finalParsedCommand, err := tpl.ParseTemplateWithActionContext(commandTemplate, req.Binding.Entity, args)
++	if err != nil {
++		msg := "Could not prepare shellAfterCompleted command: " + err.Error() + "\n"
++		req.mutateLogEntry(func(entry *InternalLogEntry) {
++			entry.Output += msg
++		})
++		log.Warn(msg)
++		return "", err
++	}
++
++	return finalParsedCommand, nil
++}
++
++//gocyclo:ignore
+ func buildShellAfterCommand(ctx context.Context, req *ExecutionRequest, stdout, stderr *bytes.Buffer) (*exec.Cmd, map[string]string, error) {
+ 	action, ok := shellAfterCompletedAction(req)
+ 	if !ok {
+ 		return nil, nil, nil
+ 	}
+ 
++	if hasWebhookTag(req) {
++		return nil, nil, fmt.Errorf("webhooks cannot use shellAfterCompleted; use exec without after-completion shell instead. See https://docs.olivetin.app/action_execution/shellvsexec.html")
++	}
++
+ 	args, err := buildShellAfterArgs(req)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+ 
+-	finalParsedCommand, err := tpl.ParseTemplateWithActionContext(action.ShellAfterCompleted, req.Binding.Entity, args)
++	commandTemplate := substituteShellAfterCompletedEnvRefs(action.ShellAfterCompleted)
++	finalParsedCommand, err := parseShellAfterCompletedCommand(req, commandTemplate, args)
+ 	if err != nil {
+-		msg := "Could not prepare shellAfterCompleted command: " + err.Error() + "\n"
+-		req.mutateLogEntry(func(entry *InternalLogEntry) {
+-			entry.Output += msg
+-		})
+-		log.Warn(msg)
+ 		return nil, nil, err
+ 	}
+ 

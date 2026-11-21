@@ -1,0 +1,676 @@
+From 542e63126f795564a65c63887ea0dc558a500688
+Subject: Escape CI command openers on every output path (#945)
+
+diff --git a/action.yml b/action.yml
+index 40813be..2e196de 100644
+--- a/action.yml
++++ b/action.yml
+@@ -203,10 +203,17 @@ runs:
+           # -name takes a literal glob; we never eval the pattern as shell.
+           # -print0 keeps paths intact through newlines and spaces, which the
+           # previous `tr '\n' ' '` join destroyed.
++          # find names an unreadable directory in its error message, and this
++          # step runs outside the lint step's stop-commands window, so a
++          # directory name could read as a workflow command. The walk is
++          # bracketed the same way, with a token of its own.
++          FIND_TOKEN="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
++          echo "::stop-commands::${FIND_TOKEN}"
+           while IFS= read -r -d '' f; do
+             printf '%s\0' "$f" >> "$LIST_FILE"
+             COUNT=$((COUNT + 1))
+           done < <(find . -path "./.git" -prune -o -name "$CL_PATTERN" -print0)
++          echo "::${FIND_TOKEN}::"
+         else
+           # Default: common Compose file names in repo root
+           for f in docker-compose.yml docker-compose.yaml compose.yml compose.yaml; do
+@@ -349,8 +356,14 @@ runs:
+               exit 2
+               ;;
+           esac
+-          mkdir -p "$SARIF_DIR" || {
+-            echo "::error::sarif-file directory could not be created: $SARIF_DIR"
++          # Outside the stop-commands windows, so nothing here may print a
++          # path the checkout chose. `$SARIF_DIR` is resolved through the
++          # workspace, and a committed symlink puts the pull request's own
++          # directory name in it, newlines and `::` included. The message names
++          # the input as the workflow author wrote it, and mkdir's own error,
++          # which quotes the resolved path, is discarded.
++          mkdir -p "$SARIF_DIR" 2>/dev/null || {
++            echo "::error::sarif-file directory could not be created: $CL_SARIF_FILE"
+             exit 2
+           }
+ 
+diff --git a/src/compose_lint/_output.py b/src/compose_lint/_output.py
+index 5c0d3ee..bb81400 100644
+--- a/src/compose_lint/_output.py
++++ b/src/compose_lint/_output.py
+@@ -51,6 +51,10 @@ _UNSAFE_RANGES = (
+     (0x061C, 0x061C),  # ARABIC LETTER MARK (Bidi_Control)
+     (0x180E, 0x180E),  # MONGOLIAN VOWEL SEPARATOR
+     (0x200B, 0x200F),
++    # LINE and PARAGRAPH SEPARATOR: a line break to `str.splitlines()` and to
++    # some renderers, so text after one can look like, or be read as, a line of
++    # its own.
++    (0x2028, 0x2029),
+     (0x202A, 0x202E),
+     (0x2060, 0x2064),
+     (0x2066, 0x206F),
+@@ -77,26 +81,51 @@ def _escape(match: re.Match[str]) -> str:
+ 
+ 
+ # CI log parsers treat some printable text as commands. GitHub Actions and
+-# Azure Pipelines run `##[command]` found anywhere in a line, and GitHub also
+-# runs `::command::` at the start of a line, after any indentation, which is
+-# where `emit` puts a diagnostic's continuation lines. A Compose file's own
+-# strings are printed in the report, so each opening is broken with the same
+-# visible escape the control characters get.
+-_LEGACY_COMMAND = re.compile(r"##\[")
+-_LINE_COMMAND = re.compile(r"^([ \t]*):(?=:)", re.MULTILINE)
++# Azure Pipelines run `##[command]` found anywhere in a line, Azure runs
++# `##vso[command]` anywhere in a line too, and GitHub also runs `::command::`
++# at the start of a line. A Compose file's own strings are printed in the
++# report, so each opening is broken with the same visible escape the control
++# characters get.
++#
++# "The start of a line" is after the runner's `TrimStart()`, which strips every
++# character .NET calls white space, not only space and tab: U+00A0, U+2000 to
++# U+200A, U+3000 and the rest of Unicode's space separators, plus U+0085 and
++# the line and paragraph separators. A no-break space before `::` got past a
++# `[ \t]*` prefix and was acted on. Python's `\s` covers that whole set (and
++# the four information separators besides), so the prefix is any white space
++# but the newline that ends the line.
++_LEGACY_COMMAND = re.compile(r"##(vso)?\[", re.IGNORECASE)
++_LINE_COMMAND = re.compile(r"^([^\S\n]*):(?=:)", re.MULTILINE)
+ 
+ 
+ def _defuse_commands(text: str) -> str:
+-    text = _LEGACY_COMMAND.sub("##\\\\u005b", text)
++    text = _LEGACY_COMMAND.sub(lambda m: "##" + (m.group(1) or "") + "\\u005b", text)
+     return _LINE_COMMAND.sub("\\1\\\\u003a", text)
+ 
+ 
++def defuse_json(document: str) -> str:
++    """Break every CI command opener inside serialized JSON, keeping it valid.
++
++    JSON and SARIF go to stdout, which a bare CLI run prints to the job log, and
++    ``json.dumps`` leaves ``##[`` in a string as it is. The bracket is written
++    as the JSON escape ``\\u005b`` instead, which decodes to the same string, so
++    a consumer sees identical data. A ``#`` only ever appears inside a string,
++    so no structural bracket is touched. A line-leading ``::`` cannot occur: a
++    string carries its newlines escaped, and every line starts with
++    indentation followed by structure.
++    """
++    return _LEGACY_COMMAND.sub(
++        lambda m: "##" + (m.group(1) or "") + "\\u005b", document
++    )
++
++
+ def sanitize(text: str) -> str:
+     """Render terminal-unsafe code points as visible ``\\uXXXX`` escapes.
+ 
+     Newlines and tabs survive, so multi-line content (fix guidance, a unified
+     diff) keeps its layout. Clean text is returned unchanged. CI workflow
+-    command openers (``##[`` and a line-leading ``::``) are escaped too.
++    command openers (``##[``, ``##vso[`` and a line-leading ``::``) are
++    escaped too.
+     """
+     return _defuse_commands(_UNSAFE_OUTPUT_CHARS.sub(_escape, text))
+ 
+@@ -113,6 +142,18 @@ def sanitize_line(text: str) -> str:
+     return _defuse_commands(_UNSAFE_LINE_CHARS.sub(_escape, text))
+ 
+ 
++def inline(value: object) -> str:
++    """A value from a Compose file, quoted inside rule guidance on one line.
++
++    Guidance keeps its own line breaks, and the text report indents them. A
++    break carried in with a quoted value would start a line whose whole text
++    the file chose, which a problem matcher registered earlier in a CI job
++    reads as one of its own lines. The break is shown as the same visible
++    escape the sanitizer gives other control characters.
++    """
++    return str(value).replace("\n", "\\u000a")
++
++
+ # Continuation lines are indented so nothing after an embedded newline can sit
+ # in the report's own left margin.
+ _CONTINUATION_INDENT = "  "
+diff --git a/src/compose_lint/cli.py b/src/compose_lint/cli.py
+index 9a7d544..10f814c 100644
+--- a/src/compose_lint/cli.py
++++ b/src/compose_lint/cli.py
+@@ -15,11 +15,11 @@ import tempfile
+ import traceback
+ from dataclasses import replace
+ from pathlib import Path
+-from typing import TYPE_CHECKING, Any, NoReturn
++from typing import TYPE_CHECKING, Any, NoReturn, cast
+ 
+ from compose_lint import __version__
+ from compose_lint._env_file import ENV_FILENAME
+-from compose_lint._output import emit, emit_block
++from compose_lint._output import defuse_json, emit, emit_block, sanitize
+ from compose_lint._selection import Selection, plan_documents
+ from compose_lint._service_env import Unread, describe_unread, resolve_env_files
+ from compose_lint.config import (
+@@ -93,6 +93,8 @@ def _format_type(value: str) -> str:
+ if TYPE_CHECKING:
+     from collections.abc import Callable, Iterable, Mapping
+ 
++    from _typeshed import SupportsWrite
++
+     from compose_lint._merge import Merged
+ 
+ 
+@@ -509,9 +511,41 @@ def _add_init_subparser(
+     )
+ 
+ 
++class _Parser(argparse.ArgumentParser):
++    """``argparse`` with its own output routed through the sanitizer.
++
++    An argument the parser rejects is echoed in its error (``unrecognized
++    arguments: …``), and a path from the repository reaches argv whenever a
++    harness appends file names without a ``--`` first. argparse writes that
++    straight to stderr, the one print site that bypassed :func:`emit`, so a
++    directory named ``--##[warning]…`` issued a workflow command. Subparsers
++    inherit the class, so every level is covered.
++    """
++
++    def print_usage(self, file: SupportsWrite[str] | None = None) -> None:
++        self._emit(self.format_usage(), file)
++
++    def print_help(self, file: SupportsWrite[str] | None = None) -> None:
++        self._emit(self.format_help(), file)
++
++    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
++        if message:
++            emit_block(message)
++        sys.exit(status)
++
++    @staticmethod
++    def _emit(text: str, file: SupportsWrite[str] | None) -> None:
++        # argparse's own default: help and usage go to stdout unless the caller
++        # (an error) asked for stderr.
++        if file is sys.stderr:
++            emit_block(text)
++        else:
++            (sys.stdout if file is None else file).write(sanitize(text))
++
++
+ def _build_parser() -> argparse.ArgumentParser:
+     """Build the top-level argument parser and its subcommands."""
+-    parser = argparse.ArgumentParser(
++    parser = _Parser(
+         prog="compose-lint",
+         description="A security-focused linter for Docker Compose files.",
+     )
+@@ -520,7 +554,12 @@ def _build_parser() -> argparse.ArgumentParser:
+         action="version",
+         version=f"%(prog)s {__version__}",
+     )
+-    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
++    # Typed as the base class the helpers take; the parsers it builds are
++    # `_Parser`s, because a subparser inherits its parent's class.
++    subparsers = cast(
++        "argparse._SubParsersAction[argparse.ArgumentParser]",
++        parser.add_subparsers(dest="command", metavar="COMMAND"),
++    )
+     _add_check_subparser(subparsers)
+     _add_fix_subparser(subparsers)
+     _add_init_subparser(subparsers)
+@@ -913,9 +952,9 @@ def _exit_2_with_envelope(
+     # the empty path into the working directory.
+     failure.append(Diagnostic("", message, DiagnosticKind.RUN))
+     if output_format == "json":
+-        _stdout_print(json.dumps(build_json_log([], failure), indent=2))
++        _stdout_print(defuse_json(json.dumps(build_json_log([], failure), indent=2)))
+     elif output_format == "sarif":
+-        _stdout_print(json.dumps(build_sarif_log([], failure), indent=2))
++        _stdout_print(defuse_json(json.dumps(build_sarif_log([], failure), indent=2)))
+     sys.exit(2)
+ 
+ 
+@@ -1234,7 +1273,7 @@ def _run_check(args: argparse.Namespace) -> NoReturn:
+         # reject. The formatter already coerces `service` to str, so this guards
+         # any future numeric field; the same applies to the SARIF dump below.
+         json_log = build_json_log(all_json, run_errors, coverage_warnings)
+-        _stdout_print(json.dumps(json_log, indent=2, allow_nan=False))
++        _stdout_print(defuse_json(json.dumps(json_log, indent=2, allow_nan=False)))
+     elif args.output_format == "sarif":
+         # The document reports its own truncation (one notification, owned by
+         # the formatter that truncates); this side only says so on stderr. It
+@@ -1250,7 +1289,7 @@ def _run_check(args: argparse.Namespace) -> NoReturn:
+             severity_overrides=severity_overrides,
+             warnings=coverage_warnings,
+         )
+-        _stdout_print(json.dumps(sarif_log, indent=2, allow_nan=False))
++        _stdout_print(defuse_json(json.dumps(sarif_log, indent=2, allow_nan=False)))
+ 
+     # A failing run with no config loaded is the shape of a config that was
+     # never found. This is the moment the user asks "why is this failing?",
+diff --git a/src/compose_lint/rules/CL0004_image_not_pinned.py b/src/compose_lint/rules/CL0004_image_not_pinned.py
+index 6d0a9bc..a78aa5b 100644
+--- a/src/compose_lint/rules/CL0004_image_not_pinned.py
++++ b/src/compose_lint/rules/CL0004_image_not_pinned.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint._scalar import as_scalar_text
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+@@ -72,7 +73,7 @@ class ImageNotPinnedRule(BaseRule):
+                     "Pin to a specific version for reproducible builds."
+                 ),
+                 line=lines.get(f"services.{service_name}.image"),
+-                fix=f"Pin to a specific version, e.g.: image: {name}:<version>",
++                fix=f"Pin to a specific version, e.g.: image: {inline(name)}:<version>",
+                 references=[OWASP_REF, CIS_REF],
+             )
+             return
+@@ -87,6 +88,6 @@ class ImageNotPinnedRule(BaseRule):
+                     "Pin to a specific version for reproducible builds."
+                 ),
+                 line=lines.get(f"services.{service_name}.image"),
+-                fix=f"Pin to a specific version, e.g.: image: {name}:<version>",
++                fix=f"Pin to a specific version, e.g.: image: {inline(name)}:<version>",
+                 references=[OWASP_REF, CIS_REF],
+             )
+diff --git a/src/compose_lint/rules/CL0005_unbound_ports.py b/src/compose_lint/rules/CL0005_unbound_ports.py
+index f7857ae..eac6294 100644
+--- a/src/compose_lint/rules/CL0005_unbound_ports.py
++++ b/src/compose_lint/rules/CL0005_unbound_ports.py
+@@ -7,6 +7,7 @@ import re
+ from typing import TYPE_CHECKING, Any
+ 
+ from compose_lint._lines import split_lines
++from compose_lint._output import inline
+ from compose_lint._scalar import as_scalar_text
+ from compose_lint._yaml_edit import (
+     is_anchored_or_merged,
+@@ -299,7 +300,7 @@ class UnboundPortsRule(BaseRule):
+             # field) while pinning the bind address to localhost.
+             fix = (
+                 f"Bind to localhost, keeping an ephemeral host port: "
+-                f"127.0.0.1::{port_str}\n"
++                f"127.0.0.1::{inline(port_str)}\n"
+                 "If public access is needed, use a reverse proxy with TLS."
+             )
+         else:
+@@ -309,7 +310,7 @@ class UnboundPortsRule(BaseRule):
+                 "to the public internet."
+             )
+             fix = (
+-                f"Bind to localhost: 127.0.0.1:{bind or port_str}\n"
++                f"Bind to localhost: 127.0.0.1:{inline(bind or port_str)}\n"
+                 "If public access is needed, use a reverse proxy with TLS."
+             )
+         return Finding(
+diff --git a/src/compose_lint/rules/CL0009_security_profile.py b/src/compose_lint/rules/CL0009_security_profile.py
+index ac1da0d..dae740a 100644
+--- a/src/compose_lint/rules/CL0009_security_profile.py
++++ b/src/compose_lint/rules/CL0009_security_profile.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ from typing import TYPE_CHECKING, Any
+ 
+ from compose_lint._lines import split_lines
++from compose_lint._output import inline
+ from compose_lint._yaml_edit import (
+     DISABLED_SECURITY_PROFILES,
+     block_span,
+@@ -136,8 +137,8 @@ class SecurityProfileRule(BaseRule):
+                 line=lines.get(f"services.{service_name}.security_opt[{i}]")
+                 or lines.get(f"services.{service_name}.security_opt"),
+                 fix=(
+-                    f"Remove '{opt_str}' from security_opt. The host applies "
+-                    f"a default {profile_name} policy automatically."
++                    f"Remove '{inline(opt_str)}' from security_opt. The host applies "
++                    f"a default {inline(profile_name)} policy automatically."
+                 ),
+                 references=[
+                     OWASP_REF,
+diff --git a/src/compose_lint/rules/CL0010_host_namespace.py b/src/compose_lint/rules/CL0010_host_namespace.py
+index a5408e3..cfc3eb6 100644
+--- a/src/compose_lint/rules/CL0010_host_namespace.py
++++ b/src/compose_lint/rules/CL0010_host_namespace.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint._scalar import as_scalar_text
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+@@ -101,6 +102,9 @@ class HostNamespaceRule(BaseRule):
+                     evidence=key,
+                     message=f"Service shares the host's {desc}",
+                     line=lines.get(f"services.{service_name}.{key}"),
+-                    fix=f"Remove '{key}: {value}' to restore namespace isolation.",
++                    fix=(
++                        f"Remove '{inline(key)}: {inline(value)}' to restore "
++                        "namespace isolation."
++                    ),
+                     references=[OWASP_REF, cis_ref],
+                 )
+diff --git a/src/compose_lint/rules/CL0011_dangerous_cap_add.py b/src/compose_lint/rules/CL0011_dangerous_cap_add.py
+index 8c25f47..cd2d482 100644
+--- a/src/compose_lint/rules/CL0011_dangerous_cap_add.py
++++ b/src/compose_lint/rules/CL0011_dangerous_cap_add.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._caps import REFERENCES, iter_cap_add
+@@ -74,7 +75,7 @@ class DangerousCapAddRule(BaseRule):
+                 message=(f"Service adds {as_written}: {STRONG_CAPS[bare]}."),
+                 line=line,
+                 fix=(
+-                    f"Remove {as_written} from cap_add. VPN and networking "
++                    f"Remove {inline(as_written)} from cap_add. VPN and networking "
+                     "containers legitimately need NET_ADMIN — where that is "
+                     "the case, suppress with a reason naming the workload "
+                     "rather than leaving it unexplained.\n"
+diff --git a/src/compose_lint/rules/CL0013_sensitive_mount.py b/src/compose_lint/rules/CL0013_sensitive_mount.py
+index b202205..4cdb3f1 100644
+--- a/src/compose_lint/rules/CL0013_sensitive_mount.py
++++ b/src/compose_lint/rules/CL0013_sensitive_mount.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._mounts import (
+@@ -257,7 +258,7 @@ class SensitiveMountRule(BaseRule):
+                     continue  # writable root-equivalent — CL-0025's
+ 
+             remedy = _SCOPED_ALTERNATIVES.get(normalized) or (
+-                f"Remove the bind mount for {mount.host_path}. If the "
++                f"Remove the bind mount for {inline(mount.host_path)}. If the "
+                 "container needs specific files, copy them into the image at "
+                 "build time or use a named volume with only the required data."
+             )
+diff --git a/src/compose_lint/rules/CL0016_dangerous_devices.py b/src/compose_lint/rules/CL0016_dangerous_devices.py
+index cbe03a7..4743e10 100644
+--- a/src/compose_lint/rules/CL0016_dangerous_devices.py
++++ b/src/compose_lint/rules/CL0016_dangerous_devices.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ import re
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint._scalar import as_scalar_text
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+@@ -242,7 +243,7 @@ class DangerousDevicesRule(BaseRule):
+                         line=lines.get(f"services.{service_name}.devices[{i}]")
+                         or lines.get(f"services.{service_name}.devices"),
+                         fix=(
+-                            f"Remove '{host_device}' from devices. Direct host "
++                            f"Remove '{inline(host_device)}' from devices. Direct host "
+                             "device access bypasses container isolation entirely."
+                         ),
+                         references=[CIS_REF],
+@@ -291,7 +292,8 @@ class DangerousDevicesRule(BaseRule):
+                 line=lines.get(f"services.{service_name}.device_cgroup_rules[{i}]")
+                 or lines.get(f"services.{service_name}.device_cgroup_rules"),
+                 fix=(
+-                    f"Remove '{evidence}' from device_cgroup_rules, or narrow it to "
++                    f"Remove '{inline(evidence)}' from device_cgroup_rules, or narrow "
++                    "it to "
+                     "the specific non-disk device the workload needs. If the rule "
+                     "must stay, add MKNOD to cap_drop and mount nothing from /dev."
+                 ),
+diff --git a/src/compose_lint/rules/CL0019_image_no_digest.py b/src/compose_lint/rules/CL0019_image_no_digest.py
+index bf2d5ea..06a4eb2 100644
+--- a/src/compose_lint/rules/CL0019_image_no_digest.py
++++ b/src/compose_lint/rules/CL0019_image_no_digest.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint._scalar import as_scalar_text
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+@@ -82,7 +83,7 @@ class ImageNoDigestRule(BaseRule):
+             ),
+             line=lines.get(f"services.{service_name}.image"),
+             fix=(
+-                f"Add a digest pin: image: {image}@sha256:<digest>\n"
++                f"Add a digest pin: image: {inline(image)}@sha256:<digest>\n"
+                 "Use Dependabot or Renovate to keep digests current."
+             ),
+             references=[OWASP_REF],
+diff --git a/src/compose_lint/rules/CL0020_credential_env_keys.py b/src/compose_lint/rules/CL0020_credential_env_keys.py
+index 495143e..bb63d58 100644
+--- a/src/compose_lint/rules/CL0020_credential_env_keys.py
++++ b/src/compose_lint/rules/CL0020_credential_env_keys.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ import re
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint._scalar import as_scalar_text
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+@@ -293,10 +294,10 @@ class CredentialEnvKeysRule(BaseRule):
+                 ),
+                 line=line,
+                 fix=(
+-                    f"Move '{key}' to Compose's `secrets:` primitive. If the "
++                    f"Move '{inline(key)}' to Compose's `secrets:` primitive. If the "
+                     "image supports the `*_FILE` convention (Postgres, MySQL, "
+                     "MariaDB, MinIO, etc.), set "
+-                    f"`{key}_FILE: /run/secrets/<name>` and declare the "
++                    f"`{inline(key)}_FILE: /run/secrets/<name>` and declare the "
+                     "secret under the top-level `secrets:` block sourced from "
+                     "a gitignored file or `external: true`. Otherwise, have "
+                     "the entrypoint read the secret file at startup and "
+@@ -353,10 +354,11 @@ class CredentialEnvKeysRule(BaseRule):
+                 source_file=entry.path or entry.source_file,
+                 source_is_document=False,
+                 fix=(
+-                    f"Move '{entry.key}' out of '{entry.source_file}' and into "
++                    f"Move '{inline(entry.key)}' out of "
++                    f"'{inline(entry.source_file)}' and into "
+                     "Compose's `secrets:` primitive. If the image supports the "
+                     "`*_FILE` convention (Postgres, MySQL, MariaDB, MinIO, "
+-                    f"etc.), set `{entry.key}_FILE: /run/secrets/<name>` and "
++                    f"etc.), set `{inline(entry.key)}_FILE: /run/secrets/<name>` and "
+                     "declare the secret under the top-level `secrets:` block "
+                     "sourced from a gitignored file or `external: true`. "
+                     "Otherwise, have the entrypoint read the secret file at "
+diff --git a/src/compose_lint/rules/CL0021_connection_string_credentials.py b/src/compose_lint/rules/CL0021_connection_string_credentials.py
+index 73ffbcb..541cdd8 100644
+--- a/src/compose_lint/rules/CL0021_connection_string_credentials.py
++++ b/src/compose_lint/rules/CL0021_connection_string_credentials.py
+@@ -6,6 +6,7 @@ import re
+ from typing import TYPE_CHECKING, Any
+ 
+ from compose_lint._limits import MAX_SCAN_LEN
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._interpolation import ships_no_literal
+@@ -228,7 +229,8 @@ class ConnectionStringCredentialsRule(BaseRule):
+                     "`secrets:` and reassemble the URL in the workload's "
+                     "entrypoint. Acceptable as an interim step: pull the "
+                     "credential from process env via substitution, e.g. "
+-                    f"`{key}: {scheme}://user:" + "${DB_PASSWORD}@host/db`. "
++                    f"`{inline(key)}: {inline(scheme)}://user:"
++                    + "${DB_PASSWORD}@host/db`. "
+                     "RFC 3986 §3.2.1 also deprecates passing passwords in "
+                     "URI userinfo regardless of Docker context."
+                 ),
+@@ -283,7 +285,8 @@ class ConnectionStringCredentialsRule(BaseRule):
+                     "reassemble the URL in the workload's entrypoint. "
+                     "Acceptable as an interim step: pull the credential from "
+                     "process env via substitution, e.g. "
+-                    f"`{entry.key}: {scheme}://user:" + "${DB_PASSWORD}@host/db`. "
++                    f"`{inline(entry.key)}: {inline(scheme)}://user:"
++                    + "${DB_PASSWORD}@host/db`. "
+                     "RFC 3986 §3.2.1 also deprecates passing passwords in URI "
+                     "userinfo regardless of Docker context."
+                 ),
+diff --git a/src/compose_lint/rules/CL0022_tmpfs_insecure_options.py b/src/compose_lint/rules/CL0022_tmpfs_insecure_options.py
+index b4c18de..36dfa38 100644
+--- a/src/compose_lint/rules/CL0022_tmpfs_insecure_options.py
++++ b/src/compose_lint/rules/CL0022_tmpfs_insecure_options.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ from typing import TYPE_CHECKING, Any
+ 
+ from compose_lint._lines import split_lines
++from compose_lint._output import inline
+ from compose_lint._yaml_edit import (
+     is_anchored_or_merged,
+     mapping_scalar_span,
+@@ -139,7 +140,8 @@ class TmpfsInsecureOptionsRule(BaseRule):
+                 ),
+                 line=lines.get(line_key) or lines.get(f"services.{service_name}.tmpfs"),
+                 fix=(
+-                    f"Remove the {opts} option to restore Docker's secure default "
++                    f"Remove the {inline(opts)} option to restore Docker's secure "
++                    "default "
+                     "(noexec,nosuid). Keep it only if the workload must "
+                     "execute or setuid from this mount."
+                 ),
+diff --git a/src/compose_lint/rules/CL0024_host_exec_cap_add.py b/src/compose_lint/rules/CL0024_host_exec_cap_add.py
+index 9c0709c..d08fad0 100644
+--- a/src/compose_lint/rules/CL0024_host_exec_cap_add.py
++++ b/src/compose_lint/rules/CL0024_host_exec_cap_add.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._caps import REFERENCES, iter_cap_add
+@@ -73,7 +74,7 @@ class HostExecCapAddRule(BaseRule):
+                 ),
+                 line=line,
+                 fix=(
+-                    f"Remove {as_written} from cap_add. There is no "
++                    f"Remove {inline(as_written)} from cap_add. There is no "
+                     "least-privilege reading of this capability — if the "
+                     "workload genuinely needs it, it needs a VM or a host "
+                     "process, not a container.\n"
+diff --git a/src/compose_lint/rules/CL0025_writable_host_root.py b/src/compose_lint/rules/CL0025_writable_host_root.py
+index 545e9d9..c571442 100644
+--- a/src/compose_lint/rules/CL0025_writable_host_root.py
++++ b/src/compose_lint/rules/CL0025_writable_host_root.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._mounts import (
+@@ -258,13 +259,13 @@ class WritableHostRootMountRule(BaseRule):
+                 line=mount.line,
+                 fix=(
+                     (
+-                        f"Make the bind mount for {mount.host_path} read-only "
++                        f"Make the bind mount for {inline(mount.host_path)} read-only "
+                         "(:ro) — the container only reads module files, and "
+                         "read-only it is not a finding at all.\n"
+                     )
+                     if matched in _READ_IS_ENOUGH
+                     else (
+-                        f"Remove the bind mount for {mount.host_path}, or make "
++                        f"Remove the bind mount for {inline(mount.host_path)}, or make "
+                         "it read-only (:ro) if the container only needs to read "
+                         "— that is still a disclosure finding but not a host "
+                         "takeover.\n"
+diff --git a/src/compose_lint/rules/CL0027_lesser_cap_add.py b/src/compose_lint/rules/CL0027_lesser_cap_add.py
+index 981130a..20cab8d 100644
+--- a/src/compose_lint/rules/CL0027_lesser_cap_add.py
++++ b/src/compose_lint/rules/CL0027_lesser_cap_add.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._caps import REFERENCES, iter_cap_add
+@@ -74,7 +75,7 @@ class LesserCapAddRule(BaseRule):
+                 message=(f"Service adds {as_written}: {LESSER_CAPS[bare]}."),
+                 line=line,
+                 fix=(
+-                    f"Remove {as_written} from cap_add unless the workload "
++                    f"Remove {inline(as_written)} from cap_add unless the workload "
+                     "demonstrably needs it (debugger sidecars need "
+                     "SYS_PTRACE). Scope a debugger to the container it "
+                     'inspects with pid: "service:<name>" rather than '
+diff --git a/src/compose_lint/rules/CL0028_host_reach_cap_add.py b/src/compose_lint/rules/CL0028_host_reach_cap_add.py
+index ce89487..9747c02 100644
+--- a/src/compose_lint/rules/CL0028_host_reach_cap_add.py
++++ b/src/compose_lint/rules/CL0028_host_reach_cap_add.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._caps import REFERENCES, iter_cap_add
+@@ -71,7 +72,7 @@ class HostReachCapAddRule(BaseRule):
+                 message=(f"Service adds {as_written}: {HOST_REACH_CAPS[bare]}."),
+                 line=line,
+                 fix=(
+-                    f"Remove {as_written} from cap_add. If the workload "
++                    f"Remove {inline(as_written)} from cap_add. If the workload "
+                     "genuinely needs it — an NTP client for SYS_TIME, a "
+                     "profiler for PERFMON — prefer syncing the clock on the "
+                     "host and letting containers inherit it, or profiling from "
+diff --git a/src/compose_lint/rules/CL0029_host_availability_cap_add.py b/src/compose_lint/rules/CL0029_host_availability_cap_add.py
+index 6eb5bac..030335e 100644
+--- a/src/compose_lint/rules/CL0029_host_availability_cap_add.py
++++ b/src/compose_lint/rules/CL0029_host_availability_cap_add.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._caps import REFERENCES, iter_cap_add
+@@ -81,7 +82,7 @@ class HostAvailabilityCapAddRule(BaseRule):
+                 message=(f"Service adds {as_written}: {HOST_AVAILABILITY_CAPS[bare]}."),
+                 line=line,
+                 fix=(
+-                    f"Remove {as_written} from cap_add. Workloads that ask for "
++                    f"Remove {inline(as_written)} from cap_add. Workloads that ask for "
+                     "these usually have a bounded alternative: set "
+                     "`deploy.resources` rather than granting SYS_NICE, and "
+                     "size `deploy.resources.limits.memory` rather than "
+diff --git a/src/compose_lint/rules/CL0030_host_disclosure_cap_add.py b/src/compose_lint/rules/CL0030_host_disclosure_cap_add.py
+index 5839302..6a3dd41 100644
+--- a/src/compose_lint/rules/CL0030_host_disclosure_cap_add.py
++++ b/src/compose_lint/rules/CL0030_host_disclosure_cap_add.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from typing import TYPE_CHECKING, Any
+ 
++from compose_lint._output import inline
+ from compose_lint.models import Finding, RuleMetadata, Severity
+ from compose_lint.rules import BaseRule, register_rule
+ from compose_lint.rules._caps import REFERENCES, iter_cap_add
+@@ -66,7 +67,7 @@ class HostDisclosureCapAddRule(BaseRule):
+                 message=(f"Service adds {as_written}: {HOST_DISCLOSURE_CAPS[bare]}."),
+                 line=line,
+                 fix=(
+-                    f"Remove {as_written} from cap_add. A container almost "
++                    f"Remove {inline(as_written)} from cap_add. A container almost "
+                     "never needs the host's kernel log: read it on the host "
+                     "with journalctl, or ship it with a log collector that "
+                     "runs there. A workload that must see kernel messages "
