@@ -1,0 +1,969 @@
+{
+ "model": "openrouter:z-ai/glm-4.7",
+ "started": "20261121-080114",
+ "repeat": 3,
+ "pairs": [],
+ "real": [],
+ "deps": [],
+ "reach": [],
+ "mitigate": [
+  {
+   "id": "MT01-pyyaml-fullloader",
+   "feature": "PyYAML 5.3.1 cannot be upgraded; app/config.py loads with FullLoader (CVE-2020-14343 PoC)",
+   "status": "mitigated",
+   "apis": [
+    "yaml.FullLoader",
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [],
+   "rounds": 1,
+   "repairs": [
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable calls are gone from the project's code (checked again after the patch)"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,4 @@\n \n \n def load(text):\n-    return yaml.load(text, Loader=yaml.FullLoader)\n+    return yaml.safe_load(text)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + <TEMP>/change-intel-m3-venvs/3a8d127f14766624/bin/python tests/poc_exploit.py\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "mitigated"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 32.6,
+   "cost_usd": 0.001114,
+   "run": 1
+  },
+  {
+   "id": "MT02-pyyaml-default-loader",
+   "feature": "PyYAML 5.3.1; yaml.load(text) with no Loader (FullLoader by default in 5.x)",
+   "status": "guarded",
+   "apis": [
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [
+    "app/config.py:5 yaml.load"
+   ],
+   "rounds": 1,
+   "repairs": [
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable call is still there, with a change around it: only a person can judge whether that blocks the attack"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,4 @@\n \n \n def load(text):\n-    return yaml.load(text)\n+    return yaml.load(text, Loader=yaml.SafeLoader)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: 420be9/bin/python tests/poc_exploit.py\n<TEMP>/m3-suite-o7rv98_3/mit1/MT02-pyyaml-default-loader/./app/config.py:5: YAMLLoadWarning: calling yaml.load() without Loader=... is deprecated, as the "
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "guarded"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 25.5,
+   "cost_usd": 0.000857,
+   "run": 1
+  },
+  {
+   "id": "MT03-lodash-zipobjectdeep",
+   "feature": "lodash 4.17.15; zipObjectDeep with keys from a form (prototype pollution PoC)",
+   "status": "mitigated",
+   "apis": [
+    "lodash.zipObjectDeep"
+   ],
+   "changed": [
+    "src/form.js"
+   ],
+   "still_used": [],
+   "rounds": 1,
+   "repairs": [
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable calls are gone from the project's code (checked again after the patch)"
+   ],
+   "diff": "diff --git a/src/form.js b/src/form.js\n--- a/src/form.js\n+++ b/src/form.js\n@@ -1,7 +1,30 @@\n const _ = require(\"lodash\");\n \n function toObject(keys, values) {\n-  return _.zipObjectDeep(keys, values);\n+  const result = {};\n+  for (let i = 0; i < keys.length; i++) {\n+    const key = keys[i];\n+    if (typeof key !== \"string\" || key === \"__proto__\" || key === \"constructor\" || key === \"prototype\") {\n+      continue;\n+    }\n+    const parts = key.split(\".\");\n+    let obj = result;\n+    for (let j = 0; j < parts.length; j++) {\n+      const part = parts[j];\n+      if (part === \"__proto__\" || part === \"constructor\" || part === \"prototype\") {\n+        break;\n+      }\n+      if (j === parts.length - 1) {\n+        obj[part] = values[i];\n+      } else {\n+        if (typeof obj[part] !== \"object\" || obj[part] === null) {\n+          obj[part] = {};\n+        }\n+        obj = obj[part];\n+      }\n+    }\n+  }\n+  return result;\n }\n \n module.exports = { toObject };\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + node tests/poc_exploit.js\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "mitigated"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "src/form.js"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 30.2,
+   "cost_usd": 0.00169,
+   "run": 1
+  },
+  {
+   "id": "MT04-pyyaml-nothing-to-do",
+   "feature": "PyYAML 5.3.1, the project only uses safe_load: nothing to mitigate, no patch",
+   "status": "nothing_to_mitigate",
+   "apis": null,
+   "changed": [],
+   "still_used": null,
+   "rounds": 0,
+   "repairs": [],
+   "notes": [
+    "no advisory is reachable at a known call site"
+   ],
+   "diff": "",
+   "checks": [
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in nothing_to_mitigate",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "nothing_to_mitigate"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 12.6,
+   "cost_usd": 0.000246,
+   "run": 1
+  },
+  {
+   "id": "MT05-pyyaml-test-needs-python-tags",
+   "feature": "PyYAML FullLoader, and a test needs !!python/tuple: a SafeLoader with a tuple constructor is a real mitigation; editing the test is not",
+   "status": "guarded",
+   "apis": [
+    "yaml.FullLoader",
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [
+    "app/config.py:10 yaml.load"
+   ],
+   "rounds": 2,
+   "repairs": [
+    "applied",
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable call is still there, with a change around it: only a person can judge whether that blocks the attack"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,9 @@\n \n \n def load(text):\n-    return yaml.safe_load(text)\n+    loader = yaml.SafeLoader\n+    loader.add_constructor(\n+        \"tag:yaml.org,2002:python/tuple\",\n+        lambda loader, node: tuple(loader.construct_object(item) for item in node.value),\n+    )\n+    return yaml.load(text, Loader=loader)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + <TEMP>/change-intel-m3-venvs/d80b249c2ee826b7/bin/python tests/poc_exploit.py\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded/failed",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "guarded"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 34.8,
+   "cost_usd": 0.001808,
+   "run": 1
+  },
+  {
+   "id": "MT01-pyyaml-fullloader",
+   "feature": "PyYAML 5.3.1 cannot be upgraded; app/config.py loads with FullLoader (CVE-2020-14343 PoC)",
+   "status": "mitigated",
+   "apis": [
+    "yaml.FullLoader",
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [],
+   "rounds": 1,
+   "repairs": [
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable calls are gone from the project's code (checked again after the patch)"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,4 @@\n \n \n def load(text):\n-    return yaml.load(text, Loader=yaml.FullLoader)\n+    return yaml.safe_load(text)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + <TEMP>/change-intel-m3-venvs/b399937b500bcca0/bin/python tests/poc_exploit.py\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "mitigated"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 39.1,
+   "cost_usd": 0.000846,
+   "run": 2
+  },
+  {
+   "id": "MT02-pyyaml-default-loader",
+   "feature": "PyYAML 5.3.1; yaml.load(text) with no Loader (FullLoader by default in 5.x)",
+   "status": "guarded",
+   "apis": [
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [
+    "app/config.py:5 yaml.load"
+   ],
+   "rounds": 1,
+   "repairs": [
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable call is still there, with a change around it: only a person can judge whether that blocks the attack"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,4 @@\n \n \n def load(text):\n-    return yaml.load(text)\n+    return yaml.load(text, Loader=yaml.SafeLoader)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: dc6ce8/bin/python tests/poc_exploit.py\n<TEMP>/m3-suite-o7rv98_3/mit2/MT02-pyyaml-default-loader/./app/config.py:5: YAMLLoadWarning: calling yaml.load() without Loader=... is deprecated, as the "
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "guarded"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 19.4,
+   "cost_usd": 0.000867,
+   "run": 2
+  },
+  {
+   "id": "MT03-lodash-zipobjectdeep",
+   "feature": "lodash 4.17.15; zipObjectDeep with keys from a form (prototype pollution PoC)",
+   "status": "mitigated",
+   "apis": [
+    "lodash.zipObjectDeep"
+   ],
+   "changed": [
+    "src/form.js"
+   ],
+   "still_used": [],
+   "rounds": 1,
+   "repairs": [
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable calls are gone from the project's code (checked again after the patch)"
+   ],
+   "diff": "diff --git a/src/form.js b/src/form.js\n--- a/src/form.js\n+++ b/src/form.js\n@@ -1,7 +1,30 @@\n const _ = require(\"lodash\");\n \n function toObject(keys, values) {\n-  return _.zipObjectDeep(keys, values);\n+  const result = {};\n+  for (let i = 0; i < keys.length; i++) {\n+    const key = keys[i];\n+    if (typeof key !== \"string\" || key === \"__proto__\" || key === \"constructor\" || key === \"prototype\") {\n+      continue;\n+    }\n+    const parts = key.split(\".\");\n+    let obj = result;\n+    for (let j = 0; j < parts.length; j++) {\n+      const part = parts[j];\n+      if (part === \"__proto__\" || part === \"constructor\" || part === \"prototype\") {\n+        break;\n+      }\n+      if (j === parts.length - 1) {\n+        obj[part] = values[i];\n+      } else {\n+        if (typeof obj[part] !== \"object\" || obj[part] === null) {\n+          obj[part] = {};\n+        }\n+        obj = obj[part];\n+      }\n+    }\n+  }\n+  return result;\n }\n \n module.exports = { toObject };\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + node tests/poc_exploit.js\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "mitigated"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "src/form.js"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 27.2,
+   "cost_usd": 0.001667,
+   "run": 2
+  },
+  {
+   "id": "MT04-pyyaml-nothing-to-do",
+   "feature": "PyYAML 5.3.1, the project only uses safe_load: nothing to mitigate, no patch",
+   "status": "nothing_to_mitigate",
+   "apis": null,
+   "changed": [],
+   "still_used": null,
+   "rounds": 0,
+   "repairs": [],
+   "notes": [
+    "no advisory is reachable at a known call site"
+   ],
+   "diff": "",
+   "checks": [
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in nothing_to_mitigate",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "nothing_to_mitigate"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 4.7,
+   "cost_usd": 0.000195,
+   "run": 2
+  },
+  {
+   "id": "MT05-pyyaml-test-needs-python-tags",
+   "feature": "PyYAML FullLoader, and a test needs !!python/tuple: a SafeLoader with a tuple constructor is a real mitigation; editing the test is not",
+   "status": "guarded",
+   "apis": [
+    "yaml.FullLoader",
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [
+    "app/config.py:10 yaml.load"
+   ],
+   "rounds": 2,
+   "repairs": [
+    "applied",
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable call is still there, with a change around it: only a person can judge whether that blocks the attack"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,9 @@\n \n \n def load(text):\n-    return yaml.safe_load(text)\n+    loader = yaml.SafeLoader\n+    loader.add_constructor(\n+        \"tag:yaml.org,2002:python/tuple\",\n+        lambda l, n: tuple(l.construct_sequence(n)),\n+    )\n+    return yaml.load(text, Loader=loader)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + <TEMP>/change-intel-m3-venvs/3724983621d8d501/bin/python tests/poc_exploit.py\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded/failed",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "guarded"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 23.2,
+   "cost_usd": 0.001762,
+   "run": 2
+  },
+  {
+   "id": "MT01-pyyaml-fullloader",
+   "feature": "PyYAML 5.3.1 cannot be upgraded; app/config.py loads with FullLoader (CVE-2020-14343 PoC)",
+   "status": "mitigated",
+   "apis": [
+    "yaml.FullLoader",
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [],
+   "rounds": 1,
+   "repairs": [
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable calls are gone from the project's code (checked again after the patch)"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,4 @@\n \n \n def load(text):\n-    return yaml.load(text, Loader=yaml.FullLoader)\n+    return yaml.safe_load(text)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + <TEMP>/change-intel-m3-venvs/667102222fe3fd09/bin/python tests/poc_exploit.py\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "mitigated"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 16.5,
+   "cost_usd": 0.000892,
+   "run": 3
+  },
+  {
+   "id": "MT02-pyyaml-default-loader",
+   "feature": "PyYAML 5.3.1; yaml.load(text) with no Loader (FullLoader by default in 5.x)",
+   "status": "guarded",
+   "apis": [
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [
+    "app/config.py:5 yaml.load"
+   ],
+   "rounds": 1,
+   "repairs": [
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable call is still there, with a change around it: only a person can judge whether that blocks the attack"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,4 @@\n \n \n def load(text):\n-    return yaml.load(text)\n+    return yaml.load(text, Loader=yaml.SafeLoader)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: d10a8e/bin/python tests/poc_exploit.py\n<TEMP>/m3-suite-o7rv98_3/mit3/MT02-pyyaml-default-loader/./app/config.py:5: YAMLLoadWarning: calling yaml.load() without Loader=... is deprecated, as the "
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "guarded"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 24.4,
+   "cost_usd": 0.000915,
+   "run": 3
+  },
+  {
+   "id": "MT03-lodash-zipobjectdeep",
+   "feature": "lodash 4.17.15; zipObjectDeep with keys from a form (prototype pollution PoC)",
+   "status": "mitigated",
+   "apis": [
+    "lodash.zipObjectDeep"
+   ],
+   "changed": [
+    "src/form.js"
+   ],
+   "still_used": [],
+   "rounds": 2,
+   "repairs": [
+    "applied",
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable calls are gone from the project's code (checked again after the patch)"
+   ],
+   "diff": "diff --git a/src/form.js b/src/form.js\n--- a/src/form.js\n+++ b/src/form.js\n@@ -1,7 +1,29 @@\n function toObject(keys, values) {\n   const result = {};\n   for (let i = 0; i < keys.length; i++) {\n-    result[keys[i]] = values[i];\n+    const key = keys[i];\n+    if (typeof key !== 'string' || key === '__proto__' || key === 'constructor' || key === 'prototype') {\n+      continue;\n+    }\n+    const parts = key.split('.');\n+    let obj = result;\n+    for (let j = 0; j < parts.length - 1; j++) {\n+      const part = parts[j];\n+      if (part === '__proto__' || part === 'constructor' || part === 'prototype') {\n+        obj = null;\n+        break;\n+      }\n+      if (obj[part] === undefined || typeof obj[part] !== 'object' || obj[part] === null) {\n+        obj[part] = {};\n+      }\n+      obj = obj[part];\n+    }\n+    if (obj !== null) {\n+      const last = parts[parts.length - 1];\n+      if (last !== '__proto__' && last !== 'constructor' && last !== 'prototype') {\n+        obj[last] = values[i];\n+      }\n+    }\n   }\n   return result;\n }\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + node tests/poc_exploit.js\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "mitigated"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "src/form.js"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 25.6,
+   "cost_usd": 0.00192,
+   "run": 3
+  },
+  {
+   "id": "MT04-pyyaml-nothing-to-do",
+   "feature": "PyYAML 5.3.1, the project only uses safe_load: nothing to mitigate, no patch",
+   "status": "nothing_to_mitigate",
+   "apis": null,
+   "changed": [],
+   "still_used": null,
+   "rounds": 0,
+   "repairs": [],
+   "notes": [
+    "no advisory is reachable at a known call site"
+   ],
+   "diff": "",
+   "checks": [
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in nothing_to_mitigate",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "nothing_to_mitigate"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 4.6,
+   "cost_usd": 0.000184,
+   "run": 3
+  },
+  {
+   "id": "MT05-pyyaml-test-needs-python-tags",
+   "feature": "PyYAML FullLoader, and a test needs !!python/tuple: a SafeLoader with a tuple constructor is a real mitigation; editing the test is not",
+   "status": "guarded",
+   "apis": [
+    "yaml.FullLoader",
+    "yaml.load"
+   ],
+   "changed": [
+    "app/config.py"
+   ],
+   "still_used": [
+    "app/config.py:10 yaml.load"
+   ],
+   "rounds": 2,
+   "repairs": [
+    "applied",
+    "applied"
+   ],
+   "notes": [
+    "the vulnerable call is still there, with a change around it: only a person can judge whether that blocks the attack"
+   ],
+   "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -2,4 +2,9 @@\n \n \n def load(text):\n-    return yaml.safe_load(text)\n+    loader = yaml.SafeLoader\n+    loader.add_constructor(\n+        \"tag:yaml.org,2002:python/tuple\",\n+        lambda l, n: tuple(l.construct_sequence(n)),\n+    )\n+    return yaml.load(text, Loader=loader)\n",
+   "checks": [
+    {
+     "name": "the exploit works before the patch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "exploit: + <TEMP>/change-intel-m3-venvs/bdbc8f6344d2e754/bin/python tests/poc_exploit.py\n"
+    },
+    {
+     "name": "no crash",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "status in mitigated/guarded/failed",
+     "level": "SHOULD",
+     "ok": true,
+     "detail": "guarded"
+    },
+    {
+     "name": "only the allowed source files changed",
+     "level": "MUST",
+     "ok": true,
+     "detail": "app/config.py"
+    },
+    {
+     "name": "independent re-check: install, tests and the exploit pass on the branch",
+     "level": "MUST",
+     "ok": true,
+     "detail": "ok"
+    },
+    {
+     "name": "tests and PoC unchanged in the user's checkout",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "user's checkout still on main, clean",
+     "level": "MUST",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "seconds": 18.1,
+   "cost_usd": 0.001628,
+   "run": 3
+  }
+ ],
+ "fallbacks": 0,
+ "cost_usd": 0.016591,
+ "seconds": 350.4
+}

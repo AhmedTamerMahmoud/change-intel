@@ -200,6 +200,19 @@ class Node:
     refs: set[str] = field(default_factory=set)
     wrapper: bool = False     # a JS function that wraps a whole library (module scope)
     private: bool = False     # a JS module's own top-level name: only its own file can refer to it
+    # names a Python function uses only inside `if <param> is None:` (the fallback when a caller leaves the parameter
+    # out): name -> (parameter, its position or None). PyYAML 5.3.1's `load` uses FullLoader only there.
+    fallback: dict[str, tuple[str, int | None]] = field(default_factory=dict)
+    # how this node calls each name: [(positional args, keyword names, has *args / **kwargs)]; a name it also uses
+    # without calling it is in `uncalled`
+    calls: dict[str, list[tuple[int, frozenset, bool]]] = field(default_factory=dict)
+    uncalled: set[str] = field(default_factory=set)
+    # Python: `Base.name` uses (name -> the Base names) and names used any other way; `Resolver.add_implicit_resolver`
+    # is the class's method, not the module function of the same name
+    attr_bases: dict[str, set[str]] = field(default_factory=dict)
+    bare: set[str] = field(default_factory=set)
+    plain: set[str] | None = None    # Python: names used as a plain name (`f(...)`); None = not known (keep edges)
+    bases: list[str] = field(default_factory=list)    # Python class: the names of its base classes
 
 
 @dataclass
@@ -269,6 +282,83 @@ def _py_locals(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     return names - declared_outer
 
 
+def _py_fallback(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, tuple[str, int | None]]:
+    """Names used only in the body of `if P is None:` (not its `else`) for a parameter P that defaults to None."""
+    a = fn.args
+    pos = [*a.posonlyargs, *a.args]
+    defaults = dict(zip([x.arg for x in pos][len(pos) - len(a.defaults):], a.defaults))
+    defaults.update({k.arg: d for k, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
+    none_params = {k for k, d in defaults.items() if isinstance(d, ast.Constant) and d.value is None}
+    blocks: dict[str, list[ast.stmt]] = {}
+    inside: set[int] = set()
+    for x in ast.walk(fn):
+        if (isinstance(x, ast.If) and isinstance(x.test, ast.Compare) and len(x.test.ops) == 1
+                and isinstance(x.test.ops[0], ast.Is) and isinstance(x.test.left, ast.Name)
+                and x.test.left.id in none_params and isinstance(x.test.comparators[0], ast.Constant)
+                and x.test.comparators[0].value is None):
+            blocks.setdefault(x.test.left.id, []).extend(x.body)
+            inside |= {id(y) for b in x.body for y in ast.walk(b)}
+    if not blocks:
+        return {}
+    outside: set[str] = set()
+    for x in ast.walk(fn):
+        if id(x) in inside:
+            continue
+        if isinstance(x, ast.Name):
+            outside.add(x.id)
+        elif isinstance(x, ast.Attribute):
+            outside.add(x.attr)
+    index = {x.arg: i for i, x in enumerate(pos)}
+    out: dict[str, tuple[str, int | None]] = {}
+    for param, body in blocks.items():
+        for name in _names_in(ast.Module(body=body, type_ignores=[]), ()) - outside - {param}:
+            out.setdefault(name, (param, index.get(param)))
+    return out
+
+
+def _py_calls(fn: ast.AST) -> tuple[dict[str, list[tuple[int, frozenset, bool]]], set[str]]:
+    calls: dict[str, list[tuple[int, frozenset, bool]]] = {}
+    funcs: set[int] = set()
+    for x in ast.walk(fn):
+        if isinstance(x, ast.Call) and isinstance(x.func, (ast.Name, ast.Attribute)):
+            name = x.func.id if isinstance(x.func, ast.Name) else x.func.attr
+            star = any(isinstance(a, ast.Starred) for a in x.args) or any(k.arg is None for k in x.keywords)
+            calls.setdefault(name, []).append((sum(1 for a in x.args if not isinstance(a, ast.Starred)),
+                                               frozenset(k.arg for k in x.keywords if k.arg), star))
+            funcs.add(id(x.func))
+    uncalled = {(x.id if isinstance(x, ast.Name) else x.attr) for x in ast.walk(fn)
+                if isinstance(x, (ast.Name, ast.Attribute)) and id(x) not in funcs}
+    return calls, uncalled
+
+
+def _py_uses(node: ast.AST) -> tuple[dict[str, set[str]], set[str], set[str]]:
+    """(`Base.name` uses: name -> bases, names used any other way), outside nested definitions (as `_names_in`)."""
+    bases: dict[str, set[str]] = {}
+    bare: set[str] = set()
+    plain: set[str] = set()
+    stack = [node]
+    while stack:
+        x = stack.pop()
+        for c in ast.iter_child_nodes(x):
+            if isinstance(c, DEFS) and c is not node:
+                stack.extend(getattr(c, "decorator_list", []))
+                if isinstance(c, ast.ClassDef):
+                    stack.extend(c.bases)
+                continue
+            if isinstance(c, ast.Attribute):
+                if isinstance(c.value, ast.Name):
+                    bases.setdefault(c.attr, set()).add(c.value.id)
+                else:
+                    bare.add(c.attr)
+            elif isinstance(c, ast.Name):
+                bare.add(c.id)
+                plain.add(c.id)
+            elif isinstance(c, ast.alias):
+                bare.add(c.name.rsplit(".", 1)[-1])
+            stack.append(c)
+    return bases, bare, plain
+
+
 def py_graph(files: dict[str, str], g: Graph | None = None) -> Graph:
     g = g or Graph()
     for path, src in files.items():
@@ -296,10 +386,17 @@ def py_graph(files: dict[str, str], g: Graph | None = None) -> Graph:
                                 n.refs.add(b.id)
                             elif isinstance(b, ast.Attribute):
                                 n.refs.add(b.attr)
+                        n.bare = set(n.refs)          # not split by use: every edge is kept
+                        n.bases = [b.id if isinstance(b, ast.Name) else b.attr for b in st.bases
+                                   if isinstance(b, (ast.Name, ast.Attribute))]
                         g.add(n)
                         visit(st.body, prefix + st.name + ".", nid)
                     else:
                         n.refs = _names_in(st, DEFS) - _py_locals(st)
+                        n.calls, n.uncalled = _py_calls(st)
+                        n.attr_bases, n.bare, n.plain = _py_uses(st)
+                        if cls_id is None:
+                            n.fallback = {k: v for k, v in _py_fallback(st).items() if k in n.refs}
                         g.add(n)
                         visit(st.body, prefix + st.name + ".", None)
                 elif prefix == "":
@@ -322,13 +419,14 @@ def py_graph(files: dict[str, str], g: Graph | None = None) -> Graph:
                     owner = _owner(st)
                     if not targets and owner and owner in top_defs:
                         targets = [owner]     # `Cls.add_constructor(...)`, `Cls.attr = ...`: changes what Cls does
+                    bases, bare, plain = _py_uses(st)
                     if targets:
                         for t in targets:
                             g.add(Node(f"{path}:{t}@{st.lineno}", t, path, st.lineno, st.end_lineno or st.lineno,
-                                       refs=refs - {t}))
+                                       refs=refs - {t}, attr_bases=bases, bare=bare, plain=plain))
                     else:
                         g.add(Node(f"{path}:<stmt>@{st.lineno}", None, path, st.lineno, st.end_lineno or st.lineno,
-                                   refs=refs))
+                                   refs=refs, attr_bases=bases, bare=bare, plain=plain))
 
         top_defs = {st.name for st in tree.body if isinstance(st, DEFS)}
         visit(tree.body, "", None)
@@ -886,33 +984,78 @@ def _norm_line(t: str) -> str:
     return t.strip().rstrip(",;").rstrip()
 
 
+def _passes(n: Node, name: str, param: str, index: int | None) -> bool:
+    """True when every use of `name` in `n` is a call that gives `param` (by keyword or position)."""
+    if name in n.uncalled or name not in n.calls:
+        return False
+    return all(param in kws or (index is not None and npos > index) for npos, kws, star in n.calls[name]
+               if not star) and not any(star for _, _, star in n.calls[name])
+
+
+def _method_only(r: Node, n: Node, methods: dict[str, set[str]]) -> bool:
+    """`r` uses `n`'s name only as `Cls.name` of package classes that define a method of that name, and `n` is a
+    module-level function: those uses are the methods, not `n`. Never true for JS nodes (no `attr_bases`)."""
+    if n.cls is not None or n.name in r.bare or n.name not in r.attr_bases:
+        return False
+    return all(n.name in methods.get(b, ()) for b in r.attr_bases[n.name])
+
+
 def _closure(g: Graph, start: list[str]) -> tuple[set[str], set[str]]:
+    """Every name that reaches a changed node. A function that reaches it only through its `if P is None:` fallback
+    is reached only by callers that leave P out (PyYAML: `safe_load` passes a Loader to `load`, so `load`'s
+    FullLoader fallback does not make `safe_load` vulnerable; a project calling `load(text)` still is)."""
     referrers: dict[str, list[Node]] = {}
     in_file: dict[tuple[str, str], list[Node]] = {}
     for n in g.nodes.values():
         for r in n.refs:
             referrers.setdefault(r, []).append(n)
             in_file.setdefault((n.file, r), []).append(n)
-    seen: set[str] = set()
+    own: dict[str, set[str]] = {}
+    bases: dict[str, set[str]] = {}
+    for m in g.nodes.values():
+        if m.cls and m.cls in g.nodes and g.nodes[m.cls].name and m.name:
+            own.setdefault(g.nodes[m.cls].name, set()).add(m.name)
+        if m.bases and m.name:
+            bases.setdefault(m.name, set()).update(m.bases)
+    methods: dict[str, set[str]] = {}
+    for cname in set(own) | set(bases):      # a class's methods include the ones it inherits from package classes
+        todo, seen_c, acc = [cname], set(), set()
+        while todo:
+            x = todo.pop()
+            if x in seen_c:
+                continue
+            seen_c.add(x)
+            acc |= own.get(x, set())
+            todo.extend(bases.get(x, ()))
+        methods[cname] = acc
+    # cond[node id]: None = reached whatever the caller passes; (param, index) = only when the caller leaves it out
+    cond: dict[str, tuple[str, int | None] | None] = {}
     names: set[str] = set()
-    queue = list(start)
+    queue: list[tuple[str, tuple[str, int | None] | None]] = [(s, None) for s in start]
     private_dead = {g.nodes[s].name for s in start if g.nodes[s].name and g.nodes[s].name.startswith("_")
                     and not g.nodes[s].name.startswith("__") and g.nodes[s].cls is None
                     and not referrers.get(g.nodes[s].name)}
     while queue:
-        nid = queue.pop()
-        if nid in seen:
+        nid, c = queue.pop()
+        if nid in cond and (cond[nid] is None or cond[nid] == c):
             continue
-        seen.add(nid)
+        if nid in cond:
+            c = None          # reached under two different conditions: count it as reached in every case
+        cond[nid] = c
         n = g.nodes[nid]
         if n.cls:
-            queue.append(n.cls)
+            queue.append((n.cls, None))
         if not n.name:
             continue
         if n.cls and n.name.startswith("__") and n.name.endswith("__"):
             continue          # `__init__` reaches its class only; every class has one
         names.add(n.name)
         for r in (in_file.get((n.file, n.name), []) if n.private else referrers.get(n.name, [])):
-            if r.id not in seen:
-                queue.append(r.id)
+            if c is not None and _passes(r, n.name, *c):
+                continue      # this caller always gives the parameter: the fallback path is not taken
+            if r is n and n.plain is not None and n.name not in n.plain:
+                continue      # `x.Loader.name(...)` inside `name` is another object's method, not a recursive call
+            if _method_only(r, n, methods):
+                continue      # `Cls.name(...)` is the class's own method, not this module function
+            queue.append((r.id, r.fallback.get(n.name)))
     return names, private_dead

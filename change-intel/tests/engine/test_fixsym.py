@@ -265,3 +265,41 @@ def test_package_called_as_a_function_is_never_cleared_by_the_fix_analysis():
     fix = F.FixResult(names={"location"}, changed=["r.js:location"], complete=True)
     uses = [{"api": "express", "file": "s.js", "line": 2, "call": "express()", "text": "", "test": False}]
     assert assess_advisory(a, uses, ["express"], fix=fix)["verdict"] == "unknown"
+
+
+# --------------------------------------------------------------------------- argument-aware walk (MT04, 21 Nov)
+
+FALLBACK_LIB = {
+    "lib/__init__.py": (
+        "from .loaders import Unsafe, Safe, Base\n\n\n"
+        "def load(stream, Loader=None):\n    if Loader is None:\n        Loader = Unsafe\n    return Loader(stream).get()\n\n\n"
+        "def safe_load(stream):\n    return load(stream, Safe)\n\n\n"
+        "def full_load(stream):\n    return load(stream)\n\n\n"
+        "def kw_load(stream):\n    return load(stream, Loader=Safe)\n\n\n"
+        "def star_load(*a, **k):\n    return load(*a, **k)\n\n\n"
+        "def register(tag, Loader=None):\n    if Loader is None:\n        Unsafe.register(tag)\n"
+        "        Base.register(tag)\n    else:\n        Loader.register(tag)\n"),
+    "lib/loaders.py": (
+        "class Base:\n    @classmethod\n    def register(cls, tag):\n        pass\n\n    def get(self):\n        return 1\n\n\n"
+        "class Unsafe(Base):\n    def get(self):\n        return 2\n\n\n"
+        "class Safe(Base):\n    pass\n\n\nSafe.register('x')\nUnsafe.register('python/object')\n"),
+}
+
+
+def test_a_fallback_used_only_when_the_parameter_is_left_out_is_not_reached_by_callers_that_pass_it():
+    g = F.py_graph(FALLBACK_LIB)
+    names, _ = F._closure(g, [i for i in g.nodes if i.startswith("lib/loaders.py:Unsafe@")])   # the fix changed it
+    assert {"load", "full_load", "star_load", "register", "Unsafe"} <= names        # default path, or arguments not known
+    assert "safe_load" not in names and "kw_load" not in names           # always pass a Loader
+    # `Safe.register('x')` is the class's (inherited) method, not the module function `register`; and `register`
+    # reaching Unsafe only in its fallback does not make `Safe` vulnerable
+    assert "Safe" not in names
+
+
+def test_a_bare_call_to_the_same_name_still_counts():
+    lib = dict(FALLBACK_LIB)
+    lib["lib/loaders.py"] += "\n\ndef helper():\n    return register('y')\n"
+    lib["lib/loaders.py"] = "from . import register\n" + lib["lib/loaders.py"]
+    g = F.py_graph(lib)
+    names, _ = F._closure(g, [i for i in g.nodes if i.startswith("lib/loaders.py:Unsafe@")])
+    assert "helper" in names                  # calls register without a Loader: the fallback runs
