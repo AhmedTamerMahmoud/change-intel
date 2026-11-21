@@ -535,6 +535,12 @@ once a night on the whole default branch (`matrix.py --all`; `ci/full_scan_base.
 base so every file and the whole history count; `ci/nightly_summary.py` fails on findings, errors or missing results).
 `nightly = false` leaves out change-only tests (`sca_new_packages`: in the first trial it vetted every package of the repo
 one by one, 40+ min). Trial on this repository: 27 tests in 3.5 min; 22 found our planted fixtures, 5 app tests skipped.
+**M3 milestone, holdout scoring (21 Nov, moved from 17 Dec by team agreement, PR #29; `main` f882676; do not tune on it):** 62
+holdout cases, GLM-4.7, 3 passes, 0 fallbacks: **detection 93.5%, false alarms 5.4%, category F1 0.748, risk within one 94.1%,
+test recall 87.1%**, guard 100%, same risk in all runs 91.9%, 80.4% of test time saved, $0.27
+(`benchmark/results/20261121-163840_openrouter-z-ai-glm-4.7.json`). Misses the targets on category F1 (0.80) and test recall (90%);
+weakest on real CVE fixes (raised 87.5%, category F1 0.69, test recall 79.5%). Rules only: 38.7 / 0.0 / 0.649 / 72.6 / 71.4
+(`..._163833_none.json`). Next holdout scoring: final, 31 Dec.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
@@ -563,8 +569,8 @@ done or recorded in section 6.
    three workflows and the app's tests; GLM preview of the 7 open PRs on 21 Nov in the runbook): the PR pipeline with the current code, the nightly depfix job (first real run of the
    `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
    public repo (or Enterprise), so the approval itself is not shown yet.
-4. **M3 holdout scoring, moved to 21 Nov** (team agreement; plan change PR): once, GLM-4.7, 3 repeats, 0 fallbacks (about $1);
-   rules only too. Never tune on it. The next and last holdout scoring is the final one, 31 Dec.
+4. **M3 holdout scoring: done 21 Nov** (section 6). Never tune on it. The next and last holdout scoring is the final one, 31 Dec.
+   Improving the two missed holdout targets (category F1, test recall) needs a new plan step designed on dev only.
 5. **31 Dec: final report and setup guide** (from the plan's progress log and section 6), and the live demo on unseen PRs.
 
 ## 9. How we work
