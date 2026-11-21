@@ -513,6 +513,11 @@ repeats, `..._080114_...`, `..._080705_...`): **step 4.1 targets met.** Rules-on
 its own None-default parameter, a local, `self.x` or a call result; a reassigned parameter; recursion through the module
 name) and 4 whole-file details (no character cap, mixed line endings, trailing blank lines, `...rest,` taken for a cut) fixed
 with 13 regression tests; M3 reach unchanged (14/15, 0 false "safe", `..._082714_m3_none`), rules-only dev unchanged.
+**Plan step 5.1 (21 Nov, Abdelrahman's step, team to review, PR #23):** measured runtimes replace the estimates. New workflow
+`measure tests` (each test without an app, 3 runs, on `ci/measure`'s sample project) plus the demo repo's PR runs for the 5 app
+tests; `ci/measure/durations.py` -> `policy/measured_minutes.toml` (only `passed` / `findings` runs count). All 28 tests
+measured. All tests: 82.6 estimated -> **12.2 measured runner-minutes** per change; rules-only dev saves 9.74 of 12.23 min
+(**79.6%**, was 82.3% estimated). Small projects: large repositories scan longer.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

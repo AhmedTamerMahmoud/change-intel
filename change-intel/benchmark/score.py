@@ -231,6 +231,15 @@ def _ratio(num: float, den: float) -> float | None:
     return round(num / den, 4) if den else None
 
 
+def _minutes_source(m: dict) -> str:
+    n, _, total = str(m.get("minutes_measured_tests") or "0 of 0").partition(" of ")
+    if n == total and n != "0":
+        return "runtimes measured on GitHub for every test"
+    if n == "0":
+        return "estimates from the catalogue"
+    return f"runtimes measured on GitHub for {n} of {total} tests, the rest estimated"
+
+
 def _minutes(runs: list[dict], catalogue: Catalogue | None) -> dict:
     """Estimated pipeline minutes per change: selected tests against running every test in the catalogue.
     A change with no assessment counts as "run everything" (CI fails closed the same way). Estimates come from
@@ -467,8 +476,7 @@ def report(result: dict) -> str:
         rows.append(
             f"estimated pipeline minutes per change: all tests {m['minutes_all_per_case']}, baseline only "
             f"{m['minutes_baseline_per_case']}, selected {m['minutes_selected_per_case']}; saved "
-            f"{m['minutes_saved_per_case']} min ({_fmt(m['minutes_saved_pct'])}) (runtimes measured on GitHub for "
-            f"{m.get('minutes_measured_tests', '0')} tests, the rest estimated)")
+            f"{m['minutes_saved_per_case']} min ({_fmt(m['minutes_saved_pct'])}) ({_minutes_source(m)})")
     if result.get("stability") is not None:
         rows.append(f"stability across repeats (same risk every run): {_fmt(result['stability'])}")
     rows.append("")

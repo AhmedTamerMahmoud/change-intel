@@ -268,7 +268,14 @@ def test_every_catalogue_test_has_an_estimated_runtime():
     missing = [t for t in cat.tests.values() if t.est_minutes <= 0]
     assert missing == [], [t.id for t in missing]
     assert cat.minutes(cat.baseline) < cat.all_minutes()
-    assert cat.minutes(["sast_semgrep", "sast_semgrep", "no_such_test"]) == cat.tests["sast_semgrep"].est_minutes
+    assert cat.minutes(["sast_semgrep", "sast_semgrep", "no_such_test"]) == cat.tests["sast_semgrep"].runtime_minutes
+
+
+def test_every_catalogue_test_has_a_measured_runtime():
+    """Plan step 5.1: policy/measured_minutes.toml (ci/measure/durations.py) covers the whole catalogue."""
+    cat = load_catalogue(POLICY_FILE)
+    assert cat.measured() == sorted(cat.tests)
+    assert all(t.runtime_minutes == t.measured_minutes for t in cat.tests.values())
 
 
 # ---------------------------------------------------------------- direction of a change (plan step 2.3)
