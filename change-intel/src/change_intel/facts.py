@@ -417,7 +417,9 @@ PATH_GUARD = re.compile(
     r"""|\\\.\{1,2\}|\\\.\\\.|dot_?segments?|%2e""")
 _IDENT = re.compile(r"[A-Za-z_$][\w$]*")
 _STATUS = re.compile(r"\b40[13]\b")
-_LONG_STRING = re.compile(r"""(["'`])(?:\\.|(?!\1).)*\1""")
+# a backslash is either an escape (\\.) or excluded from the plain-character branch ([^\\]): with `.` there, a line of
+# backslashes and an unclosed quote backtracked exponentially (20 pairs: 36 s; demo rehearsal 21 Nov, rules/content.toml)
+_LONG_STRING = re.compile(r"""(["'`])(?:\\.|(?!\1)[^\\])*\1""")
 _NOT_CODE_PATH = re.compile(r"(?:^|/)(?:i18n|locales?|translations?)/|\.(?:md|rst|txt|json|ya?ml|lock|po|csv)$", re.I)
 _NOT_CODE_LINE = re.compile(r"""^\s*(?:#|//|/\*|\*|<!--|import\b|from\s+\S+\s+import\b|using\b|package\b)|=\s*require\(""")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)")
