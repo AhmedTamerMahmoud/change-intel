@@ -182,10 +182,10 @@ live `policy/tests.toml`.
 
 Tests added by change facts (`sast_lang_*`, `sast_bandit`, deps / container / IaC / CI triggers) have no category, so they are not part of `required_tests`; they raise "tests added per case" but not test recall. Whether they were wasted is measured by `not_needed_tests` (below).
 
-**not_needed_tests** (plan step 5.2; required on dev cases): the catalogue tests the change clearly gives nothing to
+**not_needed_tests** (plan step 5.2; required on every case): the catalogue tests the change clearly gives nothing to
 check, so running them is waste. Only clear cases: a debatable test is left out (neither required nor not needed).
 Never a baseline test, never a `required_tests` entry. `benchmark/not_needed.py` proposes them from two kinds of rules,
-and `benchmark/tests` checks every dev label still matches it:
+and `benchmark/tests` checks every label still matches it:
 
 | rule | not needed when |
 |---|---|

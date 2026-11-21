@@ -347,8 +347,8 @@ have the lowest category F1 (0.75).
 The 12 labels flagged for review were decided 20 Nov (plan step 1.2, reason in each `case.toml` as `label_review`):
 3 changed (webgoat-admin-permitall + authentication; flask-ci-secrets-on-pr high -> medium, crypto_secrets dropped;
 struts-csrf security_config dropped), 11 kept. Rules-only dev on the new labels: category F1 0.812, test recall
-80.2% (other measures unchanged, `20261120-091045_none.json`). Open test-policy
-decision: add `data_access` to `dast_zap_baseline` (not made).
+80.2% (other measures unchanged, `20261120-091045_none.json`). Test-policy decision (21 Nov, made by Ahmed Tamer's
+session at his request): `dast_zap_baseline` also runs for `data_access` (in place since plan step 2.2, now confirmed).
 
 **Holdout (45 cases), scored once with qwen3:8b (16 Nov, 3 repeats, `main` a6e3c9e, laptop RTX 5050 8 GB).**
 Do not tune on it: fixes for what it shows must be designed and measured on dev only.
@@ -438,8 +438,8 @@ fallbacks: detection 96.8%, false alarms 3.9%, category F1 0.870, risk within on
 81.2 / 74.3 (`20261120-120700_none.json`). Remaining revert misses need knowledge outside the diff.
 **Plan step 2.2 (20 Nov, test selection; Abdelrahman's step, team to review):** new deterministic flag `checks.access`
 (an access-check name such as permission / role / admin / owner / login only the old or only the new code has) triggers
-`authz_two_user_tests`; `dast_zap_baseline` is now also selected for `data_access` (the open test-policy decision: team to
-confirm). Dev 144, GLM-4.7, 3 passes, 0 fallbacks: **test recall 94.0%** (was 92.6%; target 95% not met), detection 95.7%,
+`authz_two_user_tests`; `dast_zap_baseline` is now also selected for `data_access` (confirmed 21 Nov: needed ZAP scans missed 8 -> 0, about
+0.1 runner-min more per change). Dev 144, GLM-4.7, 3 passes, 0 fallbacks: **test recall 94.0%** (was 92.6%; target 95% not met), detection 95.7%,
 false alarms 3.3%, category F1 0.864, risk within one 97.0%, $1.27 (`20261120-135124_openrouter-z-ai-glm-4.7.json`). ZAP misses
 8 -> 0; access-test misses 24 -> 26 from model variance (keystone called `not_security` this run). Rules only: test recall
 74.3 -> 80.6%, nothing else changed (`20261120-135105_none.json`).
@@ -522,6 +522,11 @@ measured. All tests: 82.6 estimated -> **12.2 measured runner-minutes** per chan
 158 dev cases (`benchmark/not_needed.py`: file and area rules, debatable tests left out, never baseline or required; guide in
 `benchmark/README.md`). New report line `unneeded tests run`, `score.py --rescore`. Rules only: 0.32 unneeded tests per case
 (1.6%); GLM-4.7 (20 Nov run rescored): 0.49 per case (2.4%), 0.33 runner-min, mostly precaution two-user / deep Semgrep / full ZAP.
+**Decisions (21 Nov, taken by Ahmed Tamer's session at his request; team can revisit):** (1) keep `dast_zap_baseline` for
+`data_access` changes: needed ZAP scans missed 8 -> 0 on dev (test recall 92.6 -> 94.0%), ZAP on harmless runs 22 -> 33 of 153,
+about 0.1 runner-min more per change; a passive scan sees what leaks in responses (errors, debug pages, cache headers on private
+data). (2) The 62 holdout cases got `not_needed_tests` labels now (from patches and existing labels only; no holdout result
+looked at), so the 17 Dec scoring has the measure; the validator now requires the label on every case.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

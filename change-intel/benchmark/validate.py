@@ -81,11 +81,10 @@ def validate_case(case_dir: Path, known_tests: set[str] | None = None) -> tuple[
         if len(set(case.required_tests)) != len(case.required_tests):
             e(f"{name}: duplicate required_tests")
 
-    # not_needed_tests (plan step 5.2): required on dev cases
+    # not_needed_tests (plan step 5.2): required on every case (holdout labelled 21 Nov, from patches only)
     nn = case.not_needed_tests
     if nn is None:
-        if case.split == "dev":
-            e(f"{name}: dev cases need labels.not_needed_tests (benchmark/not_needed.py proposes them)")
+        e(f"{name}: cases need labels.not_needed_tests (benchmark/not_needed.py proposes them)")
     elif not isinstance(nn, list) or not all(isinstance(t, str) for t in nn):
         e(f"{name}: not_needed_tests must be a list of strings")
     else:

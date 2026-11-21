@@ -326,7 +326,7 @@ def test_model_fallbacks_count_only_runs_where_the_model_gave_no_verdict():
 
 def test_unneeded_tests_are_counted_only_on_labelled_runs():
     lab = {**label(True, ["input_handling"], "high"), "not_needed_tests": ["iac_checkov", "authz_two_user_tests"]}
-    unlabelled = label(False, [], "none")                       # holdout cases may have no such label
+    unlabelled = label(False, [], "none")                       # an old results file has no such label
     m = compute_metrics([run(lab, assessment("high", ["input_handling"], ["authz_two_user_tests"])),
                          run(lab, assessment("high", ["input_handling"])),
                          run(unlabelled, assessment("none", added=["iac_checkov"]))], CAT)
@@ -352,7 +352,7 @@ def test_not_needed_labels_follow_the_rules_and_never_take_a_required_test():
     import not_needed as N
     from benchlib import load_catalogue
     cat = load_catalogue()
-    for c in load_cases(split="dev"):
+    for c in load_cases():
         nn = set(N.propose(c, cat))
         assert not nn & set(c.required_tests) and not nn & set(cat.baseline), c.id
         assert set(c.not_needed_tests or ()) == nn, f"{c.id}: label differs from benchmark/not_needed.py"
