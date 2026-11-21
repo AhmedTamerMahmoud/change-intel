@@ -101,6 +101,19 @@ authentication bypass).
 | 6.1 | Impact areas in the prompt: the model also names the area an attacker gains (a check bypassed through path tricks, headers or parsing is authentication / authorization) | dev category F1 on CVE fixes up, no other dev measure more than 1 point down; 3 passes, 0 fallbacks | - | Ahmed Tamer |
 | 6.2 | Test safety net: when the model says a change fixes or weakens a control and the change touches request filters, middleware or route guards (existing path hints), the access tests run (two-user, session; about 0.25 runner-min each, measured) | dev test recall on CVE fixes up; unneeded tests per case at most +0.2 | - | Abdelrahman |
 
+## Step 7: Generalise, with a fresh sealed holdout (added 21 Nov by plan change, at Ahmed Tamer's request; about $6)
+
+Both holdout scorings missed category F1 and test recall while dev meets them (0.871 / 97.9% on dev vs 0.741 / 86.4% on the
+holdout): the engine fits the 158 dev cases better than new code. The holdout is used up, so improving it honestly needs fresh
+unseen data. The live suite's real commits (37 advisory fixes published 6-19 Nov 2026, after the models' cutoff, and 12 benign
+commits; never tuned on, only scored once in aggregate on 19 Nov) become benchmark cases.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 7.1 | Label the live suite's commits as benchmark cases with the labelling guide (risk, categories, required and not-needed tests), from the advisory and the diff only, before any engine run on them; reversed fixes as `introduce` cases. Split **by project, decided before any result**: projects alternately (sorted by name) into dev and into a new sealed split `holdout2` | every case passes `validate.py`; no project in both splits | - | Ahmed Ibrahim |
+| 7.2 | Generalisation changes designed on dev only (the old dev plus the new dev half), never on `holdout2` | on dev: category F1 and test recall up on the new-project cases, no measure more than 1 point down | 7.1 | Ahmed Tamer |
+| 7.3 | Score `holdout2` once, GLM-4.7 and rules only, 3 passes; it replaces the final holdout number in the final report, with both shown | category F1 >= 0.80, test recall >= 90% (the plan's targets) | 7.2 | Ahmed Ibrahim |
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
