@@ -518,6 +518,10 @@ with 13 regression tests; M3 reach unchanged (14/15, 0 false "safe", `..._082714
 tests; `ci/measure/durations.py` -> `policy/measured_minutes.toml` (only `passed` / `findings` runs count). All 28 tests
 measured. All tests: 82.6 estimated -> **12.2 measured runner-minutes** per change; rules-only dev saves 9.74 of 12.23 min
 (**79.6%**, was 82.3% estimated). Small projects: large repositories scan longer.
+**Plan step 5.2 (21 Nov, Ahmed Ibrahim's step, done at the user's request, team to review):** `not_needed_tests` labels on all
+158 dev cases (`benchmark/not_needed.py`: file and area rules, debatable tests left out, never baseline or required; guide in
+`benchmark/README.md`). New report line `unneeded tests run`, `score.py --rescore`. Rules only: 0.32 unneeded tests per case
+(1.6%); GLM-4.7 (20 Nov run rescored): 0.49 per case (2.4%), 0.33 runner-min, mostly precaution two-user / deep Semgrep / full ZAP.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

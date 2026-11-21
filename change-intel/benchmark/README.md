@@ -180,7 +180,27 @@ live `policy/tests.toml`.
 | ci_actionlint_zizmor | ci_cd_pipeline | low |
 | sca_trivy (baseline) | dependencies | — |
 
-Tests added by change facts (`sast_lang_*`, `sast_bandit`, deps / container / IaC / CI triggers) have no category, so they are not part of `required_tests`; they raise "tests added per case" but not test recall, and the benchmark has no label for them yet (phase 5 adds `not_needed_tests`).
+Tests added by change facts (`sast_lang_*`, `sast_bandit`, deps / container / IaC / CI triggers) have no category, so they are not part of `required_tests`; they raise "tests added per case" but not test recall. Whether they were wasted is measured by `not_needed_tests` (below).
+
+**not_needed_tests** (plan step 5.2; required on dev cases): the catalogue tests the change clearly gives nothing to
+check, so running them is waste. Only clear cases: a debatable test is left out (neither required nor not needed).
+Never a baseline test, never a `required_tests` entry. `benchmark/not_needed.py` proposes them from two kinds of rules,
+and `benchmark/tests` checks every dev label still matches it:
+
+| rule | not needed when |
+|---|---|
+| language packs (`sast_lang_*`, `sast_bandit`) | no file of that language changed |
+| `iac_checkov` / `iac_kube_linter` / `iac_trivy_config` | no IaC file / no Kubernetes or Helm file / no IaC file and no Dockerfile changed |
+| `container_trivy_hadolint` / `container_trivy_image` | no Dockerfile / no Dockerfile and no dependency file changed |
+| `ci_actionlint_zizmor` | no GitHub workflow or action changed |
+| `sca_osv_scanner`, `sca_trivy_all`, `sca_new_packages` | no dependency manifest or lockfile changed |
+| ZAP baseline / API / full | only docs, tests, CI workflows or IaC changed (a dependency or Dockerfile change does change the running app) |
+| `dast_zap_full` | also: labelled risk below high, or `input_handling` not labelled |
+| area tests (two-user, session, deep / crypto / framework / logging Semgrep, history secrets) | the labelled categories include none of the test's areas |
+
+The report shows `unneeded tests run`: per case, the share of not-needed tests the engine selected anyway, and their
+runner-minutes (measured runtimes, `policy/measured_minutes.toml`). `score.py --rescore <results.json>` scores the
+assessments of an earlier run against today's labels without calling the engine.
 
 **notes** — what the change does to security and why the label is what it is, in plain words.
 Say when a case is a reversed fix, when a patch was trimmed (tests/docs dropped to stay under 400

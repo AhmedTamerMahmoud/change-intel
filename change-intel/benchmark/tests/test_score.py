@@ -320,3 +320,45 @@ def test_model_fallbacks_count_only_runs_where_the_model_gave_no_verdict():
             {**base, "model_fallback": True, "assessment": {"errors": ["model gave no verdict"]}},
             {**base, "assessment": {"errors": ["model x"]}}]
     assert compute_metrics(runs)["model_fallbacks"] == 2
+
+
+# --------------------------------------------------------------------------- not_needed_tests (plan step 5.2)
+
+def test_unneeded_tests_are_counted_only_on_labelled_runs():
+    lab = {**label(True, ["input_handling"], "high"), "not_needed_tests": ["iac_checkov", "authz_two_user_tests"]}
+    unlabelled = label(False, [], "none")                       # holdout cases may have no such label
+    m = compute_metrics([run(lab, assessment("high", ["input_handling"], ["authz_two_user_tests"])),
+                         run(lab, assessment("high", ["input_handling"])),
+                         run(unlabelled, assessment("none", added=["iac_checkov"]))], CAT)
+    assert m["unneeded_labelled_runs"] == 2 and m["unneeded_tests_per_case"] == 0.5
+    assert m["unneeded_selected_rate"] == 0.25                   # 1 of the 4 not-needed tests ran
+    assert compute_metrics([run(unlabelled, assessment("none"))], CAT)["unneeded_selected_rate"] is None
+
+
+def test_rescore_uses_todays_labels_without_running_the_engine(tmp_path, capsys):
+    cases = load_cases(split="dev")[:2]
+    runs = [run({**score.case_label(c), "not_needed_tests": None}, assessment("low", added=["iac_checkov"]),
+                case_id=c.id) for c in cases]
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"model": "m", "engine": "e", "split": "dev", "cases": 2, "repeat": 1, "runs": runs}),
+                   encoding="utf-8")
+    assert score.main(["--rescore", str(old)]) == 0
+    new = json.loads((tmp_path / "old_rescored.json").read_text(encoding="utf-8"))
+    assert new["metrics"]["unneeded_labelled_runs"] == 2 and new["rescored_from"] == str(old)
+    assert all(r["label"]["not_needed_tests"] is not None for r in new["runs"])
+
+
+def test_not_needed_labels_follow_the_rules_and_never_take_a_required_test():
+    import not_needed as N
+    from benchlib import load_catalogue
+    cat = load_catalogue()
+    for c in load_cases(split="dev"):
+        nn = set(N.propose(c, cat))
+        assert not nn & set(c.required_tests) and not nn & set(cat.baseline), c.id
+        assert set(c.not_needed_tests or ()) == nn, f"{c.id}: label differs from benchmark/not_needed.py"
+    facts = N.file_facts(N.patch_files("diff --git a/deploy/app.yaml b/deploy/app.yaml\n--- a/deploy/app.yaml\n"
+                                       "+++ b/deploy/app.yaml\n@@ -1 +1,3 @@\n+apiVersion: v1\n+kind: Pod\n"))
+    assert facts["iac"] and facts["kube"] and not facts["app"]
+    facts = N.file_facts(N.patch_files("diff --git a/package.json b/package.json\n--- a/package.json\n"
+                                       "+++ b/package.json\n@@ -1 +1 @@\n-a\n+b\n"))
+    assert facts["deps"] and facts["app"]          # a dependency change changes the running app: ZAP not ruled out

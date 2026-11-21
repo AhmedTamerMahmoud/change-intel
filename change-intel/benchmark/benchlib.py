@@ -69,6 +69,7 @@ class Case:
     title: str = ""
     direction: str | None = None
     extra: dict = field(default_factory=dict)
+    not_needed_tests: list[str] | None = None   # tests the change clearly gives nothing to check (plan step 5.2)
 
     @property
     def patch_path(self) -> Path:
@@ -98,6 +99,8 @@ def load_case(case_dir: Path) -> Case:
             categories=list(labels["categories"]), risk_level=labels["risk_level"],
             required_tests=list(labels["required_tests"]), notes=labels["notes"], dir=Path(case_dir),
             title=data.get("title", ""), direction=data.get("direction"),
+            not_needed_tests=(list(labels["not_needed_tests"]) if isinstance(labels.get("not_needed_tests"), list)
+                              else labels.get("not_needed_tests")),
             extra={k: v for k, v in data.items() if k not in {
                 "id", "kind", "split", "project", "source_url", "title", "direction", "labels"}},
         )
