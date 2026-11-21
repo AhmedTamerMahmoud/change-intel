@@ -499,6 +499,12 @@ lines in 6 places (agent, facts, depfix, change, live suite): fixed with a test;
 uv, Pipfile; `lockfiles.py`) and lists transitive packages with their chain (`express > body-parser > qs`); for them only
 `reachable` counts, everything else is `unknown`; same review rule (a lockfile-only PR that pulls in a vulnerable `qs` now
 requires review). 7 real projects, live OSV: 188 vulnerable transitive packages listed vs 28 direct; chain known for 187.
+**Plan step 4.1 (21 Nov, Abdelrahman's step, team to review):** whole-file reply mode: for files up to 300 lines `depfix` /
+`mitigate` ask the model for each changed file whole and compute the diff (same guard and apply checks; cut-short replies are
+never applied). GLM-4.7, 3 repeats, two runs, $0.07: depfix **39/39 twice** (was 38/39); model fixes git refused in mitigation
+11 and 5 -> **0 and 0**; mitigation 11/15 and 12/15 (target 15/15 not met): 6 misses are MT04, a step 3.3 over-reach (`reach`
+calls `yaml.safe_load` reachable through `yaml.load`'s `FullLoader` fallback, so the model rewrites safe code; open). Files
+`live_suite/results/20261121-065947_...`, `..._070304_...`, `..._070839_...`, `..._071136_...`.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
