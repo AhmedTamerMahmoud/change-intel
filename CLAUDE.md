@@ -530,6 +530,11 @@ measured. All tests: 82.6 estimated -> **12.2 measured runner-minutes** per chan
 about 0.1 runner-min more per change; a passive scan sees what leaks in responses (errors, debug pages, cache headers on private
 data). (2) The 62 holdout cases got `not_needed_tests` labels now (from patches and existing labels only; no holdout result
 looked at), so the 17 Dec scoring has the measure; the validator now requires the label on every case.
+**Nightly full scan (21 Nov, `Plan step: none`, CI; PR #26):** `ci/github/change-intel-nightly.yml` runs every catalogue test
+once a night on the whole default branch (`matrix.py --all`; `ci/full_scan_base.py` gives the change-scoped tests an empty
+base so every file and the whole history count; `ci/nightly_summary.py` fails on findings, errors or missing results).
+`nightly = false` leaves out change-only tests (`sca_new_packages`: in the first trial it vetted every package of the repo
+one by one, 40+ min). Trial on this repository: 27 tests in 3.5 min; 22 found our planted fixtures, 5 app tests skipped.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

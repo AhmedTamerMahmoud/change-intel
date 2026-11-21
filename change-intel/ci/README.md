@@ -39,6 +39,7 @@ schedule (nightly, separate workflow change-intel-depfix.yml)
 | `run_merge.py` | runs `change-intel merge-check` for this PR vs the base branch now and vs other open PRs → `merge.json` + a comment section. A finding >= medium requires review; fails closed on the base pair |
 | `run_deps.py` | runs `change-intel reach --all --changed-since BASE --model-adds-only` (the model may add evidence, never clear a review; the advisories' fix commits are fetched from GitHub and the installed versions from the registries, plan step 3.3) → `dependencies.json` + a comment section. A dependency this PR adds or changes, direct or transitive (from the lockfiles, plan step 3.4; transitive ones are `unknown` unless the project calls the vulnerable API itself), that has an advisory and is reachable (or unknown) requires review; pre-existing ones are listed only. Fails closed when the PR touches a manifest |
 | `github/change-intel-depfix.yml` + `github/example-depfix-caller.yml` | nightly dependency fixes (below) |
+| `github/change-intel-nightly.yml` + `github/example-nightly-caller.yml` | nightly full scan: every test on the whole repository (below); `full_scan_base.py`, `nightly_summary.py` |
 | `run_depfix.py` | nightly: `plan` picks the packages, `fix` runs `change-intel depfix`, else `mitigate` |
 | `propose_fix.py` | nightly: checks each produced patch again, pushes a branch and opens a DRAFT PR; runs no project code |
 | `run_test.py` | runs one catalogue test by id → `reports/<id>/result.json` (`passed`, `findings`, `not_applicable`, `skipped`, `error`). A selected app test that the repo has not configured (no app, no `authz.toml`) is `skipped`, which fails the gate unless `allow-skipped` |
@@ -112,6 +113,22 @@ Every night: `reach --all` on the default branch → for each dependency with an
 package is `reachable`, `change-intel mitigate`. Each result becomes a **draft** pull request
 (`change-intel/depfix/<pkg>-<version>` or `change-intel/mitigate/<pkg>`; skipped when that branch already exists)
 that then goes through the normal PR checks and review. Nothing is merged.
+
+## Nightly full scan
+
+Each pull request runs only the tests its change needs. Copy `github/change-intel-nightly.yml` to `.github/workflows/`
+and `github/example-nightly-caller.yml` to `.github/workflows/security-nightly.yml` to also run **every catalogue test
+once a night on the whole default branch**, so whatever the per-change selection skipped is checked within a day.
+
+- `matrix.py --all`: every catalogue test except those marked `nightly = false` (a question that only exists for a
+  change: `sca_new_packages` vets the packages a PR adds; the nightly Trivy / OSV-Scanner runs cover every dependency).
+- `full_scan_base.py`: the tests take `--base` / `--head`; for a full scan it makes, in the checkout only, an empty
+  commit and a commit with today's tree whose parents are that empty commit and the real HEAD. Every file then counts as
+  changed, Semgrep reports every finding, and gitleaks reads the whole history.
+- `nightly_summary.py`: one table of every test's result; the run fails on findings, errors or a missing result (fail
+  closed), so a red nightly means "someone look". App tests without `app-start` / `app-url` are listed as skipped.
+- Trial on this repository (`.github/workflows/nightly-full-scan-trial.yml`, 21 Nov): 27 tests in 3.5 minutes (slowest
+  Checkov, 2.8 min); 22 found the planted problems in our fixtures, the 5 app tests skipped, no error, no missing result.
 
 ## Security design
 
