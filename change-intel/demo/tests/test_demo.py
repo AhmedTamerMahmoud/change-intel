@@ -124,13 +124,22 @@ def test_setup_demo_repo_vendored_engine_and_m3(tmp_path):
     assert branches[5:] == ["demo/06-yaml-import", "demo/07-duplicate-note", "demo/08-csrf-rollout"]
     caller = (dest / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
     assert 'engine-repository: ""' in caller and 'engine-ref: ""' in caller and "engine-path: change-intel" in caller
+    wf = dest / ".github" / "workflows"
+    for name in ("change-intel.yml", "change-intel-depfix.yml", "change-intel-nightly.yml"):
+        assert (wf / name).read_bytes() == (setup_demo_repo.PROJECT / "ci" / "github" / name).read_bytes().replace(
+            b"\r\n", b"\n"), name
+    depfix = (wf / "security-depfix.yml").read_text(encoding="utf-8")
+    assert 'engine-repository: ""' in depfix and 'engine-ref: ""' in depfix and "pytest" in depfix
+    nightly = (wf / "security-nightly.yml").read_text(encoding="utf-8")
+    assert f'app-start: "{setup_demo_repo.APP_START}"' in nightly and 'app-url: "http://127.0.0.1:5000"' in nightly
+    assert (dest / "tests" / "test_app.py").is_file()                  # the dependency fixes run the app's tests
     eng = dest / "change-intel"
     for f in ("pyproject.toml", "uv.lock", "src/change_intel/engine.py", "policy/tests.toml", "ci/run_merge.py",
               "ci/run_deps.py", "ci/gate.py", "rules/check.py"):
         assert (eng / f).is_file(), f
     tracked = subprocess.run(["git", "ls-files"], cwd=dest, capture_output=True, text=True, check=True).stdout.split()
     assert not [t for t in tracked if t.startswith(("change-intel/ci/tests/", "change-intel/ci/fixtures/",
-                                                    "change-intel/ci/selftest/"))]
+                                                    "change-intel/ci/selftest/", "change-intel/ci/measure/"))]
     assert not [t for t in tracked if "__pycache__" in t or t.endswith((".pyc", ".db")) or "/.env" in t]
     # LF only, as the engine repository stores them (a Windows checkout has CRLF in its working tree)
     crlf = [t for t in tracked if t.startswith(("change-intel/", ".github/")) or t in ("README.md", ".gitignore")
@@ -154,8 +163,11 @@ def test_setup_demo_repo_vendored_engine_and_m3(tmp_path):
     assert setup_demo_repo.refresh(dest, "http://127.0.0.1:5000") is False
     (eng / "ci" / "gate.py").write_text("stale", encoding="utf-8")
     (dest / ".github" / "workflows" / "change-intel.yml").write_text("stale", encoding="utf-8")
+    setup_demo_repo.git(dest, "rm", "-q", "-r", "tests", ".github/workflows/security-nightly.yml",
+                        ".github/workflows/change-intel-nightly.yml")       # a demo repo from before 21 Nov
     setup_demo_repo.git(dest, "commit", "-qam", "an older engine copy")
     assert setup_demo_repo.refresh(dest, "http://127.0.0.1:5000") is True
+    assert (wf / "security-nightly.yml").is_file() and (dest / "tests" / "test_app.py").is_file()
     assert (eng / "ci" / "gate.py").read_text(encoding="utf-8") != "stale"
     log = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=dest, capture_output=True, text=True,
                          check=True).stdout.strip()
