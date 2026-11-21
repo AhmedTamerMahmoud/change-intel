@@ -503,8 +503,12 @@ requires review). 7 real projects, live OSV: 188 vulnerable transitive packages 
 `mitigate` ask the model for each changed file whole and compute the diff (same guard and apply checks; cut-short replies are
 never applied). GLM-4.7, 3 repeats, two runs, $0.07: depfix **39/39 twice** (was 38/39); model fixes git refused in mitigation
 11 and 5 -> **0 and 0**; mitigation 11/15 and 12/15 (target 15/15 not met): 6 misses are MT04, a step 3.3 over-reach (`reach`
-calls `yaml.safe_load` reachable through `yaml.load`'s `FullLoader` fallback, so the model rewrites safe code; open). Files
+calls `yaml.safe_load` reachable through `yaml.load`'s `FullLoader` fallback, so the model rewrites safe code). Files
 `live_suite/results/20261121-065947_...`, `..._070304_...`, `..._070839_...`, `..._071136_...`.
+*MT04 fixed the same day:* the fix-commit walk is argument-aware for Python (a name used only in an `if P is None:` fallback
+reaches only callers that leave P out; `Cls.method(...)` is not a module function of the same name). M3 reach rules only:
+right 14/15 (was 13/15), 0 false "safe", only RC02 changed (`..._074651_m3_none`). **Mitigation 15/15 and 15/15** (GLM, 3
+repeats, `..._080114_...`, `..._080705_...`): **step 4.1 targets met.** Rules-only dev unchanged. Step 4 cost about $0.10.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
