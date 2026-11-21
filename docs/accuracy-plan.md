@@ -12,7 +12,7 @@ fixes and the time-saved number. Work outside the plan (CI plumbing, demos, docs
    its numbers are the baseline every later step is measured against.
 3. **Method** (from CLAUDE.md section 5, unchanged):
    - design and tune on `dev` only; never look at holdout results while tuning;
-   - score the holdout **once per milestone** (M3 on 21 Nov, moved from 17 Dec by team agreement; final on 31 Dec), with 3 repeats, and never change
+   - score the holdout **once per milestone** (M3 on 21 Nov, moved from 17 Dec by team agreement; final on 21 Nov, moved from 31 Dec by team agreement at management's request), with 3 repeats, and never change
      anything because of what it shows before the next milestone;
    - repeat every model run 3 times, with 0 model fallbacks (otherwise the run does not measure the model);
    - do not tune prompts or rules on the live suite, the M3 suite, the feature pack or the demo repo. A miss found
@@ -106,11 +106,14 @@ authentication bypass).
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
 moves from 17 Dec to 21 Nov, because every step of this plan is done. It is the only holdout scoring before the final one
 on 31 Dec; nothing may be tuned on what it shows. Work after it that changes accuracy needs a new plan step (dev only).
+Plan change 21 Nov 2026, second (team agreement at management's request, reported by Ahmed Tamer): the final scoring also moves
+to 21 Nov, after step 6. It is the last holdout scoring: after it no unseen-data measurement is left, and later changes can
+only be measured on dev.
 
 | When | What | Budget |
 |---|---|---|
 | M3, 21 Nov (moved from 17 Dec, team agreement 21 Nov: the plan's steps were all done) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` at that day (commit recorded in the progress log) | about $1 |
-| Final, 31 Dec | GLM-4.7 and rules only on the holdout, 3 passes; final benchmark report | about $1 |
+| Final, 21 Nov (moved from 31 Dec: team agreement at management's request, after step 6) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` that day; final benchmark report | about $1 |
 
 Total budget for this plan: about $20 of the remaining ~$90.
 

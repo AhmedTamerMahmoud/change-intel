@@ -11,7 +11,7 @@ Last updated: 21 Nov 2026.
 > - **Claude sessions:** before you change prompts, rules, categories, test triggers, the catalogue, the
 >   benchmark or the merge / dependency / fix logic, name the plan step it belongs to. If it belongs to no step,
 >   or to a step whose dependencies are not done, stop and ask the user; do not start it on your own.
-> - Method: tune on `dev` only; the holdout is scored once per milestone (M3 moved to 21 Nov by team agreement, final 31 Dec), never used for tuning;
+> - Method: tune on `dev` only; the holdout is scored once per milestone (M3 and final both moved to 21 Nov by team agreement; no scoring left after that), never used for tuning;
 >   3 repeats per model run; misses found in the live suite, M3 suite, feature pack or demo repo become new dev
 >   cases from other projects before anything is changed.
 > - Record each finished item in the plan's progress log and in section 6.
@@ -575,7 +575,8 @@ done or recorded in section 6.
    three workflows and the app's tests; GLM preview of the 7 open PRs on 21 Nov in the runbook): the PR pipeline with the current code, the nightly depfix job (first real run of the
    `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
    public repo (or Enterprise), so the approval itself is not shown yet.
-4. **M3 holdout scoring: done 21 Nov** (section 6). Never tune on it. The next and last holdout scoring is the final one, 31 Dec.
+4. **M3 holdout scoring: done 21 Nov** (section 6). Never tune on it. The final holdout scoring also moved to 21 Nov
+   (team agreement at management's request), after step 6: the last one; no unseen-data measurement is left after it.
    Improving the two missed holdout targets (category F1, test recall) needs a new plan step designed on dev only.
 5. **31 Dec: final report and setup guide** (from the plan's progress log and section 6), and the live demo on unseen PRs.
 
