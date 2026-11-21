@@ -1,0 +1,147 @@
+"""Measured test durations from GitHub Actions (plan step 5.1).
+
+    # 1. collect: one record per test job of the given workflow runs (job wall time, the `Run test` step, the
+    #    test's own status from the result ci/run_test.py prints in the job log)
+    python3 ci/measure/durations.py collect --repo OWNER/REPO --workflow "measure tests" --out samples.json
+    # 2. write: the median per test from one or more sample files -> policy/measured_minutes.toml
+    python3 ci/measure/durations.py write samples.json demo-samples.json --out policy/measured_minutes.toml
+
+A run counts only when the test really scanned something: status `passed` or `findings` in its result. An
+`error`, `skipped` or `not_applicable` run (nothing to scan, a crashed tool) is not a timing of the test. The minutes
+are the median wall time of the whole job (checkout, tool install, the scan, upload): what a pipeline pays. Needs
+the `gh` CLI with read access to the repository's Actions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+JOB_NAME = re.compile(r"(?:added|baseline|measure):\s*([a-z0-9_]+)(?:\s*#\d+)?$")
+COUNTED = ("passed", "findings")
+
+
+def gh(path: str, raw: bool = False):
+    r = subprocess.run(["gh", "api", path], capture_output=True, check=True)
+    return r.stdout if raw else json.loads(r.stdout)
+
+
+def _t(s: str) -> datetime:
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def _pages(path: str, key: str) -> list[dict]:
+    out, page = [], 1
+    while True:
+        sep = "&" if "?" in path else "?"
+        batch = gh(f"{path}{sep}per_page=100&page={page}").get(key, [])
+        out += batch
+        if len(batch) < 100:
+            return out
+        page += 1
+
+
+RESULT_LINE = re.compile(r'^\S*\s*(\{"(?:id|test)".*"status":\s*"([a-z_]+)".*\})\s*$', re.M)
+
+
+def _status(repo: str, job_id: int, tid: str) -> str:
+    """The test's status from the result JSON that ci/run_test.py prints into the job log ('unknown' if none). The log
+    is read rather than the result.json artifact: artifact downloads go to a separate storage host."""
+    try:
+        log = gh(f"repos/{repo}/actions/jobs/{job_id}/logs", raw=True).decode("utf-8", "replace")
+    except subprocess.CalledProcessError:
+        return "unknown"
+    for m in RESULT_LINE.finditer(log):
+        try:
+            res = json.loads(m.group(1))
+        except ValueError:
+            continue
+        if tid in (res.get("id"), res.get("test")):
+            return res.get("status", "unknown")
+    return "unknown"
+
+
+def collect(repo: str, workflow: str, runs: list[int] | None = None) -> list[dict]:
+    if runs is None:
+        runs = [r["id"] for r in _pages(f"repos/{repo}/actions/runs", "workflow_runs")
+                if r["name"] == workflow and r["status"] == "completed"]
+    samples = []
+    for run_id in runs:
+        for j in _pages(f"repos/{repo}/actions/runs/{run_id}/jobs", "jobs"):
+            m = JOB_NAME.search(j["name"])
+            if not m or not j.get("started_at") or not j.get("completed_at") or j["conclusion"] in ("skipped",
+                                                                                                    "cancelled"):
+                continue
+            tid = m.group(1)
+            step = next((s for s in j["steps"] if s["name"] == "Run test" and s.get("started_at")), None)
+            samples.append({"repo": repo, "run": run_id, "job": j["id"], "test": tid, "conclusion": j["conclusion"],
+                            "status": _status(repo, j["id"], tid),
+                            "job_seconds": (_t(j["completed_at"]) - _t(j["started_at"])).total_seconds(),
+                            "run_seconds": (_t(step["completed_at"]) - _t(step["started_at"])).total_seconds()
+                            if step and step.get("completed_at") else None,
+                            "date": j["started_at"][:10]})
+    return samples
+
+
+def medians(samples: list[dict]) -> dict[str, dict]:
+    by: dict[str, list[dict]] = {}
+    for s in samples:
+        if s["status"] in COUNTED:
+            by.setdefault(s["test"], []).append(s)
+    out = {}
+    for tid, ss in sorted(by.items()):
+        out[tid] = {"minutes": round(statistics.median(s["job_seconds"] for s in ss) / 60, 2),
+                    "scan_minutes": round(statistics.median(s["run_seconds"] for s in ss
+                                                            if s["run_seconds"] is not None) / 60, 2),
+                    "runs": len(ss), "source": ", ".join(sorted({s["repo"] for s in ss})),
+                    "dates": f"{min(s['date'] for s in ss)} to {max(s['date'] for s in ss)}"}
+    return out
+
+
+def render(med: dict[str, dict]) -> str:
+    lines = ["# Measured test durations on GitHub-hosted ubuntu runners (plan step 5.1). Generated by",
+             "# ci/measure/durations.py; do not edit by hand.",
+             "#   minutes       median wall time of the whole test job (checkout, tool install, scan, upload)",
+             "#   scan_minutes  median of the `Run test` step alone",
+             "#   runs          job runs counted (status passed or findings; errors and not_applicable are left out)",
+             "# The engine and the benchmark use `minutes`; a test without an entry keeps its `est_minutes` estimate.",
+             "# Measured on small projects (the demo app and ci/measure's sample): a large repository takes longer.",
+             ""]
+    for tid, m in med.items():
+        lines += [f"[tests.{tid}]", f"minutes = {m['minutes']}", f"scan_minutes = {m['scan_minutes']}",
+                  f"runs = {m['runs']}", f'source = "{m["source"]}"', f'dates = "{m["dates"]}"', ""]
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("collect")
+    c.add_argument("--repo", required=True)
+    c.add_argument("--workflow", required=True, help="workflow name, e.g. 'measure tests'")
+    c.add_argument("--run", type=int, action="append", help="only these run ids")
+    c.add_argument("--out", required=True)
+    w = sub.add_parser("write")
+    w.add_argument("samples", nargs="+")
+    w.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    if a.cmd == "collect":
+        samples = collect(a.repo, a.workflow, a.run)
+        Path(a.out).write_text(json.dumps(samples, indent=1) + "\n", encoding="utf-8")
+        print(f"{len(samples)} job records from {a.repo}", file=sys.stderr)
+        return 0
+    samples = [s for f in a.samples for s in json.loads(Path(f).read_text(encoding="utf-8"))]
+    med = medians(samples)
+    Path(a.out).write_text(render(med), encoding="utf-8")
+    print(f"{len(med)} tests measured -> {a.out}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

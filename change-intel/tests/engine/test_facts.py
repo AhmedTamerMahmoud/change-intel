@@ -268,7 +268,26 @@ def test_every_catalogue_test_has_an_estimated_runtime():
     missing = [t for t in cat.tests.values() if t.est_minutes <= 0]
     assert missing == [], [t.id for t in missing]
     assert cat.minutes(cat.baseline) < cat.all_minutes()
-    assert cat.minutes(["sast_semgrep", "sast_semgrep", "no_such_test"]) == cat.tests["sast_semgrep"].est_minutes
+    assert cat.minutes(["sast_semgrep", "sast_semgrep", "no_such_test"]) == cat.tests["sast_semgrep"].runtime_minutes
+
+
+def test_measured_minutes_replace_the_estimate_and_a_broken_file_is_ignored(tmp_path):
+    from change_intel.policy import load_catalogue as load
+    (tmp_path / "tests.toml").write_text(POLICY_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+    est = load(tmp_path / "tests.toml")
+    assert est.measured() == [] and est.minutes(["sast_semgrep"]) == est.tests["sast_semgrep"].est_minutes
+    (tmp_path / "measured_minutes.toml").write_text("[tests.sast_semgrep]\nminutes = 0.3\n", encoding="utf-8")
+    cat = load(tmp_path / "tests.toml")
+    assert cat.measured() == ["sast_semgrep"] and cat.minutes(["sast_semgrep"]) == 0.3
+    (tmp_path / "measured_minutes.toml").write_text("not toml [", encoding="utf-8")
+    assert load(tmp_path / "tests.toml").measured() == []
+
+
+def test_every_catalogue_test_has_a_measured_runtime():
+    """Plan step 5.1: policy/measured_minutes.toml (ci/measure/durations.py) covers the whole catalogue."""
+    cat = load_catalogue(POLICY_FILE)
+    assert cat.measured() == sorted(cat.tests)
+    assert all(t.runtime_minutes == t.measured_minutes for t in cat.tests.values())
 
 
 # ---------------------------------------------------------------- direction of a change (plan step 2.3)

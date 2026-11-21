@@ -236,10 +236,11 @@ class Catalogue:
     baseline: tuple[str, ...]
     tests: dict[str, tuple[tuple[str, ...], str]]  # id -> (categories, min_risk)
     source: str
-    est_minutes: dict[str, float] = field(default_factory=dict)   # id -> estimated runtime (not measured)
+    est_minutes: dict[str, float] = field(default_factory=dict)   # id -> runtime: measured median, else estimate
+    measured: frozenset = frozenset()                             # ids whose runtime is measured (plan step 5.1)
 
     def minutes(self, ids) -> float:
-        """Estimated runtime of these tests run one after another (unknown ids count as 0)."""
+        """Runtime of these tests run one after another (unknown ids count as 0)."""
         return round(sum(self.est_minutes.get(i, 0.0) for i in set(ids)), 2)
 
     def all_minutes(self) -> float:
@@ -253,17 +254,19 @@ class Catalogue:
                       and risk_rank(min_risk if min_risk in RISK_LEVELS else "none") <= risk_rank(risk))
 
 
-def _parse_catalogue(text: str, source: str) -> Catalogue:
+def _parse_catalogue(text: str, source: str, measured: dict[str, float] | None = None) -> Catalogue:
+    """`measured`: {id: measured median minutes} (policy/measured_minutes.toml); it replaces the estimate."""
     data = tomllib.loads(text)
+    measured = measured or {}
     tests = {}
     minutes = {}
     for tid, spec in (data.get("tests") or {}).items():
         tests[tid] = (tuple(spec.get("categories", [])), spec.get("min_risk", "none"))
-        minutes[tid] = max(0.0, float(spec.get("est_minutes", 0.0) or 0.0))
+        minutes[tid] = measured[tid] if tid in measured else max(0.0, float(spec.get("est_minutes", 0.0) or 0.0))
     baseline = tuple(data.get("baseline", ()))
     for b in baseline:
         tests.setdefault(b, ((), "none"))
-    return Catalogue(baseline, tests, source, minutes)
+    return Catalogue(baseline, tests, source, minutes, frozenset(t for t in measured if t in tests))
 
 
 def load_catalogue() -> Catalogue:
@@ -271,7 +274,12 @@ def load_catalogue() -> Catalogue:
     policy = PROJECT_DIR / "policy" / "tests.toml"
     if policy.is_file():
         try:
-            return _parse_catalogue(policy.read_text(encoding="utf-8"), str(policy))
+            from change_intel.policy import MEASURED_FILE, load_measured
+            measured = load_measured(policy.parent / MEASURED_FILE)
+        except ImportError:
+            measured = {}
+        try:
+            return _parse_catalogue(policy.read_text(encoding="utf-8"), str(policy), measured)
         except tomllib.TOMLDecodeError:
             pass
     try:

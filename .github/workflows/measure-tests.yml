@@ -1,0 +1,95 @@
+# Measure how long every catalogue test takes on a GitHub-hosted runner (plan step 5.1).
+#
+# Runs each test that needs no running app 3 times on a small sample project (ci/measure/build_sample.py: every
+# self-test case plus a workflow, Terraform, manifests and Python code), with the same steps as the real test job
+# in ci/github/change-intel.yml. The tests that need an app (ZAP, two-user, session) are measured from the demo
+# repository's pull-request runs instead. ci/measure/durations.py reads the job times from GitHub and writes
+# policy/measured_minutes.toml.
+#
+# Runs no pull-request code with secrets: read-only token, no secrets, nothing published but the reports.
+name: measure tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: "runs per test"
+        default: "3"
+  pull_request:
+    paths: [".github/workflows/measure-tests.yml", "change-intel/ci/measure/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: change-intel/policy
+          persist-credentials: false
+      - name: Tests to measure
+        id: matrix
+        env:
+          REPEATS: ${{ inputs.repeats || '3' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, tomllib
+          tests = tomllib.load(open("change-intel/policy/tests.toml", "rb"))["tests"]
+          n = max(1, min(5, int(os.environ.get("REPEATS") or 3)))
+          ids = [t for t, spec in tests.items() if not spec.get("needs_app")]
+          print("matrix=" + json.dumps({"include": [{"id": t, "repeat": r} for t in ids for r in range(1, n + 1)]}))
+          PY
+
+  measure:
+    name: "measure: ${{ matrix.id }} #${{ matrix.repeat }}"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out the engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: engine
+          sparse-checkout: change-intel
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Build the sample project
+        id: sample
+        run: python3 engine/change-intel/ci/measure/build_sample.py target >> "$GITHUB_OUTPUT"
+      - name: Install pinned tools
+        env:
+          TEST_ID: ${{ matrix.id }}
+        run: python3 engine/change-intel/ci/install_tools.py --for-test "$TEST_ID" --github-path "$GITHUB_PATH"
+      - name: Run test
+        env:
+          TEST_ID: ${{ matrix.id }}
+          BASE: ${{ steps.sample.outputs.base }}
+          HEAD: ${{ steps.sample.outputs.head }}
+        run: |
+          python3 engine/change-intel/ci/run_test.py "$TEST_ID" --target target --reports "reports/$TEST_ID" \
+            --base "$BASE" --head "$HEAD" --timeout 1500 --no-fail-on-findings
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-${{ matrix.id }}-${{ matrix.repeat }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
