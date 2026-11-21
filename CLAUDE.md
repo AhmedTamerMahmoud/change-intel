@@ -541,6 +541,12 @@ test recall 87.1%**, guard 100%, same risk in all runs 91.9%, 80.4% of test time
 (`benchmark/results/20261121-163840_openrouter-z-ai-glm-4.7.json`). Misses the targets on category F1 (0.80) and test recall (90%);
 weakest on real CVE fixes (raised 87.5%, category F1 0.69, test recall 79.5%). Rules only: 38.7 / 0.0 / 0.649 / 72.6 / 71.4
 (`..._163833_none.json`). Next holdout scoring: final, 31 Dec.
+**Plan step 6 (21 Nov, added by plan change after the M3 scoring; designed on dev only):** 6.1 the prompt asks the model also
+for the area an attacker gains (an auth check bypassed through parsing / paths is authentication / authorization too); 6.2 a
+fix or weakening at high risk or more always adds the two-user access test (code, `guard.py`). GLM-4.7, dev 158, 3 passes, 0
+fallbacks, $0.72: detection 96.0%, false alarms 2.9%, category F1 0.871 (was 0.866), risk within one 97.3%, **test recall
+97.9%** (was 96.3%), unneeded tests 0.64 per case (was 0.49); CVE fixes: category F1 0.811 (0.804), test recall 96.5% (94.0%).
+File `benchmark/results/20261121-step6_openrouter-z-ai-glm-4.7_3pass_rescored.json`. Unseen-data effect: final holdout, 31 Dec.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
