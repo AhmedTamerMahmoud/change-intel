@@ -11,6 +11,9 @@ DEST must not exist (or be empty). Result:
       .change-intel/authz.toml                             users + checks for the two-user harness
       .github/workflows/change-intel.yml                   reusable workflow (from ci/github/)
       .github/workflows/security.yml                       caller (from ci/github/example-caller.yml)
+      .github/workflows/change-intel-depfix.yml            nightly dependency fixes + caller security-depfix.yml
+      .github/workflows/change-intel-nightly.yml           nightly full scan + caller security-nightly.yml
+      tests/                                               the app's own tests (the dependency fixes run them)
       change-intel/                                        with --vendor-engine: a copy of the engine
       README.md
     branches: main, demo/01-benign, demo/02-dependency-bump, demo/03-authz-removal, demo/04-dockerfile-change,
@@ -51,7 +54,7 @@ GIT_ID = ["-c", "user.name=change-intel-demo", "-c", "user.email=demo@change-int
 # what the CI workflow needs from the engine; never tests, fixtures, results, caches or local secrets (.env)
 ENGINE_PARTS = ("pyproject.toml", "uv.lock", "README.md", "SPEC.md", "src", "rules", "policy", "ci")
 ENGINE_SKIP = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache", ".env", ".env.*", "*.db",
-                                     "tests", "fixtures", "selftest", "results")
+                                     "tests", "fixtures", "selftest", "results", "measure")
 
 README = """# Notes: change-intel demo target
 
@@ -110,9 +113,45 @@ def to_lf(path: Path) -> None:
                 f.write_bytes(data.replace(b"\r\n", b"\n"))
 
 
-def copy_workflow(wf: Path) -> None:
-    shutil.copyfile(PROJECT / "ci" / "github" / "change-intel.yml", wf / "change-intel.yml")
-    to_lf(wf / "change-intel.yml")
+APP_START = "python3 -m pip install --quiet -r requirements.txt && python3 app.py"
+WORKFLOWS = ("change-intel.yml", "change-intel-depfix.yml", "change-intel-nightly.yml")
+
+
+def _set(text: str, key: str, value: str) -> str:
+    """Set `key: value` (every occurrence, keeping indentation and any trailing comment out)."""
+    return re.sub(rf"(?m)^(\s+{re.escape(key)}:).*$", lambda m: f"{m.group(1)} {value}", text)
+
+
+def depfix_caller_yaml(engine_repo: str, engine_ref: str) -> str:
+    text = (PROJECT / "ci" / "github" / "example-depfix-caller.yml").read_text(encoding="utf-8")
+    text = _set(text, "engine-repository", engine_repo or '""')
+    return _set(text, "engine-ref", engine_ref or '""')
+
+
+def nightly_caller_yaml(app_url: str) -> str:
+    text = (PROJECT / "ci" / "github" / "example-nightly-caller.yml").read_text(encoding="utf-8")
+    text = _set(text, "app-start", f'"{APP_START}"')
+    return _set(text, "app-url", f'"{app_url}"')
+
+
+def install_workflows(dest: Path, engine_repo: str, engine_ref: str, app_url: str) -> None:
+    """The three reusable workflows and their callers: PR checks, nightly dependency fixes, nightly full scan."""
+    wf = dest / ".github" / "workflows"
+    wf.mkdir(parents=True, exist_ok=True)
+    for name in WORKFLOWS:
+        shutil.copyfile(PROJECT / "ci" / "github" / name, wf / name)
+        to_lf(wf / name)
+    for name, text in (("security.yml", caller_yaml(engine_repo, engine_ref, app_url)),
+                       ("security-depfix.yml", depfix_caller_yaml(engine_repo, engine_ref)),
+                       ("security-nightly.yml", nightly_caller_yaml(app_url))):
+        (wf / name).write_text(text, encoding="utf-8", newline="\n")
+
+
+def copy_app_tests(dest: Path) -> None:
+    """The app's own tests (new files only: the demo PRs change the app, never its tests)."""
+    src = DEMO / "app" / "tests"
+    shutil.copytree(src, dest / "tests", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    to_lf(dest / "tests")
 
 
 def vendor_engine(dest: Path) -> None:
@@ -134,10 +173,9 @@ def refresh(dest: Path, app_url: str) -> bool:
         raise SystemExit(f"error: {dest} is not a demo repository made with --vendor-engine")
     shutil.rmtree(dest / "change-intel")
     vendor_engine(dest)
-    wf = dest / ".github" / "workflows"
-    copy_workflow(wf)
-    (wf / "security.yml").write_text(caller_yaml("", "", app_url), encoding="utf-8", newline="\n")
-    git(dest, "add", "-A", "change-intel", ".github")
+    install_workflows(dest, "", "", app_url)
+    copy_app_tests(dest)
+    git(dest, "add", "-A", "change-intel", ".github", "tests")
     if not git(dest, "status", "--porcelain"):
         return False
     git(dest, "commit", "-q", "-m", "Update the change-intel engine and workflows")
@@ -156,10 +194,7 @@ def build(dest: Path, engine_repo: str, engine_ref: str, app_url: str, *, vendor
         raise SystemExit("error: bad --engine-ref")
     shutil.copytree(DEMO / "app", dest, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.db"))
-    wf = dest / ".github" / "workflows"
-    wf.mkdir(parents=True)
-    copy_workflow(wf)
-    (wf / "security.yml").write_text(caller_yaml(engine_repo, engine_ref, app_url), encoding="utf-8", newline="\n")
+    install_workflows(dest, engine_repo, engine_ref, app_url)
     readme = README + (README_M3 if m3 else "") + README_END + (README_VENDOR if vendor else "")
     (dest / "README.md").write_text(readme, encoding="utf-8", newline="\n")
     (dest / ".gitignore").write_text("__pycache__/\n*.pyc\n*.db\nreports/\n.env\n", encoding="utf-8", newline="\n")

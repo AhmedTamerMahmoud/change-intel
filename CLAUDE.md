@@ -558,8 +558,9 @@ done or recorded in section 6.
    Ibrahim (5.2, the holdout's `not_needed_tests` labels).
 2. **Nightly full scan** (`ci/github/change-intel-nightly.yml`, PR #26): every catalogue test once a night on the whole
    default branch, so whatever the per-change selection skipped is checked within a day. Install it in the demo repo.
-3. **Demo rehearsal on the demo repo with GLM-4.7** (`abdelrahman-eladwy/change-intel-demo`, needs its
-   `OPENROUTER_API_KEY` secret): the PR pipeline with the current code, the nightly depfix job (first real run of the
+3. **Demo rehearsal on the demo repo with GLM-4.7**, step by step in `change-intel/demo/REHEARSAL.md` (needs push access to
+   `abdelrahman-eladwy/change-intel-demo` and its `OPENROUTER_API_KEY` secret; `setup_demo_repo.py --refresh` now installs all
+   three workflows and the app's tests; GLM preview of the 7 open PRs on 21 Nov in the runbook): the PR pipeline with the current code, the nightly depfix job (first real run of the
    `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
    public repo (or Enterprise), so the approval itself is not shown yet.
 4. **17 Dec: holdout scoring**, once: GLM-4.7, 3 repeats, 0 fallbacks (about $1); rules only too. Never tune on it.
