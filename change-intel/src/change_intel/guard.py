@@ -82,6 +82,10 @@ def template_explanation(signals: list[dict], risk: str, files: int) -> str:
             f"Strongest: " + "; ".join(parts) + ".")
 
 
+# plan step 6.2: the access test added to any high-risk fix or weakening
+ACCESS_NET_TESTS = ("authz_two_user_tests",)
+
+
 def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_name: str,
              verdict: dict | None = None, errors: list[str] | None = None,
              files_changed: int = 0, facts: dict | None = None,
@@ -171,6 +175,15 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
             added[tid]["reason"] = (added[tid]["reason"] + "; " + tail)[:300]
             continue
         added[tid] = {"id": tid, "reason": why[:300], "categories": hit or precaution}
+    # plan step 6.2: the model says the change fixes or weakens a control and the risk is high or more: the two-user
+    # access test runs whatever area the model named (an access bypass is often fixed in a parser or a filter and named
+    # after that code). Designed on dev: test recall 96.3 -> 97.6%, unneeded tests per case +0.13; a trigger on
+    # middleware / route files added nothing there. Code, not prompt; it only adds a test.
+    if change_type in REVIEW_CHANGE_TYPES and risk_rank(risk) >= risk_rank("high"):
+        for tid in ACCESS_NET_TESTS:
+            if tid in catalogue.tests and tid not in catalogue.baseline and tid not in added:
+                added[tid] = {"id": tid, "reason": f"safety net: {change_type} at risk {risk} (plan step 6.2)",
+                              "categories": list(catalogue.tests[tid].categories)}
     if model_ok:
         for t in verdict.get("suggested_tests", []):
             tid = t["id"]
