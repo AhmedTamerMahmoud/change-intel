@@ -228,6 +228,8 @@ def lint_repo(tmp_path: Path) -> Path:
     shutil.copy(SELF_TEST, wf / "change-intel-ci.yml")
     shutil.copy(CI_DIR / "github" / "change-intel-depfix.yml", wf / "change-intel-depfix.yml")
     shutil.copy(CI_DIR / "github" / "example-depfix-caller.yml", wf / "security-depfix.yml")
+    shutil.copy(CI_DIR / "github" / "change-intel-nightly.yml", wf / "change-intel-nightly.yml")
+    shutil.copy(CI_DIR / "github" / "example-nightly-caller.yml", wf / "security-nightly.yml")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=False)
     return tmp_path
 

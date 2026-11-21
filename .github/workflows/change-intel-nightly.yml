@@ -1,0 +1,194 @@
+# Security Change Intelligence: nightly full scan (reusable workflow).
+#
+# Every pull request runs only the tests its change needs (change-intel.yml). This workflow runs EVERY catalogue
+# test once on the whole repository, so whatever the per-change selection skipped is still checked within a day,
+# and repository-wide checks (full git history for secrets, every Dockerfile, every manifest) run regularly.
+#
+# Install: copy this file to .github/workflows/change-intel-nightly.yml and call it on a schedule, see
+# ci/github/example-nightly-caller.yml.
+#
+# Jobs:
+#   plan     the commit to scan and the matrix of every catalogue test (ci/matrix.py --all)
+#   scan     one job per test, the same steps as change-intel.yml's test jobs, on a full-scan base
+#            (ci/full_scan_base.py: an empty commit, so every file and the whole history count as new)
+#   summary  one table of every test's result (ci/nightly_summary.py); the run fails when a test found something,
+#            errored or left no result, so a red nightly means "someone look"
+#
+# Security design: scheduled / manual trigger only, so it scans the default branch, never a pull request; read-only
+# token; no secrets except an optional engine-token for a private engine repository; every action pinned to a full
+# commit SHA; persist-credentials: false; values reach shell scripts through env variables only.
+
+name: change-intel nightly
+
+on:
+  workflow_call:
+    inputs:
+      engine-repository:
+        description: "owner/repo that holds the engine (change-intel/). Empty = this repository at the scanned commit."
+        type: string
+        default: ""
+      engine-ref:
+        description: "Branch, tag or SHA of engine-repository. Empty = the scanned commit (same repo) or default branch."
+        type: string
+        default: ""
+      engine-path:
+        description: "Folder of the engine inside engine-repository."
+        type: string
+        default: "change-intel"
+      app-start:
+        description: "Shell command that starts the app for the ZAP / two-user / session tests. Empty = those are skipped."
+        type: string
+        default: ""
+      app-url:
+        description: "URL where the started app answers, e.g. http://127.0.0.1:5000"
+        type: string
+        default: ""
+    secrets:
+      engine-token:
+        description: "Read-only token for a private engine-repository."
+        required: false
+
+permissions: {}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      sha: ${{ steps.refs.outputs.sha }}
+      engine_repo: ${{ steps.refs.outputs.engine_repo }}
+      engine_ref: ${{ steps.refs.outputs.engine_ref }}
+      engine_dir: ${{ steps.refs.outputs.engine_dir }}
+    steps:
+      - name: Resolve refs
+        id: refs
+        env:
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          IN_REPO: ${{ inputs.engine-repository }}
+          IN_REF: ${{ inputs.engine-ref }}
+          IN_PATH: ${{ inputs.engine-path }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad commit SHA"; exit 1; }
+          if [ -n "$IN_REPO" ]; then repo="$IN_REPO"; ref="$IN_REF"; else repo="$REPO"; ref="${IN_REF:-$SHA}"; fi
+          [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::bad engine-repository"; exit 1; }
+          [[ "$ref" =~ ^[A-Za-z0-9_./-]*$ ]] || { echo "::error::bad engine-ref"; exit 1; }
+          [[ "$IN_PATH" =~ ^[A-Za-z0-9_./-]+$ && "$IN_PATH" != *..* ]] || { echo "::error::bad engine-path"; exit 1; }
+          {
+            echo "sha=$SHA"
+            echo "engine_repo=$repo"
+            echo "engine_ref=$ref"
+            echo "engine_dir=engine/$IN_PATH"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check out the engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.refs.outputs.engine_repo }}
+          ref: ${{ steps.refs.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Every catalogue test
+        id: matrix
+        env:
+          ENGINE_DIR: ${{ steps.refs.outputs.engine_dir }}
+        run: python3 "$ENGINE_DIR/ci/matrix.py" --all --github-output "$GITHUB_OUTPUT"
+
+  scan:
+    name: "nightly: ${{ matrix.id }}"
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: target
+          fetch-depth: ${{ matrix.fetch_depth }}
+          persist-credentials: false
+      - name: Check out the engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Full-scan base
+        id: refs
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+        run: python3 "$ENGINE_DIR/ci/full_scan_base.py" target >> "$GITHUB_OUTPUT"
+      - name: Install pinned tools
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          TEST_ID: ${{ matrix.id }}
+        run: python3 "$ENGINE_DIR/ci/install_tools.py" --for-test "$TEST_ID" --github-path "$GITHUB_PATH"
+      - name: Run test
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          TEST_ID: ${{ matrix.id }}
+          BASE: ${{ steps.refs.outputs.base }}
+          HEAD: ${{ steps.refs.outputs.head }}
+          APP_START: ${{ inputs.app-start }}
+          APP_URL: ${{ inputs.app-url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 "$ENGINE_DIR/ci/run_test.py" "$TEST_ID" --target target --reports "reports/$TEST_ID" \
+            --base "$BASE" --head "$HEAD" --app-start "$APP_START" --app-url "$APP_URL" \
+            --timeout 5100 --no-fail-on-findings --allow-skipped
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-nightly-${{ matrix.id }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+  summary:
+    name: nightly summary
+    needs: [plan, scan]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.engine_repo }}
+          ref: ${{ needs.plan.outputs.engine_ref }}
+          token: ${{ secrets.engine-token || github.token }}
+          path: engine
+          sparse-checkout: ${{ inputs.engine-path }}
+          persist-credentials: false
+      - name: Download every result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: change-intel-nightly-*
+          path: results
+      - name: Summary
+        env:
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+        run: python3 "$ENGINE_DIR/ci/nightly_summary.py" --results results --summary "$GITHUB_STEP_SUMMARY"
