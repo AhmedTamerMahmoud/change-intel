@@ -600,6 +600,7 @@ class Proposal:
     reply: str = ""
     whole: bool = False
     problem: str = ""
+    files: dict[str, str] | None = None    # whole-file mode: the new text of each changed file (written as is)
 
 
 def whole_file_mode(wt: Path, files: list[str], max_lines: int = WHOLE_FILE_MAX_LINES,
@@ -694,9 +695,39 @@ def proposal_from_reply(text: str | None, wt: Path, shown: list[str], whole: boo
         if problem:
             return Proposal(None, text or "", True, problem)
         if files is not None:
-            return Proposal(diff_for_files(wt, files) or None, text or "", True)
+            changed = {p: t for p, t in files.items() if t != _read_or_none(wt / p)}
+            return Proposal(diff_for_files(wt, changed) or None, text or "", True, files=changed or None)
     patch = _diff_from_reply(text)
     return Proposal(fix_phantom_context(fix_paths(patch, wt, candidates), wt) if patch else None, text or "", False)
+
+
+def apply_proposal(prop: Proposal, wt: Path) -> str:
+    """Apply a guarded answer to the worktree: '' when applied, else why not (nothing is left changed).
+
+    Whole files are written byte for byte (the diff was made from exactly this text; piping it to `git apply` would
+    let Windows text pipes turn a CRLF file's `\r\n` into `\r\r\n`). A model diff goes through `git apply --check`
+    and the placement check first. Either way, a change that drops an import the file still uses is undone."""
+    patch = prop.patch or ""
+    if prop.files is not None:
+        old = {p: (wt / p).read_bytes() for p in prop.files}
+        before = {p: b.decode("utf-8") for p, b in old.items() if p.endswith(".py")}
+        for p, text in prop.files.items():
+            (wt / p).write_bytes(text.encode("utf-8"))
+        error = "\n".join(dropped_imports(before, wt))
+        if error:
+            for p, b in old.items():
+                (wt / p).write_bytes(b)
+        return error
+    chk = git(wt, "apply", "--check", "-", input=patch, check=False)
+    error = chk.stderr.strip() if chk.returncode != 0 else "\n".join(placement_problems(patch, wt))
+    if error:
+        return error
+    before = {f.path: _read_or_none(wt / f.path) for f in split_diff(patch) if f.path.endswith(".py")}
+    git(wt, "apply", "-", input=patch)
+    error = "\n".join(dropped_imports(before, wt))
+    if error:
+        git(wt, "apply", "-R", "-", input=patch)
+    return error
 
 
 def retry_message(prop: Proposal, error: str) -> str:
@@ -858,15 +889,9 @@ def _verify(att: Attempt, stages: list[Stage], wt: Path, timeout: int, provider,
                     att.repairs.append({"round": round_no, "result": "rejected by guard", "violations": bad})
                     att.violations, att.result = bad, "patch_rejected"
                     return False
-                chk = git(wt, "apply", "--check", "-", input=patch, check=False)
-                error = chk.stderr.strip() if chk.returncode != 0 else "\n".join(placement_problems(patch, wt))
+                error = apply_proposal(prop, wt)     # undone when it fails; then one more try with the reason
                 if not error:
-                    before = {f.path: _read_or_none(wt / f.path) for f in split_diff(patch) if f.path.endswith(".py")}
-                    git(wt, "apply", "-", input=patch)
-                    error = "\n".join(dropped_imports(before, wt))
-                    if not error:
-                        break
-                    git(wt, "apply", "-R", "-", input=patch)     # undo, then one more try with the reason
+                    break
             if "removes the import" in error:
                 att.repairs.append({"round": round_no, "result": "patch drops a used import", "error": error[:300]})
             else:

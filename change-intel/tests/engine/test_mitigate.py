@@ -271,3 +271,22 @@ def test_whole_file_mode_off_or_a_diff_reply_works_as_before(repo):
     assert "1: import yaml" in prov.requests[0]["messages"][0]["content"]
     r = run_mitigation(repo, "pyyaml", stages=STAGES, provider=fake(SAFE), reach=reach_of(repo))   # diff in whole mode
     assert r["status"] == "mitigated"
+
+
+def test_a_crlf_file_with_windows_text_pipes_is_written_exactly(repo, monkeypatch):
+    """Windows CI, 21 Nov: Python's text pipes turn '\\n' into '\\r\\n', so a diff of a CRLF file reached `git apply`
+    as '\\r\\r\\n' and was refused. Whole files are now written directly; simulate the Windows pipe to prove it."""
+    import change_intel.depfix as D
+    (repo / "app.py").write_bytes(APP.replace("\n", "\r\n").encode())
+    git(repo, "-c", "core.autocrlf=false", "commit", "-qam", "crlf")
+    real = D.git
+
+    def windows_git(cwd, *args, input=None, **kw):
+        return real(cwd, *args, input=None if input is None else input.replace("\n", "\r\n"), **kw)
+    import change_intel.mitigate as M
+    monkeypatch.setattr(D, "git", windows_git)
+    monkeypatch.setattr(M, "git", windows_git)
+    r = run_mitigation(repo, "pyyaml", stages=STAGES, provider=fake(whole("app.py", SAFE_APP)), reach=reach_of(repo))
+    assert r["status"] == "mitigated" and r["repairs"][0]["whole_file"] is True
+    shown = subprocess.run(["git", "-C", str(repo), "show", f"{r['branch']}:app.py"], capture_output=True).stdout
+    assert shown == SAFE_APP.replace("\n", "\r\n").encode()           # bytes: text mode would hide the CRs

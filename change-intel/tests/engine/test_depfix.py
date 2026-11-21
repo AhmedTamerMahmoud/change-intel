@@ -521,9 +521,10 @@ def test_diff_for_files_keeps_line_endings_and_a_missing_final_newline(tmp_path)
     d = diff_for_files(tmp_path, files)
     import subprocess
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    r = subprocess.run(["git", "apply", "--check", "-"], cwd=tmp_path, input=d.encode(), capture_output=True)
+    nocrlf = ["git", "-c", "core.autocrlf=false", "apply"]          # a Windows runner converts line endings
+    r = subprocess.run([*nocrlf, "--check", "-"], cwd=tmp_path, input=d.encode(), capture_output=True)
     assert r.returncode == 0, r.stderr
-    subprocess.run(["git", "apply", "-"], cwd=tmp_path, input=d.encode(), check=True)
+    subprocess.run([*nocrlf, "-"], cwd=tmp_path, input=d.encode(), check=True)
     assert (tmp_path / "a.py").read_bytes() == b"x = 1\r\ny = 3\r\n" and (tmp_path / "b.js").read_bytes() == b"let a = 1;\nlet b = 3;"
     assert diff_for_files(tmp_path, {"a.py": "x = 1\r\ny = 3\r\n"}) == ""          # nothing changes: no diff
 
@@ -556,7 +557,7 @@ def test_depfix_repair_with_a_whole_file_reply(repo):
 
 def test_whole_file_details_from_the_review(tmp_path):
     from change_intel.depfix import _PLACEHOLDER, files_from_reply, whole_file_mode
-    (tmp_path / "a.js").write_text("const x = {\n  a: 1,\n};\n\n", encoding="utf-8")          # ends with a blank line
+    (tmp_path / "a.js").write_bytes(b"const x = {\n  a: 1,\n};\n\n")                      # ends with a blank line
     files, problem = files_from_reply("<<<FILE a.js\nconst x = {\n  ...rest,\n  a: 1,\n};\n>>>END", tmp_path, {"a.js"})
     assert problem == "" and files["a.js"] == "const x = {\n  ...rest,\n  a: 1,\n};\n\n"   # spread is code; tail kept
     assert _PLACEHOLDER.search("// ... rest of the file unchanged") and not _PLACEHOLDER.search("  ...rest,")
