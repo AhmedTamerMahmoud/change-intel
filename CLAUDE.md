@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 19 Nov 2026.
+Last updated: 21 Nov 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -51,7 +51,8 @@ agreement.
 
 ```
 CLAUDE.md                     this file
-.github/workflows/            CI: engine tests + rules-only benchmark, CI-scripts tests (Linux + Windows)
+.github/workflows/            CI: engine tests + rules-only benchmark, CI-scripts tests (Linux + Windows), plan check,
+                              `measure tests` (test runtimes, 5.1), nightly full-scan trial
 change-intel/
   SPEC.md                     contract between the parts (read it before changing interfaces)
   README.md                   engine usage, models, config
@@ -72,10 +73,12 @@ change-intel/
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
                               semgrep/ (48 rules), check.py (rule runner, also a CLI)
-  policy/tests.toml           test catalogue: 3 baseline + 24 added tests, by category, risk and change facts
-  ci/                         GitHub Actions templates, gate/guard scripts, two-user authz tester
+  policy/tests.toml           test catalogue: 3 baseline + 25 added tests, by category, risk and change facts
+  policy/measured_minutes.toml  measured runtime per test on GitHub (plan step 5.1; ci/measure/durations.py writes it)
+  ci/                         GitHub Actions templates (PR pipeline, nightly depfix, nightly full scan), gate/guard
+                              scripts, two-user authz tester, measure/ (runtime measurement)
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
-  benchmark/                  220 labelled cases, scorer, labelling guide, results/
+  benchmark/                  220 labelled cases, scorer (`--rescore`), labelling guide, not_needed.py (5.2), results/
   feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
   tests/                      engine + rules tests
 ```
@@ -187,7 +190,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (16 Nov 2026)
+## 6. Status (history, newest at the end; last entry 21 Nov 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -536,59 +539,26 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 |---|---|---|
 | 5 Nov | Execution plan | Done |
 | 19 Nov | M1: change analysis, benchmark v1, first score | Done, exceeded |
-| 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Mostly built; needs live demo repo run. Model holdout scored 16 Nov (below target, see section 6) |
-| 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Not started |
+| 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Built and run on the demo repo (19 Nov, rules only + one GLM pass); model holdout scored 16 / 18 Nov |
+| 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring on 17 Dec (once, 3 repeats) |
 | 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Not started |
 
-## 8. Next steps (in order)
+## 8. Next steps (in order, 21 Nov 2026)
 
-**Accuracy work: [docs/accuracy-plan.md](docs/accuracy-plan.md) is binding** (see the top of this file). The list
-below is the earlier backlog, kept for context; where it overlaps the plan, the plan wins.
+**The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
+binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is
+done or recorded in section 6.
 
-1. **Hosted model: GLM-4.7** (approved by management, 18 Nov). Repeat the dev run 3 times (first run had
-   1 fallback). Run the feature pack (`feature_pack/README.md`, ~$0.40 for `--repeat 3`): every feature end to
-   end, with a canary check that no secret reaches the model. qwen3:8b stays the local, private default; its false alarms (33% on holdout) are the main
-   gap on unseen data. Work on category recall and test-selection recall on dev only.
-2. **Precise test selection per change** (main objective): change facts (languages, added/upgraded
-   dependencies, Dockerfile, IaC, routes) trigger specific tests (Trivy image scan, per-language SAST
-   packs, SCA only when dependencies change, DAST only when routes change). Plan and phases:
-   [docs/test-selection-plan.md](docs/test-selection-plan.md). Phases 1 and 2 done; phase 3 (containers
-   and IaC) and phase 4 (DAST variants) on branches `phase3-containers-iac` / `phase4-dast-variants`; next
-   is phase 5 (minutes saved, `not_needed_tests`, nightly full scan).
-3. **Measure time saved:** the benchmark now estimates pipeline minutes per change (`est_minutes` per test in
-   `policy/tests.toml`; rules only, dev: all tests 82.6 min, selected 14.6 min, saved 67.9 min = 82.3%). These are
-   estimates from expected runtimes, not measured: time the tests in CI before quoting them. Still open: the
-   `not_needed_tests` labels and the nightly full-scan workflow (phase 5).
-4. **Raise holdout recall without overfitting:** more general rules; better model prompting for CVE
-   fix commits.
-5. **Safe fallback:** if the engine is unsure or fails, run all tests (already done in CI via the
-   fail-closed wrapper; keep it).
-6. **Try it on real history** of one or two open-source projects: all tests vs selected tests.
-7. **M3, team lead's two capabilities, first versions built 18 Nov (see `docs/m3-merge-check-and-depfix.md`); next: try
-   them on real open-source history, add a benchmark of merge pairs and upgrade cases, wire into CI:**
-   - *Merge logic-bug check:* two branches that each pass alone but break each other when merged,
-     with no git conflict (e.g. one moves auth to per-route decorators, the other adds a route).
-     Plan: map what each branch changed, flag where one uses what the other changed, assess and test
-     the merged result.
-   - *Dependency auto-fix:* smallest version upgrade + code changes it needs, verified by build, all
-     tests and baseline scans; delivered as a suggested PR, never auto-merged. The guard must forbid
-     deleting or weakening tests.
-   - *Measured 19 Nov* with the M3 suite (section 6), plus reachability (`reach`) and call-site mitigation
-     (`mitigate`) when no upgrade is possible.
-   - *Wired into CI 19 Nov (branch `ci-m3-tools`, `change-intel/ci/README.md`):* the PR workflow has two new jobs,
-     `merge-check` (this PR vs the base branch now and up to 5 other open PRs; rules only) and `dependencies`
-     (`reach --all --changed-since BASE`); a finding >= medium, or a dependency the PR adds/changes that is
-     reachable, sends the PR to human review (gate `--review-report`); both fail closed and add sections to the PR
-     comment. Nightly workflow `change-intel-depfix.yml`: depfix, else mitigate, per reachable vulnerable dependency,
-     each as a DRAFT PR from a job that runs no project code. Project commands run without any key or token in
-     their environment (`proc.project_env`). OpenRouter (GLM-4.7) is now a CI model option (`openrouter-api-key`).
-     Rehearsed locally end to end (a PR that adds an unprotected route after main added `@login_required`, and
-     pins a reachable vulnerable PyYAML: both checks fire, the gate blocks until approval).
-   - *Run on GitHub 19 Nov (branch `demo-repo-run`):* private demo repo `abdelrahman-eladwy/change-intel-demo`
-     (Notes app + 8 PRs, engine copied in with `setup_demo_repo.py --vendor-engine --m3`), rules only. Results and
-     the 4 bugs it found are in section 6. Still open: required reviewers need a public repo (or Enterprise), so the
-     approval itself is not shown yet; a GLM run there needs the `OPENROUTER_API_KEY` secret; a whole-file reply
-     mode for small files (most remaining model misses are diffs git cannot apply).
+1. **Team reviews** of the steps done by one session for their owners: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1) and Ahmed
+   Ibrahim (5.2, the holdout's `not_needed_tests` labels).
+2. **Nightly full scan** (`ci/github/change-intel-nightly.yml`, PR #26): every catalogue test once a night on the whole
+   default branch, so whatever the per-change selection skipped is checked within a day. Install it in the demo repo.
+3. **Demo rehearsal on the demo repo with GLM-4.7** (`abdelrahman-eladwy/change-intel-demo`, needs its
+   `OPENROUTER_API_KEY` secret): the PR pipeline with the current code, the nightly depfix job (first real run of the
+   `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
+   public repo (or Enterprise), so the approval itself is not shown yet.
+4. **17 Dec: holdout scoring**, once: GLM-4.7, 3 repeats, 0 fallbacks (about $1); rules only too. Never tune on it.
+5. **31 Dec: final report and setup guide** (from the plan's progress log and section 6), and the live demo on unseen PRs.
 
 ## 9. How we work
 
