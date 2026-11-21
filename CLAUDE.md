@@ -495,6 +495,10 @@ no verdict. Also fixed: depfix's note lost the Python requirement in newer uv ou
 Follow-up: the area classifier's changed-line reader (`agent._changed_lines`, off by default) also took `--x` lines for headers,
 and `ln[:1] in "+-"` was true for empty lines (an empty string is in every string), so blank lines counted as changed
 lines in 6 places (agent, facts, depfix, change, live suite): fixed with a test; rules-only dev unchanged.
+**Plan step 3.4 (21 Nov, Abdelrahman's step, team to review):** `reach --all` also reads lockfiles (npm, yarn, pnpm, poetry,
+uv, Pipfile; `lockfiles.py`) and lists transitive packages with their chain (`express > body-parser > qs`); for them only
+`reachable` counts, everything else is `unknown`; same review rule (a lockfile-only PR that pulls in a vulnerable `qs` now
+requires review). 7 real projects, live OSV: 188 vulnerable transitive packages listed vs 28 direct; chain known for 187.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
