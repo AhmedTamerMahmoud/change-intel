@@ -45,6 +45,22 @@ def test_crlf_and_plain_diff_give_same_signals(check, rules):
     assert {s["id"] for s in _scan_patch(check, rules, plain)} == {s["id"] for s in want}
 
 
+def test_a_lone_cr_inside_a_line_does_not_hide_the_rest_of_the_hunk(check, rules):
+    """Review fix (20 Nov): a CR in an added line used to end the hunk, so the risky lines after it had no signal."""
+    body = "+x = 1  # note{cr}foo\n+app.run(debug=True)\n+app.config['WTF_CSRF_ENABLED'] = False\n"
+    head = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,1 +1,4 @@\n x\n"
+    with_cr = {s["id"] for s in _scan_patch(check, rules, head + body.format(cr="\r"))}
+    assert with_cr == {s["id"] for s in _scan_patch(check, rules, head + body.format(cr=""))}
+    assert {"debug-mode-enabled", "csrf-protection-disabled"} <= with_cr
+
+
+def test_a_hunk_shorter_than_its_header_still_ends_at_the_next_file(check):
+    text = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,5 +1,5 @@\n+x\n"
+            "diff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-y\n+z\n")
+    files = {f.path: f for f in check.parse_diff(text)}
+    assert set(files) == {"a.py", "b.py"} and [ln.text for ln in files["b.py"].lines if ln.kind == "+"] == ["z"]
+
+
 def test_parse_diff_statuses_and_line_numbers(check):
     text = (DATA_DIR / "cases" / "rename_and_delete_auth_files.patch").read_text(encoding="utf-8")
     files = {f.path: f for f in check.parse_diff(text)}

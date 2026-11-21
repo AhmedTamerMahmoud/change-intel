@@ -2239,3 +2239,134 @@ pattern = '''\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx|ugo\+rwx|o\+w)\b'''
 message = "world-writable permissions set"
 example_hit = ['''RUN chmod -R 777 /app''']
 example_safe = ['''RUN chmod 755 /app/entrypoint.sh''']
+
+# ---------------------------------------------------------------- plan step 2.5: known blind spots
+# A secure random generator replaced by a predictable one (random_int -> mt_rand, secrets -> random):
+# the removed side has a CSPRNG call and the file now uses a non-cryptographic one. The helper's name
+# often says nothing about tokens (random_string), so the token words of crypto-insecure-random-for-secret
+# are not required here.
+[[rule]]
+id = "crypto-csprng-replaced-by-weak-random"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+not_pattern = '''${IMPORT}'''
+pattern = '''\bsecrets\.(?:choice|token_\w+|randbelow|randbits|SystemRandom)\b|(?<![\w.>:$])random_(?:int|bytes)\(|\bopenssl_random_pseudo_bytes\(|\bcrypto\.(?:randomBytes|randomInt|randomUUID|getRandomValues)\(|\bnew\s+SecureRandom\(|\bSecureRandom\.(?:getInstanceStrong|hex|urlsafe_base64|random_bytes|uuid)\b|\bcrand\.(?:Read|Int)\(|\brand\.Read\(|\bos\.urandom\(|\bRandomNumberGenerator\.(?:Create|GetBytes|GetInt32|Fill)\b'''
+file_contains = '''\brandom\.(?:random|randint|choice|choices|getrandbits|randrange|sample)\(|\bMath\.random\(\)|\bnew\s+Random\(|(?<![\w.>:$])(?:rand|mt_rand|lcg_value|str_shuffle)\(|\bmath/rand\b|\bRandom\.new\b|\bKernel\.rand\b'''
+message = "a cryptographically secure random generator was replaced by a predictable one (random_int -> mt_rand, secrets -> random)"
+example_hit = ['''		$random_string .= $characters[random_int(0, $characters_length - 1)];''', '''            token = ''.join(secrets.choice(ALPHABET) for _ in range(50))''']
+example_safe = ['''import secrets''', '''    delay = random.uniform(0.5, 1.5)''']
+example_context = '''		$random_string .= $characters[mt_rand(0, $characters_length - 1)];'''
+
+# Code that kept credentials on their own host when following a redirect was removed (strip the
+# Authorization / Cookie / configured headers on a cross-host redirect). Names say it: strip / drop
+# + header / credential + redirect / cross-host on one removed line.
+[[rule]]
+id = "secrets-redirect-header-strip-removed"
+category = "crypto_secrets"
+min_risk = "medium"
+on = "removed"
+languages = ["python", "javascript", "java", "go", "csharp", "php", "ruby"]
+pattern = '''(?i)^(?=.*(?:strip|drop|remov|filter|clear|sanitiz)\w*)(?=.*(?:credential|authorization|cookie|sensitive|auth_?header|headers?\b|header\w))(?=.*(?:redirect|cross.?host|cross.?origin|other.?host|other.?origin|another.?(?:host|origin)))'''
+message = "removed code that stripped credentials / auth headers on a redirect to another host (credentials can leak to the redirect target)"
+example_hit = ['''                        $job['options'] = AuthHelper::stripCredentialHeadersOnRedirect($job['options'], $job['url'], $location);''', '''	f.checkRedirect = rest.StripHeadersOnCrossHostRedirectFn(headerNames...)''']
+example_safe = ['''    // follow redirects''', '''        resp = session.get(url, allow_redirects=True)''']
+
+# A security test switched off: a skip marker on a test whose name / title / first lines are about
+# authentication, authorization or security config. The test files are the point here, so the
+# default test excludes are off. Two forms per area: the marker on the same line as the title
+# (it.skip('rejects ... 401')) and a decorator followed by the test (@skip ... def test_jwt_...).
+[[rule]]
+id = "test-security-skipped-authn"
+category = "authentication"
+min_risk = "medium"
+on = "added"
+use_default_excludes = false
+paths = ["**/{test,tests,__tests__,spec,specs,e2e}/**", "test_*.py", "*_test.py", "*_tests.py", "tests.py", "*_test.go", "*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs}", "*{Test,Tests,IT}.{java,kt,groovy,scala}", "*{Test,Tests}.{cs,php}", "*_spec.rb", "*_test.rb"]
+pattern = '''(?i)^(?=.*(?:\b(?:it|test|describe|context)\.skip\b|\bx(?:it|test|describe)\(|\bskip\s*:\s*true\b))(?=.*(?:\bauth(?!or)|login|logon|jwt|token|session|passw|credential|\bmfa\b|\b2fa\b|\botp\b|\b401\b|unauthenticated|not.?authenticated|sign.?in))'''
+message = "a test about authentication (login, token, session, 401) is skipped"
+example_hit = ['''  void it.skip('POST /login rejects a wrong password with 401', async () => {''']
+example_safe = ['''  it.skip('renders the product carousel', () => {''']
+example_path = "test/api/login.test.ts"
+
+[[rule]]
+id = "test-security-skipped-authn-decorator"
+category = "authentication"
+min_risk = "medium"
+on = "added"
+use_default_excludes = false
+paths = ["**/{test,tests,__tests__,spec,specs,e2e}/**", "test_*.py", "*_test.py", "*_tests.py", "tests.py", "*{Test,Tests,IT}.{java,kt,groovy,scala}", "*{Test,Tests}.{cs,php}"]
+skip_comments = false
+pattern = '''^\s*(?:@(?:unittest\.)?skip(?:If|Unless)?\b|@pytest\.mark\.skip(?:if)?\b|@Disabled\b|@Ignore\b|\[(?:Ignore|Fact\(Skip)\b)'''
+window = 3
+followed_by = '''(?i)(?:def|void|fun|function|public|async)\s+\w*(?:auth(?!or)|login|logon|jwt|token|session|passw|credential|mfa|2fa|otp|unauthenticated|signin|sign_in)'''
+message = "a test about authentication (login, token, session) is skipped"
+example_hit = ['''    @skip("slow")
+    def test_invalid_jwt_token(self):''']
+example_safe = ['''    @skip("slow")
+    def test_render_home_page(self):''', '''    @pytest.mark.skipif(sys.platform == "darwin", reason="slow")
+    def test_dev_server_reload(self):''']
+example_path = "tests/test_views.py"
+
+[[rule]]
+id = "test-security-skipped-authz"
+category = "authorization"
+min_risk = "medium"
+on = "added"
+use_default_excludes = false
+paths = ["**/{test,tests,__tests__,spec,specs,e2e}/**", "test_*.py", "*_test.py", "*_tests.py", "tests.py", "*_test.go", "*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs}", "*{Test,Tests,IT}.{java,kt,groovy,scala}", "*{Test,Tests}.{cs,php}", "*_spec.rb", "*_test.rb"]
+pattern = '''(?i)^(?=.*(?:\b(?:it|test|describe|context)\.skip\b|\bx(?:it|test|describe)\(|\bskip\s*:\s*true\b))(?=.*(?:permission|forbidden|\b403\b|\baccess\b|\brole|owner|admin|authoriz|not.?allowed|another.?user|other.?user|\bidor\b|privilege))'''
+message = "a test about authorization (permission, role, owner, 403, not allowed) is skipped"
+example_hit = ['''  void it.skip('GET existing basket by id is not allowed via public API', async () => {''']
+example_safe = ['''  it.skip('renders the product carousel', () => {''']
+example_path = "test/api/login.test.ts"
+
+[[rule]]
+id = "test-security-skipped-authz-decorator"
+category = "authorization"
+min_risk = "medium"
+on = "added"
+use_default_excludes = false
+paths = ["**/{test,tests,__tests__,spec,specs,e2e}/**", "test_*.py", "*_test.py", "*_tests.py", "tests.py", "*{Test,Tests,IT}.{java,kt,groovy,scala}", "*{Test,Tests}.{cs,php}"]
+skip_comments = false
+pattern = '''^\s*(?:@(?:unittest\.)?skip(?:If|Unless)?\b|@pytest\.mark\.skip(?:if)?\b|@Disabled\b|@Ignore\b|\[(?:Ignore|Fact\(Skip)\b)'''
+window = 3
+followed_by = '''(?i)(?:def|void|fun|function|public|async)\s+\w*(?:permission|forbidden|access|role|owner|admin|authoriz|not_allowed|other_user|another_user|idor|privilege)'''
+message = "a test about authorization (permission, role, owner) is skipped"
+example_hit = ['''    @unittest.skip("flaky")
+    def test_other_user_cannot_delete_note(self):''']
+example_safe = ['''    @unittest.skip("flaky")
+    def test_render_home_page(self):''']
+example_path = "tests/test_views.py"
+
+[[rule]]
+id = "test-security-skipped-config"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+use_default_excludes = false
+paths = ["**/{test,tests,__tests__,spec,specs,e2e}/**", "test_*.py", "*_test.py", "*_tests.py", "tests.py", "*_test.go", "*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs}", "*{Test,Tests,IT}.{java,kt,groovy,scala}", "*{Test,Tests}.{cs,php}", "*_spec.rb", "*_test.rb"]
+pattern = '''(?i)^(?=.*(?:\b(?:it|test|describe|context)\.skip\b|\bx(?:it|test|describe)\(|\bskip\s*:\s*true\b))(?=.*(?:csrf|xsrf|\borigin|\bcors\b|samesite|httponly|secure.?cookie|\bhsts\b|content.?security.?policy|clickjack|x.?frame))'''
+message = "a test about security config (CSRF, origin, CORS, cookies, headers) is skipped"
+example_hit = ['''  it.skip('rejects a POST without the CSRF token', () => {''']
+example_safe = ['''  it.skip('renders the product carousel', () => {''']
+example_path = "test/api/login.test.ts"
+
+[[rule]]
+id = "test-security-skipped-config-decorator"
+category = "security_config"
+min_risk = "medium"
+on = "added"
+use_default_excludes = false
+paths = ["**/{test,tests,__tests__,spec,specs,e2e}/**", "test_*.py", "*_test.py", "*_tests.py", "tests.py", "*{Test,Tests,IT}.{java,kt,groovy,scala}", "*{Test,Tests}.{cs,php}"]
+skip_comments = false
+pattern = '''^\s*(?:@(?:unittest\.)?skip(?:If|Unless)?\b|@pytest\.mark\.skip(?:if)?\b|@Disabled\b|@Ignore\b|\[(?:Ignore|Fact\(Skip)\b)'''
+window = 3
+followed_by = '''(?i)(?:def|void|fun|function|public|async)\s+\w*(?:csrf|xsrf|origin|cors|samesite|httponly|secure_cookie|hsts|content_security_policy|clickjack|x_frame)'''
+message = "a test about security config (CSRF, origin, CORS, cookies) is skipped"
+example_hit = ['''    @unittest.skip("Fails behind the CI proxy")
+    def test_bad_origin_bad_domain(self):''']
+example_safe = ['''    @unittest.skip("Fails behind the CI proxy")
+    def test_render_home_page(self):''']
+example_path = "tests/test_views.py"

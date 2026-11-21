@@ -120,6 +120,9 @@ def test_fallback(tmp_path, mode, error):
     assert rc == 0 and problems == []
     assert a["human_review"] is True and a["risk_level"] == "medium"
     assert a["tests"]["baseline"] == ["sast_semgrep", "sca_trivy", "secrets_gitleaks"]
+    # fail closed: the engine could not choose, so every catalogue test runs (CLAUDE.md "safe fallback")
+    cat = run_assess.load_catalogue(None)
+    assert [t["id"] for t in a["tests"]["added"]] == cat.added_ids and len(cat.added_ids) > 10
     assert any(error in e for e in a["errors"]), a["errors"]
     assert out["fallback"] == "true" and out["human_review"] == "true"
 

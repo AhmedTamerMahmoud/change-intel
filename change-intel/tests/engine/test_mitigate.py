@@ -216,3 +216,58 @@ def test_cli_requires_a_model(repo, capsys):
     from change_intel import cli
     assert cli.main(["mitigate", "--repo", str(repo), "--package", "pyyaml", "--stage", "test=x"]) == 2
     assert "needs a model" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- whole-file replies (plan step 4.1)
+
+def whole(path, text):
+    return f"<<<FILE {path}\n{text}>>>END\n"
+
+
+SAFE_APP = APP.replace("yaml.load(text, Loader=yaml.FullLoader)", "yaml.safe_load(text)")
+
+
+def test_small_files_are_shown_whole_and_a_whole_file_reply_becomes_the_engines_diff(repo):
+    prov = fake(whole("app.py", SAFE_APP))
+    r = run_mitigation(repo, "pyyaml", stages=STAGES, provider=prov, reach=reach_of(repo))
+    assert r["status"] == "mitigated" and r["repairs"][0]["whole_file"] is True
+    assert git(repo, "show", f"{r['branch']}:app.py") == SAFE_APP
+    sent = prov.requests[0]
+    assert "<<<FILE app.py\n" in sent["messages"][0]["content"] and "1: import yaml" not in sent["messages"][0]["content"]
+    assert "COMPLETE new content" in sent["system"] and "ONE unified diff" not in sent["system"]
+
+
+def test_a_second_round_after_a_failing_test_is_whole_again_from_the_current_file(repo):
+    """The 19 Nov misses: the second diff was written against the file before the first change."""
+    broken = APP.replace("yaml.load(text, Loader=yaml.FullLoader)", "yaml.safe_load(text.upper())")
+    prov = fake(whole("app.py", broken), whole("app.py", SAFE_APP))
+    r = run_mitigation(repo, "pyyaml", stages=STAGES, provider=prov, reach=reach_of(repo))
+    assert r["status"] == "mitigated" and [x["result"] for x in r["repairs"]] == ["applied", "applied"]
+    assert "text.upper()" in prov.requests[1]["messages"][0]["content"]      # shown as it is now
+
+
+def test_a_cut_short_or_foreign_whole_file_gets_one_retry_and_is_never_applied(repo):
+    cut = "import yaml\n\n# ... rest of the file unchanged\n"
+    prov = fake(whole("app.py", cut), whole("app.py", SAFE_APP))
+    r = run_mitigation(repo, "pyyaml", stages=STAGES, provider=prov, reach=reach_of(repo))
+    assert r["status"] == "mitigated" and r["repairs"][0]["result"] == "patch not applied"
+    assert "leaves part of the file out" in r["repairs"][0]["error"]
+    assert "same block format" in prov.requests[1]["messages"][-1]["content"]
+    r2 = run_mitigation(repo, "pyyaml", stages=STAGES, provider=fake(whole("tests/test_app.py", "x = 1\n"),
+                                                                    whole("yaml.py", "x = 1\n")), reach=reach_of(repo))
+    assert r2["status"] == "failed" and all("only the files shown" in x["error"] for x in r2["repairs"])
+
+
+def test_a_whole_file_reply_still_goes_through_the_guard(repo):
+    skipped = SAFE_APP + "\n\nimport pytest\npytestmark = pytest.mark.skip\n"
+    r = run_mitigation(repo, "pyyaml", stages=STAGES, provider=fake(whole("app.py", skipped)), reach=reach_of(repo))
+    assert r["status"] == "failed" and r["repairs"][0]["result"] == "rejected by guard"
+
+
+def test_whole_file_mode_off_or_a_diff_reply_works_as_before(repo):
+    prov = fake(SAFE)
+    r = run_mitigation(repo, "pyyaml", stages=STAGES, provider=prov, reach=reach_of(repo), whole_file_max_lines=0)
+    assert r["status"] == "mitigated" and r["repairs"][0]["whole_file"] is False
+    assert "1: import yaml" in prov.requests[0]["messages"][0]["content"]
+    r = run_mitigation(repo, "pyyaml", stages=STAGES, provider=fake(SAFE), reach=reach_of(repo))   # diff in whole mode
+    assert r["status"] == "mitigated"

@@ -8,8 +8,9 @@ Steps (in a throw-away worktree; your checkout is never touched):
   1. reachability (reachability.analyze): which advisories are `reachable`, at which file:line, through which APIs.
      Nothing reachable -> `nothing_to_mitigate` (no model call). Only `unknown` -> `no_sites` (nothing to aim at);
   2. the baseline stages (all but scan* / exploit*) must pass before any change;
-  3. the model sees the advisory (public text), the vulnerable APIs and the files that call them (numbered lines, as
-     <untrusted>), and returns one unified diff that removes or guards the vulnerable use;
+  3. the model sees the advisory (public text), the vulnerable APIs and the files that call them (as <untrusted>),
+     and returns the changed files whole (files up to 300 lines; the engine computes the diff) or one unified diff
+     that removes or guards the vulnerable use;
   4. the depfix guard (no test edits, no skip markers, no CI / policy / scanner config, size limit) plus: no manifest
      or lockfile change at all, no removed import still in use; a diff that does not apply gets one retry;
   5. every stage runs again; `exploit*` stages (a proof-of-concept that must fail to exploit) run only after the
@@ -31,8 +32,9 @@ from pathlib import Path, PurePosixPath
 
 from . import depfix
 from .change import split_diff
-from .depfix import (LOCKFILES, Stage, _diff_from_reply, _read_or_none, _untrusted, _write,
-                     check_diff, dropped_imports, norm, placement_problems, run_stages)
+from .depfix import (DIFF_FORMAT, LOCKFILES, WHOLE_FILE_FORMAT, WHOLE_FILE_MAX_LINES, Proposal, Stage, _read_or_none,
+                     _untrusted, _write, check_diff, dropped_imports, norm, placement_problems, proposal_from_reply,
+                     retry_message, run_stages, show_files, whole_file_mode)
 from .proc import BOT_IDENTITY, git
 from .reachability import analyze, project_uses
 
@@ -65,38 +67,34 @@ def check_mitigation(diff: str, package: str) -> list[str]:
     return bad
 
 
-def _numbered(text: str, limit: int = 400) -> str:
-    return "\n".join(f"{i}: {ln}" for i, ln in enumerate(text.splitlines()[:limit], 1))
-
-
 def propose(provider, package: str, version: str, advisories: list[dict], wt: Path, files: list[str],
-            failure: dict | None = None, rejected: tuple[str, str] | None = None) -> str | None:
+            failure: dict | None = None, rejected: tuple[Proposal, str] | None = None,
+            whole_file_max_lines: int = WHOLE_FILE_MAX_LINES) -> Proposal:
     adv_text = "\n\n".join(
         f"{a['id']} ({', '.join(a.get('aliases', [])[:3])}): {a.get('summary', '')}\n"
         f"Vulnerable APIs the project calls: {', '.join(a['vulnerable_apis'])}\n"
         "Sites: " + ", ".join(f"{s['file']}:{s['line']}" for s in a["sites"][:10])
         for a in advisories)
-    parts = []
-    for p in files:
-        t = _read_or_none(wt / p)
-        if t is not None:
-            parts.append(f"--- {p}\n{_numbered(t)}")
+    shown = [p for p in files if _read_or_none(wt / p) is not None]
+    whole = whole_file_mode(wt, shown, whole_file_max_lines)
     msg = (f"Dependency `{package}` {version} has known vulnerabilities and cannot be upgraded. The project reaches "
-           f"them here:\n\n{adv_text}\n\n{_untrusted('files that call the vulnerable APIs', chr(10).join(parts))}\n\n"
-           "Return the unified diff that removes (or, if impossible, strictly guards) these vulnerable uses.")
+           f"them here:\n\n{adv_text}\n\n{_untrusted('files that call the vulnerable APIs', show_files(wt, shown, whole))}"
+           "\n\n" + ("Return the complete new content of each file you change, removing (or, if impossible, strictly "
+                      "guarding) these vulnerable uses." if whole else
+                      "Return the unified diff that removes (or, if impossible, strictly guards) these vulnerable uses."))
     messages = [{"role": "user", "content": msg}]
     if failure:
         messages += [{"role": "user", "content": f"After your previous change, stage `{failure['stage']}` "
                       f"(`{failure['command']}`) fails:\n{_untrusted('command output', failure['output_tail'])}\n\n"
-                      "Return a diff against the files as they are now (shown above) that fixes this too."}]
+                      + ("Return the complete new content of each file you change (as they are now, shown above) so "
+                         "that this passes too." if whole else
+                         "Return a diff against the files as they are now (shown above) that fixes this too.")}]
     if rejected:
-        messages += [{"role": "assistant", "content": rejected[0]},
-                     {"role": "user", "content": "That diff was not applied: "
-                      f"{_untrusted('check result', rejected[1])}\n\nReturn the corrected unified diff: context lines "
-                      "must match the file exactly, and keep every name the code still uses imported."}]
-    reply = provider.chat(MITIGATE_SYSTEM, messages, [])
-    patch = _diff_from_reply(reply.text)
-    return depfix.fix_phantom_context(depfix.fix_paths(patch, wt, files), wt) if patch else None
+        messages += [{"role": "assistant", "content": rejected[0].reply or rejected[0].patch or ""},
+                     {"role": "user", "content": retry_message(rejected[0], rejected[1])}]
+    system = MITIGATE_SYSTEM.replace(DIFF_FORMAT, WHOLE_FILE_FORMAT) if whole else MITIGATE_SYSTEM
+    reply = provider.chat(system, messages, [])
+    return proposal_from_reply(reply.text, wt, shown, whole, files)
 
 
 def _apply(patch: str, wt: Path, package: str) -> tuple[str, list[str]]:
@@ -125,7 +123,7 @@ def still_used(wt: Path, package: str, ecosystem: str, apis: set[str]) -> list[d
 
 def run_mitigation(repo: str | Path, package: str, *, stages: list[Stage], provider, max_repairs: int = 2,
                    timeout: int = 900, ecosystem: str | None = None, out_dir: str | Path | None = None,
-                   fetch=None, reach: dict | None = None) -> dict:
+                   fetch=None, reach: dict | None = None, whole_file_max_lines: int = WHOLE_FILE_MAX_LINES) -> dict:
     repo = Path(repo).resolve()
     rep: dict = {"package": package, "status": "not_run", "kind": "mitigation, not a fix", "branch": None,
                  "notes": [], "repairs": [], "never_auto_merge": True}
@@ -164,13 +162,13 @@ def run_mitigation(repo: str | Path, package: str, *, stages: list[Stage], provi
         git(repo, "worktree", "add", "--detach", str(wt), base)
         try:
             return _run_in(wt, repo, base, rep, package, eco, stages, provider, targets, apis, files, max_repairs,
-                           timeout, out_dir)
+                           timeout, out_dir, whole_file_max_lines)
         finally:
             git(repo, "worktree", "remove", "--force", str(wt), check=False)
 
 
 def _run_in(wt, repo, base, rep, package, eco, stages, provider, targets, apis, files, max_repairs, timeout,
-            out_dir) -> dict:
+            out_dir, whole_file_max_lines=WHOLE_FILE_MAX_LINES) -> dict:
     rep["baseline"] = run_stages([s for s in stages if not _after_only(s)], wt, timeout, include_scans=False)
     if not all(r["ok"] for r in rep["baseline"]):
         rep["status"] = "baseline_broken"
@@ -187,28 +185,31 @@ def _run_in(wt, repo, base, rep, package, eco, stages, provider, targets, apis, 
         rejected = None
         for tries in (1, 2):
             try:
-                patch = propose(provider, package, rep.get("version") or "?", targets, wt, sorted(set(files) | applied),
-                                failure, rejected)
+                prop = propose(provider, package, rep.get("version") or "?", targets, wt, sorted(set(files) | applied),
+                               failure, rejected, whole_file_max_lines)
             except Exception as exc:   # the model is optional: any problem only means "no mitigation"
                 rep["repairs"].append({"round": round_no, "result": f"model error: {type(exc).__name__}"})
                 return _fail(rep, out_dir)
-            if not patch:
+            patch = prop.patch
+            if not patch and not prop.problem:
                 rep["repairs"].append({"round": round_no, "result": "model offered no patch"})
                 return _fail(rep, out_dir)
-            error, bad = _apply(patch, wt, package)
+            error, bad = (prop.problem, []) if prop.problem else _apply(patch, wt, package)
             if bad:                    # final: no second try to talk around the guard
                 rep["repairs"].append({"round": round_no, "result": "rejected by guard", "violations": bad})
                 rep["violations"] = bad
                 return _fail(rep, out_dir)
             if not error:
                 break
-            rep["repairs"].append({"round": round_no, "result": "patch not applied", "error": error[:300]})
+            rep["repairs"].append({"round": round_no, "result": "patch not applied", "error": error[:300],
+                                   "whole_file": prop.whole})
             if tries == 2:
                 return _fail(rep, out_dir)
-            rejected = (patch, error[:1000])
+            rejected = (prop, error[:1000])
         changed = [f.path for f in split_diff(patch)]
         applied.update(changed)
-        rep["repairs"].append({"round": round_no, "result": "applied", "files": changed, "diff": patch})
+        rep["repairs"].append({"round": round_no, "result": "applied", "files": changed, "diff": patch,
+                               "whole_file": prop.whole})
         rep["stages"] = run_stages(after, wt, timeout, include_scans=True)
         failure = next((r for r in rep["stages"] if not r["ok"]), None)
         if failure is None:

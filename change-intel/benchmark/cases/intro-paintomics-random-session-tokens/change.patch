@@ -1,0 +1,55 @@
+diff --git a/PaintomicsServer/src/common/UserSessionManager.py b/PaintomicsServer/src/common/UserSessionManager.py
+index e35b7c5..d57dd0a 100755
+--- a/PaintomicsServer/src/common/UserSessionManager.py
++++ b/PaintomicsServer/src/common/UserSessionManager.py
+@@ -29,19 +29,9 @@ class UserSessionManager(object):
+ 
+         def registerNewUser(self, user_id):
+             import string
+-            import secrets
++            import random
+             user_id = str(user_id)
+-            # secrets, not random: this token is the entirety of what
+-            # isValidUser checks a request against, and `random` is the
+-            # Mersenne Twister -- reproducible by design and reconstructable
+-            # from a run of its own output. Length does not help; a long draw
+-            # from a predictable stream is as guessable as the stream. A site
+-            # that hands out guest sessions on request hands out samples of
+-            # that stream on request too.
+-            #
+-            # Same alphabet and same length as before, so nothing stored or
+-            # sent changes shape and no live session is invalidated.
+-            sessionToken =''.join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(50))
++            sessionToken =''.join(random.choice(string.ascii_uppercase + string.digits) for _ in range(50))
+             self.logged_users[user_id] = sessionToken
+             return sessionToken
+ 
+diff --git a/PaintomicsServer/src/servlets/UserManagementServlet.py b/PaintomicsServer/src/servlets/UserManagementServlet.py
+index ec5fcc7..b3d8e51 100755
+--- a/PaintomicsServer/src/servlets/UserManagementServlet.py
++++ b/PaintomicsServer/src/servlets/UserManagementServlet.py
+@@ -347,20 +347,10 @@ def userManagementResetPassword(request, response, ROOT_DIRECTORY):
+         # database and change the password.
+         # If not, generate one and send an e-mail.
+         if not emailToken:
+-            import secrets, string
+-
+-            # secrets, not random. Both of these gate an account: the token is
+-            # emailed as a link and whoever holds it sets the password, and the
+-            # password below is what the account is left with. `random` is the
+-            # Mersenne Twister, which Python's own documentation says is "not
+-            # suitable for security purposes" -- its state is recoverable from
+-            # its output, so tokens drawn from it are predictable to anyone who
+-            # has seen enough of them.
+-            #
+-            # Same alphabet and lengths as before; stored tokens keep their
+-            # format and any reset link already in flight still works.
+-            emailToken = ''.join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(50))
+-            randomPassword = ''.join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(10))
++            import random, string
++
++            emailToken = ''.join(random.choice(string.ascii_uppercase + string.digits) for _ in range(50))
++            randomPassword = ''.join(random.choice(string.ascii_uppercase + string.digits) for _ in range(10))
+ 
+             userInstance.setResetToken(emailToken)
+             userInstance.setResetPassword(randomPassword)

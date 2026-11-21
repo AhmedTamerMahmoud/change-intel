@@ -1,0 +1,44 @@
+diff --git a/routes/wallet.ts b/routes/wallet.ts
+index 15629bb..fc5cde9 100644
+--- a/routes/wallet.ts
++++ b/routes/wallet.ts
+@@ -18,6 +18,18 @@ export function getWalletBalance () {
+   }
+ }
+ 
++export function getWalletSummary () {
++  return async (req: Request, res: Response, next: NextFunction) => {
++    const wallet = await WalletModel.findOne({ where: { UserId: req.body.UserId } })
++    const cards = await CardModel.count({ where: { UserId: req.body.UserId } })
++    if (wallet != null) {
++      res.status(200).json({ status: 'success', data: { balance: wallet.balance, cards } })
++    } else {
++      res.status(404).json({ status: 'error' })
++    }
++  }
++}
++
+ export function addWalletBalance () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+     const cardId = req.body.paymentId
+diff --git a/server.ts b/server.ts
+index a8b429c..a0c62e3 100644
+--- a/server.ts
++++ b/server.ts
+@@ -114,7 +114,7 @@ import { serveQuarantineFiles } from './routes/quarantineServer'
+ import { showProductReviews } from './routes/showProductReviews'
+ import { nftMintListener, walletNFTVerify } from './routes/nftMint'
+ import { createProductReviews } from './routes/createProductReviews'
+-import { getWalletBalance, addWalletBalance } from './routes/wallet'
++import { getWalletBalance, getWalletSummary, addWalletBalance } from './routes/wallet'
+ import { retrieveAppConfiguration } from './routes/appConfiguration'
+ import { updateProductReviews } from './routes/updateProductReviews'
+ import { servePrivacyPolicyProof } from './routes/privacyPolicyProof'
+@@ -652,6 +652,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.get('/rest/order-history/orders', security.isAccounting(), utils.asyncHandler(allOrders()))
+   app.put('/rest/order-history/:id/delivery-status', security.isAccounting(), utils.asyncHandler(toggleDeliveryStatus()))
+   app.get('/rest/wallet/balance', security.appendUserId(), utils.asyncHandler(getWalletBalance()))
++  app.get('/rest/wallet/summary', security.isAuthorized(), security.appendUserId(), utils.asyncHandler(getWalletSummary()))
+   app.put('/rest/wallet/balance', security.appendUserId(), utils.asyncHandler(addWalletBalance()))
+   app.get('/rest/deluxe-membership', deluxeMembershipStatus())
+   app.post('/rest/deluxe-membership', security.appendUserId(), utils.asyncHandler(upgradeToDeluxe()))

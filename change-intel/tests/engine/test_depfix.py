@@ -507,3 +507,59 @@ def test_install_failure_asks_no_model_and_says_why(repo):
     assert r["status"] == "failed" and prov.requests == []          # no money spent on an unfixable failure
     line = next(n for n in r["notes"] if n.startswith("2.0.0:"))
     assert "stage install" in line and "Python>=3.99" in line and "no code patch" in line
+
+
+# --------------------------------------------------------------------------- whole-file replies (plan step 4.1)
+
+def test_diff_for_files_keeps_line_endings_and_a_missing_final_newline(tmp_path):
+    from change_intel.depfix import diff_for_files, files_from_reply
+    (tmp_path / "a.py").write_bytes(b"x = 1\r\ny = 2\r\n")
+    (tmp_path / "b.js").write_bytes(b"let a = 1;\nlet b = 2;")
+    files, problem = files_from_reply("<<<FILE a.py\nx = 1\ny = 3\n>>>END\n<<<FILE ./b.js\n```js\nlet a = 1;\n"
+                                      "let b = 3;\n```\n>>>END", tmp_path, {"a.py", "b.js"})
+    assert problem == "" and files == {"a.py": "x = 1\r\ny = 3\r\n", "b.js": "let a = 1;\nlet b = 3;"}
+    d = diff_for_files(tmp_path, files)
+    import subprocess
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    r = subprocess.run(["git", "apply", "--check", "-"], cwd=tmp_path, input=d.encode(), capture_output=True)
+    assert r.returncode == 0, r.stderr
+    subprocess.run(["git", "apply", "-"], cwd=tmp_path, input=d.encode(), check=True)
+    assert (tmp_path / "a.py").read_bytes() == b"x = 1\r\ny = 3\r\n" and (tmp_path / "b.js").read_bytes() == b"let a = 1;\nlet b = 3;"
+    assert diff_for_files(tmp_path, {"a.py": "x = 1\r\ny = 3\r\n"}) == ""          # nothing changes: no diff
+
+
+def test_files_from_reply_refuses_a_reply_that_drops_half_the_file(tmp_path):
+    from change_intel.depfix import files_from_reply
+    (tmp_path / "m.py").write_text("".join(f"v{i} = {i}\n" for i in range(40)), encoding="utf-8")
+    files, problem = files_from_reply("<<<FILE m.py\nv0 = 0\n>>>END", tmp_path, {"m.py"})
+    assert files == {} and "1 of the file's 40 lines" in problem
+    assert files_from_reply("```diff\n--- a/m.py\n```", tmp_path, {"m.py"}) == (None, "")     # not a whole-file reply
+
+
+def test_whole_file_mode_only_for_small_files(tmp_path):
+    from change_intel.depfix import whole_file_mode
+    (tmp_path / "s.py").write_text("x = 1\n" * 10, encoding="utf-8")
+    (tmp_path / "l.py").write_text("x = 1\n" * 301, encoding="utf-8")
+    assert whole_file_mode(tmp_path, ["s.py"]) and not whole_file_mode(tmp_path, ["s.py", "l.py"])
+    assert not whole_file_mode(tmp_path, []) and not whole_file_mode(tmp_path, ["s.py"], 0)
+
+
+def test_depfix_repair_with_a_whole_file_reply(repo):
+    new_app = "import mylib\n\n\ndef main():\n    return mylib.new_api()\n"
+    assert (repo / "app.py").read_text() == new_app.replace("new_api", "old_api")
+    prov = fake(f"<<<FILE app.py\n{new_app}>>>END")
+    r = depfix.run_depfix(repo, "mylib", stages=STAGES, to=["2.0.0"], provider=prov)
+    assert r["status"] == "verified" and r["attempts"][0]["repairs"][0]["whole_file"] is True
+    assert git(repo, "show", f"{r['branch']}:app.py") == new_app
+    assert "<<<FILE app.py" in prov.requests[0]["messages"][0]["content"]
+
+
+def test_whole_file_details_from_the_review(tmp_path):
+    from change_intel.depfix import _PLACEHOLDER, files_from_reply, whole_file_mode
+    (tmp_path / "a.js").write_text("const x = {\n  a: 1,\n};\n\n", encoding="utf-8")          # ends with a blank line
+    files, problem = files_from_reply("<<<FILE a.js\nconst x = {\n  ...rest,\n  a: 1,\n};\n>>>END", tmp_path, {"a.js"})
+    assert problem == "" and files["a.js"] == "const x = {\n  ...rest,\n  a: 1,\n};\n\n"   # spread is code; tail kept
+    assert _PLACEHOLDER.search("// ... rest of the file unchanged") and not _PLACEHOLDER.search("  ...rest,")
+    (tmp_path / "m.py").write_bytes(b"a = 1\r\nb = 2\n")                                   # mixed line endings
+    (tmp_path / "big.js").write_text("x" * 70_000 + "\n", encoding="utf-8")                 # one huge line
+    assert not whole_file_mode(tmp_path, ["m.py"]) and not whole_file_mode(tmp_path, ["big.js"])

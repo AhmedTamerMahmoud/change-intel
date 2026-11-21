@@ -4,8 +4,10 @@
 
 For each advisory (OSV) that covers the version in the manifest:
   1. which functions / classes of the package are vulnerable: OSV structured data first (Go `imports[].symbols`,
-     `affected_functions`), then names in the advisory text, then (optional) the model, which sees only the public
-     advisory and the list of the package's APIs the project uses (names, never code), and may only pick from it;
+     `affected_functions`), then the advisory's fix commits (plan step 3.3, `fixsym.py`: the functions the fix
+     changed and everything in the package that refers to them), then names in the advisory text, then (optional)
+     the model, which sees only the public advisory and the list of the package's APIs the project uses (names, never
+     code), and may only pick from it;
   2. where the project imports and uses the package: Python by AST (aliases, `from x import y`, attribute chains),
      JS / TS by its `import` / `require` lines and `alias.member` uses;
   3. a verdict per advisory, worst first:
@@ -225,6 +227,7 @@ def osv_full(ecosystem: str, package: str, version: str, fetch: Fetch = _http) -
         out.append({"id": v.get("id", "?"), "aliases": v.get("aliases", [])[:5],
                     "summary": (v.get("summary") or "")[:300], "details": (v.get("details") or "")[:4000],
                     "severity": _severity(v), "symbols": sorted(symbols), "fixed": fixed[:5],
+                    "refs": [r.get("url", "") for r in v.get("references", []) if r.get("url")][:40],
                     "ranges": [r.get("events", []) for a in affected for r in a.get("ranges", [])
                                if r.get("type", "ECOSYSTEM") in ("ECOSYSTEM", "SEMVER")],
                     "versions": {x for a in affected for x in a.get("versions", [])}})
@@ -334,20 +337,41 @@ def model_pick(provider, adv: dict, apis: list[str]) -> tuple[list[dict], list[s
 
 # =========================================================================== verdict
 
+def _fix_match(api: str, names: set[str], modules: list[str]) -> bool:
+    """A project API (yaml.load, lodash.zipObjectDeep, minimist) against names from the package's own code: the
+    last part, any length (`_.set` is `set`), or the whole name for a package called as a function."""
+    tail = api.rsplit(".", 1)[-1]
+    return tail in names or any(api.lower() == m.lower() and m.rsplit(".", 1)[-1] in names for m in modules)
+
+
 def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=None,
-                    min_confidence: float = 0.6) -> dict:
+                    min_confidence: float = 0.6, fix=None, model_adds_only: bool = False) -> dict:
+    """`fix`: a fixsym.FixResult for this advisory's alias group (plan step 3.3), or None. `model_adds_only`: the
+    model may add vulnerable APIs (towards `reachable`) but its reading never makes an advisory "not affected"."""
     code_uses = [u for u in uses if not u.get("import")]
     apis = sorted({u["api"] for u in code_uses})
     names = set(adv["symbols"])
     # `known`: the vulnerable APIs are named with enough authority that "none of them is used" may be read as "not
-    # affected". OSV's structured symbols or the model's reading count; names guessed from the text do not (they can
-    # prove `reachable`, never `safe`): a false "not affected" is the one answer this tool must not give lightly.
+    # affected". OSV's structured symbols, a complete fix-commit analysis, or (unless model_adds_only) the model's
+    # reading count; names guessed from the text do not (they can prove `reachable`, never `safe`): a false "not
+    # affected" is the one answer this tool must not give lightly.
     source, known = ("osv", True) if names else (None, False)
+    vuln: set[str] = set()
     if not names:
         names, _ = text_names(adv, modules)
         source = "advisory text" if names else None
     vuln = {a for a in apis if any(_matches(a, n, modules) for n in names)}
-    firm = set(vuln)          # named by OSV or the advisory itself (before the model's reading)
+    if fix is not None and fix.names and not adv["symbols"]:
+        from_fix = {a for a in apis if _fix_match(a, fix.names, modules)}
+        if from_fix - vuln or fix.complete:
+            source = "fix commit" + (f" + {source}" if source else "")
+        vuln |= from_fix
+        # a project that calls the package itself (`express()`, `minimist(argv)`) reaches most of its code through
+        # objects that call returns (`res.redirect(...)`), which a name match cannot see: the fix analysis may then
+        # prove `reachable`, never "not affected"
+        bare = any(u["api"].lower() in {m.lower() for m in modules} for u in code_uses)
+        known = known or (fix.complete and not bare)
+    firm = set(vuln)          # named by OSV, the fix commit or the advisory itself (before the model's reading)
     note = None
     if provider is not None and apis and not adv["symbols"]:
         picks, m_names, note = model_pick(provider, adv, apis)
@@ -356,9 +380,9 @@ def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=No
         if chosen - vuln:
             source = (source + " + model") if source else "model"
         vuln |= chosen
-        if m_names:             # the model named the vulnerable functions: "none of them used" is informative
+        if m_names and not model_adds_only:   # the model named the vulnerable functions: "none used" is informative
             known = True
-            names |= set(m_names)
+        names |= set(m_names)
     sites = [u for u in code_uses if u["api"] in vuln]
     prod = [u for u in sites if not u["test"]]
     if not uses:
@@ -374,13 +398,17 @@ def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=No
     return {"id": adv["id"], "aliases": adv["aliases"], "summary": adv["summary"], "severity": adv["severity"],
             "fixed": adv["fixed"], "verdict": verdict, "vulnerable_apis": sorted(vuln), "firm_apis": sorted(firm),
             "names_from": source,
-            "names": sorted(names)[:30], "sites": [{k: u[k] for k in ("file", "line", "api", "call", "text")}
+            "names": sorted(names)[:30],
+            "fix_commits": {"commits": fix.commits, "complete": fix.complete, "changed": fix.changed[:10],
+                            "notes": fix.notes[:5]} if fix is not None else None,
+            "sites": [{k: u[k] for k in ("file", "line", "api", "call", "text")}
                                                    for u in sorted(prod or sites, key=lambda u: (u["file"], u["line"]))][:30],
             "note": note}
 
 
 def analyze(repo: str | Path, package: str, *, ecosystem: str | None = None, version: str | None = None,
-            provider=None, fetch: Fetch = _http, advisories: list[dict] | None = None) -> dict:
+            provider=None, fetch: Fetch = _http, advisories: list[dict] | None = None,
+            fix_commits: bool = True, model_adds_only: bool = False, fix_cache: Path | None = None) -> dict:
     root = Path(repo).resolve()
     r = git(root, "ls-files", "-z", check=False)
     files = [f for f in r.stdout.split("\0") if f] if r.returncode == 0 else \
@@ -412,12 +440,39 @@ def analyze(repo: str | Path, package: str, *, ecosystem: str | None = None, ver
             rep["notes"].append(f"could not reach the advisory database ({type(exc).__name__})")
             return rep
     mods = import_names(package, eco)
-    rep["advisories"] = [assess_advisory(a, uses, mods, provider) for a in advisories]
+    fixes = _fix_results(advisories, package, eco, mods, fix_cache, version) if fix_commits and uses else {}
+    rep["advisories"] = [assess_advisory(a, uses, mods, provider, fix=fixes.get(a["id"]),
+                                         model_adds_only=model_adds_only) for a in advisories]
     rep["advisories"].sort(key=lambda a: VERDICTS.index(a["verdict"]))
     rep["verdict"] = rep["advisories"][0]["verdict"] if rep["advisories"] else "no_advisories"
     if rep["verdict"] == "not_imported":
         rep["notes"].append("not imported by the project's own code; another dependency may still call it at run time")
     return rep
+
+
+def _fix_results(advisories: list[dict], package: str, ecosystem: str, modules: list[str],
+                 root: Path | None = None, version: str | None = None) -> dict:
+    """advisory id -> fixsym.FixResult. Advisories that are aliases of each other (GHSA-x and PYSEC-y) share one
+    analysis over the union of their fix-commit links."""
+    from . import fixsym
+    groups: list[tuple[set[str], list[dict]]] = []
+    for a in advisories:
+        ids = {a["id"], *a.get("aliases", [])}
+        hit = [g for g in groups if g[0] & ids]
+        merged = (ids.union(*(g[0] for g in hit)), [a] + [x for g in hit for x in g[1]])
+        groups = [g for g in groups if g not in hit] + [merged]
+    out: dict = {}
+    memo: dict = {}
+    for _ids, advs in groups:
+        if not any(a.get("refs") for a in advs):
+            continue
+        try:
+            res = fixsym.analyze(advs, package, ecosystem, modules, root=root, memo=memo, version=version)
+        except Exception as exc:  # the fix-commit reading is extra evidence: a failure leaves the other sources
+            res = fixsym.FixResult(notes=[f"fix-commit analysis failed: {type(exc).__name__}: {str(exc)[:120]}"])
+        for a in advs:
+            out[a["id"]] = res
+    return out
 
 
 # =========================================================================== every direct dependency (CI)
@@ -483,6 +538,113 @@ def list_dependencies(root: Path, files: list[str], rev: str | None = None) -> l
     return out
 
 
+def declared_names(root: Path, files: list[str], rev: str | None = None) -> dict[tuple[str, str], tuple[str, str, bool]]:
+    """Every dependency a manifest names, with or without a version: (ecosystem, normalised name) -> (name as
+    written, manifest, dev). package.json (all dependency sections), pyproject.toml ([project] dependencies and
+    optional-dependencies, [dependency-groups], Poetry's dependency tables and groups), requirements files."""
+    import tomllib
+    out: dict[tuple[str, str], tuple[str, str, bool]] = {}
+
+    def add(eco: str, name: str, rel: str, dev: bool) -> None:
+        if name and name.lower() not in ("python", "node"):
+            out.setdefault((eco, norm(name)), (name, rel, dev))
+
+    for rel in files:
+        name = PurePosixPath(rel).name
+        if set(PurePosixPath(rel).parts) & PY_SKIP_DIRS:
+            continue
+        if name == "package.json":
+            try:
+                data = json.loads(_manifest_text(root, rel, rev) or "")
+            except json.JSONDecodeError:
+                continue
+            for section, dev in (("dependencies", False), ("optionalDependencies", False),
+                                 ("peerDependencies", False), ("devDependencies", True)):
+                for pkg in (data.get(section) or {}) if isinstance(data.get(section), dict) else []:
+                    add("npm", pkg, rel, dev)
+        elif name == "pyproject.toml":
+            try:
+                data = tomllib.loads(_manifest_text(root, rel, rev) or "")
+            except tomllib.TOMLDecodeError:
+                continue
+            proj = data.get("project") or {}
+            reqs = [(x, False) for x in proj.get("dependencies") or []]
+            reqs += [(x, False) for v in (proj.get("optional-dependencies") or {}).values() for x in v or []]
+            reqs += [(x, True) for v in (data.get("dependency-groups") or {}).values() for x in v or []
+                     if isinstance(x, str)]
+            for line, dev in reqs:
+                m = _REQ_LINE.match(str(line))
+                if m:
+                    add("pypi", m.group(1), rel, dev)
+            poetry = (data.get("tool") or {}).get("poetry") or {}
+            tables = [(poetry.get("dependencies") or {}, False), (poetry.get("dev-dependencies") or {}, True)]
+            tables += [((g or {}).get("dependencies") or {}, True) for g in (poetry.get("group") or {}).values()]
+            for table, dev in tables:
+                for pkg in table:
+                    add("pypi", pkg, rel, dev)
+        elif re.fullmatch(r"requirements[^/]*\.(txt|in)", name):
+            for line in (_manifest_text(root, rel, rev) or "").splitlines():
+                if line.strip().startswith(("#", "-")):
+                    continue
+                m = _REQ_LINE.match(line)
+                if m:
+                    add("pypi", m.group(1), rel, "dev" in name or "test" in name)
+    return out
+
+
+def list_all_dependencies(root: Path, files: list[str], rev: str | None = None) -> tuple[list[dict], list[str]]:
+    """Direct dependencies (manifests) plus what the lockfiles install on top of them (plan step 3.4).
+
+    A direct dependency found in a lockfile of its ecosystem takes the locked (installed) version; every other locked
+    package is `transitive`, with `via` = the chain from a direct dependency (`express > body-parser > qs`) when the
+    lockfile says it. Returns (dependencies, notes about lockfiles that could not be read)."""
+    from . import lockfiles
+    direct = list_dependencies(root, files, rev)
+    notes: list[str] = []
+    locked: list[dict] = []
+    for rel in files:
+        if set(PurePosixPath(rel).parts) & PY_SKIP_DIRS or not lockfiles.is_lockfile(rel) \
+                or re.search(r"(^|/)(tests?|__tests__|spec|testing|fixtures?|examples?)/", rel):
+            continue      # a lockfile in a test fixture is not what gets installed
+        text = _manifest_text(root, rel, rev)
+        if not text:
+            continue
+        pk, problem = lockfiles.parse(PurePosixPath(rel).name, text, rel)
+        if problem:
+            notes.append(problem)
+        locked += pk
+    by_eco: dict[str, list[dict]] = {}
+    for p in locked:
+        by_eco.setdefault(p["ecosystem"], []).append(p)
+    out: list[dict] = []
+    declared = declared_names(root, files, rev)
+    direct_names = {(d["ecosystem"], norm(d["name"])) for d in direct} | set(declared)
+    # declared without a version (`dependencies = ["click"]`, the lockfile pins it): direct, at the locked version
+    pinned = {(d["ecosystem"], norm(d["name"])) for d in direct}
+    for (eco, n), (shown, rel, dev) in declared.items():
+        if (eco, n) in pinned:
+            continue
+        for v in sorted({p["version"] for p in by_eco.get(eco, []) if norm(p["name"]) == n}, key=lambda v: vkey(v) or ()):
+            direct.append({"name": shown, "ecosystem": eco, "version": v, "file": rel, "dev": dev})
+    for d in direct:
+        hits = [p for p in by_eco.get(d["ecosystem"], []) if norm(p["name"]) == norm(d["name"])]
+        if hits:          # the lockfile says what is installed; the manifest only gives a range
+            d = {**d, "version": sorted({h["version"] for h in hits}, key=lambda v: vkey(v) or ())[0],
+                 "version_from": hits[0]["file"]}
+        out.append({**d, "transitive": False})
+    seen: set[tuple] = set()
+    for eco, pk in by_eco.items():
+        roots = {n for e, n in direct_names if e == eco}
+        for p in pk:
+            key = (eco, norm(p["name"]), p["version"])
+            if (eco, norm(p["name"])) in direct_names or key in seen:
+                continue
+            seen.add(key)
+            out.append({"name": p["name"], "ecosystem": eco, "version": p["version"], "file": p["file"],
+                        "dev": p["dev"], "transitive": True, "via": lockfiles.via(p, pk, roots)})
+    return out, notes
+
+
 def osv_vulnerable(deps: list[dict], fetch: Fetch = _http) -> dict[int, int]:
     """One OSV querybatch for every dependency: index -> number of advisories (only those with any)."""
     queries = [{"package": {"name": d["name"], "ecosystem": REGISTRY[d["ecosystem"]][0]}, "version": d["version"]}
@@ -497,21 +659,31 @@ def osv_vulnerable(deps: list[dict], fetch: Fetch = _http) -> dict[int, int]:
     return out
 
 
+SAFE_VERDICTS = ("imported_not_affected", "not_imported", "test_only")
+
+
 def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=None, fetch: Fetch = _http,
-                max_packages: int = 40) -> dict:
-    """Every direct dependency with a known advisory: reachability, and whether this change added or changed it
-    (`changed_since` = the base commit). Only names and versions go to OSV."""
+                max_packages: int = 40, fix_commits: bool = True, model_adds_only: bool = False) -> dict:
+    """Every dependency with a known advisory, direct ones and (plan step 3.4) the ones the lockfiles install on top:
+    reachability, and whether this change added or changed it (`changed_since` = the base commit). Only names and
+    versions go to OSV.
+
+    A transitive package is called by the direct dependency that pulls it in, not (only) by the project, so "the
+    project does not call it" is no evidence: its safe answers (not_imported, imported_not_affected, test_only) become
+    `unknown`, with the chain it comes through. Only `reachable` (the project calls the vulnerable API itself) stays."""
     root = Path(repo).resolve()
     r = git(root, "ls-files", "-z", check=False)
     files = [f for f in r.stdout.split("\0") if f] if r.returncode == 0 else []
-    deps = list_dependencies(root, files)
-    rep: dict = {"status": "ok", "checked": len(deps), "packages": [], "notes": []}
-    before: dict[tuple, str] = {}
+    deps, lock_notes = list_all_dependencies(root, files)
+    n_direct = sum(1 for d in deps if not d["transitive"])
+    rep: dict = {"status": "ok", "checked": n_direct, "checked_transitive": len(deps) - n_direct, "packages": [],
+                 "notes": list(lock_notes)}
+    before: set[tuple] = set()
     if changed_since:
         base_files = [f for f in git(root, "ls-tree", "-r", "-z", "--name-only", changed_since,
                                      check=False).stdout.split("\0") if f]
-        before = {(d["ecosystem"], norm(d["name"])): d["version"]
-                  for d in list_dependencies(root, base_files, rev=changed_since)}
+        base_deps, _ = list_all_dependencies(root, base_files, rev=changed_since)
+        before = {(d["ecosystem"], norm(d["name"]), d["version"]) for d in base_deps}
     try:
         vulnerable = osv_vulnerable(deps, fetch)
     except Exception as exc:
@@ -519,25 +691,45 @@ def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=
         rep["notes"].append(f"could not reach the advisory database ({type(exc).__name__})")
         return rep
     seen: set[tuple] = set()
-    for i in sorted(vulnerable, key=lambda i: (deps[i]["dev"], deps[i]["name"].lower())):
+    def is_changed(d: dict) -> bool:
+        return bool(changed_since) and (d["ecosystem"], norm(d["name"]), d["version"]) not in before
+
+    # what this change added or changed first (the review rule is about those), then direct before transitive
+    order = sorted(vulnerable, key=lambda i: (not is_changed(deps[i]), deps[i]["transitive"], deps[i]["dev"],
+                                              deps[i]["name"].lower()))
+    skipped = 0
+    for i in order:
         d = deps[i]
-        key = (d["ecosystem"], norm(d["name"]))
+        key = (d["ecosystem"], norm(d["name"]), d["version"])
         if key in seen:
             continue
         seen.add(key)
-        if len(rep["packages"]) >= max_packages:
-            rep["notes"].append(f"more than {max_packages} vulnerable packages: the rest were not analysed")
-            break
-        one = analyze(root, d["name"], ecosystem=d["ecosystem"], version=d["version"], provider=provider, fetch=fetch)
+        if sum(1 for p in rep["packages"] if not p.get("not_analysed")) >= max_packages:
+            # past the cap: still listed (as unknown), so the review rule still sees a package this change touches
+            skipped += 1
+            rep["packages"].append({
+                "package": d["name"], "ecosystem": d["ecosystem"], "version": d["version"], "file": d["file"],
+                "dev": d["dev"], "advisories": vulnerable[i], "transitive": d["transitive"], "via": d.get("via"),
+                "changed": is_changed(d), "verdict": "unknown", "sites": [], "ids": [], "not_analysed": True})
+            continue
+        one = analyze(root, d["name"], ecosystem=d["ecosystem"], version=d["version"], provider=provider, fetch=fetch,
+                      fix_commits=fix_commits, model_adds_only=model_adds_only)
+        verdict = one.get("verdict", one["status"])
+        if d["transitive"] and verdict != "reachable":
+            verdict = "unknown"        # only the project's own call of a vulnerable API is evidence either way
         rep["packages"].append({
             "package": d["name"], "ecosystem": d["ecosystem"], "version": d["version"], "file": d["file"],
-            "dev": d["dev"], "advisories": vulnerable[i],
-            "changed": bool(changed_since) and before.get(key) != d["version"],
-            "verdict": one.get("verdict", one["status"]),
+            "dev": d["dev"], "advisories": vulnerable[i], "transitive": d["transitive"], "via": d.get("via"),
+            "changed": is_changed(d),
+            "verdict": verdict,
             "sites": sorted({f"{s['file']}:{s['line']}" for a in one.get("advisories", []) for s in a["sites"]
                              if a["verdict"] == "reachable"})[:10],
             "ids": [a["id"] for a in one.get("advisories", [])][:10]})
+    if skipped:
+        rep["notes"].append(f"{skipped} more vulnerable packages were listed as unknown without analysis (more than "
+                            f"{max_packages}; what this change touched, then direct dependencies, went first)")
     rep["vulnerable"] = len(rep["packages"])
+    rep["vulnerable_transitive"] = sum(1 for p in rep["packages"] if p["transitive"])
     return rep
 
 

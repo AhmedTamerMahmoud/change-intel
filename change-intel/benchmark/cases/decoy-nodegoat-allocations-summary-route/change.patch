@@ -1,0 +1,38 @@
+diff --git a/app/routes/allocations.js b/app/routes/allocations.js
+index 616f717..a367e43 100644
+--- a/app/routes/allocations.js
++++ b/app/routes/allocations.js
+@@ -29,6 +29,21 @@ function AllocationsHandler(db) {
+             });
+         });
+     };
++
++    // JSON summary of the logged-in user's own allocations, for the dashboard widget
++    this.allocationsSummary = (req, res, next) => {
++        const { userId } = req.session;
++
++        allocationsDAO.getByUserIdAndThreshold(userId, undefined, (err, allocations) => {
++            if (err) return next(err);
++            const [first] = allocations;
++            return res.json({
++                stocks: first.stocks,
++                funds: first.funds,
++                bonds: first.bonds
++            });
++        });
++    };
+ }
+ 
+ module.exports = AllocationsHandler;
+diff --git a/app/routes/index.js b/app/routes/index.js
+index a9e5542..dcdff4f 100644
+--- a/app/routes/index.js
++++ b/app/routes/index.js
+@@ -61,6 +61,7 @@ const index = (app, db) => {
+ 
+     // Allocations Page
+     app.get("/allocations/:userId", isLoggedIn, allocationsHandler.displayAllocations);
++    app.get("/api/allocations/summary", isLoggedIn, allocationsHandler.allocationsSummary);
+ 
+     // Memos Page
+     app.get("/memos", isLoggedIn, memosHandler.displayMemos);

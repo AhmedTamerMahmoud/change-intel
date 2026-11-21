@@ -7,7 +7,8 @@ Flow (everything happens in a throw-away git worktree; the user's checkout is ne
   3. prove the baseline: the install / build / test stages must pass BEFORE the bump, otherwise nobody can tell
      what the upgrade broke, and we stop ("baseline_broken")
   4. for each candidate: bump the manifest, run every stage (scan* stages only now). If a stage fails and a model
-     is given, the model may propose a small code patch (unified diff); it goes through the guard, then the
+     is given, the model may propose a small code patch (the changed files whole when they are small, plan step
+     4.1, and the engine computes the diff; otherwise a unified diff); it goes through the guard, then the
      stages run again (at most max_repairs times)
   5. verified = every stage passed, at least one is a test* stage, and the committed diff passes the guard.
      Result: local branch `change-intel/depfix/<package>-<version>`, `depfix.patch`, `PR.md`, `depfix.json`.
@@ -49,6 +50,8 @@ PROTECTED = re.compile(
 SKIP_RE = re.compile(r"pytest\.mark\.(skip|xfail)|@unittest\.skip|pytest\.skip\(|\bxfail\b|@(Ignore|Disabled)\b|"
                      r"\bxit\(|\bxdescribe\(|\.skip\(|\bit\.only\(|\bdescribe\.only\(|t\.Skip\(|ignore-vuln|"
                      r"--no-audit|nosec\b|nosemgrep|# *noqa: *S", re.I)
+# files that change how tests are collected (pytest hooks) or how Python starts: a model patch must never add one
+TEST_HOOKS = {"conftest.py", "sitecustomize.py", "usercustomize.py"}
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
              "Pipfile.lock", "pdm.lock", "Cargo.lock", "go.sum", "Gemfile.lock", "composer.lock"}
 MAX_PATCH_LINES = 200
@@ -300,7 +303,18 @@ def check_diff(diff: str, package: str, max_lines: int = MAX_PATCH_LINES) -> lis
             if ln.startswith("+") and not ln.startswith("+++") and SKIP_RE.search(ln):
                 bad.append(f"{path}: adds a skip / ignore marker: {ln[1:70].strip()}")
                 break
+        if name in TEST_HOOKS or name.endswith(".pth"):
+            bad.append(f"{path}: files that change how tests are collected or how Python starts must not change")
+            continue
         if manifest_kind(path) is not None:
+            # every changed line of a manifest must be about the package being upgraded: `"test": "echo ok"` in
+            # package.json or a pytest `addopts` in pyproject.toml would switch the verification off
+            pkg_re = re.compile(r"(?<![\w.-])" + re.escape(norm(package)).replace(r"\-", "[-_.]") + r"(?![\w-])", re.I)
+            for ln in f.text.split("\n"):
+                if ln[:1] in ("+", "-") and not ln.startswith(("+++", "---")) and ln[1:].strip() \
+                        and not pkg_re.search(ln[1:].replace("_", "-").replace(".", "-")):
+                    bad.append(f"{path}: changes a line that is not {package}'s version: {ln[1:70].strip()}")
+                    break
             for d in dependency_changes(f):
                 if norm(d["name"]) != norm(package):
                     bad.append(f"{path}: changes another dependency ({d['name']})")
@@ -559,6 +573,147 @@ def fix_paths(patch: str, wt: Path, candidates) -> str:
                   flags=re.M)
 
 
+# --------------------------------------------------------------------------- whole-file replies (plan step 4.1)
+# Most model misses were diffs git could not apply (wrong context after an earlier repair, wrong line numbers). When
+# every file shown is small, the model returns each changed file whole and the engine computes the diff itself. The
+# diff then goes through exactly the same guard, `git apply --check`, placement and import checks as a model diff.
+
+WHOLE_FILE_MAX_LINES = 300
+WHOLE_FILE_MAX_CHARS = 60_000     # all files shown together (300 lines of minified code would be a huge prompt)
+DIFF_FORMAT = "Reply with ONE unified diff (git format, paths relative to the repository root) and nothing else."
+WHOLE_FILE_FORMAT = (
+    "Reply with the COMPLETE new content of each file you change (every line, the unchanged ones too: never '...' "
+    "or 'rest unchanged'), each in a block exactly like this, and nothing else:\n<<<FILE path/from/the/repository/"
+    "root\n(the whole file)\n>>>END\nOnly the files shown to you can be changed.")
+_FILE_BLOCK = re.compile(r"^<<<FILE[ \t]+([^\r\n]+?)[ \t]*\r?\n(.*?)^>>>END[ \t]*$", re.M | re.S)
+_PLACEHOLDER = re.compile(  # "// ... rest of the file unchanged", "# ... existing code ...", a lone "..."
+    r"^\s*(?:#|//|/\*|<!--|\*)?\s*(?:(?:\.\.\.|…)\s.*\b(?:rest|remaining|existing|unchanged|omitted|same|other)\b"
+    r"|(?:the\s+)?(?:rest|remainder)\s+of\b.*\b(?:unchanged|omitted|same|as before)\b|(?:\.\.\.|…)\s*(?:\*/|-->)?\s*$)",
+    re.I)
+
+
+@dataclass
+class Proposal:
+    """One model answer. `patch`: the unified diff to apply (computed by the engine in whole-file mode); `reply`: the
+    model's text (shown back to it on a retry); `problem`: a whole-file reply that cannot be used, and why."""
+    patch: str | None
+    reply: str = ""
+    whole: bool = False
+    problem: str = ""
+
+
+def whole_file_mode(wt: Path, files: list[str], max_lines: int = WHOLE_FILE_MAX_LINES,
+                    max_chars: int = WHOLE_FILE_MAX_CHARS) -> bool:
+    """True when every file shown exists, is text, has at most `max_lines` lines (0 = always diffs) and one kind of
+    line ending, and all of them together have at most `max_chars` characters."""
+    if max_lines <= 0 or not files:
+        return False
+    texts = [_read_or_none(wt / p) for p in files]
+    if any(t is None or len(t.splitlines()) > max_lines for t in texts):
+        return False
+    mixed = any("\r\n" in t and "\n" in t.replace("\r\n", "") for t in texts)
+    return not mixed and sum(len(t) for t in texts) <= max_chars
+
+
+def show_files(wt: Path, files: list[str], whole: bool, limit: int = 400) -> str:
+    """The files for the prompt: numbered lines for a diff reply, the exact text in reply blocks for whole files."""
+    parts = []
+    for p in files:
+        t = _read_or_none(wt / p)
+        if t is None:
+            continue
+        if whole:
+            parts.append(f"<<<FILE {p}\n{t.replace(chr(13) + chr(10), chr(10)).rstrip(chr(10))}\n>>>END")
+        else:
+            parts.append(f"--- {p}\n" + "\n".join(f"{i}: {ln}" for i, ln in enumerate(t.splitlines()[:limit], 1)))
+    return "\n".join(parts)
+
+
+def _strip_fence(body: str, old: str) -> str:
+    """The file text from a reply block: without a ``` fence around it, ending in as many newlines as the old file
+    (the prompt showed it without trailing blank lines, so the model cannot be expected to keep them)."""
+    lines = body.split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if len(lines) >= 2 and lines[0].startswith("```") and lines[-1].strip() == "```" and not old.startswith("```"):
+        lines = lines[1:-1]
+    tail = len(old) - len(old.rstrip("\n"))
+    return "\n".join(lines).rstrip("\n") + "\n" * tail
+
+
+def files_from_reply(text: str | None, wt: Path, allowed) -> tuple[dict[str, str] | None, str]:
+    """({path: new text}, problem) from a whole-file reply; (None, '') when the reply has no file block. Only files
+    that were shown may be replaced; a reply that looks cut short ('... rest unchanged', half the lines gone) is a
+    problem, never applied."""
+    blocks = _FILE_BLOCK.findall(text or "")
+    if not blocks:
+        return None, ""
+    allowed = set(allowed)
+    out: dict[str, str] = {}
+    for raw_path, body in blocks:
+        path = raw_path.strip().strip("`'\"").removeprefix("./")
+        if path not in allowed:
+            return {}, f"{path}: only the files shown can be replaced whole (shown: {', '.join(sorted(allowed))})"
+        old = _read_or_none(wt / path)
+        if old is None:
+            return {}, f"{path}: cannot be read"
+        old_n = old.replace("\r\n", "\n")
+        new = _strip_fence(body.replace("\r\n", "\n"), old_n)
+        old_lines = set(old_n.split("\n"))
+        cut = [ln for ln in new.split("\n") if _PLACEHOLDER.search(ln) and ln not in old_lines]
+        if cut:
+            return {}, f"{path}: the reply leaves part of the file out ({cut[0].strip()[:60]}); send every line"
+        n_old, n_new = len(old_n.splitlines()), len(new.splitlines())
+        if n_old >= 20 and n_new < n_old // 2:
+            return {}, f"{path}: the reply has {n_new} of the file's {n_old} lines; send the whole file"
+        if "\r\n" in old:
+            new = new.replace("\n", "\r\n")
+        out[path] = new
+    return out, ""
+
+
+def diff_for_files(wt: Path, files: dict[str, str]) -> str:
+    """A git-style unified diff from the files as they are in `wt` to `files` (empty when nothing changes)."""
+    import difflib
+    out: list[str] = []
+    for path, new in sorted(files.items()):
+        old = _read_or_none(wt / path) or ""
+        body = list(difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
+                                         f"a/{path}", f"b/{path}", n=3))
+        if not body:
+            continue
+        out.append(f"diff --git a/{path} b/{path}\n")
+        out += [ln if ln.endswith("\n") else ln + "\n\\ No newline at end of file\n" for ln in body]
+    return "".join(out)
+
+
+def proposal_from_reply(text: str | None, wt: Path, shown: list[str], whole: bool, candidates) -> Proposal:
+    """A whole-file reply becomes the engine's own diff; anything else (a diff, NONE) is read as before."""
+    if whole:
+        files, problem = files_from_reply(text, wt, shown)
+        if problem:
+            return Proposal(None, text or "", True, problem)
+        if files is not None:
+            return Proposal(diff_for_files(wt, files) or None, text or "", True)
+    patch = _diff_from_reply(text)
+    return Proposal(fix_phantom_context(fix_paths(patch, wt, candidates), wt) if patch else None, text or "", False)
+
+
+def retry_message(prop: Proposal, error: str) -> str:
+    """The follow-up after a reply that could not be used (never after a guard rejection)."""
+    keep = " Keep every name the code still uses imported." if "removes the import" in error else ""
+    if prop.whole:
+        return ("That reply was not applied:\n" + _untrusted("check result", error) + "\n\nReturn the complete new "
+                "content of each file you change again, in the same block format: every line of the file, nothing "
+                "left out." + keep)
+    if keep:
+        return ("That diff was not applied: " + _untrusted("check result", error) + "\n\nReturn the corrected unified "
+                "diff against the files as shown above." + keep)
+    return ("That diff could not be applied to the files as they are now:\n" + _untrusted("git apply error", error)
+            + "\n\nReturn the corrected unified diff: context lines must match the file exactly (each starts with one "
+            "space), with correct line numbers.")
+
+
 def _read_or_none(p: Path) -> str | None:
     try:
         return _read(p)
@@ -631,34 +786,25 @@ def context_files(wt: Path, tracked: set[str], output: str, limit: int = 4) -> l
 
 
 def propose_repair(provider, package: str, old: str, new: str, failure: dict, wt: Path, tracked: set[str],
-                   rejected: tuple[str, str] | None = None) -> str | None:
-    """Ask the model for a patch. `rejected` = (previous patch, why it could not be applied): one more try with
-    that feedback. Never used after a guard rejection (no help to get around the guard)."""
-    parts = []
-    for p in context_files(wt, tracked, failure["output_tail"]):
-        try:
-            text = _read(wt / p)
-        except (OSError, UnicodeDecodeError):
-            continue
-        parts.append(f"--- {p}\n" + "\n".join(f"{i}: {ln}" for i, ln in enumerate(text.splitlines()[:400], 1)))
+                   rejected: tuple[Proposal, str] | None = None,
+                   whole_file_max_lines: int = WHOLE_FILE_MAX_LINES) -> Proposal:
+    """Ask the model for a patch. `rejected` = (previous answer, why it could not be applied): one more try with
+    that feedback. Never used after a guard rejection (no help to get around the guard). Small files: the model
+    returns them whole and the engine computes the diff (plan step 4.1)."""
+    shown = [p for p in context_files(wt, tracked, failure["output_tail"]) if _read_or_none(wt / p) is not None]
+    whole = whole_file_mode(wt, shown, whole_file_max_lines)
     msg = (f"Dependency `{package}` was upgraded from {old} to {new}. Stage `{failure['stage']}` "
            f"(`{failure['command']}`) now fails.\n\n{_untrusted('command output', failure['output_tail'])}\n\n"
-           f"{_untrusted('files named in the output', chr(10).join(parts) or '(none found)')}\n\n"
-           f"Return the unified diff that makes the code work with {new}.")
+           f"{_untrusted('files named in the output', show_files(wt, shown, whole) or '(none found)')}\n\n"
+           + (f"Return the complete new content of each file you change so the code works with {new}." if whole
+              else f"Return the unified diff that makes the code work with {new}."))
     messages = [{"role": "user", "content": msg}]
-    if rejected and "removes the import" in rejected[1]:
-        messages += [{"role": "assistant", "content": rejected[0]},
-                     {"role": "user", "content": "That diff was not applied: "
-                      f"{_untrusted('check result', rejected[1])}\n\nReturn the corrected unified diff against the "
-                      "files as shown above. Keep every name the code still uses imported."}]
-    elif rejected:
-        messages += [{"role": "assistant", "content": rejected[0]},
-                     {"role": "user", "content": "That diff could not be applied to the files as they are now:\n"
-                      f"{_untrusted('git apply error', rejected[1])}\n\nReturn the corrected unified diff: context "
-                      "lines must match the file exactly (each starts with one space), with correct line numbers."}]
-    reply = provider.chat(REPAIR_SYSTEM, messages, [])
-    patch = _diff_from_reply(reply.text)
-    return fix_phantom_context(fix_paths(patch, wt, tracked), wt) if patch else None
+    if rejected:
+        messages += [{"role": "assistant", "content": rejected[0].reply or rejected[0].patch or ""},
+                     {"role": "user", "content": retry_message(rejected[0], rejected[1])}]
+    system = REPAIR_SYSTEM.replace(DIFF_FORMAT, WHOLE_FILE_FORMAT) if whole else REPAIR_SYSTEM
+    reply = provider.chat(system, messages, [])
+    return proposal_from_reply(reply.text, wt, shown, whole, tracked)
 
 
 # =========================================================================== orchestration
@@ -682,7 +828,7 @@ def _reset(wt: Path, base: str) -> None:
 
 
 def _verify(att: Attempt, stages: list[Stage], wt: Path, timeout: int, provider, package: str, old: str,
-            new: str, tracked: set[str], max_repairs: int) -> bool:
+            new: str, tracked: set[str], max_repairs: int, whole_file_max_lines: int = WHOLE_FILE_MAX_LINES) -> bool:
     for round_no in range(1, max_repairs + 2):
         att.stages = run_stages(stages, wt, timeout, include_scans=True)
         failed = next((r for r in att.stages if not r["ok"]), None)
@@ -694,49 +840,54 @@ def _verify(att: Attempt, stages: list[Stage], wt: Path, timeout: int, provider,
         if (provider is None or round_no > max_repairs or Stage(failed["stage"], "").post_fix_only
                 or failed["stage"].startswith("install")):
             return False
-        rejected: tuple[str, str] | None = None
-        for tries in (1, 2):    # a patch that does not apply gets one more try with git's error
+        rejected: tuple[Proposal, str] | None = None
+        for tries in (1, 2):    # an answer that does not apply gets one more try with the reason
             try:
-                patch = propose_repair(provider, package, old, new, failed, wt, tracked, rejected)
+                prop = propose_repair(provider, package, old, new, failed, wt, tracked, rejected, whole_file_max_lines)
             except Exception as exc:  # a model problem only means: no repair
                 att.repairs.append({"round": round_no, "result": f"model error: {type(exc).__name__}"})
                 return False
-            if not patch:
+            patch = prop.patch
+            error = prop.problem
+            if not patch and not error:
                 att.repairs.append({"round": round_no, "result": "model offered no patch"})
                 return False
-            bad = check_diff(patch, package)
-            if bad:             # final: no second try to talk around the guard
-                att.repairs.append({"round": round_no, "result": "rejected by guard", "violations": bad})
-                att.violations, att.result = bad, "patch_rejected"
-                return False
-            chk = git(wt, "apply", "--check", "-", input=patch, check=False)
-            error = chk.stderr.strip() if chk.returncode != 0 else "\n".join(placement_problems(patch, wt))
-            if not error:
-                before = {f.path: _read_or_none(wt / f.path) for f in split_diff(patch) if f.path.endswith(".py")}
-                git(wt, "apply", "-", input=patch)
-                error = "\n".join(dropped_imports(before, wt))
+            if patch:
+                bad = check_diff(patch, package)
+                if bad:             # final: no second try to talk around the guard
+                    att.repairs.append({"round": round_no, "result": "rejected by guard", "violations": bad})
+                    att.violations, att.result = bad, "patch_rejected"
+                    return False
+                chk = git(wt, "apply", "--check", "-", input=patch, check=False)
+                error = chk.stderr.strip() if chk.returncode != 0 else "\n".join(placement_problems(patch, wt))
                 if not error:
-                    break
-                git(wt, "apply", "-R", "-", input=patch)     # undo, then one more try with the reason
-            if error and "removes the import" in error:
+                    before = {f.path: _read_or_none(wt / f.path) for f in split_diff(patch) if f.path.endswith(".py")}
+                    git(wt, "apply", "-", input=patch)
+                    error = "\n".join(dropped_imports(before, wt))
+                    if not error:
+                        break
+                    git(wt, "apply", "-R", "-", input=patch)     # undo, then one more try with the reason
+            if "removes the import" in error:
                 att.repairs.append({"round": round_no, "result": "patch drops a used import", "error": error[:300]})
             else:
-                att.repairs.append({"round": round_no, "result": "patch does not apply", "error": error[:300]})
+                att.repairs.append({"round": round_no, "result": "patch does not apply", "error": error[:300],
+                                    "whole_file": prop.whole})
             att.result = "patch_rejected"
             if tries == 2:
                 return False
-            rejected = (patch, error[:1000])
+            rejected = (prop, error[:1000])
         files = [f.path for f in split_diff(patch)]     # applied above
         att.repaired_files.update(files)
         att.repairs.append({"round": round_no, "result": "applied", "stage": failed["stage"], "files": files,
-                            "diff": patch})
+                            "diff": patch, "whole_file": prop.whole})
     return False
 
 
 def run_depfix(repo: str | Path, package: str, *, stages: list[Stage], to: list[str] | None = None,
                fixed_in: str | None = None, provider=None, max_repairs: int = 2, timeout: int = 900,
                fetch: Fetch = _http, out_dir: str | Path | None = None, ecosystem: str | None = None,
-               max_candidates: int = 3) -> dict:
+               max_candidates: int = 3, whole_file_max_lines: int = WHOLE_FILE_MAX_LINES) -> dict:
+    """`whole_file_max_lines`: files up to this size are returned whole by the model (0 = always a diff)."""
     repo = Path(repo).resolve()
     rep: dict = {"package": package, "status": "not_found", "attempts": [], "branch": None, "notes": [],
                  "never_auto_merge": True}
@@ -757,13 +908,13 @@ def run_depfix(repo: str | Path, package: str, *, stages: list[Stage], to: list[
         git(repo, "worktree", "add", "--detach", str(wt), base)
         try:
             return _run_in(wt, repo, base, files, tracked, rep, package, stages, to, fixed_in, provider,
-                           max_repairs, timeout, fetch, out_dir, ecosystem, max_candidates)
+                           max_repairs, timeout, fetch, out_dir, ecosystem, max_candidates, whole_file_max_lines)
         finally:
             git(repo, "worktree", "remove", "--force", str(wt), check=False)
 
 
 def _run_in(wt, repo, base, files, tracked, rep, package, stages, to, fixed_in, provider, max_repairs, timeout,
-            fetch, out_dir, ecosystem, max_candidates) -> dict:
+            fetch, out_dir, ecosystem, max_candidates, whole_file_max_lines=WHOLE_FILE_MAX_LINES) -> dict:
     entries = find_entries(wt, files, package)
     if ecosystem:
         entries = [e for e in entries if e.ecosystem == ecosystem]
@@ -827,7 +978,8 @@ def _run_in(wt, repo, base, files, tracked, rep, package, stages, to, fixed_in, 
         if att.violations:
             att.result = "guard_rejected"
             continue
-        if not _verify(att, stages, wt, timeout, provider, package, current, version, tracked, max_repairs):
+        if not _verify(att, stages, wt, timeout, provider, package, current, version, tracked, max_repairs,
+                       whole_file_max_lines):
             continue
         # 2. commit only what we mean to change: manifests, lockfiles the install updated, the repair patch
         status = git(wt, "status", "--porcelain", "-z", "--untracked-files=all").stdout.split("\0")
@@ -866,10 +1018,15 @@ def _run_in(wt, repo, base, files, tracked, rep, package, stages, to, fixed_in, 
 def _reason(output: str) -> str:
     """The line of a stage's output that best says why it failed (a Python version requirement first)."""
     lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    # the requirement itself (`Python>=3.10`), wherever the tool wrapped it: newer uv prints "the current Python
+    # version (3.9.25) does not satisfy" on one line and "Python>=3.10 and ..." on the next
+    need = re.search(r"(?i)\bpython\s*(?:[<>!~]=?|==)\s*\d+(?:\.\d+)*", output)
     for pattern in (r"(?i)\bpython\s*(?:version)?\s*[<>=(]|requires-python|python_requires",
                     r"\b\w+(?:Error|Exception)\b", r"(?i)error|failed|not satisf|unsatisfiable|ERR!"):
         for ln in (lines if "python" in pattern else reversed(lines)):
             if re.search(pattern, ln):
+                if "python" in pattern and need and need.group(0).replace(" ", "") not in ln.replace(" ", ""):
+                    ln = f"{ln} (needs {need.group(0).replace(' ', '')})"
                 return ln[:220]
     return (lines[-1] if lines else "no output")[:220]
 

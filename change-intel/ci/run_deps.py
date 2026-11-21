@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import PROJECT_DIR, safe_console, write_github_output  # noqa: E402
 from render_comment import esc  # noqa: E402
 
-MANIFESTS = ("requirements", "pyproject.toml", "package.json", "package-lock.json", "poetry.lock", "uv.lock",
+MANIFESTS = ("requirements", "pyproject.toml", "package.json", "package-lock.json", "npm-shrinkwrap.json", "poetry.lock", "uv.lock",
              "Pipfile", "yarn.lock", "pnpm-lock.yaml")
 RISKY = ("reachable", "unknown")
 
@@ -56,7 +56,9 @@ def decide(report: dict | None, error: str | None, manifest_touched: bool) -> tu
         return bool(reasons), reasons
     for p in report.get("packages", []):
         if p.get("changed") and p.get("verdict") in RISKY:
-            reasons.append(f"{p['package']} {p['version']} ({p['ecosystem']}): added or changed here, "
+            reasons.append(f"{p['package']} {p['version']} ({p['ecosystem']}"
+                           + (f", transitive via {p.get('via') or 'a dependency'}" if p.get("transitive") else "")
+                           + "): added or changed here, "
                            f"{p['advisories']} known advisor{'y' if p['advisories'] == 1 else 'ies'}, {p['verdict']}")
     return bool(reasons), reasons
 
@@ -67,11 +69,14 @@ def render(report: dict | None, review: bool, reasons: list[str], error: str | N
         lines.append(f"The dependency check did not complete: {esc(error or 'no report')}.")
     else:
         pk = report.get("packages", [])
-        lines.append(f"{report.get('checked', 0)} direct dependencies checked, {len(pk)} with known advisories.")
+        lines.append(f"{report.get('checked', 0)} direct and {report.get('checked_transitive', 0)} transitive "
+                     f"dependencies checked (lockfiles), {len(pk)} with known advisories.")
         if pk:
             lines += ["", "| Package | Version | Changed here | Advisories | Reachability | Where |", "|---|---|---|---|---|---|"]
             for p in pk[:30]:
                 where = ", ".join(f"`{esc(s, 120)}`" for s in p.get("sites", [])[:3]) or "-"
+                if p.get("transitive"):
+                    where = f"via {esc(p.get('via') or 'a dependency', 160)}" + ("" if where == "-" else f"; {where}")
                 lines.append(f"| {esc(p['package'], 80)} | {esc(p['version'], 40)} | {'yes' if p.get('changed') else 'no'} | "
                              f"{int(p.get('advisories', 0))} | {esc(p.get('verdict'), 40)} | {where} |")
         lines += [f"- {esc(n, 300)}" for n in report.get("notes", [])]
@@ -104,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     if raw.exists():
         raw.unlink()
     cmd = engine_prefix(args.engine_cmd, args.engine_dir) + [
-        "reach", "--repo", args.repo, "--all", "--changed-since", args.base, "--model", args.model,
+        "reach", "--repo", args.repo, "--all", "--changed-since", args.base, "--model", args.model, "--model-adds-only",
         "--out", str(raw)]
     error = None
     # `reach --all` reads the files on disk: they must be the PR head, or the answer is about other code

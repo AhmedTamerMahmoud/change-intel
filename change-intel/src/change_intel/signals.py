@@ -84,8 +84,9 @@ def semgrep_signals(change: Change, rules_dir: Path, timeout: int = 300) -> tupl
             written.append(f.new_path)
         if not written:
             return [], None
+        # `./` in front: a changed file named `--exclude=*` must stay a path, not become a Semgrep option
         cmd = [exe, "scan", "--config", str(cfg), "--json", "--metrics=off", "--quiet", "--disable-version-check",
-               *written]
+               *(f"./{w}" for w in written)]
         try:
             r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=timeout)
@@ -98,6 +99,8 @@ def semgrep_signals(change: Change, rules_dir: Path, timeout: int = 300) -> tupl
     by_path = {f.new_path: f for f in targets}
     for res in data.get("results", []):
         path = str(res.get("path", "")).replace("\\", "/")
+        while path.startswith("./"):
+            path = path[2:]
         f = by_path.get(path)
         start = int(res.get("start", {}).get("line") or 0)
         end = int(res.get("end", {}).get("line") or start)

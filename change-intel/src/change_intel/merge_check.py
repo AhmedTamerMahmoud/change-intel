@@ -28,6 +28,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from . import merge_js
 from .change import Change, FilePatch
 from .config import Settings, load_settings, max_risk, risk_rank
 from .proc import BOT_IDENTITY, git, run_cmd, split_cmd
@@ -308,11 +309,22 @@ def _any_method(a: frozenset[str] | None, b: frozenset[str] | None) -> frozenset
     return None if a is None or b is None else a | b
 
 
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _method_exempt(rolled: frozenset[str] | None, new: frozenset[str] | None) -> bool:
+    """A control rolled out over write routes only (a CSRF check on POST / PUT / DELETE) does not belong on a new
+    read-only route. Anything else does: a login check added to GET routes is needed even more on a new DELETE
+    route (plan step 3.1: the earlier rule, "no shared method", hid that case). Unknown methods = any."""
+    return rolled is not None and new is not None and not rolled & SAFE_METHODS and new <= SAFE_METHODS
+
+
 def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
-    """X puts control D on >= 2 existing routes; Y adds a route in the same directory without D that answers one of
-    the HTTP methods of those routes (a CSRF check rolled out over POST / PUT / DELETE does not belong on a new GET
-    route). Routes whose methods are not spelled out count as answering any method."""
+    """X puts control D on >= 2 existing routes; Y adds a route in the same directory without D. Exempt: D was rolled
+    out over write routes only and the new route only reads (a CSRF check does not belong on a new GET route).
+    Routes whose methods are not spelled out count as answering any method."""
     rollouts: dict[str, set[str]] = {}   # decorator -> directories where X rolled it out
+    x_files: dict[str, set[str]] = {}    # decorator -> files where X rolled it out (for the evidence)
     methods: dict[str, frozenset[str] | None] = {}   # decorator -> methods of the routes that gained it
     for f in x.paths((".py",)):
         if not (f.old_path and f.new_path):
@@ -331,6 +343,7 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
         for d, n in gained.items():
             if n >= 2:
                 rollouts.setdefault(d, set()).add(str(PurePosixPath(f.new_path).parent))
+                x_files.setdefault(d, set()).add(f.new_path)
                 methods[d] = _any_method(methods.get(d, frozenset()), gained_methods[d])
     if not rollouts:
         return []
@@ -344,9 +357,8 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
             if q in before:
                 continue
             for d, dirs in rollouts.items():
-                rolled, new = methods.get(d), v["methods"]
-                if rolled is not None and new is not None and not rolled & new:
-                    continue      # the new route answers none of the methods the control was rolled out on
+                if _method_exempt(methods.get(d), v["methods"]):
+                    continue      # a write-route control (CSRF) and a new read-only route
                 if str(PurePosixPath(f.new_path).parent) in dirs and d not in v["decos"]:
                     out.append(_finding(
                         "control_gap", "high",
@@ -355,7 +367,8 @@ def _control_rollout(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
                         f"without it. After the merge the new route is the only one without the control, and git "
                         f"reports no conflict.",
                         [{"branch": y.name, "file": f.path, "line": v["line"], "text": f"def {_bare(q)}(...)"},
-                         {"branch": x.name, "file": f.path, "text": f"@{d} added to the existing routes"}],
+                         {"branch": x.name, "file": ", ".join(sorted(x_files.get(d, {f.path}))[:3]),
+                          "text": f"@{d} added to the existing routes"}],
                         "authorization" if SECURITY_WORDS.search(d) else "security_config"))
     return out
 
@@ -409,13 +422,120 @@ def _crosscheck_js(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
     return out
 
 
+def _js_test_file(path: str) -> bool:
+    return bool(re.search(r"(^|/)(__tests__|tests?|spec|e2e|cypress)/|\.(test|spec)\.[cm]?[jt]sx?$", path))
+
+
+def _control_rollout_js(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
+    """JS / TS version of _control_rollout (plan step 3.1): X adds control D to >= 2 existing routes (Express /
+    Hono / Fastify middleware, NestJS guards and decorators, Next.js wrappers or auth calls); Y adds a route in the
+    same scope that answers one of those methods and does not get D (on the route or from a `use(D)` / class
+    decorator before it)."""
+    rollouts: dict[str, set[str]] = {}
+    x_files: dict[str, set[str]] = {}
+    methods: dict[str, frozenset[str] | None] = {}
+    gained_by_scope: dict[tuple[str, str], int] = {}
+    gained_methods: dict[str, frozenset[str] | None] = {}
+    for f in x.paths(JS_EXT):
+        if not (f.old_path and f.new_path) or _js_test_file(f.new_path):
+            continue
+        before, after = merge_js.routes(f.old_path, _show(repo, base, f.old_path)), \
+            merge_js.routes(f.new_path, _show(repo, x.sha, f.new_path))
+        scope = merge_js.route_scope(f.new_path)
+        for k, r in (after or {}).items():
+            old = (before or {}).get(k)
+            if old is None:
+                continue
+            for d in set(r.controls) - set(old.controls) - old.inherited:
+                gained_by_scope[(d, scope)] = gained_by_scope.get((d, scope), 0) + 1
+                x_files.setdefault(d, set()).add(f.new_path)
+                gained_methods[d] = _any_method(gained_methods.get(d, frozenset()), r.methods)
+    for (d, scope), n in gained_by_scope.items():
+        if n >= 2:
+            rollouts.setdefault(d, set()).add(scope)
+            methods[d] = _any_method(methods.get(d, frozenset()), gained_methods[d])
+    if not rollouts:
+        return []
+    out: list[dict] = []
+    for f in y.paths(JS_EXT):
+        if not f.new_path or _js_test_file(f.new_path):
+            continue
+        after = merge_js.routes(f.new_path, _show(repo, y.sha, f.new_path)) or {}
+        before = merge_js.routes(f.old_path or f.new_path, _show(repo, base, f.old_path)) or {}
+        for k, r in after.items():
+            if k in before:
+                continue
+            for d, scopes in rollouts.items():
+                if _method_exempt(methods.get(d), r.methods):
+                    continue
+                if any(merge_js.in_scope(f.new_path, s) for s in scopes) and d not in r.effective:
+                    out.append(_finding(
+                        "control_gap", "high",
+                        f"New route `{k}` on {y.name} lacks `{d}`, which {x.name} added to the existing routes",
+                        f"Branch {x.name} protects the existing routes here with `{d}`; branch {y.name} adds `{k}` "
+                        f"without it. After the merge the new route is the only one without the control, and git "
+                        f"reports no conflict.",
+                        [{"branch": y.name, "file": f.path, "line": r.line, "text": k},
+                         {"branch": x.name, "file": ", ".join(sorted(x_files.get(d, {f.path}))[:3]),
+                          "text": f"`{d}` added to the existing routes"}],
+                        "authorization" if SECURITY_WORDS.search(d) else "security_config"))
+    return out
+
+
+def _signature_js(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
+    """X changes the parameters of an exported JS / TS function (more required, or fewer accepted); Y adds a call
+    that fits the old signature and not the new one. JS raises no error: the missing argument is `undefined` (an
+    owner or role check gets nothing) or an extra one is silently dropped, so the merge breaks quietly."""
+    changed: dict[str, dict] = {}
+    for f in x.paths(JS_EXT):
+        if not (f.old_path and f.new_path) or _js_test_file(f.new_path):
+            continue
+        old, new = merge_js.signatures(_show(repo, base, f.old_path)), merge_js.signatures(_show(repo, x.sha, f.new_path))
+        for nm, o in old.items():
+            nw = new.get(nm)
+            if nw and (o["required"], o["total"], o["rest"]) != (nw["required"], nw["total"], nw["rest"]):
+                changed[nm] = {"old": o, "new": nw, "file": f.path}
+    if not changed:
+        return []
+    out: list[dict] = []
+    for f in y.paths(JS_EXT):
+        src = _show(repo, y.sha, f.new_path)
+        if src is None or _js_test_file(f.new_path or ""):
+            continue
+        for nm, line, n in merge_js.calls(src, f.added_lines, set(changed)):
+            ch = changed[nm]
+            if n is None or merge_js.fits(ch["new"], n) or not merge_js.fits(ch["old"], n):
+                continue
+            ambiguous = _grep_count(repo, y.sha, rf"(function\s*\*?\s*|(const|let|var)\s+){re.escape(nm)}\b",
+                                    tuple(f"*{e}" for e in JS_EXT)) > 1
+            sec = bool(SECURITY_WORDS.search(nm))
+            sev = "medium" if ambiguous or not sec else "high"
+            want = (f"{ch['new']['required']}" + (f"-{ch['new']['total']}" if ch['new']['total'] != ch['new']['required'] else "")
+                    + ("+" if ch["new"]["rest"] else ""))
+            out.append(_finding(
+                "signature_mismatch", sev,
+                f"`{nm}()` parameters changed on {x.name}; a call added on {y.name} uses the old ones",
+                f"Branch {x.name} changed the parameters of `{nm}` ({ch['file']}): it now takes {want} argument(s); the "
+                f"call branch {y.name} adds passes {n}. JavaScript raises no error: a missing argument is `undefined`, "
+                f"an extra one is dropped, so the code runs with the wrong values."
+                + (f" `{nm}` is defined more than once in the repo, so this call may be to another one." if ambiguous else ""),
+                [{"branch": y.name, "file": f.path, "line": line, "text": _line(src, line)},
+                 {"branch": x.name, "file": ch["file"], "text": f"`{nm}` parameters changed"}],
+                "authorization" if sec else None))
+    return out
+
+
 def _added_lines_with_numbers(f: FilePatch):
     no = 0
+    in_hunk = False     # `+++x` inside a hunk is an added `++x` line, only before the first `@@` is it a header
     for ln in f.text.split("\n"):
         m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", ln)
         if m:
             no = int(m.group(1))
-        elif ln.startswith("+") and not ln.startswith("+++"):
+            in_hunk = True
+        elif not in_hunk:
+            continue
+        elif ln.startswith("+"):
             yield no, ln[1:]
             no += 1
         elif ln.startswith(" "):
@@ -498,6 +618,8 @@ def check_merge(repo: str | Path, ref_a: str, ref_b: str, *, model: str = "none"
         findings += _crosscheck_python(repo, base, x, y)
         findings += _control_rollout(repo, base, x, y)
         findings += _crosscheck_js(repo, base, x, y)
+        findings += _control_rollout_js(repo, base, x, y)
+        findings += _signature_js(repo, base, x, y)
 
     mt = _git(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", sha_a, sha_b, check=False)
     merged = None

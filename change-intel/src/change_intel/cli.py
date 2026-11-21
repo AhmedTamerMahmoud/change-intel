@@ -166,7 +166,8 @@ def cmd_depfix(args) -> int:
             return 2
     r = depfix.run_depfix(args.repo, args.package, stages=stages, to=args.to, fixed_in=args.fixed_in,
                           provider=provider, max_repairs=args.max_repairs, timeout=args.timeout,
-                          out_dir=args.out_dir, ecosystem=args.ecosystem)
+                          out_dir=args.out_dir, ecosystem=args.ecosystem,
+                          whole_file_max_lines=args.whole_file_max_lines)
     if args.json:
         sys.stdout.write(json.dumps(r, indent=2, ensure_ascii=False, default=str) + "\n")
     else:
@@ -186,16 +187,19 @@ def cmd_reach(args) -> int:
             return 2
     if args.all:
         r = reachability.analyze_all(args.repo, changed_since=args.changed_since, provider=provider,
-                                     max_packages=args.max_packages)
+                                     max_packages=args.max_packages, fix_commits=not args.no_fix_commits,
+                                     model_adds_only=args.model_adds_only)
         text = json.dumps(r, indent=2, ensure_ascii=False, default=sorted) + "\n"
         if args.out:
             _write(args.out, text)
         if args.json:
             sys.stdout.write(text)
         else:
-            print(f"{r['checked']} direct dependencies, {r.get('vulnerable', 0)} with known advisories")
+            print(f"{r['checked']} direct and {r.get('checked_transitive', 0)} transitive dependencies (lockfiles), "
+                  f"{r.get('vulnerable', 0)} with known advisories")
             for p in r["packages"]:
                 print(f"  {p['verdict']:22} {p['package']} {p['version']}" + (" (changed here)" if p["changed"] else "")
+                      + (f" [transitive via {p.get('via') or '?'}]" if p.get("transitive") else "")
                       + (f"  {', '.join(p['sites'][:3])}" if p["sites"] else ""))
             for n in r["notes"]:
                 print(f"  note: {n}")
@@ -206,7 +210,8 @@ def cmd_reach(args) -> int:
     if not args.package:
         print("error: give --package, or --all", file=sys.stderr)
         return 2
-    r = reachability.analyze(args.repo, args.package, ecosystem=args.ecosystem, version=args.version, provider=provider)
+    r = reachability.analyze(args.repo, args.package, ecosystem=args.ecosystem, version=args.version, provider=provider,
+                             fix_commits=not args.no_fix_commits, model_adds_only=args.model_adds_only)
     if args.out:
         _write(args.out, json.dumps(r, indent=2, ensure_ascii=False, default=sorted) + "\n")
     if args.json:
@@ -236,7 +241,7 @@ def cmd_mitigate(args) -> int:
         return 2
     r = mitigate.run_mitigation(args.repo, args.package, stages=stages, provider=provider,
                                 max_repairs=args.max_repairs, timeout=args.timeout, ecosystem=args.ecosystem,
-                                out_dir=args.out_dir)
+                                out_dir=args.out_dir, whole_file_max_lines=args.whole_file_max_lines)
     if args.json:
         sys.stdout.write(json.dumps(r, indent=2, ensure_ascii=False, default=str) + "\n")
     else:
@@ -297,6 +302,9 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--ecosystem", choices=["pypi", "npm"])
     d.add_argument("--model", default="none", help="model that may propose a code patch when the upgrade breaks a stage")
     d.add_argument("--max-repairs", type=int, default=2)
+    d.add_argument("--whole-file-max-lines", type=int, default=300,
+                   help="files up to this many lines are returned whole by the model and the engine computes the "
+                        "diff (0 = the model always writes a diff)")
     d.add_argument("--timeout", type=int, default=900, help="seconds per stage")
     d.add_argument("--out-dir", help="write depfix.json, PR.md and depfix.patch here")
     d.add_argument("--config")
@@ -315,6 +323,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", help="write the report JSON here")
     r.add_argument("--json", action="store_true")
     r.add_argument("--fail-on-reachable", action="store_true", help="exit 3 when reachable or unknown")
+    r.add_argument("--no-fix-commits", action="store_true",
+                   help="do not fetch the advisories' fix commits from GitHub to find the vulnerable functions")
+    r.add_argument("--model-adds-only", action="store_true",
+                   help="the model may add vulnerable APIs but never makes an advisory 'not affected' (used in CI)")
     r.add_argument("--config")
     r.set_defaults(fn=cmd_reach)
 
@@ -328,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
     mt.add_argument("--model", default="none", help="model that writes the patch (required)")
     mt.add_argument("--ecosystem", choices=["pypi", "npm"])
     mt.add_argument("--max-repairs", type=int, default=2)
+    mt.add_argument("--whole-file-max-lines", type=int, default=300,
+                    help="files up to this many lines are returned whole by the model and the engine computes the "
+                         "diff (0 = the model always writes a diff)")
     mt.add_argument("--timeout", type=int, default=900)
     mt.add_argument("--out-dir", help="write mitigate.json, PR.md and mitigate.patch here")
     mt.add_argument("--json", action="store_true")

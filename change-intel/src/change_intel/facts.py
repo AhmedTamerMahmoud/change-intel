@@ -41,6 +41,8 @@ FLAG_DOCS = {
     "openapi": "an OpenAPI / Swagger definition changed",
     "routes": "an HTTP route / endpoint was added, removed or changed",
     "templates": "template markup with expressions, raw output, scripts or forms changed",
+    "checks.access": "a name of an access check (auth, permission, role, owner, session, ...) changed on code lines",
+    "checks.path_guard": "a file-path guard changed on code lines (allowed / blocked paths, safe path check, `..` segments)",
 }
 
 LANGUAGES = {
@@ -364,7 +366,7 @@ def _in_helm_chart(change: Change, f: FilePatch) -> bool:
 
 def _changed_lines(f: FilePatch) -> list[str]:
     """Added and removed lines of one file, without the +/- prefix."""
-    return [ln[1:] for ln in f.text.split("\n") if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+    return [ln[1:] for ln in _diff_lines(f.text) if ln[:1] in ("+", "-")]
 
 
 def _route_lines(f: FilePatch) -> list[str]:
@@ -389,7 +391,153 @@ def _template_lines(f: FilePatch) -> list[str]:
     return [ln.strip() for ln in _changed_lines(f) if TEMPLATE_RISKY.search(ln)]
 
 
+# ---------------------------------------------------------------- direction of a change (plan step 2.3)
+# Names that usually belong to a security check (compared lower-case with "_" removed). A name counts as
+# "removed" when the old side of a file has more of it than the new side, and "added" the other way round, so
+# a moved or reformatted check cancels out. This only tells the model where to look: it never sets risk. A
+# removed name is a good hint that a check went away; an added one is not always a new check (a trust-all
+# TLS manager or a reflected CORS origin also add such names).
+CHECK_NAME = re.compile(
+    r"auth|permission|permit|role|admin|owner|userid|currentuser|csrf|xsrf|ratelimit|limiter|verif|validat|"
+    r"sanitiz|escape|checktoken|loginrequired|issafe|safejoin|normpath|realpath|regenerate|proto|forbidden|"
+    r"denied|unauthori|samesite|httponly|trust|allowlist|blocklist|whitelist|blacklist|allowed|blocked|"
+    r"signature|encrypt|origin")
+# The subset of check names that are about WHO may do what (plan step 2.2): when one of them is only on the old or
+# only on the new side, the change edits an access decision, so the two-user access test runs whatever the
+# model says. Kept narrow on purpose: allow / deny / block lists are also used for CORS, hosts and input.
+ACCESS_NAME = re.compile(r"auth(?!or(?!i[sz]))|permission|permit|role|admin|owner|acl$|^acl|access|forbid|unauthori|"
+                         r"login")   # authorize / isAuthorized / PreAuthorize count; author / authorship do not
+# A file-path guard: an allow / block list of paths, a "path is safe / inside the root" check, or a test for
+# `..` / `.` segments (regex `\.{1,2}` / `\.\.`, encoded `%2e`). It decides which files a caller may reach, so a
+# change to it is an access-control change (plan step 2.2). Same names as the content rule `path-guard-changed`.
+PATH_GUARD = re.compile(
+    r"""(?i)\b\w*(?:safe|valid\w*|allow\w*|block\w*|deny|denied|forbidden|travers\w*|contain\w*)_?(?:file_?)?paths?\w*\s*\("""
+    r"""|\b\w*paths?_?(?:is_?)?(?:safe|valid\w*|allowed|blocked|denied|forbidden|inside|within)\w*\s*\("""
+    r"""|\b(?:blocked|allowed|denied|forbidden)_?paths?\b|\bsafe_join\(|\bsecure_filename\("""
+    r"""|\\\.\{1,2\}|\\\.\\\.|dot_?segments?|%2e""")
+_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+_STATUS = re.compile(r"\b40[13]\b")
+_LONG_STRING = re.compile(r"""(["'`])(?:\\.|(?!\1).)*\1""")
+_NOT_CODE_PATH = re.compile(r"(?:^|/)(?:i18n|locales?|translations?)/|\.(?:md|rst|txt|json|ya?ml|lock|po|csv)$", re.I)
+_NOT_CODE_LINE = re.compile(r"""^\s*(?:#|//|/\*|\*|<!--|import\b|from\s+\S+\s+import\b|using\b|package\b)|=\s*require\(""")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)")
+
+
+def _check_names(line: str, pattern: re.Pattern = CHECK_NAME) -> list[str]:
+    code = _LONG_STRING.sub(lambda m: m.group(0) if len(m.group(0)) < 40 else '""', line)
+    names = [w for w in _IDENT.findall(code) if pattern.search(w.lower().replace("_", ""))]
+    return names + (_STATUS.findall(code) if pattern is CHECK_NAME else [])
+
+
+def _diff_lines(text: str):
+    """The lines of one file's diff from its first hunk on: `---x` / `+++x` inside a hunk is code (a removed
+    `--attempts;`), only before the first `@@` is it a header."""
+    seen_hunk = False
+    for ln in text.split("\n"):
+        if ln.startswith("@@"):
+            seen_hunk = True
+        if seen_hunk:
+            yield ln
+
+
+def check_changes(change: Change, limit: int = 8, pattern: re.Pattern = CHECK_NAME) -> dict:
+    """Check-like names on the changed lines of code files (tests, docs, config text and imports skipped):
+    {"removed": [...], "added": [...]}, each item {"file", "line", "name", "text"}, plus the counts.
+    `pattern` picks the names (default: check names; the access-test trigger scans with ACCESS_NAME)."""
+    old: dict[tuple[str, str], int] = {}
+    new: dict[tuple[str, str], int] = {}
+    where: dict[tuple[str, str, str], tuple[int, str, str]] = {}
+    for f in change.files:
+        if _TEST_PATH.search(f.path) or _NOT_CODE_PATH.search(f.path) or re.search(r"(?:^|/)test_[^/]*$|[._-](?:test|spec)\.\w+$", f.path):
+            continue
+        o = n = 0
+        for ln in _diff_lines(f.text):
+            m = _HUNK.match(ln)
+            if m:
+                o, n = int(m[1]), int(m[2])
+                continue
+            if ln.startswith("\\"):
+                continue
+            tag, body = ln[:1], ln[1:]
+            if tag in "+-" and tag and not _NOT_CODE_LINE.search(body):
+                side, at = (old, o) if tag == "-" else (new, n)
+                for name in _check_names(body, pattern):
+                    k = (f.path, name.lower())
+                    side[k] = side.get(k, 0) + 1
+                    where.setdefault((tag, *k), (at, " ".join(body.split())[:120], name))
+            if tag == "-":
+                o += 1
+            elif tag == "+":
+                n += 1
+            else:
+                o += 1
+                n += 1
+
+    def items(a: dict, b: dict, tag: str) -> tuple[list[dict], int]:
+        diff = {k: a[k] - b.get(k, 0) for k in a if a[k] > b.get(k, 0)}
+        out = [{"file": k[0], "line": where[(tag, *k)][0], "name": where[(tag, *k)][2], "text": where[(tag, *k)][1]}
+               for k in sorted(diff, key=lambda k: where[(tag, *k)][0])]
+        return out[:limit], sum(diff.values())
+
+    removed, nr = items(old, new, "-")
+    added, na = items(new, old, "+")
+    return {"removed": removed, "added": added, "removed_count": nr, "added_count": na}
+
+
+def path_guard_lines(change: Change, limit: int = 3) -> list[str]:
+    """Changed code lines (removed or added; tests, docs, comments and imports skipped) of a file-path guard."""
+    out = []
+    for f in change.files:
+        if _TEST_PATH.search(f.path) or _NOT_CODE_PATH.search(f.path) or re.search(r"(?:^|/)test_[^/]*$|[._-](?:test|spec)\.\w+$", f.path):
+            continue
+        for ln in _diff_lines(f.text):
+            if ln[:1] not in ("+", "-"):
+                continue
+            body = ln[1:]
+            if not _NOT_CODE_LINE.search(body) and PATH_GUARD.search(body):
+                out.append(f"{f.path}: {' '.join(body.split())[:80]}")
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def _import_names(package: str) -> set[str]:
+    """Names a package is likely imported by: the package name and its common spellings
+    (PyJWT -> jwt, python-jose -> jose, @scope/pkg -> pkg, node-cron -> node-cron / cron)."""
+    n = package.lower().strip()
+    base = n.rsplit("/", 1)[-1]
+    out = {n, base}
+    for pre in ("python-", "py-", "node-", "django-", "flask-"):
+        if base.startswith(pre) and len(base) > len(pre) + 1:
+            out.add(base[len(pre):])
+    if base.startswith("py") and len(base) > 4:
+        out.add(base[2:])
+    out |= {x.replace("-", "_") for x in out} | {x.replace("-", "") for x in out}
+    return {x for x in out if len(x) >= 3}
+
+
+def unused_new_dependencies(change: Change, added: list[dict]) -> list[str]:
+    """New direct dependencies that no changed code line (outside manifests and lockfiles) names.
+    A hint for the model only (unexplained new third-party code); the diff may not show every user."""
+    if not added:
+        return []
+    code = []
+    for f in change.files:
+        name = f.path.rsplit("/", 1)[-1]
+        if manifest_kind(f.path) or name in LOCKFILES:
+            continue
+        code += [ln[1:].lower() for ln in _diff_lines(f.text) if ln[:1] == "+"]
+    text = "\n".join(code)
+    out = []
+    for d in added:
+        names = _import_names(str(d.get("name", "")))
+        if names and not any(re.search(r"(?<![\w-])" + re.escape(x) + r"(?![\w-])", text) for x in names):
+            out.append(str(d["name"]))
+    return out
+
+
 def extract(change: Change) -> dict:
+    checks = check_changes(change)
     flags: set[str] = set()
     reasons: dict[str, list[str]] = {}
     files = {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": []}
@@ -431,8 +579,7 @@ def extract(change: Change) -> dict:
         if alive and _match(path, DOCKERFILE):
             files["dockerfiles"].append(path)
             flag("dockerfile", path)
-            if any(ln[1:].strip().upper().startswith("FROM ") for ln in f.text.split("\n")
-                   if ln[:1] in "+-" and not ln.startswith(("+++", "---"))):
+            if any(ln[1:].strip().upper().startswith("FROM ") for ln in _diff_lines(f.text) if ln[:1] in ("+", "-")):
                 flag("dockerfile.base_image", f"FROM line changed in {path}")
         if alive and _match(path, COMPOSE):
             files["compose"].append(path)
@@ -475,12 +622,25 @@ def extract(change: Change) -> dict:
         if tmpl:
             flag("templates", f"{path}: {tmpl[0][:80]}")
 
+    # every name is scanned with ACCESS_NAME (requireLogin, hasAccess, checkAcl are not "check names" for the model)
+    access = check_changes(change, limit=1000, pattern=ACCESS_NAME)
+    for item in access["removed"] + access["added"]:
+        if ACCESS_NAME.search(item["name"].lower().replace("_", "")):
+            flag("checks.access", f"{item['name']} ({item['file']}:{item['line']})")
+    for line in path_guard_lines(change):
+        flag("checks.path_guard", line)
+
+    unused = unused_new_dependencies(change, deps["added"])
+    if unused:
+        deps["unused"] = unused
+
     return {
         "flags": sorted(flags),
         "reasons": {k: "; ".join(v) for k, v in sorted(reasons.items())},
         "languages": sorted(languages),
         "deps": deps,
         "files": files,
+        "checks": checks,
     }
 
 
@@ -500,4 +660,16 @@ def summary(facts: dict, limit: int = 6) -> str:
               "templates"):
         if f in facts.get("flags", []):
             lines.append(f"{FLAG_DOCS[f]}: {facts['reasons'].get(f, '')}"[:200])
+    unused = facts.get("deps", {}).get("unused") or []
+    if unused:
+        lines.append("new dependencies that no changed code line uses (unexplained new third-party code): "
+                     + ", ".join(unused[:limit]))
+    checks = facts.get("checks") or {}
+    for side, label in (("removed", "check-like names only the OLD code has (- lines)"),
+                        ("added", "check-like names only the NEW code has (+ lines)")):
+        items = checks.get(side) or []
+        if items:
+            shown = "; ".join(f"{i['name']} ({i['file']}:{i['line']})" for i in items[:limit])
+            more = checks.get(f"{side}_count", len(items)) - min(len(items), limit)
+            lines.append((f"{label}: {shown}" + (f" (+{more} more)" if more > 0 else ""))[:400])
     return "\n".join(lines)

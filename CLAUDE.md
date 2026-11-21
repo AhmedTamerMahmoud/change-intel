@@ -65,6 +65,9 @@ change-intel/
     policy.py                 reads the test catalogue
     engine.py, cli.py         library API and `change-intel assess | merge-check | depfix | check`
     merge_check.py            M3: logic bugs that appear only when two branches are merged
+    merge_js.py               JS / TS routes, controls and signatures for the merge check (plan step 3.1)
+    fixsym.py                 vulnerable functions from advisories' fix commits, for `reach` (plan step 3.3)
+    lockfiles.py              dependencies of dependencies from npm / yarn / pnpm / poetry / uv / Pipfile lockfiles (3.4)
     depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
@@ -72,7 +75,7 @@ change-intel/
   policy/tests.toml           test catalogue: 3 baseline + 24 added tests, by category, risk and change facts
   ci/                         GitHub Actions templates, gate/guard scripts, two-user authz tester
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
-  benchmark/                  191 labelled cases, scorer, labelling guide, results/
+  benchmark/                  220 labelled cases, scorer, labelling guide, results/
   feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
   tests/                      engine + rules tests
 ```
@@ -165,10 +168,10 @@ Demo: see `change-intel/demo/README.md`. CI integration: `change-intel/ci/README
 
 ## 5. Benchmark and metrics
 
-191 cases (each a `change.patch` + `case.toml` with labels and source URL): 59 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs),
-50 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 50 benign real
-commits, 32 decoys (look risky, are safe; 19 benign + 14 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
-Split: **129 dev / 62 holdout** (31 harmless holdout cases). (Results before 20 Nov are on 113 dev cases, before 18 Nov on 107.)
+220 cases (each a `change.patch` + `case.toml` with labels and source URL; 14 added to dev 20 Nov for plan step 2.5: 2 reversed advisory fixes, 6 planted (3 of them reversed fixes with no advisory id), 6 decoys): 76 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs; 24 of them reversed fixes that put the hole back, 15 added 20 Nov),
+56 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 50 benign real
+commits, 38 decoys (look risky, are safe; 19 benign + 14 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
+Split: **158 dev / 62 holdout** (31 harmless holdout cases; 15 reversed fixes added to dev 20 Nov, plan step 2.3). (Results before 20 Nov are on 113 dev cases, before 18 Nov on 107.)
 Labelling guide: `change-intel/benchmark/README.md`.
 
 | Metric | Target |
@@ -426,6 +429,90 @@ is a hint, and the prompt gives one example per area. Hints keep the floor and s
 93.2% (was 94.9%), same risk in all runs 91.5%, $1.09 (`20261120-105653_openrouter-z-ai-glm-4.7.json`). Rules only:
 category F1 0.808 -> 0.836, everything else unchanged (`20261120-105508_none.json`). The test-recall dip is model-side
 (two `not_security` runs; openrefine named `data_access`, which does not trigger the ZAP baseline: plan step 2.2).
+**Plan step 2.3 (20 Nov, direction of a change):** 15 reversed-fix cases added to dev (now 144 dev cases, 206 in all);
+new deterministic `facts.checks` (check-like names only the old or only the new code has, file:line) shown to the model,
+never a floor or a test trigger; one direction rule in the prompt. Dev reverts called `weakens_control`: 55/66 before and
+after (a model "looser / stricter" question was tried, 53/66, reverted). Full dev, 144 cases, GLM-4.7, 3 passes, 0
+fallbacks: detection 96.8%, false alarms 3.9%, category F1 0.870, risk within one 97.9%, test recall 92.6%, $1.27
+(`20261120-125215_openrouter-z-ai-glm-4.7.json`); same 129 cases as 2.1: no harm. Rules only on 144: 65.6 / 0.0 / 0.794 /
+81.2 / 74.3 (`20261120-120700_none.json`). Remaining revert misses need knowledge outside the diff.
+**Plan step 2.2 (20 Nov, test selection; Abdelrahman's step, team to review):** new deterministic flag `checks.access`
+(an access-check name such as permission / role / admin / owner / login only the old or only the new code has) triggers
+`authz_two_user_tests`; `dast_zap_baseline` is now also selected for `data_access` (the open test-policy decision: team to
+confirm). Dev 144, GLM-4.7, 3 passes, 0 fallbacks: **test recall 94.0%** (was 92.6%; target 95% not met), detection 95.7%,
+false alarms 3.3%, category F1 0.864, risk within one 97.0%, $1.27 (`20261120-135124_openrouter-z-ai-glm-4.7.json`). ZAP misses
+8 -> 0; access-test misses 24 -> 26 from model variance (keystone called `not_security` this run). Rules only: test recall
+74.3 -> 80.6%, nothing else changed (`20261120-135105_none.json`).
+Follow-up: new flag `checks.path_guard` (allowed / blocked paths, safe-path check, `..` segments on code lines) also triggers
+the two-user test; fires on 6 dev path-guard CVE cases, no harmless one. Replayed on the GLM runs: test recall 96.8%
+(**simulated; not yet a model run**, to be measured with the next larger change). Rules only: 83.3% (`20261120-150649_none.json`).
+**Measured with the 2.5 run below:** 96.8% on the same 144 cases (target 95% met).
+**Plan step 2.5 (20 Nov, known blind spots):** 14 new dev cases (dev 158): weak random tokens, token sent to another host on
+redirect, security test switched off with `skip`, ordinary new route, new unused package (the last 3 relabelled decoy / low
+by team decision 20 Nov: no advisory = low). New content rules (CSPRNG replaced
+by a weak random, redirect header strip removed, security tests skipped), two prompt lines (a new route using the app's
+existing checks is `security_neutral`; predictable session / reset tokens are high), new fact `deps.unused` for the model.
+Dev 158, GLM-4.7, 3 passes, 0 fallbacks, on the final labels: **detection 96.7%, false alarms 3.5%, category F1 0.869,
+risk within one 97.3%, test recall 96.4%**, same risk in all runs 93.0%, $1.40
+(`20261120-161154_openrouter-z-ai-glm-4.7_relabelled.json`; raw file `..._161154_...json`). All 14 new cases right.
+Rules only, dev 158: 68.3 / 0.0 / 0.802 / 82.9 / 84.1 (`20261120-180253_none.json`).
+**Plan step 3.1 (20 Nov, merge check for JS / TS; Abdelrahman's step, team to review):** `merge_js.py` finds route-control
+gaps in Express / Hono / Fastify / NestJS / Next.js and changed parameters of exported JS / TS functions. Fixed on the way:
+the 19 Nov method rule hid a login check rolled out on GET routes vs a new DELETE route (MP02 / MP03 missed); now only a
+write-only control (CSRF) vs a new read-only route is exempt. M3 planted pairs, rules only: structural 29/29, 0/25 clean
+pairs flagged (`live_suite/results/20261120-182126_m3_none.json`); real flask / click / hono pairs 0/30 flagged
+(`..._182137_...`); extra Juice Shop + dub history 0/30. No model, $0.
+**Plan step 3.2 (20 Nov, Abdelrahman's step, team to review):** 36 more real pairs in the M3 `real` set (netbox, Netflix
+dispatch, outline, linkwarden, hoppscotch, express; 66 in all): 0 findings on all 66, rules only
+(`live_suite/results/20261120-183427_m3_none.json`). Only 15 of the 66 touch route files; Django `urls.py` routes are not read.
+**Plan step 3.3 (20 Nov, Abdelrahman's step, team to review):** `reach` reads each advisory's fix commit (GitHub), finds the
+changed functions and walks the installed version's code (PyPI / npm) back to the project's calls; "not affected" only
+when that analysis is complete. `--model-adds-only` (CI): the model can add, never clear a review. M3 reach, rules only:
+`unknown` projects 6/15 -> 0/15, advisories 147 -> 35; 0 reachable projects called safe; right verdict 13/15 (unchanged;
+RC02 / RC09 now `reachable` instead of `unknown`). Files `live_suite/results/20261120-183858_m3_none.json` (before),
+`..._190420_...` (after). Needs github.com, pypi.org / files.pythonhosted.org / registry.npmjs.org and api.osv.dev.
+**Review fixes (20 Nov, after a code review of steps 2.2-3.3):** 9 bugs fixed with regression tests, 3 of them could give a false
+"not affected" in `reach` (objects a package returns, deleted / moved files in a fix, changed lines compared against the
+whole file); merge check: `api` routers, path-scoped `use`, TS generics, evidence file; `checks.access` now catches
+authorize / requireLogin / hasAccess. Same summary numbers after (details in the plan's progress log).
+**Whole-project review fixes (20 Nov, `Plan step: none`, security / CI; team to review):** 9 findings, all fixed with tests.
+(1) The gate trusted any `result.json` in the downloaded artifacts, so a test job running the PR's code could forge another
+test's pass: now only `change-intel-test-<id>/<id>/result.json` with the same id counts, two files for one id fail closed.
+(2) A lone CR in an added line ended the hunk in `rules/check.py`, hiding the risky lines after it (floor medium -> none):
+only CRLF is a line break now, and a stray line inside a hunk stays context. (3) Semgrep targets are passed as `./path`
+(the reported `--exclude=*` file did not reproduce: Semgrep scans explicit targets anyway; kept as hardening). (4) In
+on-disk mode a symlink (`docs/x -> ../.git/config`, or out of the repo) let `read_file` / `search_repo` send a token to the
+model: symlinks are never followed and private files are checked on the real path (`change.private_path`). (5) depfix
+accepted a model patch that changed `scripts.test`, pytest `addopts` or added a `conftest.py`: every changed manifest line
+must now be the package's own, and `conftest.py` / `sitecustomize.py` / `*.pth` may not change. (6) In the nightly depfix
+job a package's install script could read the model key from the engine's `/proc/<pid>/environ` (same user, and the
+runner user has sudo): project commands now run as `change-intel-project` (no sudo) via `CHANGE_INTEL_PROJECT_USER`
+(**not yet run on GitHub**). (7) When the engine failed, CI ran the baseline only; the fallback now runs every catalogue
+test (CLAUDE.md section 8 item 5). (8) Direct mode dropped OpenRouter's exact cost: it is now kept (an estimate only when
+a call reports none). (9) `model fallbacks` counted any error (a Semgrep timeout): now only runs where the model gave
+no verdict. Also fixed: depfix's note lost the Python requirement in newer uv output (DF13). Rules-only dev unchanged
+(`20261120-204010_none.json`); M3 depfix 65/65 MUST (`live_suite/results/20261120-204046_m3_none.json`).
+Follow-up: the area classifier's changed-line reader (`agent._changed_lines`, off by default) also took `--x` lines for headers,
+and `ln[:1] in "+-"` was true for empty lines (an empty string is in every string), so blank lines counted as changed
+lines in 6 places (agent, facts, depfix, change, live suite): fixed with a test; rules-only dev unchanged.
+**Plan step 3.4 (21 Nov, Abdelrahman's step, team to review):** `reach --all` also reads lockfiles (npm, yarn, pnpm, poetry,
+uv, Pipfile; `lockfiles.py`) and lists transitive packages with their chain (`express > body-parser > qs`); for them only
+`reachable` counts, everything else is `unknown`; same review rule (a lockfile-only PR that pulls in a vulnerable `qs` now
+requires review). 7 real projects, live OSV: 188 vulnerable transitive packages listed vs 28 direct; chain known for 187.
+**Plan step 4.1 (21 Nov, Abdelrahman's step, team to review):** whole-file reply mode: for files up to 300 lines `depfix` /
+`mitigate` ask the model for each changed file whole and compute the diff (same guard and apply checks; cut-short replies are
+never applied). GLM-4.7, 3 repeats, two runs, $0.07: depfix **39/39 twice** (was 38/39); model fixes git refused in mitigation
+11 and 5 -> **0 and 0**; mitigation 11/15 and 12/15 (target 15/15 not met): 6 misses are MT04, a step 3.3 over-reach (`reach`
+calls `yaml.safe_load` reachable through `yaml.load`'s `FullLoader` fallback, so the model rewrites safe code). Files
+`live_suite/results/20261121-065947_...`, `..._070304_...`, `..._070839_...`, `..._071136_...`.
+*MT04 fixed the same day:* the fix-commit walk is argument-aware for Python (a name used only in an `if P is None:` fallback
+reaches only callers that leave P out; `Cls.method(...)` is not a module function of the same name). M3 reach rules only:
+right 14/15 (was 13/15), 0 false "safe", only RC02 changed (`..._074651_m3_none`). **Mitigation 15/15 and 15/15** (GLM, 3
+repeats, `..._080114_...`, `..._080705_...`): **step 4.1 targets met.** Rules-only dev unchanged. Step 4 cost about $0.10.
+*Review the same day:* 5 ways the new argument-aware walk could still give a false "not affected" (a caller passing `None`,
+its own None-default parameter, a local, `self.x` or a call result; a reassigned parameter; recursion through the module
+name) and 4 whole-file details (no character cap, mixed line endings, trailing blank lines, `...rest,` taken for a cut) fixed
+with 13 regression tests; M3 reach unchanged (14/15, 0 false "safe", `..._082714_m3_none`), rules-only dev unchanged.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

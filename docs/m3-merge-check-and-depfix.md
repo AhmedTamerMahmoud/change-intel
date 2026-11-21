@@ -18,8 +18,8 @@ checked out or written to a branch) and looks for what git cannot see. Exit code
 | Finding | Meaning |
 |---|---|
 | `removed_symbol_used` | A deletes or renames a function / class / export, B's *new* code uses it (critical when the name looks security-related) |
-| `signature_mismatch` | A changes a Python function's or class constructor's parameters, B's new call fits the old signature but not the new one (compatible changes, e.g. a new default argument, and calls that were already wrong are not flagged). Methods are only matched to `obj.name(...)` calls |
-| `control_gap` | A puts a control (decorator) on >= 2 existing routes, B adds a route in the same area without it. The "auth moved to per-route decorators, other branch adds a route" case |
+| `signature_mismatch` | A changes a Python function's or class constructor's parameters, B's new call fits the old signature but not the new one (compatible changes, e.g. a new default argument, and calls that were already wrong are not flagged). Methods are only matched to `obj.name(...)` calls. JS / TS (plan step 3.1): exported functions and arrow consts; required = parameters without a default, `?` or `...`; a call with too few arguments (`undefined` reaches the check) or too many (silently dropped) is flagged, `medium` (`high` for a security-named function); spread calls and `x.name(...)` are skipped |
+| `control_gap` | A puts a control on >= 2 existing routes, B adds a route in the same area without it. The "auth moved to per-route decorators, other branch adds a route" case. Python: decorators. JS / TS (plan step 3.1, `merge_js.py`): Express / Hono / Koa-router middleware (`router.get("/x", requireAuth, h)`, arrays), Fastify hooks (`{ preHandler: [...] }`), NestJS method decorators and `@UseGuards(X)`, Next.js route handlers (`app/**/route.ts`, `pages/api/**`: wrappers such as `withAuth(...)` and security-named calls in the body such as `await auth()`). A control from `router.use(X)` before the route or from a class decorator counts. Exempt only: a control rolled out over write routes alone (CSRF) and a new read-only route (GET / HEAD / OPTIONS) |
 | `duplicate_definition` | both add a function with the same name to one file; the later one silently wins |
 | `syntax_error` | the merged file does not parse though each branch does |
 | `emergent_risk` | the engine rates the combination higher, or in a new security area, than either branch alone |
@@ -29,13 +29,20 @@ Output: verdict `ok | review | block` (`review` also for a textual conflict), `r
 (`full_test_suite_on_merge_result` whenever there is a finding; added on top of the baseline).
 Textual conflicts are reported as `clean_merge: false` with the file list (git blocks those already).
 
-Coverage: deep checks for Python (ast); removed-export check for JS/TS; the merge-result assessment and the test
+Coverage: deep checks for Python (ast); for JS/TS removed exports, route-control gaps and signature changes (a
+masking scanner, no parser dependency); test files (`*.test.*`, `__tests__/`, `test/`) are skipped. The merge-result assessment and the test
 run work for any language. Findings are evidence-based (file, line, text of both sides) and each one only comes
 from something added by one branch that depends on something changed by the other.
 
 Known limits: matching is by name, without types or dataflow. When the name is defined more than once in the repo
-the finding is kept but downgraded to `medium` and says so. Only decorators count as "controls" (Flask / FastAPI
-style `@app.route` / `@router.get` routes). With `--model`, the merge-result assessment calls the model three
+the finding is kept but downgraded to `medium` and says so. Python: only decorators count as "controls" (Flask / FastAPI
+style `@app.route` / `@router.get` routes). JS / TS: a route needs a literal path and a handler (client calls such as
+`axios.get(url, { params })` are not routes); scope is the file's folder, or the `app/api` / `pages/api` root for
+Next.js; Next.js `middleware.ts` matchers, `app.route("/x").get(...)` chains and routers mounted from other files are
+not followed. Django routes (`path(...)` in `urls.py`) are not routes for `control_gap` (only decorator-style
+Python routes are). Until 20 Nov a control was ignored for a new route that shared no HTTP method with the protected ones;
+that also hid a login check added to GET routes and a new DELETE route without it (M3 pairs MP02 / MP03). Now only the
+write-only-control / read-only-route case is exempt. With `--model`, the merge-result assessment calls the model three
 times (A, B, merged).
 
 ## 2. Dependency auto-fix
@@ -59,7 +66,13 @@ regenerates them). Steps, in a throw-away worktree (your checkout is never touch
    it stops (`baseline_broken`): nobody could tell what the upgrade broke;
 4. per version: bump the manifest, run the stages in order (`scan*` stages run only after the bump). If a stage
    fails and `--model` is set, the model sees the failing output and the files named in it (as `<untrusted>`)
-   and may return one unified diff, at most `--max-repairs` times;
+   and may return one patch, at most `--max-repairs` times. **Whole-file mode (plan step 4.1):** when every file
+   shown has at most `--whole-file-max-lines` lines (default 300; 0 = off), the model returns each changed file
+   whole and the engine computes the diff itself, so a repair after an earlier repair cannot miss the file's current
+   text. Only files that were shown may be replaced; a reply that leaves part of a file out (`... rest unchanged`,
+   half the lines gone) gets one retry and is never applied. The computed diff goes through the same guard,
+   `git apply --check` and import checks as a model diff. Larger files: the model writes a unified diff, as before.
+   `mitigate` uses the same mode;
 5. `verified` only when every stage passes, at least one is a `test*` stage, and the final diff passes the guard.
    Result: local branch `change-intel/depfix/<pkg>-<version>`, `depfix.patch`, `PR.md` (what was verified, risk of the
    patch from the engine, tests to run), `depfix.json`. **Nothing is pushed or merged.** Exit code 0 only when verified, 4 otherwise.
@@ -84,29 +97,72 @@ isolated one (`{worktree}` in a command is replaced by the checkout path).
 ## 3. Reachability (19 Nov 2026)
 
 ```bash
-uv run change-intel reach --repo ../some-repo --package pyyaml [--model openrouter:z-ai/glm-4.7] [--json] [--fail-on-reachable]
+uv run change-intel reach --repo ../some-repo --package pyyaml [--model openrouter:z-ai/glm-4.7] [--model-adds-only] [--no-fix-commits] [--json] [--fail-on-reachable]
 ```
 
 Read-only. Answers "does this project call the vulnerable part of the dependency?" for every OSV advisory that covers
 the version in the manifest (only the package name and version are sent to OSV):
 
 1. **Which APIs are vulnerable:** OSV's structured symbols when present (Go `imports[].symbols`, `affected_functions`),
-   else names in the advisory text (code spans, `name()`, snake_case / CamelCase words, "the X function"), plus the
-   optional model, which sees the public advisory and the *names* of the package APIs the project uses (never its
-   code) and may only pick names from that list (confidence >= 0.6).
+   else the advisory's **fix commits** (plan step 3.3, `fixsym.py`, below), plus names in the advisory text (code
+   spans, `name()`, snake_case / CamelCase words, "the X function"), plus the optional model, which sees the public
+   advisory and the *names* of the package APIs the project uses (never its code) and may only pick names from that
+   list (confidence >= 0.6).
 2. **Where the project uses the package:** Python by AST (aliases, `from x import y`, attribute chains), JS / TS by
    its `import` / `require` lines and `alias.member` / direct calls. Test files are marked.
 3. **Verdict per advisory**, worst first: `reachable` (file:line given), `unknown` (used, but nothing firm says which
    API is vulnerable: assume reachable), `test_only`, `imported_not_affected`, `not_imported`.
 
 **Safety rule:** names guessed from the advisory text can prove `reachable`, never "safe". `imported_not_affected`
-needs OSV's structured symbols or the model's reading; otherwise the answer is `unknown`. (Without this rule, 5 of 11
-reachable live cases were called "not affected".) The verdict only orders the work; CI keeps scanning the dependency.
+needs OSV's structured symbols, a complete fix-commit analysis, or the model's reading (not with `--model-adds-only`,
+which CI always passes: there the model can only add, so it never clears a review); otherwise the answer is `unknown`.
+(Without this rule, 5 of 11 reachable live cases were called "not affected".) The verdict only orders the work; CI
+keeps scanning the dependency.
+
+**Fix commits (plan step 3.3).** OSV almost never lists the vulnerable functions of a Python or npm package, but
+nearly every advisory links the GitHub commit that fixed it. `reach` fetches each linked commit with its parent
+(`git fetch --depth=2`, public code, cached in `~/.cache/change-intel/` or `$CHANGE_INTEL_CACHE`), finds the functions,
+methods, classes and named statements the fix changed in the package's own source (Python by `ast`; JS / TS with the
+merge check's masking scanner), then downloads the **version the project uses** from the registry (a py3 wheel, else
+the sdist; the npm tarball) and walks its code backwards by name: everything that refers to a changed function,
+transitively; a changed method marks its class; a module-level `Cls.register(...)` belongs to `Cls`; parameters and
+locals shadow; a JS function holding >= 10 named functions (lodash's `runInContext`) is module scope; property
+accesses with built-in names (`x.length`) and built-in globals are ignored; `obj.name = function` reaches `obj` (express's
+`res.location` reaches `res`); JS files form a module graph (`require('./x')` / `import ... from './x'` refers to that
+file's export, only the `package.json` main file's export is named after the package, and a JS module's own top-level
+names are private to it unless exported). A project that calls the package itself as a function (`express()`) reaches
+most of it through returned objects that a name match cannot see, so for it the fix analysis proves `reachable`,
+never "not affected". The walk runs on the installed version
+because callers change between releases (requests 2.25 calls `extract_zipped_paths` on every HTTPS request; the
+release its fix was made on does not: walking the fix's parent called a `Session` user "not affected").
+"Not affected" is allowed only when the analysis is **complete**: every linked commit fetched, the fix changes only
+Python / JS source of the package (no C, Cython or other code), every changed line (compared in place; a deleted or moved
+file keeps its old lines) sits in a named function, class or assignment, every changed function exists in the installed
+version, and no changed private function is unreferenced
+(it may be called through a registry or a string). Aliases (GHSA-x and PYSEC-y) share one analysis. The walk is by
+name, so it over-approximates (the safe direction): PyYAML's `safe_load` calls `load`, which defaults to the fixed
+`FullLoader`, so a `safe_load`-only project is `reachable` (no data-flow). `--no-fix-commits` skips all of this
+(no GitHub or registry access).
 
 Limits: no data-flow (a call counts whatever its arguments are); method calls on objects the package returns
 (`env = Environment(); env.from_string(...)`) are not followed, only the constructor is seen; template files and
 config are not read (a Jinja `|xmlattr` in a `.html` file is invisible: `unknown` at best); a package used only by
 another dependency is `not_imported`. Exit code 3 with `--fail-on-reachable` when `reachable` or `unknown`.
+
+**Dependencies of dependencies (plan step 3.4, `lockfiles.py`).** `reach --all` also reads the lockfiles:
+`package-lock.json` / `npm-shrinkwrap.json` (v1-v3), `yarn.lock` (classic and berry), `pnpm-lock.yaml` (v5-v9),
+`poetry.lock`, `uv.lock`, `Pipfile.lock` (no extra library; a lockfile that does not parse is reported in the notes,
+never guessed; lockfiles in test / fixture / example folders are skipped). A direct dependency takes its locked
+(installed) version instead of the manifest range's floor; a dependency declared without a version (`dependencies =
+["click"]`, also optional groups, `[dependency-groups]` and Poetry tables) is direct at its locked version. Every other
+locked package is **transitive**, with `via`, the chain from a direct dependency (`express > body-parser > qs`; npm
+copies are resolved like Node does, so a nested older copy shows its real parent). A transitive package is called by the
+dependency that pulls it in, so "the project does not call it" is no evidence: anything but `reachable` (the project
+calls the vulnerable API itself) is reported as `unknown`. Same review rule as before: a package this change added or
+changed (compared by name and version against the base's lockfiles) with an advisory that is `reachable` or `unknown`
+requires review. Past `--max-packages`, packages are still listed (as `unknown`, `not_analysed`), with what this change
+touched analysed first, so the review rule never loses one. The nightly depfix skips transitive packages (it upgrades
+what a manifest lists).
 
 ## 4. Call-site mitigation (19 Nov 2026)
 

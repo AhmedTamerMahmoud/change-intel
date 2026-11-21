@@ -86,3 +86,27 @@ def test_check_assessment_directly(catalogue):
     assert guard_check.check_assessment(catalogue, a) == []
     a["tests"] = "garbage"
     assert len(guard_check.check_assessment(catalogue, a)) == 3
+
+
+def test_a_result_json_elsewhere_cannot_stand_in_for_a_test(tmp_path):
+    """Code from the PR runs in the added-test jobs and their whole reports/ folder is uploaded (review, 20 Nov):
+    a forged result.json for another test, or one at another place, must not count."""
+    from guard_check import read_results
+    _result(tmp_path, "secrets_gitleaks", "error")
+    forged = tmp_path / "change-intel-test-sca_new_packages" / "zz"
+    forged.mkdir(parents=True)
+    (forged / "result.json").write_text(json.dumps({"id": "secrets_gitleaks", "status": "passed"}), encoding="utf-8")
+    inside = tmp_path / "change-intel-test-sca_new_packages" / "sca_new_packages"
+    inside.mkdir(parents=True)
+    (inside / "result.json").write_text(json.dumps({"id": "secrets_gitleaks", "status": "passed"}), encoding="utf-8")
+    r = read_results(tmp_path)
+    assert r["secrets_gitleaks"]["status"] == "error" and "sca_new_packages" not in r
+
+
+def test_two_results_for_one_test_fail_closed(tmp_path):
+    from guard_check import read_results
+    _result(tmp_path, "sast_semgrep", "passed")
+    d = tmp_path / "sast_semgrep"
+    d.mkdir()
+    (d / "result.json").write_text(json.dumps({"id": "sast_semgrep", "status": "passed"}), encoding="utf-8")
+    assert read_results(tmp_path)["sast_semgrep"]["status"] == "error"

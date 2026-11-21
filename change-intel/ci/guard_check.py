@@ -69,15 +69,31 @@ def check_matrices(cat: Catalogue, specs: list[str]) -> list[str]:
 
 
 def read_results(folder: Path) -> dict[str, dict]:
-    """result.json files anywhere under `folder` (artifacts unpack into sub-folders)."""
+    """The result.json of each test, read only from where ci/run_test.py and the artifact download put it:
+    `folder/change-intel-test-<id>/<id>/result.json` (or `folder/<id>/result.json` for a local `reports/` folder),
+    and only when the id inside matches the folder. Test jobs run code from the pull request and upload their
+    whole `reports/` folder, so a result.json anywhere else, or one that claims another test's id, is ignored: it
+    must not be able to stand in for a scan that failed or did not run. Two files for one id fail closed."""
     out: dict[str, dict] = {}
+    seen: dict[str, Path] = {}
     for p in sorted(folder.rglob("result.json")):
+        tid = p.parent.name
+        grand = p.parent.parent
+        placed = grand == folder or (grand.name == f"change-intel-test-{tid}" and grand.parent == folder)
+        if not placed:
+            continue
         try:
             r = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
-        if isinstance(r, dict) and isinstance(r.get("id"), str):
-            out[r["id"]] = r
+        if not isinstance(r, dict) or r.get("id") != tid:
+            continue
+        if tid in seen:
+            out[tid] = {"id": tid, "status": "error",
+                        "detail": f"two result.json files for {tid} ({seen[tid]} and {p}): not trusted"}
+            continue
+        seen[tid] = p
+        out[tid] = r
     return out
 
 

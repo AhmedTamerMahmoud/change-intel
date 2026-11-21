@@ -1,0 +1,45 @@
+diff --git a/services/workshop/crapi/shop/urls.py b/services/workshop/crapi/shop/urls.py
+index dc74121..b3a2a01 100644
+--- a/services/workshop/crapi/shop/urls.py
++++ b/services/workshop/crapi/shop/urls.py
+@@ -24,6 +24,7 @@ urlpatterns = [
+     # Do not change the order of URLs
+     re_path(r"products$", shop_views.ProductView.as_view()),
+     re_path(r"orders/all$", shop_views.OrderDetailsView.as_view()),
++    re_path(r"orders/count$", shop_views.OrderCountView.as_view()),
+     re_path(r"orders/return_order$", shop_views.ReturnOrder.as_view()),
+     re_path(r"orders/(?P<order_id>\d+)$", shop_views.OrderControlView.as_view()),
+     re_path(r"orders$", shop_views.OrderControlView.as_view()),
+diff --git a/services/workshop/crapi/shop/views.py b/services/workshop/crapi/shop/views.py
+index 9fd30a9..b1f8ea6 100644
+--- a/services/workshop/crapi/shop/views.py
++++ b/services/workshop/crapi/shop/views.py
+@@ -294,6 +294,28 @@ class OrderDetailsView(APIView, LimitOffsetPagination):
+         return Response(response_data, status=status.HTTP_200_OK)
+ 
+ 
++class OrderCountView(APIView):
++    """
++    Number of orders of the requesting user, for the cart badge.
++    """
++
++    @jwt_auth_required
++    def get(self, request, user=None):
++        """
++        returns how many orders the requesting user has, by status
++        :param request: http request for the view
++            method allowed: GET
++            http request should be authorised by the jwt token of the user
++        :param user: User object of the requesting user
++        :returns Response object with the counts and 200 status
++        """
++        orders = Order.objects.filter(user=user)
++        counts = {}
++        for order in orders:
++            counts[order.status] = counts.get(order.status, 0) + 1
++        return Response(dict(total=orders.count(), by_status=counts), status=status.HTTP_200_OK)
++
++
+ class ReturnOrder(APIView):
+     """
+     Return Order View

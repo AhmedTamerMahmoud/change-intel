@@ -12,7 +12,7 @@ pull_request
   │                     │            matrix.py → added tests; render_comment.py → comment.md
   │                     │            guard_check.py (baseline intact)
   │                     ├─ merge-check ── this PR vs the base branch now + other open PRs (rules only)
-  │                     └─ dependencies ─ direct dependencies with advisories + reachability (reach --all)
+  │                     └─ dependencies ─ direct and (lockfiles) transitive dependencies with advisories + reachability (reach --all)
   │                         ├─ comment       one PR comment (assessment + merge + dependencies), updated in place
   │                         ├─ added-tests   matrix of the added tests (ZAP, authz, Checkov, ...)
   │                         └─ human-review  environment approval when the assessment, the merge check
@@ -35,9 +35,9 @@ schedule (nightly, separate workflow change-intel-depfix.yml)
 | `render_comment.py` | the PR comment (Markdown). Untrusted text is escaped: no HTML, links, images, @mentions, `#123` refs, table breaks |
 | `guard_check.py` | fails if a baseline test is missing from the catalogue, the assessment, the matrix or the results |
 | `gate.py` | final check: guard + every selected test passed + reviewer approved (when required) |
-| `run_assess.py` | runs `change-intel assess`; picks the model; writes a fail-closed fallback if the engine breaks |
+| `run_assess.py` | runs `change-intel assess`; picks the model; writes a fail-closed fallback (every catalogue test, human review) if the engine breaks |
 | `run_merge.py` | runs `change-intel merge-check` for this PR vs the base branch now and vs other open PRs → `merge.json` + a comment section. A finding >= medium requires review; fails closed on the base pair |
-| `run_deps.py` | runs `change-intel reach --all --changed-since BASE` → `dependencies.json` + a comment section. A dependency this PR adds or changes that has an advisory and is reachable (or unknown) requires review; pre-existing ones are listed only. Fails closed when the PR touches a manifest |
+| `run_deps.py` | runs `change-intel reach --all --changed-since BASE --model-adds-only` (the model may add evidence, never clear a review; the advisories' fix commits are fetched from GitHub and the installed versions from the registries, plan step 3.3) → `dependencies.json` + a comment section. A dependency this PR adds or changes, direct or transitive (from the lockfiles, plan step 3.4; transitive ones are `unknown` unless the project calls the vulnerable API itself), that has an advisory and is reachable (or unknown) requires review; pre-existing ones are listed only. Fails closed when the PR touches a manifest |
 | `github/change-intel-depfix.yml` + `github/example-depfix-caller.yml` | nightly dependency fixes (below) |
 | `run_depfix.py` | nightly: `plan` picks the packages, `fix` runs `change-intel depfix`, else `mitigate` |
 | `propose_fix.py` | nightly: checks each produced patch again, pushes a branch and opens a DRAFT PR; runs no project code |
@@ -137,12 +137,18 @@ that then goes through the normal PR checks and review. Nothing is merged.
 * **No script injection.** No `${{ }}` inside `run:`; values come through `env:`. Test commands
   come only from the catalogue; the matrix carries ids, and `run_test.py` refuses unknown ids.
 * **Fail closed.** Engine crash/timeout/invalid output → fallback assessment with
-  `human_review: true`; baseline still runs; any `error`/missing result fails the gate; a model
+  `human_review: true` and **every catalogue test** (the engine could not choose, so none is left out); any
+  `error`/missing result fails the gate; a result.json counts only from its own test's artifact
+  (`change-intel-test-<id>/<id>/result.json` with the same id inside), so a test job that runs the PR's code cannot
+  forge another test's result; a model
   that lowers the risk below the deterministic floor is overruled and triggers review.
 * **Untrusted text stays inert.** The PR title/body is passed to the engine as a file (data);
   model text in the comment is escaped (`tests/test_render_comment.py` has the hostile cases).
 * **Project code never sees a key or token.** depfix / mitigate / merge-check run the project's own commands with
-  every variable that looks like a key, token or password removed (`proc.project_env`).
+  every variable that looks like a key, token or password removed (`proc.project_env`). The nightly depfix job also
+  runs them as a separate user without sudo (`CHANGE_INTEL_PROJECT_USER=change-intel-project`, created by the
+  workflow): the runner user has passwordless sudo and can read any process's `/proc/<pid>/environ`, so a package's
+  install script running as that user could otherwise read the model key from the engine process.
 * **The writing job runs no project code.** In the nightly workflow only `propose` can push; it checks each patch
   again (no CI files, no existing test changed, no deletion, size limit), applies it with git hooks disabled,
   pushes, and opens a draft PR. The `fix` jobs that run install / tests have a read-only token.
