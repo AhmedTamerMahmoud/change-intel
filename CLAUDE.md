@@ -547,6 +547,12 @@ fix or weakening at high risk or more always adds the two-user access test (code
 fallbacks, $0.72: detection 96.0%, false alarms 2.9%, category F1 0.871 (was 0.866), risk within one 97.3%, **test recall
 97.9%** (was 96.3%), unneeded tests 0.64 per case (was 0.49); CVE fixes: category F1 0.811 (0.804), test recall 96.5% (94.0%).
 File `benchmark/results/20261121-step6_openrouter-z-ai-glm-4.7_3pass_rescored.json`. Unseen-data effect: final holdout, 31 Dec.
+**Final holdout scoring (21 Nov, moved from 31 Dec by team agreement at management's request, PR #33; `main` 2d6325f with step 6;
+the last one):** 62 cases, GLM-4.7, 3 passes, 0 fallbacks: **detection 93.5%, false alarms 3.2%, category F1 0.741, risk within one
+95.2%, test recall 86.4%**, guard 100%, same risk in all runs 96.8%, 80.0% of test time saved, $0.26
+(`benchmark/results/20261121-final-holdout_openrouter-z-ai-glm-4.7_3pass_rescored.json`). Step 6 did not carry over: vs M3 the same
+day, test recall 87.1 -> 86.4% and category F1 0.748 -> 0.741 (within noise); false alarms 5.4 -> 3.2%, stability 91.9 -> 96.8%.
+Targets met on the holdout: detection, false alarms, risk within one, guard; missed: category F1 (0.80), test recall (90%).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
@@ -575,8 +581,8 @@ done or recorded in section 6.
    three workflows and the app's tests; GLM preview of the 7 open PRs on 21 Nov in the runbook): the PR pipeline with the current code, the nightly depfix job (first real run of the
    `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
    public repo (or Enterprise), so the approval itself is not shown yet.
-4. **M3 holdout scoring: done 21 Nov** (section 6). Never tune on it. The final holdout scoring also moved to 21 Nov
-   (team agreement at management's request), after step 6: the last one; no unseen-data measurement is left after it.
+4. **Holdout scoring: done** (M3 and final, both 21 Nov; section 6). No holdout scoring is left: later changes can only be
+   measured on dev.
    Improving the two missed holdout targets (category F1, test recall) needs a new plan step designed on dev only.
 5. **31 Dec: final report and setup guide** (from the plan's progress log and section 6), and the live demo on unseen PRs.
 
