@@ -166,7 +166,8 @@ def cmd_depfix(args) -> int:
             return 2
     r = depfix.run_depfix(args.repo, args.package, stages=stages, to=args.to, fixed_in=args.fixed_in,
                           provider=provider, max_repairs=args.max_repairs, timeout=args.timeout,
-                          out_dir=args.out_dir, ecosystem=args.ecosystem)
+                          out_dir=args.out_dir, ecosystem=args.ecosystem,
+                          whole_file_max_lines=args.whole_file_max_lines)
     if args.json:
         sys.stdout.write(json.dumps(r, indent=2, ensure_ascii=False, default=str) + "\n")
     else:
@@ -240,7 +241,7 @@ def cmd_mitigate(args) -> int:
         return 2
     r = mitigate.run_mitigation(args.repo, args.package, stages=stages, provider=provider,
                                 max_repairs=args.max_repairs, timeout=args.timeout, ecosystem=args.ecosystem,
-                                out_dir=args.out_dir)
+                                out_dir=args.out_dir, whole_file_max_lines=args.whole_file_max_lines)
     if args.json:
         sys.stdout.write(json.dumps(r, indent=2, ensure_ascii=False, default=str) + "\n")
     else:
@@ -301,6 +302,9 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--ecosystem", choices=["pypi", "npm"])
     d.add_argument("--model", default="none", help="model that may propose a code patch when the upgrade breaks a stage")
     d.add_argument("--max-repairs", type=int, default=2)
+    d.add_argument("--whole-file-max-lines", type=int, default=300,
+                   help="files up to this many lines are returned whole by the model and the engine computes the "
+                        "diff (0 = the model always writes a diff)")
     d.add_argument("--timeout", type=int, default=900, help="seconds per stage")
     d.add_argument("--out-dir", help="write depfix.json, PR.md and depfix.patch here")
     d.add_argument("--config")
@@ -336,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
     mt.add_argument("--model", default="none", help="model that writes the patch (required)")
     mt.add_argument("--ecosystem", choices=["pypi", "npm"])
     mt.add_argument("--max-repairs", type=int, default=2)
+    mt.add_argument("--whole-file-max-lines", type=int, default=300,
+                    help="files up to this many lines are returned whole by the model and the engine computes the "
+                         "diff (0 = the model always writes a diff)")
     mt.add_argument("--timeout", type=int, default=900)
     mt.add_argument("--out-dir", help="write mitigate.json, PR.md and mitigate.patch here")
     mt.add_argument("--json", action="store_true")

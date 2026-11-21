@@ -66,7 +66,13 @@ regenerates them). Steps, in a throw-away worktree (your checkout is never touch
    it stops (`baseline_broken`): nobody could tell what the upgrade broke;
 4. per version: bump the manifest, run the stages in order (`scan*` stages run only after the bump). If a stage
    fails and `--model` is set, the model sees the failing output and the files named in it (as `<untrusted>`)
-   and may return one unified diff, at most `--max-repairs` times;
+   and may return one patch, at most `--max-repairs` times. **Whole-file mode (plan step 4.1):** when every file
+   shown has at most `--whole-file-max-lines` lines (default 300; 0 = off), the model returns each changed file
+   whole and the engine computes the diff itself, so a repair after an earlier repair cannot miss the file's current
+   text. Only files that were shown may be replaced; a reply that leaves part of a file out (`... rest unchanged`,
+   half the lines gone) gets one retry and is never applied. The computed diff goes through the same guard,
+   `git apply --check` and import checks as a model diff. Larger files: the model writes a unified diff, as before.
+   `mitigate` uses the same mode;
 5. `verified` only when every stage passes, at least one is a `test*` stage, and the final diff passes the guard.
    Result: local branch `change-intel/depfix/<pkg>-<version>`, `depfix.patch`, `PR.md` (what was verified, risk of the
    patch from the engine, tests to run), `depfix.json`. **Nothing is pushed or merged.** Exit code 0 only when verified, 4 otherwise.
