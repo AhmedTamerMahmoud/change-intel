@@ -67,6 +67,7 @@ change-intel/
     merge_check.py            M3: logic bugs that appear only when two branches are merged
     merge_js.py               JS / TS routes, controls and signatures for the merge check (plan step 3.1)
     fixsym.py                 vulnerable functions from advisories' fix commits, for `reach` (plan step 3.3)
+    lockfiles.py              dependencies of dependencies from npm / yarn / pnpm / poetry / uv / Pipfile lockfiles (3.4)
     depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),

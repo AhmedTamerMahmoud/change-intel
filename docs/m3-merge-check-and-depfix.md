@@ -143,6 +143,21 @@ Limits: no data-flow (a call counts whatever its arguments are); method calls on
 config are not read (a Jinja `|xmlattr` in a `.html` file is invisible: `unknown` at best); a package used only by
 another dependency is `not_imported`. Exit code 3 with `--fail-on-reachable` when `reachable` or `unknown`.
 
+**Dependencies of dependencies (plan step 3.4, `lockfiles.py`).** `reach --all` also reads the lockfiles:
+`package-lock.json` / `npm-shrinkwrap.json` (v1-v3), `yarn.lock` (classic and berry), `pnpm-lock.yaml` (v5-v9),
+`poetry.lock`, `uv.lock`, `Pipfile.lock` (no extra library; a lockfile that does not parse is reported in the notes,
+never guessed; lockfiles in test / fixture / example folders are skipped). A direct dependency takes its locked
+(installed) version instead of the manifest range's floor; a dependency declared without a version (`dependencies =
+["click"]`, also optional groups, `[dependency-groups]` and Poetry tables) is direct at its locked version. Every other
+locked package is **transitive**, with `via`, the chain from a direct dependency (`express > body-parser > qs`; npm
+copies are resolved like Node does, so a nested older copy shows its real parent). A transitive package is called by the
+dependency that pulls it in, so "the project does not call it" is no evidence: anything but `reachable` (the project
+calls the vulnerable API itself) is reported as `unknown`. Same review rule as before: a package this change added or
+changed (compared by name and version against the base's lockfiles) with an advisory that is `reachable` or `unknown`
+requires review. Past `--max-packages`, packages are still listed (as `unknown`, `not_analysed`), with what this change
+touched analysed first, so the review rule never loses one. The nightly depfix skips transitive packages (it upgrades
+what a manifest lists).
+
 ## 4. Call-site mitigation (19 Nov 2026)
 
 ```bash

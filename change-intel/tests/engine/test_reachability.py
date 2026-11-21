@@ -261,7 +261,9 @@ def test_analyze_all_lookup_failure_and_cap(tmp_path):
         raise OSError("offline")
     assert analyze_all(repo, fetch=down)["status"] == "lookup_failed"
     r = analyze_all(repo, fetch=batch_fetch({"a", "b", "c"}), max_packages=2)
-    assert len(r["packages"]) == 2 and any("more than 2" in n for n in r["notes"])
+    # past the cap a package is still listed, as unknown and not analysed (plan step 3.4: the review rule must see it)
+    assert len(r["packages"]) == 3 and any("more than 2" in n for n in r["notes"])
+    assert [p["verdict"] for p in r["packages"] if p.get("not_analysed")] == ["unknown"]
 
 
 def test_cli_reach_all(tmp_path, monkeypatch, capsys):

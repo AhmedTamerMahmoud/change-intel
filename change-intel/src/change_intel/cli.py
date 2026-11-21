@@ -194,9 +194,11 @@ def cmd_reach(args) -> int:
         if args.json:
             sys.stdout.write(text)
         else:
-            print(f"{r['checked']} direct dependencies, {r.get('vulnerable', 0)} with known advisories")
+            print(f"{r['checked']} direct and {r.get('checked_transitive', 0)} transitive dependencies (lockfiles), "
+                  f"{r.get('vulnerable', 0)} with known advisories")
             for p in r["packages"]:
                 print(f"  {p['verdict']:22} {p['package']} {p['version']}" + (" (changed here)" if p["changed"] else "")
+                      + (f" [transitive via {p.get('via') or '?'}]" if p.get("transitive") else "")
                       + (f"  {', '.join(p['sites'][:3])}" if p["sites"] else ""))
             for n in r["notes"]:
                 print(f"  note: {n}")

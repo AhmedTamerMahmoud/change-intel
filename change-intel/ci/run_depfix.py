@@ -36,7 +36,8 @@ FIXABLE = ("reachable", "unknown")
 
 def plan(report: dict, limit: int) -> list[dict]:
     pk = [p for p in report.get("packages", []) if p.get("verdict") in FIXABLE and NAME.fullmatch(str(p.get("package")))
-          and p.get("ecosystem") in ("pypi", "npm")]
+          and p.get("ecosystem") in ("pypi", "npm")
+          and not p.get("transitive")]   # depfix upgrades what a manifest lists; a transitive one moves with its parent
     pk.sort(key=lambda p: (p["verdict"] != "reachable", bool(p.get("dev")), str(p["package"]).lower()))
     seen, out = set(), []
     for p in pk:

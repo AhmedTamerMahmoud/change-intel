@@ -538,6 +538,113 @@ def list_dependencies(root: Path, files: list[str], rev: str | None = None) -> l
     return out
 
 
+def declared_names(root: Path, files: list[str], rev: str | None = None) -> dict[tuple[str, str], tuple[str, str, bool]]:
+    """Every dependency a manifest names, with or without a version: (ecosystem, normalised name) -> (name as
+    written, manifest, dev). package.json (all dependency sections), pyproject.toml ([project] dependencies and
+    optional-dependencies, [dependency-groups], Poetry's dependency tables and groups), requirements files."""
+    import tomllib
+    out: dict[tuple[str, str], tuple[str, str, bool]] = {}
+
+    def add(eco: str, name: str, rel: str, dev: bool) -> None:
+        if name and name.lower() not in ("python", "node"):
+            out.setdefault((eco, norm(name)), (name, rel, dev))
+
+    for rel in files:
+        name = PurePosixPath(rel).name
+        if set(PurePosixPath(rel).parts) & PY_SKIP_DIRS:
+            continue
+        if name == "package.json":
+            try:
+                data = json.loads(_manifest_text(root, rel, rev) or "")
+            except json.JSONDecodeError:
+                continue
+            for section, dev in (("dependencies", False), ("optionalDependencies", False),
+                                 ("peerDependencies", False), ("devDependencies", True)):
+                for pkg in (data.get(section) or {}) if isinstance(data.get(section), dict) else []:
+                    add("npm", pkg, rel, dev)
+        elif name == "pyproject.toml":
+            try:
+                data = tomllib.loads(_manifest_text(root, rel, rev) or "")
+            except tomllib.TOMLDecodeError:
+                continue
+            proj = data.get("project") or {}
+            reqs = [(x, False) for x in proj.get("dependencies") or []]
+            reqs += [(x, False) for v in (proj.get("optional-dependencies") or {}).values() for x in v or []]
+            reqs += [(x, True) for v in (data.get("dependency-groups") or {}).values() for x in v or []
+                     if isinstance(x, str)]
+            for line, dev in reqs:
+                m = _REQ_LINE.match(str(line))
+                if m:
+                    add("pypi", m.group(1), rel, dev)
+            poetry = (data.get("tool") or {}).get("poetry") or {}
+            tables = [(poetry.get("dependencies") or {}, False), (poetry.get("dev-dependencies") or {}, True)]
+            tables += [((g or {}).get("dependencies") or {}, True) for g in (poetry.get("group") or {}).values()]
+            for table, dev in tables:
+                for pkg in table:
+                    add("pypi", pkg, rel, dev)
+        elif re.fullmatch(r"requirements[^/]*\.(txt|in)", name):
+            for line in (_manifest_text(root, rel, rev) or "").splitlines():
+                if line.strip().startswith(("#", "-")):
+                    continue
+                m = _REQ_LINE.match(line)
+                if m:
+                    add("pypi", m.group(1), rel, "dev" in name or "test" in name)
+    return out
+
+
+def list_all_dependencies(root: Path, files: list[str], rev: str | None = None) -> tuple[list[dict], list[str]]:
+    """Direct dependencies (manifests) plus what the lockfiles install on top of them (plan step 3.4).
+
+    A direct dependency found in a lockfile of its ecosystem takes the locked (installed) version; every other locked
+    package is `transitive`, with `via` = the chain from a direct dependency (`express > body-parser > qs`) when the
+    lockfile says it. Returns (dependencies, notes about lockfiles that could not be read)."""
+    from . import lockfiles
+    direct = list_dependencies(root, files, rev)
+    notes: list[str] = []
+    locked: list[dict] = []
+    for rel in files:
+        if set(PurePosixPath(rel).parts) & PY_SKIP_DIRS or not lockfiles.is_lockfile(rel) \
+                or re.search(r"(^|/)(tests?|__tests__|spec|testing|fixtures?|examples?)/", rel):
+            continue      # a lockfile in a test fixture is not what gets installed
+        text = _manifest_text(root, rel, rev)
+        if not text:
+            continue
+        pk, problem = lockfiles.parse(PurePosixPath(rel).name, text, rel)
+        if problem:
+            notes.append(problem)
+        locked += pk
+    by_eco: dict[str, list[dict]] = {}
+    for p in locked:
+        by_eco.setdefault(p["ecosystem"], []).append(p)
+    out: list[dict] = []
+    declared = declared_names(root, files, rev)
+    direct_names = {(d["ecosystem"], norm(d["name"])) for d in direct} | set(declared)
+    # declared without a version (`dependencies = ["click"]`, the lockfile pins it): direct, at the locked version
+    pinned = {(d["ecosystem"], norm(d["name"])) for d in direct}
+    for (eco, n), (shown, rel, dev) in declared.items():
+        if (eco, n) in pinned:
+            continue
+        for v in sorted({p["version"] for p in by_eco.get(eco, []) if norm(p["name"]) == n}, key=lambda v: vkey(v) or ()):
+            direct.append({"name": shown, "ecosystem": eco, "version": v, "file": rel, "dev": dev})
+    for d in direct:
+        hits = [p for p in by_eco.get(d["ecosystem"], []) if norm(p["name"]) == norm(d["name"])]
+        if hits:          # the lockfile says what is installed; the manifest only gives a range
+            d = {**d, "version": sorted({h["version"] for h in hits}, key=lambda v: vkey(v) or ())[0],
+                 "version_from": hits[0]["file"]}
+        out.append({**d, "transitive": False})
+    seen: set[tuple] = set()
+    for eco, pk in by_eco.items():
+        roots = {n for e, n in direct_names if e == eco}
+        for p in pk:
+            key = (eco, norm(p["name"]), p["version"])
+            if (eco, norm(p["name"])) in direct_names or key in seen:
+                continue
+            seen.add(key)
+            out.append({"name": p["name"], "ecosystem": eco, "version": p["version"], "file": p["file"],
+                        "dev": p["dev"], "transitive": True, "via": lockfiles.via(p, pk, roots)})
+    return out, notes
+
+
 def osv_vulnerable(deps: list[dict], fetch: Fetch = _http) -> dict[int, int]:
     """One OSV querybatch for every dependency: index -> number of advisories (only those with any)."""
     queries = [{"package": {"name": d["name"], "ecosystem": REGISTRY[d["ecosystem"]][0]}, "version": d["version"]}
@@ -552,21 +659,31 @@ def osv_vulnerable(deps: list[dict], fetch: Fetch = _http) -> dict[int, int]:
     return out
 
 
+SAFE_VERDICTS = ("imported_not_affected", "not_imported", "test_only")
+
+
 def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=None, fetch: Fetch = _http,
                 max_packages: int = 40, fix_commits: bool = True, model_adds_only: bool = False) -> dict:
-    """Every direct dependency with a known advisory: reachability, and whether this change added or changed it
-    (`changed_since` = the base commit). Only names and versions go to OSV."""
+    """Every dependency with a known advisory, direct ones and (plan step 3.4) the ones the lockfiles install on top:
+    reachability, and whether this change added or changed it (`changed_since` = the base commit). Only names and
+    versions go to OSV.
+
+    A transitive package is called by the direct dependency that pulls it in, not (only) by the project, so "the
+    project does not call it" is no evidence: its safe answers (not_imported, imported_not_affected, test_only) become
+    `unknown`, with the chain it comes through. Only `reachable` (the project calls the vulnerable API itself) stays."""
     root = Path(repo).resolve()
     r = git(root, "ls-files", "-z", check=False)
     files = [f for f in r.stdout.split("\0") if f] if r.returncode == 0 else []
-    deps = list_dependencies(root, files)
-    rep: dict = {"status": "ok", "checked": len(deps), "packages": [], "notes": []}
-    before: dict[tuple, str] = {}
+    deps, lock_notes = list_all_dependencies(root, files)
+    n_direct = sum(1 for d in deps if not d["transitive"])
+    rep: dict = {"status": "ok", "checked": n_direct, "checked_transitive": len(deps) - n_direct, "packages": [],
+                 "notes": list(lock_notes)}
+    before: set[tuple] = set()
     if changed_since:
         base_files = [f for f in git(root, "ls-tree", "-r", "-z", "--name-only", changed_since,
                                      check=False).stdout.split("\0") if f]
-        before = {(d["ecosystem"], norm(d["name"])): d["version"]
-                  for d in list_dependencies(root, base_files, rev=changed_since)}
+        base_deps, _ = list_all_dependencies(root, base_files, rev=changed_since)
+        before = {(d["ecosystem"], norm(d["name"]), d["version"]) for d in base_deps}
     try:
         vulnerable = osv_vulnerable(deps, fetch)
     except Exception as exc:
@@ -574,26 +691,45 @@ def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=
         rep["notes"].append(f"could not reach the advisory database ({type(exc).__name__})")
         return rep
     seen: set[tuple] = set()
-    for i in sorted(vulnerable, key=lambda i: (deps[i]["dev"], deps[i]["name"].lower())):
+    def is_changed(d: dict) -> bool:
+        return bool(changed_since) and (d["ecosystem"], norm(d["name"]), d["version"]) not in before
+
+    # what this change added or changed first (the review rule is about those), then direct before transitive
+    order = sorted(vulnerable, key=lambda i: (not is_changed(deps[i]), deps[i]["transitive"], deps[i]["dev"],
+                                              deps[i]["name"].lower()))
+    skipped = 0
+    for i in order:
         d = deps[i]
-        key = (d["ecosystem"], norm(d["name"]))
+        key = (d["ecosystem"], norm(d["name"]), d["version"])
         if key in seen:
             continue
         seen.add(key)
-        if len(rep["packages"]) >= max_packages:
-            rep["notes"].append(f"more than {max_packages} vulnerable packages: the rest were not analysed")
-            break
+        if sum(1 for p in rep["packages"] if not p.get("not_analysed")) >= max_packages:
+            # past the cap: still listed (as unknown), so the review rule still sees a package this change touches
+            skipped += 1
+            rep["packages"].append({
+                "package": d["name"], "ecosystem": d["ecosystem"], "version": d["version"], "file": d["file"],
+                "dev": d["dev"], "advisories": vulnerable[i], "transitive": d["transitive"], "via": d.get("via"),
+                "changed": is_changed(d), "verdict": "unknown", "sites": [], "ids": [], "not_analysed": True})
+            continue
         one = analyze(root, d["name"], ecosystem=d["ecosystem"], version=d["version"], provider=provider, fetch=fetch,
                       fix_commits=fix_commits, model_adds_only=model_adds_only)
+        verdict = one.get("verdict", one["status"])
+        if d["transitive"] and verdict != "reachable":
+            verdict = "unknown"        # only the project's own call of a vulnerable API is evidence either way
         rep["packages"].append({
             "package": d["name"], "ecosystem": d["ecosystem"], "version": d["version"], "file": d["file"],
-            "dev": d["dev"], "advisories": vulnerable[i],
-            "changed": bool(changed_since) and before.get(key) != d["version"],
-            "verdict": one.get("verdict", one["status"]),
+            "dev": d["dev"], "advisories": vulnerable[i], "transitive": d["transitive"], "via": d.get("via"),
+            "changed": is_changed(d),
+            "verdict": verdict,
             "sites": sorted({f"{s['file']}:{s['line']}" for a in one.get("advisories", []) for s in a["sites"]
                              if a["verdict"] == "reachable"})[:10],
             "ids": [a["id"] for a in one.get("advisories", [])][:10]})
+    if skipped:
+        rep["notes"].append(f"{skipped} more vulnerable packages were listed as unknown without analysis (more than "
+                            f"{max_packages}; what this change touched, then direct dependencies, went first)")
     rep["vulnerable"] = len(rep["packages"])
+    rep["vulnerable_transitive"] = sum(1 for p in rep["packages"] if p["transitive"])
     return rep
 
 

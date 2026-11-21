@@ -12,7 +12,7 @@ pull_request
   │                     │            matrix.py → added tests; render_comment.py → comment.md
   │                     │            guard_check.py (baseline intact)
   │                     ├─ merge-check ── this PR vs the base branch now + other open PRs (rules only)
-  │                     └─ dependencies ─ direct dependencies with advisories + reachability (reach --all)
+  │                     └─ dependencies ─ direct and (lockfiles) transitive dependencies with advisories + reachability (reach --all)
   │                         ├─ comment       one PR comment (assessment + merge + dependencies), updated in place
   │                         ├─ added-tests   matrix of the added tests (ZAP, authz, Checkov, ...)
   │                         └─ human-review  environment approval when the assessment, the merge check
@@ -37,7 +37,7 @@ schedule (nightly, separate workflow change-intel-depfix.yml)
 | `gate.py` | final check: guard + every selected test passed + reviewer approved (when required) |
 | `run_assess.py` | runs `change-intel assess`; picks the model; writes a fail-closed fallback (every catalogue test, human review) if the engine breaks |
 | `run_merge.py` | runs `change-intel merge-check` for this PR vs the base branch now and vs other open PRs → `merge.json` + a comment section. A finding >= medium requires review; fails closed on the base pair |
-| `run_deps.py` | runs `change-intel reach --all --changed-since BASE --model-adds-only` (the model may add evidence, never clear a review; the advisories' fix commits are fetched from GitHub and the installed versions from the registries, plan step 3.3) → `dependencies.json` + a comment section. A dependency this PR adds or changes that has an advisory and is reachable (or unknown) requires review; pre-existing ones are listed only. Fails closed when the PR touches a manifest |
+| `run_deps.py` | runs `change-intel reach --all --changed-since BASE --model-adds-only` (the model may add evidence, never clear a review; the advisories' fix commits are fetched from GitHub and the installed versions from the registries, plan step 3.3) → `dependencies.json` + a comment section. A dependency this PR adds or changes, direct or transitive (from the lockfiles, plan step 3.4; transitive ones are `unknown` unless the project calls the vulnerable API itself), that has an advisory and is reachable (or unknown) requires review; pre-existing ones are listed only. Fails closed when the PR touches a manifest |
 | `github/change-intel-depfix.yml` + `github/example-depfix-caller.yml` | nightly dependency fixes (below) |
 | `run_depfix.py` | nightly: `plan` picks the packages, `fix` runs `change-intel depfix`, else `mitigate` |
 | `propose_fix.py` | nightly: checks each produced patch again, pushes a branch and opens a DRAFT PR; runs no project code |
