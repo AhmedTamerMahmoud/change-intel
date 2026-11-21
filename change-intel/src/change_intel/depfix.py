@@ -579,6 +579,7 @@ def fix_paths(patch: str, wt: Path, candidates) -> str:
 # diff then goes through exactly the same guard, `git apply --check`, placement and import checks as a model diff.
 
 WHOLE_FILE_MAX_LINES = 300
+WHOLE_FILE_MAX_CHARS = 60_000     # all files shown together (300 lines of minified code would be a huge prompt)
 DIFF_FORMAT = "Reply with ONE unified diff (git format, paths relative to the repository root) and nothing else."
 WHOLE_FILE_FORMAT = (
     "Reply with the COMPLETE new content of each file you change (every line, the unchanged ones too: never '...' "
@@ -586,7 +587,7 @@ WHOLE_FILE_FORMAT = (
     "root\n(the whole file)\n>>>END\nOnly the files shown to you can be changed.")
 _FILE_BLOCK = re.compile(r"^<<<FILE[ \t]+([^\r\n]+?)[ \t]*\r?\n(.*?)^>>>END[ \t]*$", re.M | re.S)
 _PLACEHOLDER = re.compile(  # "// ... rest of the file unchanged", "# ... existing code ...", a lone "..."
-    r"^\s*(?:#|//|/\*|<!--|\*)?\s*(?:(?:\.\.\.|…).*\b(?:rest|remaining|existing|unchanged|omitted|same|other)\b"
+    r"^\s*(?:#|//|/\*|<!--|\*)?\s*(?:(?:\.\.\.|…)\s.*\b(?:rest|remaining|existing|unchanged|omitted|same|other)\b"
     r"|(?:the\s+)?(?:rest|remainder)\s+of\b.*\b(?:unchanged|omitted|same|as before)\b|(?:\.\.\.|…)\s*(?:\*/|-->)?\s*$)",
     re.I)
 
@@ -601,12 +602,17 @@ class Proposal:
     problem: str = ""
 
 
-def whole_file_mode(wt: Path, files: list[str], max_lines: int = WHOLE_FILE_MAX_LINES) -> bool:
-    """True when every file shown exists, is text and has at most `max_lines` lines (0 = always diffs)."""
+def whole_file_mode(wt: Path, files: list[str], max_lines: int = WHOLE_FILE_MAX_LINES,
+                    max_chars: int = WHOLE_FILE_MAX_CHARS) -> bool:
+    """True when every file shown exists, is text, has at most `max_lines` lines (0 = always diffs) and one kind of
+    line ending, and all of them together have at most `max_chars` characters."""
     if max_lines <= 0 or not files:
         return False
     texts = [_read_or_none(wt / p) for p in files]
-    return all(t is not None and len(t.splitlines()) <= max_lines for t in texts)
+    if any(t is None or len(t.splitlines()) > max_lines for t in texts):
+        return False
+    mixed = any("\r\n" in t and "\n" in t.replace("\r\n", "") for t in texts)
+    return not mixed and sum(len(t) for t in texts) <= max_chars
 
 
 def show_files(wt: Path, files: list[str], whole: bool, limit: int = 400) -> str:
@@ -624,12 +630,15 @@ def show_files(wt: Path, files: list[str], whole: bool, limit: int = 400) -> str
 
 
 def _strip_fence(body: str, old: str) -> str:
+    """The file text from a reply block: without a ``` fence around it, ending in as many newlines as the old file
+    (the prompt showed it without trailing blank lines, so the model cannot be expected to keep them)."""
     lines = body.split("\n")
     while lines and not lines[-1].strip():
         lines.pop()
     if len(lines) >= 2 and lines[0].startswith("```") and lines[-1].strip() == "```" and not old.startswith("```"):
         lines = lines[1:-1]
-    return "\n".join(lines) + "\n"
+    tail = len(old) - len(old.rstrip("\n"))
+    return "\n".join(lines).rstrip("\n") + "\n" * tail
 
 
 def files_from_reply(text: str | None, wt: Path, allowed) -> tuple[dict[str, str] | None, str]:
@@ -657,8 +666,6 @@ def files_from_reply(text: str | None, wt: Path, allowed) -> tuple[dict[str, str
         n_old, n_new = len(old_n.splitlines()), len(new.splitlines())
         if n_old >= 20 and n_new < n_old // 2:
             return {}, f"{path}: the reply has {n_new} of the file's {n_old} lines; send the whole file"
-        if not old_n.endswith("\n"):
-            new = new[:-1]
         if "\r\n" in old:
             new = new.replace("\n", "\r\n")
         out[path] = new

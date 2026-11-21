@@ -509,6 +509,10 @@ calls `yaml.safe_load` reachable through `yaml.load`'s `FullLoader` fallback, so
 reaches only callers that leave P out; `Cls.method(...)` is not a module function of the same name). M3 reach rules only:
 right 14/15 (was 13/15), 0 false "safe", only RC02 changed (`..._074651_m3_none`). **Mitigation 15/15 and 15/15** (GLM, 3
 repeats, `..._080114_...`, `..._080705_...`): **step 4.1 targets met.** Rules-only dev unchanged. Step 4 cost about $0.10.
+*Review the same day:* 5 ways the new argument-aware walk could still give a false "not affected" (a caller passing `None`,
+its own None-default parameter, a local, `self.x` or a call result; a reassigned parameter; recursion through the module
+name) and 4 whole-file details (no character cap, mixed line endings, trailing blank lines, `...rest,` taken for a cut) fixed
+with 13 regression tests; M3 reach unchanged (14/15, 0 false "safe", `..._082714_m3_none`), rules-only dev unchanged.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

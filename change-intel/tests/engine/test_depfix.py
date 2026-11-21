@@ -552,3 +552,14 @@ def test_depfix_repair_with_a_whole_file_reply(repo):
     assert r["status"] == "verified" and r["attempts"][0]["repairs"][0]["whole_file"] is True
     assert git(repo, "show", f"{r['branch']}:app.py") == new_app
     assert "<<<FILE app.py" in prov.requests[0]["messages"][0]["content"]
+
+
+def test_whole_file_details_from_the_review(tmp_path):
+    from change_intel.depfix import _PLACEHOLDER, files_from_reply, whole_file_mode
+    (tmp_path / "a.js").write_text("const x = {\n  a: 1,\n};\n\n", encoding="utf-8")          # ends with a blank line
+    files, problem = files_from_reply("<<<FILE a.js\nconst x = {\n  ...rest,\n  a: 1,\n};\n>>>END", tmp_path, {"a.js"})
+    assert problem == "" and files["a.js"] == "const x = {\n  ...rest,\n  a: 1,\n};\n\n"   # spread is code; tail kept
+    assert _PLACEHOLDER.search("// ... rest of the file unchanged") and not _PLACEHOLDER.search("  ...rest,")
+    (tmp_path / "m.py").write_bytes(b"a = 1\r\nb = 2\n")                                   # mixed line endings
+    (tmp_path / "big.js").write_text("x" * 70_000 + "\n", encoding="utf-8")                 # one huge line
+    assert not whole_file_mode(tmp_path, ["m.py"]) and not whole_file_mode(tmp_path, ["big.js"])

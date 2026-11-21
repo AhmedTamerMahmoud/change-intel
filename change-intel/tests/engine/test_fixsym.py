@@ -7,6 +7,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from change_intel import fixsym as F
 from change_intel.reachability import assess_advisory
 
@@ -303,3 +305,49 @@ def test_a_bare_call_to_the_same_name_still_counts():
     g = F.py_graph(lib)
     names, _ = F._closure(g, [i for i in g.nodes if i.startswith("lib/loaders.py:Unsafe@")])
     assert "helper" in names                  # calls register without a Loader: the fallback runs
+
+
+FB_HEAD = ("from .loaders import Unsafe, Safe\n\n\n"
+           "def load(s, Loader=None):\n    if Loader is None:\n        Loader = Unsafe\n    return Loader\n\n\n")
+FB_LOADERS = {"lib/loaders.py": "class Unsafe:\n    pass\n\n\nclass Safe:\n    pass\n\n\nUnsafe.x = 1\n"}
+
+
+def _fb_names(init: str) -> set[str]:
+    g = F.py_graph({**FB_LOADERS, "lib/__init__.py": FB_HEAD + init})
+    return F._closure(g, [i for i in g.nodes if i.startswith("lib/loaders.py:Unsafe@")])[0]
+
+
+@pytest.mark.parametrize("init", [
+    "def g(s, Loader=None):\n    return load(s, Loader)\n",                 # forwards its own None default
+    "def g(s):\n    return load(s, None)\n",
+    "def g(s):\n    return load(s, Loader=None)\n",
+    "def g(s, opts):\n    L = opts.get('loader')\n    return load(s, L)\n",   # a local may be None
+    "class K:\n    def g(self, s):\n        return load(s, self.loader)\n",
+    "def g(s):\n    return load(s, pick())\n",                               # a call may return None
+    "DEFAULT = None\n\n\ndef g(s):\n    return load(s, DEFAULT)\n",       # a module name that holds None
+    "def g(*a):\n    return load(*a)\n",
+])
+def test_an_argument_that_may_be_none_takes_the_fallback(init):
+    """Review 21 Nov: each of these was called 'not reached' (a possible false 'not affected')."""
+    assert "g" in _fb_names(init)
+
+
+@pytest.mark.parametrize("init", ["def g(s):\n    return load(s, Safe)\n", "def g(s):\n    return load(s, Loader=Safe)\n"])
+def test_a_package_class_as_the_argument_skips_the_fallback(init):
+    assert "g" not in _fb_names(init)
+
+
+def test_a_parameter_reassigned_outside_its_none_check_is_no_fallback():
+    g = F.py_graph({**FB_LOADERS, "lib/__init__.py": (
+        "from .loaders import Unsafe, Safe\n\n\ndef load(s, Loader=None):\n    Loader = pick(Loader)\n"
+        "    if Loader is None:\n        Loader = Unsafe\n    return Loader\n\n\ndef safe(s):\n    return load(s, Safe)\n")})
+    assert "safe" in F._closure(g, [i for i in g.nodes if i.startswith("lib/loaders.py:Unsafe@")])[0]
+
+
+def test_recursion_through_the_module_name_still_counts():
+    g = F.py_graph({**FB_LOADERS, "lib/__init__.py": (
+        "import lib\nfrom .loaders import Unsafe, Safe\n\n\n"
+        "def reg(tag, Loader=None):\n    if Loader is None:\n        Unsafe.x = tag\n        return\n"
+        "    lib.reg(tag)\n\n\ndef safe(tag):\n    return reg(tag, Safe)\n")})
+    names = F._closure(g, [i for i in g.nodes if i.startswith("lib/loaders.py:Unsafe@")])[0]
+    assert "safe" in names        # reg(tag, Safe) calls lib.reg(tag) without a Loader: the fallback runs
