@@ -81,6 +81,12 @@ class Test:
         return bool(self.raw.get("needs_history", False))
 
     @property
+    def nightly(self) -> bool:
+        """False for a test whose question only exists for a change (e.g. vetting the packages a PR adds): the
+        nightly full scan leaves it out."""
+        return bool(self.raw.get("nightly", True))
+
+    @property
     def timeout_minutes(self) -> int:
         return int(self.raw.get("timeout_minutes", 15))
 

@@ -65,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--exclude-baseline", action="store_true", help="only the added tests")
     g.add_argument("--baseline-only", action="store_true", help="only the baseline tests")
-    g.add_argument("--all", action="store_true", help="every catalogue test, no assessment (nightly full scan)")
+    g.add_argument("--all", action="store_true",
+                   help="every catalogue test except `nightly = false` ones, no assessment (nightly full scan)")
     ap.add_argument("--github-output", help="append matrix=..., count=..., has_tests=... here")
     args = ap.parse_args(argv)
 
@@ -77,7 +78,8 @@ def main(argv: list[str] | None = None) -> int:
 
     assessment = None
     if args.all:
-        include = [entry(cat, t, t in cat.baseline, "nightly full scan: every test") for t in cat.tests]
+        include = [entry(cat, t, t in cat.baseline, "nightly full scan: every test") for t, spec in cat.tests.items()
+                   if spec.nightly]
         text = json.dumps({"include": include}, separators=(",", ":"))
         print(text)
         write_github_output({"matrix": text, "count": str(len(include)),

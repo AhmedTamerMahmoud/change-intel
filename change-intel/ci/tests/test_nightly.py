@@ -41,7 +41,9 @@ def test_workflow_is_hardened():
 def test_every_catalogue_test_runs_and_the_summary_waits_for_all(capsys):
     assert matrix.main(["--all"]) == 0
     m = json.loads(capsys.readouterr().out.strip().splitlines()[0])
-    assert [e["id"] for e in m["include"]] == list(load_catalogue().tests)
+    cat = load_catalogue()
+    assert [e["id"] for e in m["include"]] == [t for t, spec in cat.tests.items() if spec.nightly]
+    assert "sca_new_packages" not in {e["id"] for e in m["include"]}      # change-only: vets what a PR adds
     assert WF["jobs"]["summary"]["needs"] == ["plan", "scan"] and "cancelled" in WF["jobs"]["summary"]["if"]
 
 
@@ -71,7 +73,7 @@ def _result(root: Path, tid: str, status: str, rid: str | None = None) -> None:
 
 def test_summary_fails_on_findings_errors_and_missing_results(tmp_path, capsys):
     cat = load_catalogue()
-    ids = list(cat.tests)
+    ids = [t for t, spec in cat.tests.items() if spec.nightly]
     ok = tmp_path / "ok"
     for t in ids:
         _result(ok, t, "skipped" if t.startswith("dast_") else "passed")

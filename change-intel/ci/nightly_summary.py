@@ -2,6 +2,7 @@
 
     python ci/nightly_summary.py --results results/ [--summary "$GITHUB_STEP_SUMMARY"]
 
+Covers every catalogue test except `nightly = false` ones (the same list as `matrix.py --all`).
 Exit 1 when a test found something, errored or left no result (fail closed: a missing result is not a pass), so the
 nightly run is red until someone looks. `skipped` (a test that needs a running app, none configured) and
 `not_applicable` (nothing to scan) are listed but do not fail the run. Results are read only from
@@ -56,7 +57,7 @@ def main(argv=None) -> int:
     ap.add_argument("--summary")
     a = ap.parse_args(argv)
     cat = load_catalogue(a.catalogue)
-    res = read(Path(a.results), list(cat.tests))
+    res = read(Path(a.results), [t for t, spec in cat.tests.items() if spec.nightly])
     md = render(res)
     print(md)
     if a.summary:
