@@ -33,8 +33,8 @@ from pathlib import Path, PurePosixPath
 from . import depfix
 from .change import split_diff
 from .depfix import (DIFF_FORMAT, LOCKFILES, WHOLE_FILE_FORMAT, WHOLE_FILE_MAX_LINES, Proposal, Stage, _read_or_none,
-                     _untrusted, _write, check_diff, dropped_imports, norm, placement_problems, proposal_from_reply,
-                     retry_message, run_stages, show_files, whole_file_mode)
+                     _untrusted, _write, apply_proposal, check_diff, norm, proposal_from_reply, retry_message,
+                     run_stages, show_files, whole_file_mode)
 from .proc import BOT_IDENTITY, git
 from .reachability import analyze, project_uses
 
@@ -97,21 +97,12 @@ def propose(provider, package: str, version: str, advisories: list[dict], wt: Pa
     return proposal_from_reply(reply.text, wt, shown, whole, files)
 
 
-def _apply(patch: str, wt: Path, package: str) -> tuple[str, list[str]]:
+def _apply(prop: Proposal, wt: Path, package: str) -> tuple[str, list[str]]:
     """'' when applied, else why not. Second item: guard violations (final, no retry)."""
-    bad = check_mitigation(patch, package)
+    bad = check_mitigation(prop.patch or "", package)
     if bad:
         return "guard", bad
-    chk = git(wt, "apply", "--check", "-", input=patch, check=False)
-    error = chk.stderr.strip() if chk.returncode != 0 else "\n".join(placement_problems(patch, wt))
-    if error:
-        return error, []
-    before = {f.path: _read_or_none(wt / f.path) for f in split_diff(patch) if f.path.endswith(".py")}
-    git(wt, "apply", "-", input=patch)
-    error = "\n".join(dropped_imports(before, wt))
-    if error:
-        git(wt, "apply", "-R", "-", input=patch)
-    return error, []
+    return apply_proposal(prop, wt), []
 
 
 def still_used(wt: Path, package: str, ecosystem: str, apis: set[str]) -> list[dict]:
@@ -194,7 +185,7 @@ def _run_in(wt, repo, base, rep, package, eco, stages, provider, targets, apis, 
             if not patch and not prop.problem:
                 rep["repairs"].append({"round": round_no, "result": "model offered no patch"})
                 return _fail(rep, out_dir)
-            error, bad = (prop.problem, []) if prop.problem else _apply(patch, wt, package)
+            error, bad = (prop.problem, []) if prop.problem else _apply(prop, wt, package)
             if bad:                    # final: no second try to talk around the guard
                 rep["repairs"].append({"round": round_no, "result": "rejected by guard", "violations": bad})
                 rep["violations"] = bad
