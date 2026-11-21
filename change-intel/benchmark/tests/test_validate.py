@@ -77,6 +77,7 @@ security_relevant = true
 categories = ["authorization"]
 risk_level = "high"
 required_tests = ["authz_two_user_tests"]
+not_needed_tests = ["iac_checkov"]
 notes = "test"
 '''
 GOOD_PATCH = """diff --git a/app.py b/app.py
@@ -114,6 +115,10 @@ def test_good_case_passes(tmp_path):
     ('risk_level = "high"', 'risk_level = "low"', ">= medium"),
     ('id = "{id}"', 'id = "other-id"', "folder name"),
     ('notes = "test"', '', "missing key"),
+    ('not_needed_tests = ["iac_checkov"]\n', '', "need labels.not_needed_tests"),
+    ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["authz_two_user_tests"]', "both required and not needed"),
+    ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["sca_trivy"]', "baseline tests always run"),
+    ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["made_up"]', "not_needed_tests not in"),
 ])
 def test_bad_fields_are_errors(tmp_path, old, new, msg):
     errors, _, _ = validate_case(make_case(tmp_path, GOOD_TOML.replace(old, new)))

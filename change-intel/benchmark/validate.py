@@ -19,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from benchlib import (  # noqa: E402
     CASES_DIR, CATEGORIES, DIRECTIONS, HOLDOUT_RANGE, ID_RE, KINDS, MAX_CHANGED_LINES, RISK_LEVELS, SPLITS,
-    CaseError, PatchError, case_dirs, changed_lines, known_test_ids, load_case, parse_patch, risk_rank,
+    CaseError, PatchError, case_dirs, changed_lines, known_test_ids, load_case, load_catalogue, parse_patch,
+    risk_rank,
 )
 
 REQUIRED_TOP = ("id", "kind", "split", "project", "source_url")
@@ -79,6 +80,26 @@ def validate_case(case_dir: Path, known_tests: set[str] | None = None) -> tuple[
             e(f"{name}: required_tests not in the test catalogue: {unknown}")
         if len(set(case.required_tests)) != len(case.required_tests):
             e(f"{name}: duplicate required_tests")
+
+    # not_needed_tests (plan step 5.2): required on dev cases
+    nn = case.not_needed_tests
+    if nn is None:
+        if case.split == "dev":
+            e(f"{name}: dev cases need labels.not_needed_tests (benchmark/not_needed.py proposes them)")
+    elif not isinstance(nn, list) or not all(isinstance(t, str) for t in nn):
+        e(f"{name}: not_needed_tests must be a list of strings")
+    else:
+        unknown = sorted(set(nn) - known_tests)
+        if unknown:
+            e(f"{name}: not_needed_tests not in the test catalogue: {unknown}")
+        both = sorted(set(nn) & set(case.required_tests))
+        if both:
+            e(f"{name}: a test cannot be both required and not needed: {both}")
+        base = sorted(set(nn) & set(load_catalogue().baseline))
+        if base:
+            e(f"{name}: baseline tests always run, they cannot be not needed: {base}")
+        if len(set(nn)) != len(nn):
+            e(f"{name}: duplicate not_needed_tests")
 
     # consistency with kind
     if case.risk_level in RISK_LEVELS and isinstance(case.security_relevant, bool):

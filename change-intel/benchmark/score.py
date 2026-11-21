@@ -273,6 +273,8 @@ def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dic
     per_cat = {c: [0, 0, 0] for c in CATEGORIES}
     within = exact = over = under = 0
     t_req = t_hit = 0
+    nn_runs = nn_all = nn_ran = 0           # not_needed_tests (plan step 5.2): labelled vs selected anyway
+    nn_minutes: list[float] = []
     rel_tp = rel_fp = rel_fn = 0
     extra_tests = []
     for r in runs:
@@ -298,6 +300,14 @@ def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dic
         req = set(r["label"]["required_tests"])
         t_req += len(req)
         t_hit += len(req & p["tests"])
+        nn = r["label"].get("not_needed_tests")
+        if nn is not None:
+            ran = set(nn) & p["tests"]
+            nn_runs += 1
+            nn_all += len(set(nn))
+            nn_ran += len(ran)
+            if catalogue is not None:
+                nn_minutes.append(catalogue.minutes(ran))
         if r["assessment"]:
             extra_tests.append(len(r["assessment"].get("tests", {}).get("added", [])))
         rel = r["label"]["security_relevant"]
@@ -335,6 +345,11 @@ def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dic
         "risk_under": _ratio(under, n),
         "test_recall": _ratio(t_hit, t_req),
         "tests_added_per_case": round(statistics.mean(extra_tests), 2) if extra_tests else None,
+        # of the tests a change clearly gives nothing to check, the share the engine ran anyway (lower is better)
+        "unneeded_selected_rate": _ratio(nn_ran, nn_all) if nn_runs else None,
+        "unneeded_tests_per_case": round(nn_ran / nn_runs, 2) if nn_runs else None,
+        "unneeded_minutes_per_case": round(statistics.mean(nn_minutes), 2) if nn_minutes else None,
+        "unneeded_labelled_runs": nn_runs,
         "relevance_precision": _ratio(rel_tp, rel_tp + rel_fp),
         "relevance_recall": _ratio(rel_tp, rel_tp + rel_fn),
         "guard_invariant": _ratio(sum(1 for r in runs if r["guard_ok"]), n),
@@ -380,6 +395,12 @@ def _out_of_credit(runs: list[dict], last: int = 3) -> bool:
         any("HTTP 402" in e for e in (r.get("assessment") or {}).get("errors", [])) for r in tail)
 
 
+def case_label(case: Case) -> dict:
+    return {"kind": case.kind, "security_relevant": case.security_relevant, "categories": case.categories,
+            "risk_level": case.risk_level, "required_tests": case.required_tests,
+            "not_needed_tests": case.not_needed_tests}
+
+
 def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: bool) -> list[dict]:
     runs = []
     total = len(cases) * repeat
@@ -387,8 +408,7 @@ def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: boo
     for rep in range(repeat):
         for case in cases:
             k += 1
-            label = {"kind": case.kind, "security_relevant": case.security_relevant, "categories": case.categories,
-                     "risk_level": case.risk_level, "required_tests": case.required_tests}
+            label = case_label(case)
             started = time.perf_counter()
             a, meta, err = None, {}, None
             try:
@@ -472,6 +492,11 @@ def report(result: dict) -> str:
         f"cost ${m['cost_usd_total']}; engine errors {m['engine_errors']}; "
         f"model fallbacks {m.get('model_fallbacks', 0)}",
     ]
+    if m.get("unneeded_selected_rate") is not None:
+        rows.append(f"unneeded tests run: {m['unneeded_tests_per_case']} per case "
+                    f"({_fmt(m['unneeded_selected_rate'])} of the not-needed tests), "
+                    f"{m['unneeded_minutes_per_case']} runner-min per case "
+                    f"(on {m['unneeded_labelled_runs']} runs with not_needed_tests labels)")
     if m.get("minutes_saved_pct") is not None:
         rows.append(
             f"estimated pipeline minutes per change: all tests {m['minutes_all_per_case']}, baseline only "
@@ -507,7 +532,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir", type=Path, default=RESULTS_DIR)
     ap.add_argument("--no-save", action="store_true", help="print only, do not write a results file")
     ap.add_argument("--quiet", action="store_true", help="no per-case lines")
+    ap.add_argument("--rescore", type=Path, metavar="RESULTS_JSON",
+                    help="no engine run: score the assessments in an earlier results file against today's labels "
+                         "and catalogue (writes <file>_rescored.json)")
     args = ap.parse_args(argv)
+    if args.rescore:
+        return rescore(args.rescore, args.cases_dir, args.no_save)
     if args.repeat < 1:
         ap.error("--repeat must be >= 1")
 
@@ -554,6 +584,31 @@ def main(argv: list[str] | None = None) -> int:
         out.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"\nresults: {out}")
     return 0 if metrics["guard_invariant"] == 1.0 else 2
+
+
+def rescore(path: Path, cases_dir: Path = CASES_DIR, no_save: bool = False) -> int:
+    """Score the stored assessments of an earlier run against the current labels and catalogue (no model call)."""
+    old = json.loads(Path(path).read_text(encoding="utf-8"))
+    cases = {c.id: c for c in load_cases(cases_dir)}
+    catalogue = load_catalogue()
+    runs = []
+    for r in old["runs"]:
+        c = cases.get(r["case_id"])
+        if c is None:
+            continue                       # a case that no longer exists
+        runs.append({**r, "label": case_label(c), "kind": c.kind, "split": c.split})
+    metrics = compute_metrics(runs, catalogue)
+    result = {**old, "metrics": metrics, "targets_met": check_targets(metrics), "stability": stability(runs),
+              "by_kind": {k: compute_metrics([r for r in runs if r["kind"] == k], catalogue) for k in KINDS
+                          if any(r["kind"] == k for r in runs)},
+              "catalogue": catalogue.source, "rescored_from": str(path),
+              "rescored_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "runs": runs}
+    print(report(result))
+    if not no_save:
+        out = Path(path).with_name(Path(path).stem + "_rescored.json")
+        out.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"\nresults: {out}")
+    return 0
 
 
 if __name__ == "__main__":
