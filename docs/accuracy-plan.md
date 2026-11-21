@@ -87,6 +87,20 @@ The holdout numbers above are from a single pass, before direct mode. Step 1 mea
 | 5.1 | Replace `est_minutes` with measured job durations from the demo repo runs | every catalogue test has a measured median | - | Abdelrahman |
 | 5.2 | `not_needed_tests` labels in the benchmark, so the report shows what the engine saves, not only what it adds | labels on all dev cases | 1.3 | Ahmed Ibrahim |
 
+## Step 6: Impact areas (added 21 Nov by plan change, after the M3 scoring; by 17 Dec, about $5)
+
+The M3 holdout scoring missed two targets: category F1 (0.748 vs 0.80) and test recall (87.1% vs 90%), weakest on real
+CVE fixes. Designed and measured on **dev only** (the holdout result is not looked at per case): on the 20 Nov GLM dev run,
+of 60 labelled areas the model missed on CVE fixes, 50 were not named at all and only 10 were held back as unconfirmed;
+30 of the 60 are authentication / authorization, mostly on runs the model itself called a fix or a weakening. The model
+names the kind of code that changed (input handling, configuration), the labels also name what an attacker gains (an
+authentication bypass).
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 6.1 | Impact areas in the prompt: the model also names the area an attacker gains (a check bypassed through path tricks, headers or parsing is authentication / authorization) | dev category F1 on CVE fixes up, no other dev measure more than 1 point down; 3 passes, 0 fallbacks | - | Ahmed Tamer |
+| 6.2 | Test safety net: when the model says a change fixes or weakens a control and the change touches request filters, middleware or route guards (existing path hints), the access tests run (two-user, session; about 0.25 runner-min each, measured) | dev test recall on CVE fixes up; unneeded tests per case at most +0.2 | - | Abdelrahman |
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
