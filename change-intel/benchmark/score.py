@@ -234,9 +234,9 @@ def _ratio(num: float, den: float) -> float | None:
 def _minutes(runs: list[dict], catalogue: Catalogue | None) -> dict:
     """Estimated pipeline minutes per change: selected tests against running every test in the catalogue.
     A change with no assessment counts as "run everything" (CI fails closed the same way). Estimates come from
-    `est_minutes` in the catalogue (midpoint of the expected runtime), not from measured runs."""
+    measured median job times (policy/measured_minutes.toml, plan step 5.1) where known, else `est_minutes`."""
     keys = ("minutes_all_per_case", "minutes_baseline_per_case", "minutes_selected_per_case",
-            "minutes_saved_per_case", "minutes_saved_pct")
+            "minutes_saved_per_case", "minutes_saved_pct", "minutes_measured_tests")
     if catalogue is None or not runs or not catalogue.all_minutes():
         return dict.fromkeys(keys)
     everything = catalogue.all_minutes()
@@ -247,7 +247,8 @@ def _minutes(runs: list[dict], catalogue: Catalogue | None) -> dict:
             "minutes_baseline_per_case": catalogue.minutes(catalogue.baseline),
             "minutes_selected_per_case": round(mean_sel, 2),
             "minutes_saved_per_case": round(everything - mean_sel, 2),
-            "minutes_saved_pct": _ratio(everything - mean_sel, everything)}
+            "minutes_saved_pct": _ratio(everything - mean_sel, everything),
+            "minutes_measured_tests": f"{len(catalogue.measured)} of {len(catalogue.tests)}"}
 
 
 def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dict:
@@ -466,7 +467,8 @@ def report(result: dict) -> str:
         rows.append(
             f"estimated pipeline minutes per change: all tests {m['minutes_all_per_case']}, baseline only "
             f"{m['minutes_baseline_per_case']}, selected {m['minutes_selected_per_case']}; saved "
-            f"{m['minutes_saved_per_case']} min ({_fmt(m['minutes_saved_pct'])}) (estimates from the catalogue)")
+            f"{m['minutes_saved_per_case']} min ({_fmt(m['minutes_saved_pct'])}) (runtimes measured on GitHub for "
+            f"{m.get('minutes_measured_tests', '0')} tests, the rest estimated)")
     if result.get("stability") is not None:
         rows.append(f"stability across repeats (same risk every run): {_fmt(result['stability'])}")
     rows.append("")
