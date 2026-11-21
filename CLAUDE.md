@@ -11,7 +11,7 @@ Last updated: 21 Nov 2026.
 > - **Claude sessions:** before you change prompts, rules, categories, test triggers, the catalogue, the
 >   benchmark or the merge / dependency / fix logic, name the plan step it belongs to. If it belongs to no step,
 >   or to a step whose dependencies are not done, stop and ask the user; do not start it on your own.
-> - Method: tune on `dev` only; the holdout is scored once per milestone (17 Dec, 31 Dec), never used for tuning;
+> - Method: tune on `dev` only; the holdout is scored once per milestone (M3 moved to 21 Nov by team agreement, final 31 Dec), never used for tuning;
 >   3 repeats per model run; misses found in the live suite, M3 suite, feature pack or demo repo become new dev
 >   cases from other projects before anything is changed.
 > - Record each finished item in the plan's progress log and in section 6.
@@ -545,7 +545,7 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 | 5 Nov | Execution plan | Done |
 | 19 Nov | M1: change analysis, benchmark v1, first score | Done, exceeded |
 | 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Built and run on the demo repo (19 Nov, rules only + one GLM pass); model holdout scored 16 / 18 Nov |
-| 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring on 17 Dec (once, 3 repeats) |
+| 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
 | 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Not started |
 
 ## 8. Next steps (in order, 21 Nov 2026)
@@ -563,7 +563,8 @@ done or recorded in section 6.
    three workflows and the app's tests; GLM preview of the 7 open PRs on 21 Nov in the runbook): the PR pipeline with the current code, the nightly depfix job (first real run of the
    `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
    public repo (or Enterprise), so the approval itself is not shown yet.
-4. **17 Dec: holdout scoring**, once: GLM-4.7, 3 repeats, 0 fallbacks (about $1); rules only too. Never tune on it.
+4. **M3 holdout scoring, moved to 21 Nov** (team agreement; plan change PR): once, GLM-4.7, 3 repeats, 0 fallbacks (about $1);
+   rules only too. Never tune on it. The next and last holdout scoring is the final one, 31 Dec.
 5. **31 Dec: final report and setup guide** (from the plan's progress log and section 6), and the live demo on unseen PRs.
 
 ## 9. How we work
