@@ -1115,3 +1115,18 @@ def test_randomized_guard_properties():
         assert set(cat.selected_for(cats_ | unc_, a["risk_level"])) <= {t["id"] for t in a["tests"]["added"]}
         assert all(len(t["reason"]) <= 300 for t in a["tests"]["added"])
         assert len({t["id"] for t in a["tests"]["added"]}) == len(a["tests"]["added"])
+
+
+def test_high_risk_fix_or_weakening_always_gets_the_access_test():
+    """Plan step 6.2: whatever area the model names, a fix / weakening at high risk adds the two-user test."""
+    from change_intel.guard import finalize
+    from change_intel.policy import load_catalogue
+    from pathlib import Path
+    cat = load_catalogue(Path(__file__).resolve().parents[2] / "policy" / "tests.toml")
+    base = {"security_relevant": True, "categories": [{"name": "input_handling", "confidence": 0.95, "evidence": []}],
+            "explanation": "x", "suggested_tests": []}
+    for change_type, risk, want in (("weakens_control", "high", True), ("security_fix", "critical", True),
+                                    ("security_fix", "medium", False), ("security_neutral", "high", False)):
+        a, _ = finalize("c", [], cat, "m", verdict={**base, "risk_level": risk, "change_type": change_type})
+        got = "authz_two_user_tests" in {t["id"] for t in a["tests"]["added"]}
+        assert got is want, (change_type, risk)
