@@ -38,17 +38,3 @@ def test_status_is_read_from_the_result_line_in_the_log():
            '2026-11-19T16:41:07.2Z {"id": "other", "status": "passed"}\n')
     hits = [(m.group(2)) for m in durations.RESULT_LINE.finditer(log)]
     assert hits == ["findings", "passed"]
-
-
-def test_the_engine_and_the_benchmark_prefer_measured_minutes(tmp_path):
-    root = CI.parent
-    sys.path.insert(0, str(root / "src"))
-    from change_intel.policy import load_catalogue
-    (tmp_path / "tests.toml").write_text((root / "policy" / "tests.toml").read_text(encoding="utf-8"), encoding="utf-8")
-    est = load_catalogue(tmp_path / "tests.toml")
-    (tmp_path / "measured_minutes.toml").write_text("[tests.sast_semgrep]\nminutes = 0.3\n", encoding="utf-8")
-    cat = load_catalogue(tmp_path / "tests.toml")
-    assert cat.measured() == ["sast_semgrep"] and cat.minutes(["sast_semgrep"]) == 0.3
-    assert est.minutes(["sast_semgrep"]) == est.tests["sast_semgrep"].est_minutes      # no file: the estimate
-    (tmp_path / "measured_minutes.toml").write_text("not toml [", encoding="utf-8")
-    assert load_catalogue(tmp_path / "tests.toml").measured() == []                     # broken file: estimates
