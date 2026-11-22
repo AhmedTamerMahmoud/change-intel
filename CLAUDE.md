@@ -583,6 +583,10 @@ with the pair, dev 197, 3 passes: category F1 0.845 vs 0.849 without, nothing el
 Gemma-4-31B + Qwen3.8-27B, 3 passes, 0 fallbacks. **Holdout (62): detection 97.9%, false alarms 0.0%, category F1 0.791, risk
 within one 100%, test recall 94.6%** (GLM-4.7 on 21 Nov: 93.5 / 3.2 / 0.741 / 95.2 / 86.4); every target met except category F1
 (0.791 < 0.80). holdout2 (30): 95.8 / 0.0 / 0.812 / 100 / 95.0, all targets met. Files `benchmark/results/20261122-switch-holdout_*`.
+**Plan step 11 (22 Nov, areas the models leave out):** `agent.focus_areas` asks one extra question about only the named areas
+(answers must quote a changed line). With `crypto_secrets` + `logging_errors`, dev 197, 3 passes: category F1 0.801 (0.849
+without): 6 of 29 misses recovered, 58 wrong areas added. **Off.** Area naming looks settled at about 0.85 on dev for these
+models; the rest is where the labelling guide's area boundaries and the models disagree (for the benchmark lead to review).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
