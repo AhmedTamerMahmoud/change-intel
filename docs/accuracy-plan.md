@@ -163,6 +163,7 @@ only be measured on dev.
 |---|---|---|
 | M3, 21 Nov (moved from 17 Dec, team agreement 21 Nov: the plan's steps were all done) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` at that day (commit recorded in the progress log) | about $1 |
 | Final, 21 Nov (moved from 31 Dec: team agreement at management's request, after step 6) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` that day; final benchmark report | about $1 |
+| Model switch, 22 Nov (plan change at Ahmed Tamer's request, after steps 8-9) | The current default models (Gemma-4-31B + Qwen3.8-27B) on the holdout and on `holdout2`, 3 passes each, the same way GLM-4.7 was scored, so the switch away from GLM-4.7 is measured on unseen data. Engine as on `main` plus step 10 switched off (same behaviour as `main`). A measurement only: nothing is changed because of what it shows | about $1 |
 
 Total budget for this plan: about $20 of the remaining ~$90 (steps 6-10 added about $23 by plan change).
 
