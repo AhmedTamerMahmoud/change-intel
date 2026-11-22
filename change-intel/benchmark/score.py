@@ -148,6 +148,8 @@ class ChangeIntelEngine:
 
     def assess(self, case: Case) -> tuple[dict, dict]:
         change = {"diff": str(case.patch_path), "id": case.id}
+        if (case.dir / "context").is_dir():
+            change["context_dir"] = str(case.dir / "context")      # code around the change (plan step 10)
         if self.with_title and case.title:
             change["description"] = case.title
         if hasattr(self.mod, "assess_with_meta"):

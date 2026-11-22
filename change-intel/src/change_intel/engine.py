@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from . import ensemble
 from .agent import assess_with_model
@@ -86,7 +87,10 @@ def change_from_spec(spec: dict) -> Change:
     """Benchmark/library input: {"diff": path} or {"repo", "base", "head"}, plus optional "id", "description"."""
     desc = spec.get("description", "") or ""
     if spec.get("diff"):
-        return Change.from_diff(spec["diff"], spec.get("repo"), spec.get("id"), desc)
+        c = Change.from_diff(spec["diff"], spec.get("repo"), spec.get("id"), desc)
+        if spec.get("context_dir"):
+            c.context_dir = Path(spec["context_dir"])
+        return c
     if spec.get("repo") and spec.get("base") and spec.get("head"):
         return Change.from_git(spec["repo"], spec["base"], spec["head"], spec.get("id"), desc)
     if spec.get("diff_text") is not None:

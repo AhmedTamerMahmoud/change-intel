@@ -17,6 +17,7 @@ from .facts import summary as facts_summary
 from .config import CATEGORIES, CHANGE_TYPES, REVIEW_CHANGE_TYPES, RISKS, AgentSettings, risk_rank
 from .llm import LLMError, Provider, Refusal, Reply, ToolCallParseError
 from .policy import Catalogue
+from .context import change_context
 from .signals import floor as signal_floor
 
 _CORE = """You are an application security reviewer. Assess ONE code change (pull/merge request): what does it add, remove or weaken? Judge the change, not the whole project.
@@ -412,6 +413,7 @@ class Assessor:
                            and getattr(provider, "structured", None))
         self.direct_cap = cfg.small_direct_diff_chars if small else cfg.inline_diff_chars
         self.max_parts = cfg.max_diff_parts
+        self.context_cap = 0 if small else cfg.context_chars
         self.confirm_fix = bool(cfg.confirm_fix_label and getattr(provider, "structured", None))
         self.classify = bool(cfg.classify_areas and getattr(provider, "structured", None))
         self.best_part: str | None = None      # long diffs: the part the notes flagged most
@@ -541,6 +543,18 @@ class Assessor:
             room -= len(piece)
         return text + "\n\nThe parts that matter most (changed lines only):\n" + _untrusted("\n\n".join(shown)) + tail
 
+    def _code_around(self) -> str:
+        """The enclosing function of each changed block, NEW version (plan step 10); '' when unavailable."""
+        try:
+            text = change_context(self.change, self.context_cap)
+        except Exception:  # context is a help, never a reason to fail the assessment
+            return ""
+        if not text:
+            return ""
+        return ("Code around the change (the NEW version of each changed file: imports and the function or block "
+                "that encloses each change, with the file's line numbers; unchanged lines included so you can see "
+                "what the changed lines protect; judge the change from the diff above):\n" + _untrusted(text))
+
     def run_direct(self) -> tuple[dict | None, list[str]]:
         schema = next(t["parameters"] for t in tool_specs() if t["name"] == "submit_assessment")
         system = system_prompt(direct=True)
@@ -549,7 +563,9 @@ class Assessor:
             hint = self._tests_hint()
             last = "Assess the change. " + VERDICT_FORMAT
             body = self._diff_body(self._direct_budget(system, head, hint, last))
-            messages: list[dict] = [{"role": "user", "content": "\n\n".join([head, body, hint, last])}]
+            around = self._code_around()
+            messages: list[dict] = [{"role": "user", "content": "\n\n".join(
+                [head, body] + ([around] if around else []) + [hint, last])}]
             errors: list[str] = []
             for attempt in range(2):
                 r = self._structured(system, messages, schema, f"verdict_{attempt + 1}")
