@@ -104,7 +104,9 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
 `change_type` (optional, added 15 Nov): what the model says the change does to security:
 `weakens_control | security_fix | security_neutral | not_security`. Present only when the model answered.
 `weakens_control` and `security_fix` set `risk_level` to at least `medium` (a security fix must be reviewed
-and its tests re-run). Categories that only the model names (no signal behind them) are kept when the model's
+and its tests re-run). **Plan step 12.2(b) (added 22 Nov):** a `security_fix` is at least `high` (so `human_review`)
+when a firm (non-hint) signal of `authentication`, `authorization` or `crypto_secrets` backs it; the guard notes it as
+`raised_by_firm_area`, and `check_invariants` asserts it. It only raises risk. Categories that only the model names (no signal behind them) are kept when the model's
 confidence is at least `agent.min_model_category_confidence` (default 0.8), or when the change is medium risk
 or more and it would otherwise have no category; signal categories are always kept.
 **Contract change (15 Nov, schema version stays 1): `unconfirmed_areas` and signal `hint`.**

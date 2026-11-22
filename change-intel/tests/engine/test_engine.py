@@ -1130,3 +1130,52 @@ def test_high_risk_fix_or_weakening_always_gets_the_access_test():
         a, _ = finalize("c", [], cat, "m", verdict={**base, "risk_level": risk, "change_type": change_type})
         got = "authz_two_user_tests" in {t["id"] for t in a["tests"]["added"]}
         assert got is want, (change_type, risk)
+
+
+def _sig(category, min_risk="low", hint=False, source="content"):
+    s = {"source": source, "id": f"test-{category}", "file": "app/auth.py", "line": 3, "message": "m",
+         "category": category, "min_risk": min_risk}
+    if hint:
+        s["hint"] = True
+    return s
+
+
+@pytest.mark.parametrize("area", ["authentication", "authorization", "crypto_secrets"])
+def test_security_fix_in_a_firm_high_area_is_at_least_high(area):
+    """Plan step 12.2(b): a security fix backed by a firm auth, access or crypto signal is raised to high, with human
+    review and a note saying why."""
+    a, notes = finalize("c", [_sig(area)], catalogue(), "m",
+                        verdict(risk_level="medium", change_type="security_fix", categories=[]))
+    assert a["risk_level"] == "high" and a["human_review"] is True
+    assert notes["raised_by_firm_area"] == {"change_type": "security_fix", "areas": [area], "from": "medium"}
+
+
+@pytest.mark.parametrize("signals, change_type, model_risk, want", [
+    ([_sig("authorization")], "weakens_control", "medium", "medium"),                          # fixes only
+    ([_sig("authorization", hint=True, source="path")], "security_fix", "medium", "medium"),   # hint only
+    ([_sig("input_handling")], "security_fix", "medium", "medium"),                             # other area
+    ([_sig("authentication")], "security_neutral", "low", "low"),                              # not a review type
+    ([_sig("authentication")], "not_security", "none", "low"),                                 # floor only
+    ([_sig("authentication")], "security_fix", "critical", "critical"),                        # never lowered
+])
+def test_firm_area_rule_only_fires_when_it_should(signals, change_type, model_risk, want):
+    a, notes = finalize("c", signals, catalogue(), "m",
+                        verdict(risk_level=model_risk, change_type=change_type, categories=[]))
+    assert a["risk_level"] == want
+    assert notes["raised_by_firm_area"] is None
+
+
+def test_firm_area_rule_needs_a_model_answer():
+    """Rules only (no verdict, no change_type): the risk stays the floor."""
+    a, notes = finalize("c", [_sig("authentication")], catalogue(), "none")
+    assert a["risk_level"] == "low" and notes["raised_by_firm_area"] is None
+
+
+def test_invariants_catch_a_fix_in_a_firm_high_area_below_high():
+    from change_intel.guard import GuardViolation, check_invariants
+    cat = catalogue()
+    a, _ = finalize("c", [_sig("authorization")], cat, "m",
+                    verdict(risk_level="medium", change_type="security_fix", categories=[]))
+    a["risk_level"] = "medium"
+    with pytest.raises(GuardViolation, match="below high"):
+        check_invariants(a, cat)
