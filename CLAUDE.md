@@ -573,6 +573,8 @@ parallel and merges their verdicts before the guard, adds-only (higher risk, str
 alarms 5.3%, category F1 0.849, risk within one 98.5%, test recall 98.8%** (Gemma alone 96.5 / 4.8 / 0.837 / 99.0 / 97.0);
 same risk in all runs 90.9% (92.9%), $0.40 per pass, 3.2 s per change. **The CI assessment default is now the pair**
 (`google/gemma-4-31b-it+qwen/qwen3.8-27b`, 58B in all); the nightly fixes use its first model. Dev only: no holdout is left.
+The pair passed the feature pack, 3 repeats: MUST 420/420, SHOULD 230/230, 0 fallbacks (after a fix: the suites and the
+depfix / mitigate / reach / check commands sent `a+b` to OpenRouter as one model id; `provider_for` now returns a `PairProvider`).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
