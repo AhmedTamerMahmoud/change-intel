@@ -150,6 +150,18 @@ of the 197 dev cases come from a GitHub commit, so the real files can be fetched
 | 10.1 | The engine shows the model the enclosing function of each changed block (NEW version) and the file's imports, at most `agent.context_chars` (6000) characters, as untrusted data; from the repository in CI, from `Change.context_dir` in the benchmark. Rule signals and Semgrep never read it. `benchmark/fetch_context.py` fetches the files of each commit case (the side that matches the patch exactly) | engine tests pass; rules-only dev unchanged | - | Ahmed Tamer |
 | 10.2 | Measure the default pair (Gemma-4-31B + Qwen3.8-27B) on dev with context, 3 passes, against step 9.2 (same models, no context) | category F1 up, no measure more than 1 point worse, 0 fallbacks; otherwise `context_chars = 0` stays the default | 10.1 | Ahmed Tamer |
 
+## Step 11: Areas the models leave out (added 22 Nov by plan change, at Ahmed Tamer's request; about $3)
+
+On dev, with the default pair (step 9.2), two areas are never named wrongly but often missed: `crypto_secrets` (52 right,
+0 extra, 20 missed: signature / token verification, key types, tokens sent to another host, all named `authentication`
+only) and `logging_errors` (12 / 0 / 9). The prompt's definitions already cover them; the models name one area and stop.
+Step 10 (more code) did not help. Area naming is the one holdout target still missed (0.791).
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 11.1 | `agent.focus_areas`: for a security-relevant change that does not name them yet, one focused question about only these areas (their definitions, no examples from dev cases); each answer must quote a changed line that is in the diff. Areas are only ever added, never removed | engine tests pass; off by default; rules-only dev unchanged | - | Ahmed Tamer |
+| 11.2 | Measure the default pair with `focus_areas = ["crypto_secrets", "logging_errors"]` on dev, 3 passes, against step 9.2 | category F1 up, no measure more than 1 point worse, false alarms not up, 0 fallbacks; only then the default | 11.1 | Ahmed Tamer |
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
@@ -165,7 +177,7 @@ only be measured on dev.
 | Final, 21 Nov (moved from 31 Dec: team agreement at management's request, after step 6) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` that day; final benchmark report | about $1 |
 | Model switch, 22 Nov (plan change at Ahmed Tamer's request, after steps 8-9) | The current default models (Gemma-4-31B + Qwen3.8-27B) on the holdout and on `holdout2`, 3 passes each, the same way GLM-4.7 was scored, so the switch away from GLM-4.7 is measured on unseen data. Engine as on `main` plus step 10 switched off (same behaviour as `main`). A measurement only: nothing is changed because of what it shows | about $1 |
 
-Total budget for this plan: about $20 of the remaining ~$90 (steps 6-10 added about $23 by plan change).
+Total budget for this plan: about $20 of the remaining ~$90 (steps 6-11 added about $26 by plan change).
 
 ## Progress log
 
