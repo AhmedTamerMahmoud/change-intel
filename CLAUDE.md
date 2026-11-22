@@ -587,6 +587,15 @@ within one 100%, test recall 94.6%** (GLM-4.7 on 21 Nov: 93.5 / 3.2 / 0.741 / 95
 (answers must quote a changed line). With `crypto_secrets` + `logging_errors`, dev 197, 3 passes: category F1 0.801 (0.849
 without): 6 of 29 misses recovered, 58 wrong areas added. **Off.** Area naming looks settled at about 0.85 on dev for these
 models; the rest is where the labelling guide's area boundaries and the models disagree (for the benchmark lead to review).
+**Plan step 12.2 / 12.4 (22 Nov, fix-commit risk):** default pair, dev 197, 3 passes each, 0 fallbacks, guard 100%. **12.2(b) kept:**
+in `guard.py`, a `security_fix` backed by a firm `authentication` / `authorization` / `crypto_secrets` signal is at least `high`.
+First run (rule on fixes and weakenings, $1.47): CVE fixes rated below their label 22.6% -> 14.3% within the run, 0 harmless runs
+raised, detection 97.8%, false alarms 4.8%, category F1 0.843, test recall 98.7% (step 9.2: 97.8 / 5.3 / 0.849 / 98.8). The
+weakening half raised 16 runs, 1 of them labelled high: narrowed to `security_fix` (same 14.3%, wrong raises 24 -> 9, planted
+over-rating back to the no-rule level). **12.4 dropped:** the access test below high was added on 91 runs and needed on 4.
+**12.2(a) dropped:** the prompt already stated the `high` exception for fixes (since 14 Nov); softening the all-caps "MOST SECURITY
+FIX COMMITS ARE MEDIUM" line ($1.43) left the model's own under-rating at 23.7% (22.6% before). Files
+`benchmark/results/20261122-step12.2b_...` and `..._step12.2a_...` (both carry `guard_notes` / `model_risk` per run).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
