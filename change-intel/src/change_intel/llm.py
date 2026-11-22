@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -53,12 +54,68 @@ class Provider(Protocol):
     def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply: ...
 
 
+_MEMBER = threading.local()
+
+
+class PairProvider:
+    """Two (or more) models given as 'a+b' (plan step 9). It is one object, so callers and wrappers (the feature
+    pack's recorder, the live suite's spies) handle it like any provider and see every call. Which model answers
+    a call is set per thread with `member(i)`: the engine runs each member's assessment in its own thread and
+    merges the verdicts. Outside a member context, calls go to the first model: commands that write code (depfix,
+    mitigate) or answer one question (reach, check) use the pair's first model."""
+
+    def __init__(self, members: list):
+        self.members = list(members)
+        self.pair_size = len(self.members)
+
+    @staticmethod
+    def member(i: int | None) -> None:
+        _MEMBER.i = i
+
+    def _cur(self):
+        i = getattr(_MEMBER, "i", None)
+        return self.members[i if i is not None and 0 <= i < len(self.members) else 0]
+
+    @property
+    def name(self) -> str:
+        i = getattr(_MEMBER, "i", None)
+        return self._cur().name if i is not None else "+".join(m.name for m in self.members)
+
+    def member_name(self, i: int) -> str:
+        return self.members[i].name
+
+    def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
+        return self._cur().chat(system, messages, tools)
+
+    def structured(self, system: str, messages: list[dict], schema: dict) -> Reply:
+        cur = self._cur()
+        if not hasattr(cur, "structured"):
+            raise LLMError(f"{cur.name} cannot force JSON output")
+        return cur.structured(system, messages, schema)
+
+    def cost(self, usage: dict) -> float:
+        cur = self._cur()
+        return cur.cost(usage) if hasattr(cur, "cost") else 0.0
+
+    def __getattr__(self, name):            # direct, small, num_ctx, context_chars, ... of the current member
+        if name.startswith("__") or name in ("members", "pair_size"):
+            raise AttributeError(name)
+        return getattr(self._cur(), name)
+
+
 def provider_for(model: str, ollama: OllamaSettings, anthropic: AnthropicSettings,
                  openrouter: OpenRouterSettings | None = None) -> Provider | None:
     """'none' -> None; 'claude-*' or 'anthropic:<id>' -> Claude API; 'openrouter:<vendor/model>' -> OpenRouter;
-    'ollama:<name>' or anything else -> Ollama."""
+    'ollama:<name>' or anything else -> Ollama; 'a+b' -> a PairProvider of both (plan step 9)."""
     if model in ("", "none"):
         return None
+    if "+" in model:
+        parts = [m.strip() for m in model.split("+") if m.strip()]
+        made = [provider_for(m, ollama, anthropic, openrouter) for m in parts]
+        made = [p for p in made if p is not None]
+        if len(made) == 1:
+            return made[0]
+        return PairProvider(made) if made else None
     if model.startswith("openrouter:"):
         return OpenRouterProvider(model.split(":", 1)[1], openrouter or OpenRouterSettings())
     if model.startswith("anthropic:"):

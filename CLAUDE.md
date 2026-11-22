@@ -573,6 +573,8 @@ parallel and merges their verdicts before the guard, adds-only (higher risk, str
 alarms 5.3%, category F1 0.849, risk within one 98.5%, test recall 98.8%** (Gemma alone 96.5 / 4.8 / 0.837 / 99.0 / 97.0);
 same risk in all runs 90.9% (92.9%), $0.40 per pass, 3.2 s per change. **The CI assessment default is now the pair**
 (`google/gemma-4-31b-it+qwen/qwen3.8-27b`, 58B in all); the nightly fixes use its first model. Dev only: no holdout is left.
+The pair passed the feature pack, 3 repeats: MUST 420/420, SHOULD 230/230, 0 fallbacks (after a fix: the suites and the
+depfix / mitigate / reach / check commands sent `a+b` to OpenRouter as one model id; `provider_for` now returns a `PairProvider`).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
@@ -596,9 +598,9 @@ done or recorded in section 6.
    Ibrahim (5.2, the holdout's `not_needed_tests` labels).
 2. **Nightly full scan** (`ci/github/change-intel-nightly.yml`, PR #26): every catalogue test once a night on the whole
    default branch, so whatever the per-change selection skipped is checked within a day. Install it in the demo repo.
-3. **Demo rehearsal on the demo repo with GLM-4.7**, step by step in `change-intel/demo/REHEARSAL.md` (needs push access to
+3. **Demo rehearsal on the demo repo with the default models (Gemma-4-31B + Qwen3.8-27B, plan steps 8-9)**, step by step in `change-intel/demo/REHEARSAL.md` (needs push access to
    `abdelrahman-eladwy/change-intel-demo` and its `OPENROUTER_API_KEY` secret; `setup_demo_repo.py --refresh` now installs all
-   three workflows and the app's tests; GLM preview of the 7 open PRs on 21 Nov in the runbook): the PR pipeline with the current code, the nightly depfix job (first real run of the
+   three workflows and the app's tests; preview of the 7 open PRs with the model pair on 22 Nov in the runbook: 6 of 7 at the intended risk, all within one): the PR pipeline with the current code, the nightly depfix job (first real run of the
    `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
    public repo (or Enterprise), so the approval itself is not shown yet.
 4. **Holdout scoring: done** (M3 and final, both 21 Nov; section 6). No holdout scoring is left: later changes can only be

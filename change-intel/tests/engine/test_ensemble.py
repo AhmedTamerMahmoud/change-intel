@@ -10,7 +10,7 @@ from change_intel import engine as eng
 from change_intel import ensemble
 from change_intel.change import Change
 from change_intel.config import Settings
-from change_intel.llm import FakeProvider, LLMError
+from change_intel.llm import FakeProvider, LLMError, PairProvider, provider_for
 from change_intel.policy import Catalogue, TestSpec
 
 PATCH = """diff --git a/app/views.py b/app/views.py
@@ -88,13 +88,25 @@ def pair(tmp_path, monkeypatch):
     made: dict[str, FakeProvider] = {}
 
     def install(replies: dict):
-        def fake_for(name, *a, **k):
+        def one(name):
             if isinstance(replies[name], Exception):
                 raise replies[name]
             p = FakeProvider(replies[name], name=name)
             p.direct = True
             made[name] = p
             return p
+
+        def fake_for(model, *a, **k):
+            names = ensemble.split(model)
+            if len(names) == 1:
+                return one(names[0])
+            members = []
+            for n in names:
+                try:
+                    members.append(one(n))
+                except LLMError:
+                    pass
+            return PairProvider(members) if len(members) > 1 else (members[0] if members else None)
         monkeypatch.setattr(eng, "provider_for", fake_for)
         return made
     return s, install
@@ -132,6 +144,48 @@ def test_engine_one_model_failing_keeps_the_other(pair):
 
 def test_engine_both_failing_is_rules_only(pair):
     s, install = pair
-    install({"a": [LLMError("down")] * 2, "b": LLMError("no key")})
+    install({"a": [LLMError("down")] * 2, "b": [LLMError("down")] * 2})
     a, meta = eng.assess_change(Change.from_text(PATCH, "x"), "a+b", s)
     assert meta.get("model_verdict") is None and a["human_review"]
+
+
+class Recorder:
+    """Like the feature pack's recorder: wraps a provider and keeps every text sent."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.sent: list[str] = []
+        self.structured = self._structured
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def _structured(self, system, messages, schema):
+        self.sent.append(json.dumps(messages))
+        return self._inner.structured(system, messages, schema)
+
+
+def test_a_wrapped_pair_runs_both_models_and_the_wrapper_sees_every_call(pair):
+    """Feature-pack bug (22 Nov): suites build the provider themselves and wrap it; 'a+b' reached OpenRouter as one
+    model id. provider_for now returns a PairProvider, and a wrapper around it sees both models' requests."""
+    s, install = pair
+    made = install({"a": [_answer(risk_level="medium")], "b": [_answer()]})
+    rec = Recorder(eng.provider_for("a+b"))
+    a, meta = eng.assess_change(Change.from_text(PATCH, "x"), "a+b", s, provider=rec)
+    assert len(rec.sent) == 2 and len(made["a"].requests) == 1 and len(made["b"].requests) == 1
+    assert a["risk_level"] == "high" and [m["model"] for m in meta["models"]] == ["a", "b"]
+
+
+def test_provider_for_builds_a_pair_and_code_writers_get_the_first_model(monkeypatch):
+    from change_intel.config import AnthropicSettings, OllamaSettings, OpenRouterSettings
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    p = provider_for("openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b", OllamaSettings(),
+                     AnthropicSettings(), OpenRouterSettings())
+    assert isinstance(p, PairProvider) and p.pair_size == 2
+    assert p.name == "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"
+    assert p.model == "google/gemma-4-31b-it" and p.direct      # outside a member context: the first model
+    PairProvider.member(1)
+    try:
+        assert p.name == "openrouter:qwen/qwen3.8-27b" and p.model == "qwen/qwen3.8-27b"
+    finally:
+        PairProvider.member(None)
