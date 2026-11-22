@@ -98,6 +98,10 @@ class AgentSettings:
     # areas only (the verdict's own categories stay); the guard still decides what is reported. Needs a
     # provider that can force JSON output.
     classify_areas: bool = False
+    # Plan step 11: one focused question about only these areas, for a security-relevant change that does not name
+    # them yet; each must quote a changed line (checked against the diff). For areas models leave out (on dev:
+    # crypto_secrets and logging_errors were never named wrongly but often missed). [] = off.
+    focus_areas: list = field(default_factory=list)
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     # Direct mode, large models: the enclosing function of each changed block (NEW version) and the file's imports,
