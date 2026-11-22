@@ -125,6 +125,20 @@ match it at a fraction of its size, time and cost. The engine stays the same; on
 | 8.2 | Safety and code-writing checks for the chosen model: feature pack (3 repeats: injection, canary, merge check, depfix) and the M3 suite's dependency fixes and mitigations (3 repeats) | feature pack MUST all pass; depfix and mitigation not worse than GLM-4.7's last runs | 8.1 | Ahmed Tamer |
 | 8.3 | Switch the default hosted model in CI (`run_assess.py`, `run_depfix.py`, the workflow templates) to the chosen model, only for the parts where 8.2 shows it at least as good; GLM-4.7 stays selectable | CI tests pass; no holdout is left, so the switch rests on dev and on 8.2, and the report says so | 8.2 | Abdelrahman Eladwy |
 
+## Step 9: Two models together (added 22 Nov by plan change, at Ahmed Tamer's request; about $4)
+
+Step 8 showed that every top model names security areas at about 0.84 on dev and that most of their misses repeat in every
+run (32 of 37 for Gemma-4-31B), so voting over repeats of one model gains nothing. Different models miss different things: on
+the stored step 8.1 runs, taking the higher risk and the areas either model names (Gemma-4-31B + Qwen3.8-27B) gave detection
+97.8%, false alarms 4.8%, category F1 0.848, test recall 98.5% (Gemma alone: 96.5 / 4.8 / 0.837 / 97.0). This is a general
+method, not tuned on single cases. Both models together are 58B, within the 350B rule.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 9.1 | `--model A+B`: both models get the same request in parallel; their verdicts merge before the guard with adds-only rules (higher risk, stronger change type, union of areas and suggested tests); one model failing leaves the other's verdict, both failing falls back to the rules | engine tests pass; guard 100% | - | Ahmed Tamer |
+| 9.2 | Measure Gemma-4-31B + Qwen3.8-27B on dev, 3 passes | on dev, against Gemma alone (step 8.1): category F1 and test recall up, no measure more than 1 point worse, 0 fallbacks | 9.1 | Ahmed Tamer |
+| 9.3 | If 9.2 meets its target: the pair becomes the CI default for the assessment (the nightly fixes keep one model: they write code, and two writers cannot be merged) | CI tests pass | 9.2 | Abdelrahman Eladwy |
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
@@ -139,7 +153,7 @@ only be measured on dev.
 | M3, 21 Nov (moved from 17 Dec, team agreement 21 Nov: the plan's steps were all done) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` at that day (commit recorded in the progress log) | about $1 |
 | Final, 21 Nov (moved from 31 Dec: team agreement at management's request, after step 6) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` that day; final benchmark report | about $1 |
 
-Total budget for this plan: about $20 of the remaining ~$90 (steps 6-8 added about $16 by plan change).
+Total budget for this plan: about $20 of the remaining ~$90 (steps 6-9 added about $20 by plan change).
 
 ## Progress log
 
