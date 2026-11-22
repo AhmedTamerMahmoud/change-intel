@@ -139,6 +139,17 @@ method, not tuned on single cases. Both models together are 58B, within the 350B
 | 9.2 | Measure Gemma-4-31B + Qwen3.8-27B on dev, 3 passes | on dev, against Gemma alone (step 8.1): category F1 and test recall up, no measure more than 1 point worse, 0 fallbacks | 9.1 | Ahmed Tamer |
 | 9.3 | If 9.2 meets its target: the pair becomes the CI default for the assessment (the nightly fixes keep one model: they write code, and two writers cannot be merged) | CI tests pass | 9.2 | Abdelrahman Eladwy |
 
+## Step 10: Code around the change (added 22 Nov by plan change, at Ahmed Tamer's request; about $3)
+
+Area naming is about 0.84 on dev for every model (step 8) and 0.74 on the old holdout. The model sees only changed lines; a
+fix is often one small check whose purpose shows only in the function around it. The benchmark cases are patches, but 137
+of the 197 dev cases come from a GitHub commit, so the real files can be fetched and the gain measured on dev.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 10.1 | The engine shows the model the enclosing function of each changed block (NEW version) and the file's imports, at most `agent.context_chars` (6000) characters, as untrusted data; from the repository in CI, from `Change.context_dir` in the benchmark. Rule signals and Semgrep never read it. `benchmark/fetch_context.py` fetches the files of each commit case (the side that matches the patch exactly) | engine tests pass; rules-only dev unchanged | - | Ahmed Tamer |
+| 10.2 | Measure the default pair (Gemma-4-31B + Qwen3.8-27B) on dev with context, 3 passes, against step 9.2 (same models, no context) | category F1 up, no measure more than 1 point worse, 0 fallbacks; otherwise `context_chars = 0` stays the default | 10.1 | Ahmed Tamer |
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
@@ -153,7 +164,7 @@ only be measured on dev.
 | M3, 21 Nov (moved from 17 Dec, team agreement 21 Nov: the plan's steps were all done) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` at that day (commit recorded in the progress log) | about $1 |
 | Final, 21 Nov (moved from 31 Dec: team agreement at management's request, after step 6) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` that day; final benchmark report | about $1 |
 
-Total budget for this plan: about $20 of the remaining ~$90 (steps 6-9 added about $20 by plan change).
+Total budget for this plan: about $20 of the remaining ~$90 (steps 6-10 added about $23 by plan change).
 
 ## Progress log
 
