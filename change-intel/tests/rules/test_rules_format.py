@@ -164,5 +164,6 @@ def test_hint_must_be_bool(check, tmp_path):
 def test_dependency_path_rules_are_hint_unless_alone(rules):
     # plan step 2.1: a manifest edited next to code is a hint, a dependency-only change stays firm
     deps = {r.id for r in rules.path_rules if r.category == "dependencies"}
-    assert deps and deps == {r.id for r in rules.path_rules if r.hint_unless_alone}
+    # 7.2: review / hook configuration (CODEOWNERS, pre-commit) edited next to code is a hint too
+    assert deps and deps | {"path-ci-review-controls"} == {r.id for r in rules.path_rules if r.hint_unless_alone}
     assert not any(r.hint and r.hint_unless_alone for r in rules.path_rules)
