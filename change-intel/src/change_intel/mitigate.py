@@ -1,7 +1,7 @@
 """Call-site mitigation: when a vulnerable dependency cannot be upgraded, patch the project's code where it calls
 the vulnerable API. A mitigation, never a fix: the dependency stays vulnerable and CI keeps scanning it.
 
-    change-intel mitigate --repo . --package pyyaml --model openrouter:z-ai/glm-4.7 \
+    change-intel mitigate --repo . --package pyyaml --model openrouter:google/gemma-4-31b-it \
         --stage install="..." --stage test="pytest -q" [--stage exploit="python poc.py"] [--out-dir out/]
 
 Steps (in a throw-away worktree; your checkout is never touched):

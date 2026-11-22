@@ -64,7 +64,7 @@ def test_choose_model():
     assert run_assess.choose_model("none", "claude-sonnet-5-5", {"ANTHROPIC_API_KEY": "sk-x"}) == \
         ("claude-sonnet-5-5", "anthropic")
     assert run_assess.choose_model("", "c", {}) == ("none", "default")
-    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}) == ("openrouter:z-ai/glm-4.7", "openrouter")
+    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}) == ("openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b", "openrouter")
     assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k", "ANTHROPIC_API_KEY": "a"}) == ("c", "anthropic")
     assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}, openrouter_model="") == ("none", "default")
 
@@ -145,3 +145,10 @@ def test_stale_output_is_not_reused(tmp_path):
     out.write_text((FIXTURES / "none.json").read_text(), encoding="utf-8")
     _, a, _, _ = run(tmp_path, "silent")
     assert a["errors"] == ["engine wrote no assessment"]
+
+
+def test_choose_model_single_openrouter_model_still_works():
+    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}, openrouter_model="z-ai/glm-4.7") == \
+        ("openrouter:z-ai/glm-4.7", "openrouter")
+    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}, openrouter_model=" a/b + c/d ") == \
+        ("openrouter:a/b+openrouter:c/d", "openrouter")

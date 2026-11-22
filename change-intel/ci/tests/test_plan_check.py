@@ -41,7 +41,7 @@ def test_template_and_plan_exist():
     ("", False),
     ("Plan step:", False),                       # the empty template line
     ("Plan step: <e.g. 2.1>", False),
-    ("Plan step: 9.1", False),                   # no such step
+    ("Plan step: 0.1", False),                   # no step 0 (steps are numbered from 1)
     ("Plan step: none", False),                  # outside the plan, but no reason
     ("this fixes plan step: 2.1 somewhere in a sentence", False),
 ])

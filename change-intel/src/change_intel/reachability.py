@@ -1,6 +1,6 @@
 """Reachability: does this project actually call the vulnerable part of a dependency?
 
-    change-intel reach --repo . --package pyyaml [--model openrouter:z-ai/glm-4.7] [--json]
+    change-intel reach --repo . --package pyyaml [--model openrouter:google/gemma-4-31b-it] [--json]
 
 For each advisory (OSV) that covers the version in the manifest:
   1. which functions / classes of the package are vulnerable: OSV structured data first (Go `imports[].symbols`,

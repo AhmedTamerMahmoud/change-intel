@@ -34,7 +34,7 @@ change (git base..head, or a .patch)
 | `signals.py` | Loads `rules/check.py` as a library (one implementation for CLI and engine); runs Semgrep on changed files and keeps findings on added lines only |
 | `policy.py` | Reads the test catalogue `policy/tests.toml` |
 | `agent.py` | System prompt, direct mode (ranked diff parts, JSON verdict), read-only tools and tool loop, second look at fix labels, verdict validation; diff, file contents and PR text are wrapped as `<untrusted>` data |
-| `llm.py` | Providers: `ollama` (local), `openrouter` (hosted open-weight models such as GLM-4.7 / Qwen3-235B), `anthropic` (Claude API via the official SDK), `fake` (tests) |
+| `llm.py` | Providers: `ollama` (local), `openrouter` (hosted open-weight models such as Gemma-4-31B / GLM-4.7), `anthropic` (Claude API via the official SDK), `fake` (tests) |
 | `guard.py` | Builds the final assessment; asserts the invariants before anything is written |
 | `cli.py` | `change-intel assess` / `change-intel check` |
 
@@ -60,7 +60,7 @@ Models (`--model`):
 |---|---|---|
 | `none` (default) | rules only | deterministic, free, no network |
 | `qwen3:8b` (any Ollama name, or `ollama:<name>`) | local Ollama | settings in `config.toml` `[ollama]`; 4K context on a 6 GB GPU; direct mode (no tool loop), see SPEC.md |
-| `openrouter:<vendor/model>` e.g. `openrouter:z-ai/glm-4.7` | OpenRouter | key from `OPENROUTER_API_KEY` or `change-intel/.env` (git-ignored); reasoning off; exact USD cost per case in the results |
+| `openrouter:<vendor/model>` e.g. `openrouter:google/gemma-4-31b-it` (CI default for the assessment and the nightly fixes since 22 Nov, plan step 8) or `openrouter:z-ai/glm-4.7` | OpenRouter | key from `OPENROUTER_API_KEY` or `change-intel/.env` (git-ignored); reasoning off; exact USD cost per case in the results |
 | `claude-sonnet-5-5` (any `claude-*`) | Claude API | `uv sync --extra anthropic`; key from `ANTHROPIC_API_KEY`; tokens and USD cost in `meta.json` |
 
 `uv run change-intel check --model qwen3:8b` checks that a model answers.
