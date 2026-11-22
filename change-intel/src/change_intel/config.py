@@ -102,6 +102,10 @@ class AgentSettings:
     # them yet; each must quote a changed line (checked against the diff). For areas models leave out (on dev:
     # crypto_secrets and logging_errors were never named wrongly but often missed). [] = off.
     focus_areas: list = field(default_factory=list)
+    # Plan step 12.3: when the (merged) verdict is a fix / weakening rated medium, or two models are one level apart
+    # at medium or above, ask each model one narrow question: who reaches the changed code, past which check. Any
+    # answer "high" raises the risk to high (the guard only raises). Never asked below medium (no new false alarms).
+    borderline_question: bool = False
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     # Direct mode, large models: the enclosing function of each changed block (NEW version) and the file's imports,
