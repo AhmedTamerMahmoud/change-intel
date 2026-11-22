@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from . import ensemble
 from .agent import assess_with_model
 from .change import Change
 from .config import Settings, load_settings
@@ -30,23 +31,42 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     meta: dict = {"usage": {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}, "model": model,
                   "files": len(change.files), "signals": len(signals)}
     verdict = None
+    providers: list[Provider] = [provider] if provider is not None else []
     if provider is None and model not in ("", "none"):
-        try:
-            provider = provider_for(model, s.ollama, s.anthropic, s.openrouter)
-        except LLMError as exc:
-            errors.append(str(exc))
-    if provider is not None:
-        try:
-            verdict, model_errors, m = assess_with_model(provider, change, signals, catalogue, s.agent, facts)
-        except Exception as exc:  # any provider/agent bug: rules-only result + human review, never a crash
-            verdict, model_errors = None, [f"model run failed: {type(exc).__name__}: {str(exc)[:200]}"]
-            m = {"usage": {"input_tokens": 0, "output_tokens": 0}}
-        errors += model_errors
-        u = m["usage"]
-        cost = provider.cost(u) if hasattr(provider, "cost") else 0.0
-        meta["usage"] = {**u, "cost_usd": cost}
-        meta.update({k: v for k, v in m.items() if k != "usage"})
-    model_name = getattr(provider, "name", None) or (model if model not in ("",) else "none")
+        for name in ensemble.split(model):        # 'a+b': two models together (plan step 9)
+            try:
+                providers.append(provider_for(name, s.ollama, s.anthropic, s.openrouter))
+            except LLMError as exc:
+                errors.append(str(exc))
+    providers = [p for p in providers if p is not None]
+    if providers:
+        def run_one(p: Provider):
+            try:
+                return assess_with_model(p, change, signals, catalogue, s.agent, facts)
+            except Exception as exc:  # any provider/agent bug: rules-only result + human review, never a crash
+                return None, [f"model run failed: {type(exc).__name__}: {str(exc)[:200]}"], \
+                    {"usage": {"input_tokens": 0, "output_tokens": 0}}
+        results = ensemble.run_parallel([lambda p=p: run_one(p) for p in providers])
+        many = len(providers) > 1
+        usage: dict = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+        for p, (_v, model_errors, m) in zip(providers, results):
+            errors += [f"{p.name}: {e}" for e in model_errors] if many else model_errors
+            u = m["usage"]
+            cost = p.cost(u) if hasattr(p, "cost") else 0.0
+            if not many:
+                usage = {**u, "cost_usd": cost}
+                meta.update({k: v for k, v in m.items() if k != "usage"})
+                continue
+            for k in ("input_tokens", "output_tokens"):
+                usage[k] += u.get(k, 0) or 0
+            usage["cost_usd"] = round(usage["cost_usd"] + (cost if isinstance(cost, (int, float)) else 0.0), 6)
+        if many:
+            meta["model_seconds"] = max(m.get("model_seconds", 0) for _v, _e, m in results)
+            meta["models"] = [{"model": p.name, "verdict": v} for p, (v, _e, _m) in zip(providers, results)]
+        meta["usage"] = usage
+        # one model failing in a pair is not a fallback: its error is recorded and the other's verdict stands
+        verdict = ensemble.merge_verdicts([v for v, _e, _m in results])
+    model_name = "+".join(p.name for p in providers) if providers else (model if model not in ("",) else "none")
     assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
                                        files_changed=len(change.files), facts=facts,
                                        min_model_confidence=s.agent.min_model_category_confidence)
