@@ -101,8 +101,9 @@ class AgentSettings:
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     # Direct mode, large models: the enclosing function of each changed block (NEW version) and the file's imports,
-    # at most this many characters (plan step 10). 0 = off. Small (4K) models never get it.
-    context_chars: int = 6000
+    # at most this many characters (plan step 10). 0 = off (the default: on dev it gave no gain, step 10.2; set e.g.
+    # 6000 in config.toml to try it). Small (4K) models never get it.
+    context_chars: int = 0
     max_signals_in_prompt: int = 40
     # Small local models get a smaller budget (a 4K context is ~12K characters in total).
     small_tool_output_chars: int = 2000
