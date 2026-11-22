@@ -9,8 +9,9 @@ Running every security test on every pull request is slow; running only the base
 reads each code change and decides **which extra security tests it needs on top of the mandatory baseline**, rates its
 risk with evidence (file and line), and sends risky changes to a human reviewer. Harmless changes keep the fast path.
 
-On our benchmark the pipeline runs **about 3 minutes of tests per change instead of 12 (73-80% of test time saved)**
-while still selecting **97-99% of the tests each change needs** on the practice cases and **86% on the hidden test set**.
+On our benchmark the pipeline runs **about 2.5 minutes of tests per change instead of 12 (79% of test time saved)**
+while still selecting **95% of the tests each change needs on the hidden test set**, catching **98% of risky changes with no
+false alarms**.
 
 ## 2. How it works
 
@@ -48,32 +49,36 @@ Targets: detection ≥ 90%, false alarms ≤ 15%, category F1 ≥ 0.80, risk wit
 ### 3.1 Hidden test set (scored once, never tuned on)
 
 62 cases the engine was never tuned on (31 risky: real CVE fixes and planted holes; 31 harmless: real commits and
-look-alikes). Scored with GLM-4.7, the model we used until 22 Nov, on 21 Nov:
+look-alikes). Scored with GLM-4.7 on 21 Nov, and once more on 22 Nov with the current models after the switch (both 3
+passes; nothing was tuned on either result):
 
-| | Rules only | **With the AI** | Target | |
-|---|---|---|---|---|
-| Risky changes caught | 38.7% | **93.5%** | ≥ 90% | met |
-| False alarms | 0.0% | **3.2%** | ≤ 15% | met |
-| Right security areas (F1) | 0.649 | **0.741** | ≥ 0.80 | **missed** |
-| Risk within one level | 72.6% | **95.2%** | ≥ 85% | met |
-| Needed tests selected | 71.4% | **86.4%** | ≥ 90% | **missed** |
-| Guard invariant | 100% | **100%** | 100% | met |
-| Test time saved | | **80.0%** | | |
+| | Rules only | GLM-4.7 (21 Nov) | **Gemma + Qwen3.8 (current)** | Target | |
+|---|---|---|---|---|---|
+| Risky changes caught | 38.7% | 93.5% | **97.9%** | ≥ 90% | met |
+| False alarms | 0.0% | 3.2% | **0.0%** | ≤ 15% | met |
+| Right security areas (F1) | 0.649 | 0.741 | **0.791** | ≥ 0.80 | **missed (just)** |
+| Risk within one level | 72.6% | 95.2% | **100%** | ≥ 85% | met |
+| Needed tests selected | 71.4% | 86.4% | **94.6%** | ≥ 90% | met |
+| Guard invariant | 100% | 100% | **100%** | 100% | met |
+| Test time saved | | 80.0% | **79.4%** | | |
+| Same risk in all 3 runs | | 96.8% | 96.8% | | |
+| Cost for 62 changes × 3 | free | $0.26 | $0.40 | | |
 
-A second fresh set (`holdout2`, 30 cases from advisories published 6-19 Nov 2026, after the models' training) scored all
-targets: caught 100%, false alarms 0%, areas 0.802, risk within one 97.8%, tests 95.0%. Read it with care: it is small,
-has only 6 harmless cases and no look-alikes, and was labelled by the same session that tuned the engine. We report both
-and lead with the first.
+On real CVE fix commits, the hardest kind: caught 87.5% → **95.8%**, areas 0.667 → **0.748**, needed tests 78.2% → **91.0%**.
 
-**What the hidden set taught us:** the AI turns the rules' 39% detection into 94% on code it has never seen, with almost
-no false alarms. It is weakest at naming *which* security area a real CVE fix touches (F1 0.67 on CVE fixes): it sees
-only the changed lines, and many fixes are one small check whose purpose shows only in code around it.
+A second fresh set (`holdout2`, 30 cases from advisories published 6-19 Nov 2026, after the models' training): GLM-4.7
+100% / 0% / 0.802 / 97.8% / 95.0%; current models 95.8% / 0% / **0.812** / **100%** / 95.0% (caught / false alarms / areas /
+risk within one / tests): all targets met by both. Read it with care: it is small, has only 6 harmless cases and no
+look-alikes, and was labelled by the same session that tuned the engine. We lead with the first set.
+
+**What the hidden sets taught us:** the AI turns the rules' 39% detection into 98% on code it has never seen, with no
+false alarms. Its weakest point is still naming *which* security area a real CVE fix touches (0.75 on CVE fixes); showing
+it the code around the change did not help (step 10), so the remaining misses look like area-boundary calls.
 
 ### 3.2 The current engine on the practice set
 
 The practice set has 197 cases. On 22 Nov we compared 9 hosted models of at most 350B on it and switched to the best
-small ones. Both hidden sets were used up before this, so **these numbers are practice-set numbers**: the real check of
-the switch is the live demo on new pull requests.
+small ones (the switch was then scored once on the hidden sets, above).
 
 | Practice set, 197 cases | GLM-4.7 (355B) | Gemma-4-31B | **Gemma + Qwen3.8 (current)** |
 |---|---|---|---|
@@ -114,8 +119,9 @@ pin. With the current models, 6 of the 7 demo PRs get exactly the intended risk 
 
 ## 4. Honest limits
 
-- **Two targets missed on the hidden set:** area naming (0.741) and test selection (86.4%). Everything after the last
-  hidden-set scoring was measured on the practice set only.
+- **One target missed on the hidden set:** area naming, 0.791 against 0.80 with the current models (GLM-4.7: 0.741, and
+  test selection 86.4%, which the current models lift to 94.6%). The hidden set has now been scored three times (M3, final,
+  model switch); nothing was ever tuned on it, but it is no longer fresh.
 - **The model sees the diff, not the whole project.** Area naming is about 0.84 for every model we tried; the next gain
   needs the code around a change (the CI run has the repository; the benchmark has only patches, so this was not built).
 - **Runtimes are measured on small projects:** large repositories scan longer, so minutes saved in absolute terms grow
@@ -140,6 +146,6 @@ pin. With the current models, 6 of the 7 demo PRs get exactly the intended risk 
 | Setup guide | [docs/setup-guide.md](setup-guide.md) |
 | Every step, result and result file | [docs/accuracy-plan.md](accuracy-plan.md) (progress log), CLAUDE.md section 6 |
 | Benchmark, labels, scorer | `change-intel/benchmark/` (`score.py`, `README.md` labelling guide, `results/`) |
-| Hidden-set results | `benchmark/results/20261121-final-holdout_openrouter-z-ai-glm-4.7_3pass_rescored.json`, `20261122-040252_...` (holdout2) |
+| Hidden-set results | GLM-4.7: `benchmark/results/20261121-final-holdout_openrouter-z-ai-glm-4.7_3pass_rescored.json`, `20261122-040252_...` (holdout2); current models: `20261122-switch-holdout_*` |
 | Current-engine results | `benchmark/results/20261122-step9.2_openrouter-gemma-4-31b-it+qwen3.8-27b_3pass.json`, `feature_pack/results/20261122-101247_...` |
 | Demo runbook | `change-intel/demo/REHEARSAL.md` |

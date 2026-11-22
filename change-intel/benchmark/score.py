@@ -590,7 +590,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_save:
         args.out_dir.mkdir(parents=True, exist_ok=True)
         tag = f"_{safe_name(Path(args.config).stem)}" if args.config else ""   # two runs started in the same second must not share a file
+        if args.split != "dev":
+            tag += f"_{args.split}"          # a holdout run started with a dev run (or another split) gets its own file
         out = args.out_dir / f"{started.strftime('%Y%m%d-%H%M%S')}_{safe_name(args.model)}{tag}.json"
+        n = 2
+        while out.exists():                  # never overwrite an earlier run's file (22 Nov: two runs, one file)
+            out = out.with_name(f"{out.stem.rsplit('__', 1)[0]}__{n}.json")
+            n += 1
         out.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"\nresults: {out}")
     return 0 if metrics["guard_invariant"] == 1.0 else 2
