@@ -1,0 +1,66 @@
+From 54bddf7378434b1876936a1d46493c9b004d09af
+Subject: Fix Docker migration crashing on session start (issue #5299)
+
+diff --git a/app/includes/libraries/teampassclasses/sessionmanager/src/SessionManager.php b/app/includes/libraries/teampassclasses/sessionmanager/src/SessionManager.php
+index def7890..874361c 100644
+--- a/app/includes/libraries/teampassclasses/sessionmanager/src/SessionManager.php
++++ b/app/includes/libraries/teampassclasses/sessionmanager/src/SessionManager.php
+@@ -41,6 +41,17 @@ class SessionManager
+     public static function getSession()
+     {
+         if (null === self::$session) {
++            // In CLI context (upgrade scripts, background tasks, migration, scheduler)
++            // there is no HTTP request: starting a real PHP session is meaningless and
++            // fragile. A session_start()/headers_sent() failure throws an uncaught
++            // exception that aborts the whole script (issue #5299 — Docker migration
++            // exits with code 255). Use an in-memory storage so $session->get()/set()
++            // keep working without touching session files, cookies or headers.
++            if (PHP_SAPI === 'cli') {
++                self::$session = new Session(new \Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage());
++                return self::$session;
++            }
++
+             // Load the encryption key
+             $key = Key::loadFromAsciiSafeString(file_get_contents(TEAMPASS_SECRETS . "/" . SECUREFILE));
+ 
+diff --git a/app/vendor/teampassclasses/sessionmanager/src/SessionManager.php b/app/vendor/teampassclasses/sessionmanager/src/SessionManager.php
+index def7890..874361c 100644
+--- a/app/vendor/teampassclasses/sessionmanager/src/SessionManager.php
++++ b/app/vendor/teampassclasses/sessionmanager/src/SessionManager.php
+@@ -41,6 +41,17 @@ class SessionManager
+     public static function getSession()
+     {
+         if (null === self::$session) {
++            // In CLI context (upgrade scripts, background tasks, migration, scheduler)
++            // there is no HTTP request: starting a real PHP session is meaningless and
++            // fragile. A session_start()/headers_sent() failure throws an uncaught
++            // exception that aborts the whole script (issue #5299 — Docker migration
++            // exits with code 255). Use an in-memory storage so $session->get()/set()
++            // keep working without touching session files, cookies or headers.
++            if (PHP_SAPI === 'cli') {
++                self::$session = new Session(new \Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage());
++                return self::$session;
++            }
++
+             // Load the encryption key
+             $key = Key::loadFromAsciiSafeString(file_get_contents(TEAMPASS_SECRETS . "/" . SECUREFILE));
+ 
+diff --git a/docker/docker-entrypoint.sh b/docker/docker-entrypoint.sh
+index bd439f8..cc8f89a 100644
+--- a/docker/docker-entrypoint.sh
++++ b/docker/docker-entrypoint.sh
+@@ -284,9 +284,11 @@ auto_upgrade() {
+     # The upgrade script bootstraps through loadClasses('DB'), which reads the
+     # connection parameters (and decrypts the DB password) from settings.php,
+     # so no --db-* arguments / environment variables are needed here.
+-    php "$UPGRADE_SCRIPT"
+-
+-    if [ $? -eq 0 ]; then
++    # Run the upgrade guarded by "if": this neutralises "set -e" for this command
++    # so a failing upgrade script no longer aborts the entrypoint and crashes the
++    # container (issue #5299). The install directory is kept below so the upgrade
++    # can still be finished through the web wizard (/install/upgrade.php).
++    if php "$UPGRADE_SCRIPT"; then
+         echo -e "${GREEN}✅ Database upgrade to ${IMAGE_VERSION} completed${NC}"
+     else
+         echo -e "${YELLOW}⚠️  Database upgrade script returned an error — check logs${NC}"

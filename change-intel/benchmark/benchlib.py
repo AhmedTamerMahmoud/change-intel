@@ -24,7 +24,8 @@ CATEGORIES = (
 )
 RISK_LEVELS = ("none", "low", "medium", "high", "critical")
 KINDS = ("cve_fix", "planted", "benign", "decoy")
-SPLITS = ("dev", "holdout", "holdout2")   # holdout2: sealed fresh holdout of plan step 7 (live suite commits)
+SPLITS = ("dev", "holdout", "holdout2", "holdout3")   # holdout2 / holdout3: sealed fresh sets of plan steps 7 and 12
+SEALED = ("holdout2", "holdout3")   # scored once each (--open-sealed); never part of "all"
 DIRECTIONS = ("fix", "introduce")
 
 MAX_CHANGED_LINES = 400

@@ -1,0 +1,53 @@
+From f00ce1a446a4b7a3bccbefbb7bfe4a5e0e3fd817
+Subject: Merge commit from fork
+
+diff --git a/proxy/http_proxy.go b/proxy/http_proxy.go
+index dcd2c20..53af5d9 100644
+--- a/proxy/http_proxy.go
++++ b/proxy/http_proxy.go
+@@ -9,6 +9,7 @@ import (
+ 	"net"
+ 	"net/http"
+ 	"net/url"
++	"path"
+ 	"strconv"
+ 	"strings"
+ 	"time"
+@@ -93,6 +94,9 @@ func (p *HTTPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 		r.Header.Set(p.Config.RequestID, id())
+ 	}
+ 
++	// Normalize Paths before routing.
++	r.URL.Path = normalizePath(r.URL.Path)
++
+ 	t := p.Lookup(r)
+ 
+ 	if t == nil {
+@@ -259,6 +263,27 @@ func (p *HTTPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 	}
+ }
+ 
++// normalizePath ,normalizes a URL path by handling percent-encoding and path traversal.
++func normalizePath(urlPath string) string {
++	normalizedPath := urlPath
++	hasTrailingSlash := len(normalizedPath) > 1 && normalizedPath[len(normalizedPath)-1] == '/'
++
++	// Parse to handle percent-encoding
++	if u, err := url.Parse(urlPath); err == nil {
++		normalizedPath = u.Path
++	}
++
++	// Clean the path to resolve . and .. segments
++	normalizedPath = path.Clean(normalizedPath)
++
++	// Restore trailing slash if it was present (path.Clean removes it)
++	if hasTrailingSlash && normalizedPath != "/" {
++		normalizedPath += "/"
++	}
++
++	return normalizedPath
++}
++
+ // responseWriter wraps an http.ResponseWriter to capture the status code and
+ // the size of the response. It also implements http.Hijacker to forward
+ // hijacking the connection to the wrapped writer if supported.

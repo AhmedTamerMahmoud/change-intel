@@ -1,0 +1,27 @@
+From e4b3193438209d19014814598deda7e981b50c6c
+Subject: Improve error messages for login attempts - added language keys (#1257)
+
+diff --git a/app/Livewire/Auth/Login.php b/app/Livewire/Auth/Login.php
+index abad158..91980c8 100644
+--- a/app/Livewire/Auth/Login.php
++++ b/app/Livewire/Auth/Login.php
+@@ -30,7 +30,9 @@ class Login extends Component
+         $emailKey = strtolower($this->email);
+ 
+         if (RateLimiter::tooManyAttempts('login:' . $emailKey . ':' . request()->ip(), 5)) {
+-            $this->addError('email', 'Too many login attempts. Please try again in 60 seconds.');
++            $this->addError('email', __('auth.throttle', [
++                'seconds' => RateLimiter::availableIn('login:' . $emailKey . ':' . request()->ip()),
++            ]));
+ 
+             return;
+         }
+@@ -41,7 +43,7 @@ class Login extends Component
+         $user = User::where('email', $this->email)->first();
+ 
+         if (!$user || !Hash::check($this->password, $user->password)) {
+-            $this->addError('email', 'These credentials do not match our records.');
++            $this->addError('email', __('auth.failed'));
+ 
+             return;
+         }

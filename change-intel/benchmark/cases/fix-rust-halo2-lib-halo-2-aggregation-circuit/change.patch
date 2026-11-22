@@ -1,0 +1,130 @@
+From f53be0939e2accf0dd7672b1a4abe80af73dadf3
+Subject: fix: handle identity inputs in EC sums (#12)
+
+diff --git a/halo2-ecc/src/ecc/mod.rs b/halo2-ecc/src/ecc/mod.rs
+index 1add629..d414a5a 100644
+--- a/halo2-ecc/src/ecc/mod.rs
++++ b/halo2-ecc/src/ecc/mod.rs
+@@ -990,7 +990,14 @@ impl<'chip, F: BigPrimeField, FC: FieldChip<F>> EccChip<'chip, F, FC> {
+         self.field_chip.assert_equal(ctx, P.y, Q.y);
+     }
+ 
+-    /// None of elements in `points` can be point at infinity.
++    /// Returns the group sum of `points`.
++    ///
++    /// The encoded identity is `(0, 0)`. Identity inputs are ignored, and an
++    /// identity total is returned as `(0, 0)`.
++    ///
++    /// # Assumptions
++    /// * Each input is either a curve point or the encoded identity `(0, 0)`.
++    /// * No non-identity input has y-coordinate zero.
+     pub fn sum<C>(
+         &self,
+         ctx: &mut Context<F>,
+@@ -998,15 +1005,18 @@ impl<'chip, F: BigPrimeField, FC: FieldChip<F>> EccChip<'chip, F, FC> {
+     ) -> EcPoint<F, FC::FieldPoint>
+     where
+         C: CurveAffineExt<Base = FC::FieldType>,
++        FC: Selectable<F, FC::FieldPoint>,
+     {
+         let rand_point = self.load_random_point::<C>(ctx);
+         let rand_point = into_strict_point(self.field_chip, ctx, rand_point);
+         let mut acc = rand_point.clone();
+         for point in points {
+-            let _acc = self.add_unequal(ctx, acc, point, true);
+-            acc = into_strict_point(self.field_chip, ctx, _acc);
++            let is_infinity = self.field_chip.is_zero(ctx, &point.y);
++            let sum = self.add_unequal(ctx, acc.clone(), point, true);
++            let sum = ec_select(self.field_chip, ctx, acc.into(), sum, is_infinity);
++            acc = into_strict_point(self.field_chip, ctx, sum);
+         }
+-        self.sub_unequal(ctx, acc, rand_point, true)
++        ec_sub_strict(self.field_chip, ctx, acc, rand_point)
+     }
+ }
+ 
+diff --git a/halo2-ecc/src/fields/fp2.rs b/halo2-ecc/src/fields/fp2.rs
+index dbf8e90..4926e64 100644
+--- a/halo2-ecc/src/fields/fp2.rs
++++ b/halo2-ecc/src/fields/fp2.rs
+@@ -6,7 +6,7 @@ use crate::impl_field_ext_chip_common;
+ 
+ use super::{
+     vector::{FieldVector, FieldVectorChip},
+-    BigPrimeField, FieldChip, FieldExtConstructor, PrimeFieldChip,
++    BigPrimeField, FieldChip, FieldExtConstructor, PrimeFieldChip, Selectable,
+ };
+ use halo2_base::{utils::modulus, AssignedValue, Context};
+ use num_bigint::BigUint;
+@@ -117,6 +117,34 @@ where
+     impl_field_ext_chip_common!();
+ }
+ 
++impl<'a, F, FpChip, Fp2> Selectable<F, FieldVector<FpChip::FieldPoint>>
++    for Fp2Chip<'a, F, FpChip, Fp2>
++where
++    F: BigPrimeField,
++    FpChip: PrimeFieldChip<F> + Selectable<F, FpChip::FieldPoint>,
++    FpChip::FieldType: BigPrimeField,
++    Fp2: crate::ff::Field,
++{
++    fn select(
++        &self,
++        ctx: &mut Context<F>,
++        a: FieldVector<FpChip::FieldPoint>,
++        b: FieldVector<FpChip::FieldPoint>,
++        sel: AssignedValue<F>,
++    ) -> FieldVector<FpChip::FieldPoint> {
++        self.0.select(ctx, a, b, sel)
++    }
++
++    fn select_by_indicator(
++        &self,
++        ctx: &mut Context<F>,
++        a: &impl AsRef<[FieldVector<FpChip::FieldPoint>]>,
++        coeffs: &[AssignedValue<F>],
++    ) -> FieldVector<FpChip::FieldPoint> {
++        self.0.select_by_indicator(ctx, a, coeffs)
++    }
++}
++
+ mod bn254 {
+     use crate::fields::FieldExtConstructor;
+     use crate::halo2_proofs::halo2curves::bn256::{Fq, Fq2};
+diff --git a/halo2-ecc/src/fields/vector.rs b/halo2-ecc/src/fields/vector.rs
+index f007c3b..f8adce7 100644
+--- a/halo2-ecc/src/fields/vector.rs
++++ b/halo2-ecc/src/fields/vector.rs
+@@ -116,6 +116,32 @@ where
+         )
+     }
+ 
++    pub fn select_by_indicator<FP>(
++        &self,
++        ctx: &mut Context<F>,
++        a: &impl AsRef<[FieldVector<FP>]>,
++        coeffs: &[AssignedValue<F>],
++    ) -> FieldVector<FP>
++    where
++        FP: Clone,
++        FpChip: Selectable<F, FP>,
++    {
++        let a = a.as_ref();
++        assert!(!a.is_empty());
++        let degree = a[0].0.len();
++        for point in a {
++            assert_eq!(point.0.len(), degree);
++        }
++        FieldVector(
++            (0..degree)
++                .map(|idx| {
++                    let coords = a.iter().map(|point| point[idx].clone()).collect_vec();
++                    self.fp_chip.select_by_indicator(ctx, &coords, coeffs)
++                })
++                .collect(),
++        )
++    }
++
+     pub fn load_private<FieldExt, const DEGREE: usize>(
+         &self,
+         ctx: &mut Context<F>,

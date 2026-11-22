@@ -1,0 +1,364 @@
+From fcee8e8cc8f502179a4a95d10d3a5f0c54537417
+Subject: Add tests for flat and Label metric providers.
+
+diff --git a/metrics/provider_flat_test.go b/metrics/provider_flat_test.go
+new file mode 100644
+index 0000000..21e687c
+--- /dev/null
++++ b/metrics/provider_flat_test.go
+@@ -0,0 +1,148 @@
++package metrics
++
++import (
++	"bytes"
++	"io"
++	"os"
++	"regexp"
++	"testing"
++)
++
++func TestFlatProvider(t *testing.T) {
++	tests := []struct {
++		name           string
++		prefix         string
++		metricName     string
++		labels         []string
++		expectedName   string
++		counterValue   float64
++		gaugeValue     float64
++		histoValue     float64
++	}{
++		{
++			name:           "simple_metrics_no_labels",
++			prefix:         "test",
++			metricName:     "requests",
++			labels:         []string{},
++			expectedName:   "test.requests",
++			counterValue:   5.0,
++			gaugeValue:     10.0,
++			histoValue:     0.123,
++		},
++		{
++			name:           "metrics_with_labels",
++			prefix:         "app",
++			metricName:     "http",
++			labels:         []string{"service", "host", "path"},
++			expectedName:   "app.http.service.host.path",
++			counterValue:   15.0,
++			gaugeValue:     25.0,
++			histoValue:     0.456,
++		},
++		{
++			name:           "empty_prefix",
++			prefix:         "",
++			metricName:     "metric",
++			labels:         []string{"label1"},
++			expectedName:   ".metric.label1",
++			counterValue:   1.0,
++			gaugeValue:     2.0,
++			histoValue:     0.001,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			provider := &flatProvider{prefix: tt.prefix}
++
++			// Test Counter
++			t.Run("counter", func(t *testing.T) {
++				counter := provider.NewCounter(tt.metricName, tt.labels...)
++				
++				// Capture stdout
++				output := captureStdout(func() {
++					counter.Add(tt.counterValue)
++				})
++
++				// Verify output format: name:value|c
++				expectedPattern := regexp.MustCompile(`^` + regexp.QuoteMeta(tt.expectedName) + `:\d+\|c\n$`)
++				if !expectedPattern.MatchString(output) {
++					t.Errorf("Counter output doesn't match expected pattern.\nGot: %q\nExpected pattern: %s", output, expectedPattern.String())
++				}
++
++				// Test With() returns same counter (flat provider ignores label values)
++				counter2 := counter.With("value1", "value2")
++				if counter2 != counter {
++					t.Error("With() should return the same counter for flat provider")
++				}
++			})
++
++			// Test Gauge
++			t.Run("gauge", func(t *testing.T) {
++				gauge := provider.NewGauge(tt.metricName, tt.labels...)
++
++				// Test Set
++				output := captureStdout(func() {
++					gauge.Set(tt.gaugeValue)
++				})
++
++				expectedPattern := regexp.MustCompile(`^` + regexp.QuoteMeta(tt.expectedName) + `:\d+\|g\n$`)
++				if !expectedPattern.MatchString(output) {
++					t.Errorf("Gauge Set output doesn't match expected pattern.\nGot: %q\nExpected pattern: %s", output, expectedPattern.String())
++				}
++
++				// Test Add
++				output = captureStdout(func() {
++					gauge.Add(5.0)
++				})
++
++				if !expectedPattern.MatchString(output) {
++					t.Errorf("Gauge Add output doesn't match expected pattern.\nGot: %q\nExpected pattern: %s", output, expectedPattern.String())
++				}
++
++				// Test With() returns same gauge
++				gauge2 := gauge.With("value1")
++				if gauge2 != gauge {
++					t.Error("With() should return the same gauge for flat provider")
++				}
++			})
++
++			// Test Histogram
++			t.Run("histogram", func(t *testing.T) {
++				histogram := provider.NewHistogram(tt.metricName, tt.labels...)
++
++				output := captureStdout(func() {
++					histogram.Observe(tt.histoValue)
++				})
++
++				// Verify output format: :name:value|ms
++				expectedPattern := regexp.MustCompile(`^:` + regexp.QuoteMeta(tt.expectedName) + `:\d+\|ms\n$`)
++				if !expectedPattern.MatchString(output) {
++					t.Errorf("Histogram output doesn't match expected pattern.\nGot: %q\nExpected pattern: %s", output, expectedPattern.String())
++				}
++
++				// Test With() returns same histogram
++				histogram2 := histogram.With("value1")
++				if histogram2 != histogram {
++					t.Error("With() should return the same histogram for flat provider")
++				}
++			})
++		})
++	}
++}
++
++// captureStdout captures stdout during function execution
++func captureStdout(f func()) string {
++	old := os.Stdout
++	r, w, _ := os.Pipe()
++	os.Stdout = w
++
++	f()
++
++	w.Close()
++	os.Stdout = old
++
++	var buf bytes.Buffer
++	io.Copy(&buf, r)
++	return buf.String()
++}
+diff --git a/metrics/provider_label_test.go b/metrics/provider_label_test.go
+new file mode 100644
+index 0000000..5608401
+--- /dev/null
++++ b/metrics/provider_label_test.go
+@@ -0,0 +1,201 @@
++package metrics
++
++import (
++	"regexp"
++	"strings"
++	"testing"
++)
++
++func TestLabelProvider(t *testing.T) {
++	tests := []struct {
++		name           string
++		prefix         string
++		metricName     string
++		labels         []string
++		labelValues    []string
++		expectedName   string
++		expectedLabels string
++		counterValue   float64
++		gaugeValue     float64
++		histoValue     float64
++	}{
++		{
++			name:           "simple_metrics_no_labels",
++			prefix:         "test",
++			metricName:     "requests",
++			labels:         []string{},
++			labelValues:    []string{},
++			expectedName:   "test.requests",
++			expectedLabels: "",
++			counterValue:   5.0,
++			gaugeValue:     10.0,
++			histoValue:     0.123,
++		},
++		{
++			name:           "metrics_with_single_label",
++			prefix:         "app",
++			metricName:     "http",
++			labels:         []string{"method"},
++			labelValues:    []string{"method", "GET"},
++			expectedName:   "app.http",
++			expectedLabels: "|#method:GET",
++			counterValue:   15.0,
++			gaugeValue:     25.0,
++			histoValue:     0.456,
++		},
++		{
++			name:           "metrics_with_multiple_labels",
++			prefix:         "service",
++			metricName:     "requests",
++			labels:         []string{"method", "status", "path"},
++			labelValues:    []string{"method", "POST", "status", "200", "path", "/api/users"},
++			expectedName:   "service.requests",
++			expectedLabels: "|#method:POST,status:200,path:/api/users",
++			counterValue:   100.0,
++			gaugeValue:     200.0,
++			histoValue:     0.789,
++		},
++		{
++			name:           "empty_prefix",
++			prefix:         "",
++			metricName:     "metric",
++			labels:         []string{"label1"},
++			labelValues:    []string{"label1", "value1"},
++			expectedName:   ".metric",
++			expectedLabels: "|#label1:value1",
++			counterValue:   1.0,
++			gaugeValue:     2.0,
++			histoValue:     0.001,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			provider := &labelProvider{prefix: tt.prefix}
++
++			// Test Counter
++			t.Run("counter", func(t *testing.T) {
++				counter := provider.NewCounter(tt.metricName, tt.labels...)
++				
++				if len(tt.labelValues) > 0 {
++					counter = counter.With(tt.labelValues...)
++				}
++
++				// Capture stdout
++				output := captureStdout(func() {
++					counter.Add(tt.counterValue)
++				})
++
++				// Verify output format: name:value|c|#labels
++				expectedPattern := regexp.MustCompile(`^` + regexp.QuoteMeta(tt.expectedName) + `:\d+\|c` + regexp.QuoteMeta(tt.expectedLabels) + `\n$`)
++				if !expectedPattern.MatchString(output) {
++					t.Errorf("Counter output doesn't match expected pattern.\nGot: %q\nExpected pattern: %s", output, expectedPattern.String())
++				}
++
++				// Verify the output contains expected labels
++				if tt.expectedLabels != "" && !strings.Contains(output, tt.expectedLabels) {
++					t.Errorf("Counter output missing expected labels.\nGot: %q\nExpected to contain: %q", output, tt.expectedLabels)
++				}
++			})
++
++			// Test Gauge
++			t.Run("gauge", func(t *testing.T) {
++				gauge := provider.NewGauge(tt.metricName, tt.labels...)
++
++				if len(tt.labelValues) > 0 {
++					gauge = gauge.With(tt.labelValues...)
++				}
++
++				// Test Set
++				output := captureStdout(func() {
++					gauge.Set(tt.gaugeValue)
++				})
++
++				expectedPattern := regexp.MustCompile(`^` + regexp.QuoteMeta(tt.expectedName) + `:\d+\|g` + regexp.QuoteMeta(tt.expectedLabels) + `\n$`)
++				if !expectedPattern.MatchString(output) {
++					t.Errorf("Gauge Set output doesn't match expected pattern.\nGot: %q\nExpected pattern: %s", output, expectedPattern.String())
++				}
++
++				// Test Add
++				output = captureStdout(func() {
++					gauge.Add(5.0)
++				})
++
++				if !expectedPattern.MatchString(output) {
++					t.Errorf("Gauge Add output doesn't match expected pattern.\nGot: %q\nExpected pattern: %s", output, expectedPattern.String())
++				}
++
++				// Verify the output contains expected labels
++				if tt.expectedLabels != "" && !strings.Contains(output, tt.expectedLabels) {
++					t.Errorf("Gauge output missing expected labels.\nGot: %q\nExpected to contain: %q", output, tt.expectedLabels)
++				}
++			})
++
++			// Test Histogram
++			t.Run("histogram", func(t *testing.T) {
++				histogram := provider.NewHistogram(tt.metricName, tt.labels...)
++
++				if len(tt.labelValues) > 0 {
++					histogram = histogram.With(tt.labelValues...)
++				}
++
++				output := captureStdout(func() {
++					histogram.Observe(tt.histoValue)
++				})
++
++				// Verify output format: name:value|ms|#labels
++				expectedPattern := regexp.MustCompile(`^` + regexp.QuoteMeta(tt.expectedName) + `:\d+\|ms` + regexp.QuoteMeta(tt.expectedLabels) + `\n$`)
++				if !expectedPattern.MatchString(output) {
++					t.Errorf("Histogram output doesn't match expected pattern.\nGot: %q\nExpected pattern: %s", output, expectedPattern.String())
++				}
++
++				// Verify the output contains expected labels
++				if tt.expectedLabels != "" && !strings.Contains(output, tt.expectedLabels) {
++					t.Errorf("Histogram output missing expected labels.\nGot: %q\nExpected to contain: %q", output, tt.expectedLabels)
++				}
++			})
++		})
++	}
++}
++
++func TestLabelProvider_EmptyLabels(t *testing.T) {
++	provider := &labelProvider{prefix: "test"}
++
++	// Test with empty label arrays
++	counter := provider.NewCounter("metric")
++	gauge := provider.NewGauge("metric")
++	histogram := provider.NewHistogram("metric")
++
++	// Should not panic
++	output := captureStdout(func() {
++		counter.Add(1.0)
++		gauge.Set(2.0)
++		histogram.Observe(0.003)
++	})
++
++	// Verify output doesn't have label section (or has empty label section)
++	lines := strings.SplitSeq(strings.TrimSpace(output), "\n")
++	for line := range lines {
++		// Should end with |c, |g, or |ms (no labels)
++		if !strings.HasSuffix(line, "|c") && !strings.HasSuffix(line, "|g") && !strings.HasSuffix(line, "|ms") {
++			t.Errorf("Expected line to end with metric type suffix, got: %q", line)
++		}
++	}
++}
++
++func TestLabelProvider_PartialLabelValues(t *testing.T) {
++	provider := &labelProvider{prefix: "test"}
++
++	// Create counter with 3 labels but only provide 2 label-value pairs
++	counter := provider.NewCounter("requests", "method", "status", "path")
++	counter = counter.With("method", "GET", "status", "200") // Only 2 pairs for 3 labels
++
++	output := captureStdout(func() {
++		counter.Add(1.0)
++	})
++
++	// Should still work, just with partial labels
++	if !strings.Contains(output, "method:GET") || !strings.Contains(output, "status:200") {
++		t.Errorf("Counter output missing expected labels: %q", output)
++	}
++}

@@ -1,0 +1,117 @@
+From 3b3721cfaa0701ca73a2c11625963d526f012bc6
+Subject: Send immediate outbox mail asynchronously
+
+diff --git a/server/actions/action_mail_send.go b/server/actions/action_mail_send.go
+index ca1c2f1..87967b7 100644
+--- a/server/actions/action_mail_send.go
++++ b/server/actions/action_mail_send.go
+@@ -60,7 +60,7 @@ func (d *mailSendActionPerformer) DoAction(request actionresponse.Outcome, inFie
+ 		return nil, nil, []error{fmt.Errorf("missing required field: mail_server_hostname or backend config mail.default_server_hostname")}
+ 	}
+ 	attemptDelivery := mailSendAttemptDelivery(inFields)
+-	createdOutboxMails := make([]map[string]interface{}, 0)
++	createdOutboxMailReferences := make([]daptinid.DaptinReferenceId, 0)
+ 
+ 	outboxUrl, _ := url.Parse("/api/outbox")
+ 	outboxReq := api2go.Request{
+@@ -155,36 +155,41 @@ func (d *mailSendActionPerformer) DoAction(request actionresponse.Outcome, inFie
+ 			return nil, nil, []error{err}
+ 		}
+ 		if attemptDelivery {
+-			createdOutboxMail = d.outboxMailWithNativeID(createdOutboxMail, transaction)
+-			createdOutboxMails = append(createdOutboxMails, createdOutboxMail)
++			if outboxReference, ok := createdOutboxMail["reference_id"]; ok && outboxReference != nil {
++				createdOutboxMailReferences = append(createdOutboxMailReferences, daptinid.InterfaceToDIR(outboxReference))
++			} else {
++				log.Errorf("Failed to resolve outbox reference for immediate delivery of mail to [%v]", toAddress.String())
++			}
+ 		}
+ 	}
+ 
+-	if attemptDelivery && len(createdOutboxMails) > 0 {
+-		outboxProcessor := &outboxProcessActionPerformer{cruds: d.cruds}
+-		for _, createdOutboxMail := range createdOutboxMails {
+-			outboxProcessor.processPendingMail(createdOutboxMail, transaction, false)
++	if attemptDelivery && len(createdOutboxMailReferences) > 0 {
++		if transaction != nil {
++			err = transaction.Commit()
++			if err != nil {
++				return nil, nil, []error{err}
++			}
++
++			newTransaction, beginErr := d.cruds["world"].Connection().Beginx()
++			if beginErr != nil {
++				return nil, nil, []error{beginErr}
++			}
++			*transaction = *newTransaction
+ 		}
++		d.deliverOutboxMailsAsync(createdOutboxMailReferences)
+ 	}
+ 
+ 	return nil, responses, nil
+ }
+ 
+-func (d *mailSendActionPerformer) outboxMailWithNativeID(outboxMail map[string]interface{}, transaction *sqlx.Tx) map[string]interface{} {
+-	if id, ok := outboxMail["id"].(int64); ok && id > 0 {
+-		return outboxMail
+-	}
+-	referenceID, ok := outboxMail["reference_id"]
+-	if !ok || referenceID == nil {
+-		return outboxMail
+-	}
+-	outboxID, err := resource.GetReferenceIdToIdWithTransaction("outbox", daptinid.InterfaceToDIR(referenceID), transaction)
+-	if err != nil {
+-		log.Errorf("Failed to resolve outbox reference [%v] for immediate delivery: %v", referenceID, err)
+-		return outboxMail
+-	}
+-	outboxMail["id"] = outboxID
+-	return outboxMail
++func (d *mailSendActionPerformer) deliverOutboxMailsAsync(outboxMailReferences []daptinid.DaptinReferenceId) {
++	references := append([]daptinid.DaptinReferenceId(nil), outboxMailReferences...)
++	go func() {
++		outboxProcessor := &outboxProcessActionPerformer{cruds: d.cruds}
++		for _, outboxMailReference := range references {
++			outboxProcessor.processPendingMailByReference(outboxMailReference, false)
++		}
++	}()
+ }
+ 
+ func (d *mailSendActionPerformer) internalOutboxSessionUser() *auth.SessionUser {
+diff --git a/server/actions/action_outbox_process.go b/server/actions/action_outbox_process.go
+index 032fac4..3cc75f3 100644
+--- a/server/actions/action_outbox_process.go
++++ b/server/actions/action_outbox_process.go
+@@ -307,6 +307,33 @@ func (d *outboxProcessActionPerformer) processPendingMail(pendingMail map[string
+ 	return true
+ }
+ 
++func (d *outboxProcessActionPerformer) processPendingMailByReference(mailReferenceId daptinid.DaptinReferenceId, respectNextRetry bool) bool {
++	transaction, err := d.cruds["outbox"].Connection().Beginx()
++	if err != nil {
++		log.Errorf("Failed to begin transaction for async outbox mail [%v]: %v", mailReferenceId.String(), err)
++		return false
++	}
++
++	pendingMails, _, err := d.cruds["outbox"].GetRowsByWhereClauseWithTransaction("outbox", map[string]bool{"mail": true}, transaction, goqu.Ex{"reference_id": mailReferenceId[:]})
++	if err != nil {
++		_ = transaction.Rollback()
++		log.Errorf("Failed to load async outbox mail [%v]: %v", mailReferenceId.String(), err)
++		return false
++	}
++	if len(pendingMails) == 0 {
++		_ = transaction.Rollback()
++		log.Errorf("Async outbox mail [%v] was not found after mail.send commit", mailReferenceId.String())
++		return false
++	}
++
++	processed := d.processPendingMail(pendingMails[0], transaction, respectNextRetry)
++	if err := transaction.Commit(); err != nil {
++		log.Errorf("Failed to commit async outbox mail [%v] state: %v", mailReferenceId.String(), err)
++		return false
++	}
++	return processed
++}
++
+ func outboxClaimTTL() time.Duration {
+ 	ttl := 90 * time.Second
+ 	if configured := strings.TrimSpace(os.Getenv("DAPTIN_OUTBOX_CLAIM_TTL_SECONDS")); configured != "" {

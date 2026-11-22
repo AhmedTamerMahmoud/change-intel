@@ -1,0 +1,67 @@
+From f7452abff6a62dcf49c26e3d3693fbe682b9fe0f
+Subject: chore: replace `dbg!` with `log::warn!` to make logging configurable by caller (#324)
+
+diff --git a/halo2-base/src/virtual_region/copy_constraints.rs b/halo2-base/src/virtual_region/copy_constraints.rs
+index e5fd41f..3c873ed 100644
+--- a/halo2-base/src/virtual_region/copy_constraints.rs
++++ b/halo2-base/src/virtual_region/copy_constraints.rs
+@@ -119,10 +119,10 @@ impl<F: Field + Ord> Drop for CopyConstraintManager<F> {
+             return;
+         }
+         if !self.advice_equalities.is_empty() {
+-            dbg!("WARNING: advice_equalities not empty");
++            log::warn!("WARNING: advice_equalities not empty");
+         }
+         if !self.constant_equalities.is_empty() {
+-            dbg!("WARNING: constant_equalities not empty");
++            log::warn!("WARNING: constant_equalities not empty");
+         }
+     }
+ }
+diff --git a/halo2-base/src/virtual_region/lookups.rs b/halo2-base/src/virtual_region/lookups.rs
+index 197c9f2..895dfb3 100644
+--- a/halo2-base/src/virtual_region/lookups.rs
++++ b/halo2-base/src/virtual_region/lookups.rs
+@@ -116,7 +116,7 @@ impl<F: Field + Ord, const ADVICE_COLS: usize> Drop for LookupAnyManager<F, ADVI
+             return;
+         }
+         if self.total_rows() > 0 && self.assigned.get().is_none() {
+-            dbg!("WARNING: LookupAnyManager was not assigned!");
++            log::warn!("WARNING: LookupAnyManager was not assigned!");
+         }
+     }
+ }
+diff --git a/halo2-ecc/src/ecc/fixed_base_pippenger.rs b/halo2-ecc/src/ecc/fixed_base_pippenger.rs
+index 05d7cf3..62b667b 100644
+--- a/halo2-ecc/src/ecc/fixed_base_pippenger.rs
++++ b/halo2-ecc/src/ecc/fixed_base_pippenger.rs
+@@ -201,7 +201,7 @@ where
+     FC::FieldType: PrimeField,
+     C: CurveAffine<Base = FC::FieldType>,
+ {
+-    dbg!(radix);
++    log::info!("radix: {}", radix);
+     let (points, bool_scalars) = decompose::<F, _>(
+         chip.range().gate(),
+         ctx,
+@@ -227,7 +227,7 @@ where
+     } else {
+         clump_factor
+     };
+-    dbg!(c);
++    log::info!("c: {}", c);
+ 
+     let (mut agg, rand_point) = multi_product::<F, FC, C>(chip, ctx, points, bool_scalars, c);
+ 
+diff --git a/halo2-ecc/src/fields/tests/fp/mod.rs b/halo2-ecc/src/fields/tests/fp/mod.rs
+index b87de4b..7c70104 100644
+--- a/halo2-ecc/src/fields/tests/fp/mod.rs
++++ b/halo2-ecc/src/fields/tests/fp/mod.rs
+@@ -82,6 +82,6 @@ fn plot_fp() {
+     let c = chip.mul(ctx, a, b);
+ 
+     let cp = builder.calculate_params(Some(10));
+-    dbg!(cp);
++    log::info!("cp: {:?}", cp);
+     halo2_proofs::dev::CircuitLayout::default().render(k as u32, &builder, &root).unwrap();
+ }

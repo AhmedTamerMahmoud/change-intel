@@ -367,6 +367,8 @@ def test_not_needed_labels_follow_the_rules_and_never_take_a_required_test():
 def test_holdout2_is_sealed_and_never_in_all(capsys):
     assert score.main(["--split", "holdout2", "--no-save", "--quiet"]) == 2
     assert "sealed" in capsys.readouterr().err
+    assert score.main(["--split", "holdout3", "--no-save", "--quiet"]) == 2      # plan step 12.1
+    assert "sealed" in capsys.readouterr().err
 
 
 def test_two_runs_in_the_same_second_keep_both_files(tmp_path, monkeypatch):

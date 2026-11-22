@@ -1,0 +1,194 @@
+From 4e10acf1f99ff3cb443c58b8f0a57664e41e87c6
+Subject: fix: bound recursion depth and surface as SyntaxParseError (GHSA-3g82-77xr-68x5)
+
+diff --git a/src/index.ts b/src/index.ts
+index 39fabd0..a5130b5 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -1,2 +1,3 @@
+-export { load, SyntaxParseError } from './load/index.js';
++export { load, SyntaxParseError, DEFAULT_MAX_DEPTH } from './load/index.js';
++export type { LoadOptions } from './load/index.js';
+ export { dump } from './dump/index.js';
+diff --git a/src/load/exception.ts b/src/load/exception.ts
+index 90c1234..fbc56a1 100644
+--- a/src/load/exception.ts
++++ b/src/load/exception.ts
+@@ -30,3 +30,9 @@ export class InterpreterError extends SyntaxParseError {
+     super(message);
+   }
+ }
++
++export class DepthLimitError extends SyntaxParseError {
++  constructor(maxDepth: number) {
++    super(`Maximum nesting depth of ${maxDepth} exceeded`);
++  }
++}
+diff --git a/src/load/index.ts b/src/load/index.ts
+index fd4cb7d..08e1443 100644
+--- a/src/load/index.ts
++++ b/src/load/index.ts
+@@ -1,2 +1,3 @@
+-export { load } from './load.js';
++export { load, DEFAULT_MAX_DEPTH } from './load.js';
++export type { LoadOptions } from './load.js';
+ export { SyntaxParseError } from './exception.js';
+diff --git a/src/load/interpreter.ts b/src/load/interpreter.ts
+index 66e3a2e..15059c4 100644
+--- a/src/load/interpreter.ts
++++ b/src/load/interpreter.ts
+@@ -1,5 +1,5 @@
+ import { parser } from './parser.js';
+-import { InterpreterError } from './exception.js';
++import { DepthLimitError, InterpreterError } from './exception.js';
+ import { TokenType } from 'chevrotain';
+ import { tokenInterpreters } from './tokens/tokenInterpreters.js';
+ import { Boolean, SimpleKey, TomlString } from './tokens/index.js';
+@@ -42,6 +42,11 @@ const implicitlyDeclared = Symbol('implicitlyDeclared');
+ const notEditable = Symbol('notEditable');
+ 
+ export class Interpreter extends BaseCstVisitor {
++  // Maximum dotted-key / table-header depth. Bounds the per-segment recursion in
++  // assignValue/createTable/getOrCreateArray. Set by load() per call; defaults to
++  // unbounded so direct interpreter use stays backward compatible.
++  maxDepth = Number.POSITIVE_INFINITY;
++
+   constructor() {
+     super();
+     this.validateVisitor();
+@@ -68,6 +73,7 @@ export class Interpreter extends BaseCstVisitor {
+ 
+   keyValue(ctx, object) {
+     const keys = this.visit(ctx.key);
++    this.checkKeyDepth(keys);
+     const value = this.visit(ctx.value);
+ 
+     tryCreateKey(
+@@ -139,6 +145,7 @@ export class Interpreter extends BaseCstVisitor {
+ 
+   stdTable(ctx, root) {
+     const keys = this.visit(ctx.key);
++    this.checkKeyDepth(keys);
+ 
+     return tryCreateKey(
+       () => this.createTable(keys, root),
+@@ -148,6 +155,7 @@ export class Interpreter extends BaseCstVisitor {
+ 
+   arrayTable(ctx, root) {
+     const keys = this.visit(ctx.key);
++    this.checkKeyDepth(keys);
+     return tryCreateKey(
+       () => {
+         const array = this.getOrCreateArray(keys, root);
+@@ -163,6 +171,12 @@ export class Interpreter extends BaseCstVisitor {
+     );
+   }
+ 
++  private checkKeyDepth(keys) {
++    if (keys.length > this.maxDepth) {
++      throw new DepthLimitError(this.maxDepth);
++    }
++  }
++
+   private cleanInternalProperties(object) {
+     for (const symbol of Object.getOwnPropertySymbols(object)) {
+       delete object[symbol];
+diff --git a/src/load/load.ts b/src/load/load.ts
+index b9bf48c..8028c6f 100644
+--- a/src/load/load.ts
++++ b/src/load/load.ts
+@@ -1,21 +1,86 @@
+ import { lexer } from './lexer.js';
+-import { LexerError, ParserError } from './exception.js';
++import {
++  DepthLimitError,
++  LexerError,
++  ParserError,
++  SyntaxParseError,
++} from './exception.js';
+ import { parser } from './parser.js';
+ import { interpreter } from './interpreter.js';
++import {
++  ArrayClose,
++  ArrayOpen,
++  InlineTableClose,
++  InlineTableOpen,
++} from './tokens/index.js';
++
++// Real-world TOML nesting is single-digit deep. The default sits safely below the
++// native V8 stack-overflow threshold so the limit fires deterministically before the
++// recursive parser/interpreter can overflow, while staying far above any legitimate
++// document. Callers needing deeper input can raise it via `maxDepth`.
++export const DEFAULT_MAX_DEPTH = 100;
++
++export interface LoadOptions {
++  maxDepth?: number;
++}
++
++// Bound array / inline-table nesting by scanning the token stream before the recursive
++// parser runs, so nesting can never drive the parser past the native call stack.
++const checkNestingDepth = (
++  tokens: ReturnType<typeof lexer.tokenize>['tokens'],
++  maxDepth: number
++): void => {
++  let depth = 0;
++  for (const token of tokens) {
++    const type = token.tokenType;
++    if (type === ArrayOpen || type === InlineTableOpen) {
++      depth += 1;
++      if (depth > maxDepth) {
++        throw new DepthLimitError(maxDepth);
++      }
++    } else if (type === ArrayClose || type === InlineTableClose) {
++      depth -= 1;
++    }
++  }
++};
++
++export const load = (
++  toml: string,
++  options?: LoadOptions
++): Record<string, unknown> => {
++  const maxDepth =
++    options?.maxDepth && options.maxDepth > 0
++      ? options.maxDepth
++      : DEFAULT_MAX_DEPTH;
+ 
+-export const load = (toml: string): Record<string, unknown> => {
+   const lexingResult = lexer.tokenize(toml);
+ 
+   if (lexingResult.errors.length > 0) {
+     throw new LexerError(lexingResult.errors);
+   }
+ 
+-  parser.input = lexingResult.tokens;
+-  const cst = parser.toml();
++  checkNestingDepth(lexingResult.tokens, maxDepth);
+ 
+-  if (parser.errors.length > 0) {
+-    throw new ParserError(parser.errors);
+-  }
++  try {
++    parser.input = lexingResult.tokens;
++    const cst = parser.toml();
+ 
+-  return interpreter.visit(cst);
++    if (parser.errors.length > 0) {
++      throw new ParserError(parser.errors);
++    }
++
++    interpreter.maxDepth = maxDepth;
++    return interpreter.visit(cst);
++  } catch (error) {
++    // Backstop: convert any residual native stack exhaustion (e.g. on a constrained
++    // stack, or when maxDepth is raised beyond the environment's native capacity) into
++    // the documented SyntaxParseError contract. Library errors already extend
++    // SyntaxParseError and pass through unchanged.
++    if (error instanceof RangeError) {
++      throw new SyntaxParseError(
++        'Maximum nesting depth exceeded (stack overflow)'
++      );
++    }
++    throw error;
++  }
+ };

@@ -1,0 +1,265 @@
+From bbb6f1cfec22fee1ea0e6ecf1129d7103c85e09f
+Subject: security: batch-3 fixes — arbitrary write (p34x), paginate SSRF (2mr3), run_recipe traversal (mxcc)
+
+diff --git a/pyproject.toml b/pyproject.toml
+index 8ccbb96..82e63a2 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "flyto-core"
+-version = "2.26.7"
++version = "2.26.8"
+ description = "A workflow engine with 412 built-in modules. Trace every step. Replay from any point."
+ readme = "README.md"
+ license = {text = "Apache-2.0"}
+diff --git a/src/cli/recipe.py b/src/cli/recipe.py
+index 436a1c3..c47c217 100644
+--- a/src/cli/recipe.py
++++ b/src/cli/recipe.py
+@@ -64,8 +64,17 @@ def _print_step_line(
+ 
+ 
+ def load_recipe(recipe_name: str) -> Optional[Dict[str, Any]]:
+-    """Load a recipe YAML file by name."""
+-    recipe_path = RECIPES_DIR / f"{recipe_name}.yaml"
++    """Load a recipe YAML file by name.
++
++    GHSA-mxcc: ``recipe_name`` is caller-controlled (MCP ``run_recipe``). It is
++    confined to the bundled recipes directory — a name containing ``..`` or an
++    absolute path is rejected (returns None) so it can never load a workflow
++    outside ``RECIPES_DIR``.
++    """
++    recipes_root = RECIPES_DIR.resolve()
++    recipe_path = (RECIPES_DIR / f"{recipe_name}.yaml").resolve()
++    if recipe_path != recipes_root and recipes_root not in recipe_path.parents:
++        return None
+     if not recipe_path.exists():
+         return None
+     with open(recipe_path, 'r') as f:
+diff --git a/src/core/modules/atomic/browser/record.py b/src/core/modules/atomic/browser/record.py
+index a81946a..9d25aa6 100644
+--- a/src/core/modules/atomic/browser/record.py
++++ b/src/core/modules/atomic/browser/record.py
+@@ -12,6 +12,7 @@ import yaml
+ from ...base import BaseModule
+ from ...registry import register_module
+ from ...schema import compose, presets, field
++from ....utils import validate_path_with_env_config
+ 
+ 
+ @register_module(
+@@ -222,7 +223,8 @@ class BrowserRecordModule(BaseModule):
+             # Save to file if path provided
+             if self.output_path:
+                 from pathlib import Path
+-                output_path = Path(self.output_path)
++                # GHSA-p34x: confine the recording output to FLYTO_SANDBOX_DIR.
++                output_path = Path(validate_path_with_env_config(self.output_path))
+                 output_path.parent.mkdir(parents=True, exist_ok=True)
+                 with open(output_path, 'w') as f:
+                     f.write(workflow)
+diff --git a/src/core/modules/atomic/data/csv_write.py b/src/core/modules/atomic/data/csv_write.py
+index 1b78e3f..ab89e05 100644
+--- a/src/core/modules/atomic/data/csv_write.py
++++ b/src/core/modules/atomic/data/csv_write.py
+@@ -11,6 +11,7 @@ import os
+ from ...registry import register_module
+ from ...schema import compose, presets
+ from ...errors import ValidationError, InvalidTypeError, InvalidValueError, ModuleError
++from ....utils import validate_path_with_env_config
+ 
+ 
+ @register_module(
+@@ -92,8 +93,10 @@ async def csv_write(context: Dict[str, Any]) -> Dict[str, Any]:
+     if not file_path:
+         raise ValidationError("Missing required parameter: file_path", field="file_path")
+ 
+-    if '..' in file_path:
+-        raise Exception('Invalid file path')
++    # GHSA-p34x: confine the write to FLYTO_SANDBOX_DIR. The prior '..'
++    # substring denylist missed absolute paths (arbitrary file write). Same
++    # guard the GHSA-2956 fix applied to sibling file-writing modules.
++    file_path = validate_path_with_env_config(file_path)
+ 
+     if not isinstance(data, list):
+         raise InvalidTypeError(
+diff --git a/src/core/modules/atomic/data/json_to_csv.py b/src/core/modules/atomic/data/json_to_csv.py
+index 9c195f6..0e73fa7 100644
+--- a/src/core/modules/atomic/data/json_to_csv.py
++++ b/src/core/modules/atomic/data/json_to_csv.py
+@@ -12,6 +12,7 @@ from typing import Any, Dict, List
+ 
+ from ...registry import register_module
+ from ...schema import compose, presets
++from ....utils import validate_path_with_env_config
+ 
+ 
+ logger = logging.getLogger(__name__)
+@@ -106,6 +107,8 @@ async def json_to_csv(context: Dict[str, Any]) -> Dict[str, Any]:
+     params = context['params']
+     input_data = params['input_data']
+     output_path = params.get('output_path', '/tmp/output.csv')
++    # GHSA-p34x: confine the CSV write target to FLYTO_SANDBOX_DIR.
++    output_path = validate_path_with_env_config(output_path)
+     delimiter = params.get('delimiter', ',')
+     include_header = params.get('include_header', True)
+     flatten_nested = params.get('flatten_nested', True)
+@@ -118,8 +121,9 @@ async def json_to_csv(context: Dict[str, Any]) -> Dict[str, Any]:
+     # Load data if it's a file path
+     if isinstance(input_data, str):
+         if os.path.exists(input_data):
+-            if '..' in input_data:
+-                raise Exception('Invalid file path')
++            # GHSA-p34x: confine the input read to FLYTO_SANDBOX_DIR too
++            # (the '..' substring denylist missed absolute paths).
++            input_data = validate_path_with_env_config(input_data)
+             with open(input_data, 'r', encoding='utf-8') as f:
+                 input_data = json.load(f)
+         else:
+diff --git a/src/core/modules/atomic/file/copy.py b/src/core/modules/atomic/file/copy.py
+index 46079d4..669643e 100644
+--- a/src/core/modules/atomic/file/copy.py
++++ b/src/core/modules/atomic/file/copy.py
+@@ -11,6 +11,7 @@ from typing import Any, Dict
+ from ...base import BaseModule
+ from ...registry import register_module
+ from ...schema import compose, presets
++from ....utils import validate_path_with_env_config
+ 
+ 
+ @register_module(
+@@ -92,6 +93,11 @@ class FileCopyModule(BaseModule):
+ 
+     async def execute(self) -> Any:
+         try:
++            # GHSA-p34x: confine both operands to FLYTO_SANDBOX_DIR — copy had
++            # NO path guard, so a client-controlled absolute source/destination
++            # was an arbitrary read/write primitive.
++            self.source = validate_path_with_env_config(self.source)
++            self.destination = validate_path_with_env_config(self.destination)
+             if not os.path.exists(self.source):
+                 raise FileNotFoundError(f"Source file not found: {self.source}")
+ 
+diff --git a/src/core/modules/atomic/file/move.py b/src/core/modules/atomic/file/move.py
+index 64ef906..7e3746b 100644
+--- a/src/core/modules/atomic/file/move.py
++++ b/src/core/modules/atomic/file/move.py
+@@ -11,6 +11,7 @@ from typing import Any, Dict
+ from ...base import BaseModule
+ from ...registry import register_module
+ from ...schema import compose, presets
++from ....utils import validate_path_with_env_config
+ 
+ 
+ @register_module(
+@@ -86,6 +87,11 @@ class FileMoveModule(BaseModule):
+ 
+     async def execute(self) -> Any:
+         try:
++            # GHSA-p34x: confine both operands to FLYTO_SANDBOX_DIR — move had
++            # NO path guard, so a client-controlled absolute source/destination
++            # was an arbitrary move/delete + write primitive.
++            self.source = validate_path_with_env_config(self.source)
++            self.destination = validate_path_with_env_config(self.destination)
+             if not os.path.exists(self.source):
+                 raise FileNotFoundError(f"Source file not found: {self.source}")
+ 
+diff --git a/src/core/modules/atomic/http/paginate.py b/src/core/modules/atomic/http/paginate.py
+index 959748b..a77561a 100644
+--- a/src/core/modules/atomic/http/paginate.py
++++ b/src/core/modules/atomic/http/paginate.py
+@@ -205,6 +205,11 @@ async def _paginate_link_header(
+ 
+             if not next_url or len(items) == 0:
+                 break
++            # GHSA-2mr3: the Link header's next-page URL is server-supplied and
++            # can point at a different (internal) host — revalidate it against
++            # the SSRF guard before following. offset/page/cursor stay on the
++            # already-validated base_url host, so only this hop needs rechecking.
++            validate_url_with_env_config(next_url)
+             url = next_url
+ 
+         if delay_ms > 0:
+@@ -521,6 +526,10 @@ async def http_paginate(context: Dict[str, Any]) -> Dict[str, Any]:
+                 data_path, page_size, max_pages, delay_ms,
+                 params, all_items, pages_fetched,
+             )
++    except SSRFError as e:
++        # GHSA-2mr3: a follow-up page URL resolved to a blocked target.
++        logger.error(f"Pagination SSRF-blocked on follow-up URL: {e}")
++        return _make_result(False, all_items, pages_fetched, start_time, str(e), 'SSRF_BLOCKED')
+     except asyncio.TimeoutError:
+         logger.error(f"Pagination timeout after {pages_fetched} pages")
+         return _make_result(False, all_items, pages_fetched, start_time,
+diff --git a/src/core/modules/atomic/meta/update_docs.py b/src/core/modules/atomic/meta/update_docs.py
+index d178ef3..9bda3f1 100644
+--- a/src/core/modules/atomic/meta/update_docs.py
++++ b/src/core/modules/atomic/meta/update_docs.py
+@@ -6,6 +6,7 @@ meta.modules.update_docs - Generate or update MODULES.md documentation from regi
+ from typing import Any, Dict
+ from ...base import BaseModule
+ from ...registry import ModuleRegistry, register_module
++from ....utils import validate_path_with_env_config
+ import json
+ 
+ 
+@@ -100,7 +101,8 @@ class UpdateModuleDocsModule(BaseModule):
+         # Generate markdown
+         content = self._generate_markdown(by_category)
+ 
+-        # Write to file
++        # Write to file (GHSA-p34x: confine to FLYTO_SANDBOX_DIR)
++        self.output_path = validate_path_with_env_config(self.output_path)
+         with open(self.output_path, 'w', encoding='utf-8') as f:
+             f.write(content)
+ 
+diff --git a/src/core/modules/atomic/verify/annotate.py b/src/core/modules/atomic/verify/annotate.py
+index 5cca409..cd01ca2 100644
+--- a/src/core/modules/atomic/verify/annotate.py
++++ b/src/core/modules/atomic/verify/annotate.py
+@@ -14,6 +14,7 @@ from typing import Any, Dict, List
+ from ...base import BaseModule
+ from ...registry import register_module
+ from ...schema import compose, field as schema_field
++from ....utils import validate_path_with_env_config
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -96,7 +97,8 @@ def draw_annotations(image_path: str, annotations: List[Dict], output_path: str)
+     # Composite overlay onto original
+     result = Image.alpha_composite(img, overlay).convert('RGB')
+ 
+-    out = Path(output_path)
++    # GHSA-p34x: confine the annotated-image write to FLYTO_SANDBOX_DIR.
++    out = Path(validate_path_with_env_config(output_path))
+     out.parent.mkdir(parents=True, exist_ok=True)
+     result.save(str(out), quality=95)
+ 
+diff --git a/src/core/modules/atomic/verify/ruleset.py b/src/core/modules/atomic/verify/ruleset.py
+index 3a581db..f507102 100644
+--- a/src/core/modules/atomic/verify/ruleset.py
++++ b/src/core/modules/atomic/verify/ruleset.py
+@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
+ from ...base import BaseModule
+ from ...registry import register_module
+ from ...schema import compose, field as schema_field
++from ....utils import validate_path_with_env_config
+ 
+ 
+ @dataclass
+@@ -137,10 +138,10 @@ def save_ruleset(ruleset: Ruleset, path: Union[str, Path]) -> None:
+     import yaml
+ 
+     path = Path(path)
++    # GHSA-p34x: confine to FLYTO_SANDBOX_DIR (the '..' denylist missed
++    # absolute paths) BEFORE creating any directories.
++    path = Path(validate_path_with_env_config(str(path)))
+     path.parent.mkdir(parents=True, exist_ok=True)
+-
+-    if '..' in str(path):
+-        raise ValueError('Invalid file path')
+     with open(path, 'w', encoding='utf-8') as f:
+         yaml.dump(ruleset.to_dict(), f, default_flow_style=False, allow_unicode=True)
+ 

@@ -1,5 +1,6 @@
 """The stored cases are valid, and the validator catches broken ones."""
 
+import json
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -42,9 +43,10 @@ def test_case_enums_and_patch(case):
 
 
 def test_split_about_30_percent_per_kind():
-    """On the original cases; plan step 7.1's cases are split by project into dev / holdout2."""
+    """On the original cases; plan step 7.1's cases are split by project into dev / holdout2, and plan step 12.1's
+    sealed holdout3 is held out as a whole."""
     for kind in KINDS:
-        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") != "7.1"]
+        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") not in ("7.1", "12.1")]
         share = sum(c.split == "holdout" for c in items) / len(items)
         assert 0.2 <= share <= 0.4, (kind, share)
 
@@ -241,3 +243,15 @@ def test_step7_cases_are_split_by_project_and_holdout2_projects_appear_nowhere_e
         assert c.split == split[c.project.lower()], c.id
     h2 = {c.project.lower() for c in CASES if c.split == "holdout2"}
     assert not {c.project.lower() for c in CASES if c.split != "holdout2"} & h2
+
+
+def test_holdout3_projects_appear_nowhere_else():
+    """Plan step 12.1: holdout3 is a sealed set of new projects; none of its projects is in another split or the live suite."""
+    sel = json.loads((Path(__file__).resolve().parents[1] / "holdout3_selection.json").read_text(encoding="utf-8"))
+    h3 = {c.project.lower() for c in CASES if c.split == "holdout3"}
+    assert h3 == {p.lower() for p in sel["projects"]} and len(h3) >= 30
+    assert not {c.project.lower() for c in CASES if c.split != "holdout3"} & h3
+    live = (Path(__file__).resolve().parents[2] / "live_suite" / "cases.toml").read_text(encoding="utf-8").lower()
+    assert not [p for p in h3 if f"github.com/{p}/" in live]
+    kinds = [c.kind for c in CASES if c.split == "holdout3"]
+    assert len(kinds) >= 30 and sum(k in ("benign", "decoy") for k in kinds) >= 10

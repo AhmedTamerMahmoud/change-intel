@@ -1,0 +1,44 @@
+From d28042aaaea0221c5ea93c3e069a1dd5e7436f4c
+Subject: Guard against empty UESecurityCapabilities Bytes to avoid index panic (#767)
+
+diff --git a/VERSION b/VERSION
+index b508c2f..9cec716 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-3.1.6-dev
++3.1.6
+diff --git a/ngap/handler.go b/ngap/handler.go
+index 332086b..8a1011f 100644
+--- a/ngap/handler.go
++++ b/ngap/handler.go
+@@ -3265,13 +3265,22 @@ func HandlePathSwitchRequest(ctx ctxt.Context, ran *context.AmfRan, message *nga
+ 	}
+ 
+ 	if uESecurityCapabilities != nil {
+-		amfUe.UESecurityCapability.SetEA1_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x80) >> 7)
+-		amfUe.UESecurityCapability.SetEA2_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x40) >> 6)
+-		amfUe.UESecurityCapability.SetEA3_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x20) >> 5)
+-		amfUe.UESecurityCapability.SetIA1_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x80) >> 7)
+-		amfUe.UESecurityCapability.SetIA2_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x40) >> 6)
+-		amfUe.UESecurityCapability.SetIA3_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x20) >> 5)
+-		// not support any E-UTRA algorithms
++		// UESecurityCapabilities has CRITICALITY ignore in PathSwitchRequest
++		// (TS 38.413, PathSwitchRequestIEs). BIT STRING (SIZE(16,...)) must be
++		// at least 2 bytes; when the APER extension bit is set the decoder may
++		// return fewer bytes. Guard against that to avoid an index panic.
++		if len(uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes) < 2 ||
++			len(uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes) < 2 {
++			ran.Log.Warnln("UESecurityCapabilities bit string too short in PathSwitchRequest; ignoring IE per TS 38.413 PathSwitchRequestIEs criticality IGNORE")
++		} else {
++			amfUe.UESecurityCapability.SetEA1_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x80) >> 7)
++			amfUe.UESecurityCapability.SetEA2_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x40) >> 6)
++			amfUe.UESecurityCapability.SetEA3_128_5G((uESecurityCapabilities.NRencryptionAlgorithms.Value.Bytes[0] & 0x20) >> 5)
++			amfUe.UESecurityCapability.SetIA1_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x80) >> 7)
++			amfUe.UESecurityCapability.SetIA2_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x40) >> 6)
++			amfUe.UESecurityCapability.SetIA3_128_5G((uESecurityCapabilities.NRintegrityProtectionAlgorithms.Value.Bytes[0] & 0x20) >> 5)
++			// not support any E-UTRA algorithms
++		}
+ 	}
+ 
+ 	if rANUENGAPID != nil {
