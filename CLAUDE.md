@@ -586,7 +586,7 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 | 19 Nov | M1: change analysis, benchmark v1, first score | Done, exceeded |
 | 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Built and run on the demo repo (19 Nov, rules only + one GLM pass); model holdout scored 16 / 18 Nov |
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
-| 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Not started |
+| 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
 
 ## 8. Next steps (in order, 21 Nov 2026)
 
@@ -606,7 +606,7 @@ done or recorded in section 6.
 4. **Holdout scoring: done** (M3 and final, both 21 Nov; section 6). No holdout scoring is left: later changes can only be
    measured on dev.
    Improving the two missed holdout targets (category F1, test recall) needs a new plan step designed on dev only.
-5. **31 Dec: final report and setup guide** (from the plan's progress log and section 6), and the live demo on unseen PRs.
+5. **Final report and setup guide: done 22 Nov** (`docs/final-report.md`, `docs/setup-guide.md`); still to do: the live demo on unseen PRs.
 
 ## 9. How we work
 
