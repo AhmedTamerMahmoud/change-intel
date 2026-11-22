@@ -189,8 +189,8 @@ def test_cli_writes_results(tmp_path, capsys, monkeypatch):
     code = score.main(["--engine", "builtin", "--split", "holdout", "--case", "planted-*", "--repeat", "2",
                        "--out-dir", str(tmp_path), "--quiet"])
     assert code == 0
-    files = list(tmp_path.glob("*_none.json"))
-    assert len(files) == 1
+    files = list(tmp_path.glob("*_none*.json"))
+    assert len(files) == 1 and files[0].stem.endswith("_none_holdout")
     data = json.loads(files[0].read_text(encoding="utf-8"))
     n = len(load_cases(split="holdout", ids=["planted-*"]))
     assert data["cases"] == n and data["repeat"] == 2 and len(data["runs"]) == 2 * n
@@ -367,3 +367,18 @@ def test_not_needed_labels_follow_the_rules_and_never_take_a_required_test():
 def test_holdout2_is_sealed_and_never_in_all(capsys):
     assert score.main(["--split", "holdout2", "--no-save", "--quiet"]) == 2
     assert "sealed" in capsys.readouterr().err
+
+
+def test_two_runs_in_the_same_second_keep_both_files(tmp_path, monkeypatch):
+    """22 Nov: a holdout and a holdout2 run started in the same second wrote one file; the second overwrote the
+    first. Each run now gets its own file (split in the name, then a counter)."""
+    monkeypatch.setattr(score, "load_catalogue", lambda: CAT)
+    argv = ["--engine", "builtin", "--split", "holdout", "--case", "planted-*", "--out-dir", str(tmp_path), "--quiet"]
+
+    class Fixed(score.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return score.datetime(2026, 11, 22, 11, 29, 50, tzinfo=tz)
+    monkeypatch.setattr(score, "datetime", Fixed)
+    assert score.main(argv) == 0 and score.main(argv) == 0
+    assert len(list(tmp_path.glob("*.json"))) == 2

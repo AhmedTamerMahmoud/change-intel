@@ -147,6 +147,9 @@ class Change:
     repo: Path | None = None
     head: str | None = None          # git ref to read files from; None = read the checkout on disk
     description: str = ""            # PR title/body (untrusted)
+    # NEW-side files for the model's code context only (plan step 10; the benchmark's fetched files). Rule signals
+    # and Semgrep never read them; without it the context comes from the repository (read_head).
+    context_dir: Path | None = None
 
     # ------------------------------------------------------------------ constructors
     @classmethod
@@ -191,6 +194,23 @@ class Change:
         if not target.is_relative_to(root) or not target.is_file() or _via_symlink(root, path) \
                 or private_path(target.relative_to(root).as_posix()):
             return None      # a symlink (`docs/x -> ../.git/config`) or a private file is never read
+        try:
+            return target.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+    def read_context(self, path: str) -> str | None:
+        """The NEW version of a changed file for the model's code context: from `context_dir` when set, else the
+        repository's head revision. Same safety as read_head: no symlinks, nothing outside the folder, no private
+        files."""
+        if self.context_dir is None:
+            return self.read_head(path)
+        path = path.replace("\\", "/").lstrip("/")
+        root = self.context_dir.resolve()
+        target = (root / path).resolve()
+        if ".." in path.split("/") or not target.is_relative_to(root) or not target.is_file() \
+                or _via_symlink(root, path) or private_path(target.relative_to(root).as_posix()):
+            return None
         try:
             return target.read_text(encoding="utf-8", errors="replace")
         except OSError:

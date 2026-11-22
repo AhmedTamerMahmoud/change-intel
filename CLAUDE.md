@@ -575,6 +575,14 @@ same risk in all runs 90.9% (92.9%), $0.40 per pass, 3.2 s per change. **The CI 
 (`google/gemma-4-31b-it+qwen/qwen3.8-27b`, 58B in all); the nightly fixes use its first model. Dev only: no holdout is left.
 The pair passed the feature pack, 3 repeats: MUST 420/420, SHOULD 230/230, 0 fallbacks (after a fix: the suites and the
 depfix / mitigate / reach / check commands sent `a+b` to OpenRouter as one model id; `provider_for` now returns a `PairProvider`).
+**Plan step 10 (22 Nov, code around the change):** the model can be shown the enclosing function of each changed block
+(`context.py`, `agent.context_chars`; `benchmark/fetch_context.py` fetches the real files of 131 dev commit cases). Measured
+with the pair, dev 197, 3 passes: category F1 0.845 vs 0.849 without, nothing else better, 34% more cost. **Off by default**
+(`context_chars = 0`). The remaining area misses look like area-boundary calls, not missing code.
+**Model switch scored on both holdouts (22 Nov, plan change at Ahmed Tamer's request; once, nothing tuned on it):**
+Gemma-4-31B + Qwen3.8-27B, 3 passes, 0 fallbacks. **Holdout (62): detection 97.9%, false alarms 0.0%, category F1 0.791, risk
+within one 100%, test recall 94.6%** (GLM-4.7 on 21 Nov: 93.5 / 3.2 / 0.741 / 95.2 / 86.4); every target met except category F1
+(0.791 < 0.80). holdout2 (30): 95.8 / 0.0 / 0.812 / 100 / 95.0, all targets met. Files `benchmark/results/20261122-switch-holdout_*`.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
