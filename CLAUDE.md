@@ -553,6 +553,13 @@ the last one):** 62 cases, GLM-4.7, 3 passes, 0 fallbacks: **detection 93.5%, fa
 (`benchmark/results/20261121-final-holdout_openrouter-z-ai-glm-4.7_3pass_rescored.json`). Step 6 did not carry over: vs M3 the same
 day, test recall 87.1 -> 86.4% and category F1 0.748 -> 0.741 (within noise); false alarms 5.4 -> 3.2%, stability 91.9 -> 96.8%.
 Targets met on the holdout: detection, false alarms, risk within one, guard; missed: category F1 (0.80), test recall (90%).
+**Plan step 7 (22 Nov, at Ahmed Tamer's request):** 69 fresh cases from the live suite's commits (7.1), split by project into dev
+(+39, dev now 197) and a sealed `holdout2` (30). 7.2 on dev: on the new-project cases category F1 0.710 / test recall 93.9% vs
+0.874 / 97.2% on the old cases (the holdout gap reproduced); kept only `path-ci-review-controls` as hint unless alone; two prompt
+lines tried and reverted (no clear gain). **7.3, `holdout2` once:** GLM-4.7, 3 passes, 0 fallbacks: detection 100%, false alarms 0%,
+category F1 0.802, risk within one 97.8%, test recall 95.0%, guard 100% (all targets met; `benchmark/results/20261122-040252_...`).
+Caveats: 30 cases, 6 harmless, no planted / decoy cases; the engine barely changed since the old holdout (0.741 / 86.4%), so the gap
+between them is mostly the case sample; labels by the tuning session, to be reviewed by Ahmed Ibrahim. Report both holdouts.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
