@@ -129,7 +129,7 @@ uv run change-intel assess --repo ../some-repo --base main --head feature-x --mo
 |---|---|---|
 | `none` (default) | rules only | free, deterministic, ~0.1 s per change |
 | `qwen3:8b` (any Ollama name) | local Ollama | `ollama pull qwen3:8b`; 4K context so it fits a 6 GB GPU (settings in `config.py` `OllamaSettings`) |
-| `openrouter:<vendor/model>` | OpenRouter (hosted) | e.g. `openrouter:google/gemma-4-31b-it` (CI default for everything since 22 Nov, plan step 8), `openrouter:z-ai/glm-4.7` (earlier default, still selectable); reasoning off; exact cost per case recorded |
+| `openrouter:<vendor/model>` | OpenRouter (hosted) | e.g. `openrouter:google/gemma-4-31b-it`, `openrouter:z-ai/glm-4.7`; two models joined by `+` assess together (CI default since 22 Nov: `openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b`, plan step 9; the nightly fixes use Gemma); reasoning off; exact cost per case recorded |
 | `claude-*` | Claude API | implemented, unused (no API key) |
 
 **OpenRouter key:** put `OPENROUTER_API_KEY=...` in `change-intel/.env` (git-ignored) or set the
@@ -567,6 +567,12 @@ GLM-4.7 96.3 / 2.1 / 0.837 / 98.1 / 96.7, 8.7 s per change, $0.32 per pass; **Ge
 230/230) and the M3 depfix suite like GLM, but mitigations 13/15 (GLM 15/15). **Every CI default is now
 `openrouter:google/gemma-4-31b-it`** (PR assessment and nightly depfix / mitigation, Ahmed Tamer's decision; 31B: the
 whole project is within the 350B rule with no exception). No holdout is left, so the switch rests on dev and the feature pack. Category F1 is about 0.84 for every model.
+**Plan step 9 (22 Nov, two models together, at Ahmed Tamer's request):** `--model A+B` runs both models on the same request in
+parallel and merges their verdicts before the guard, adds-only (higher risk, stronger change type, union of areas and tests;
+`src/change_intel/ensemble.py`). Gemma-4-31B + Qwen3.8-27B on dev, 197 cases, 3 passes, 0 fallbacks: **detection 97.8%, false
+alarms 5.3%, category F1 0.849, risk within one 98.5%, test recall 98.8%** (Gemma alone 96.5 / 4.8 / 0.837 / 99.0 / 97.0);
+same risk in all runs 90.9% (92.9%), $0.40 per pass, 3.2 s per change. **The CI assessment default is now the pair**
+(`google/gemma-4-31b-it+qwen/qwen3.8-27b`, 58B in all); the nightly fixes use its first model. Dev only: no holdout is left.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

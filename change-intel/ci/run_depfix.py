@@ -150,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.model == "auto":
             from run_assess import choose_model
             args.model, _ = choose_model("none", args.anthropic_model, openrouter_model=args.openrouter_model)
+            args.model = args.model.split("+")[0]   # fixes write code: one writer (a pair names its first model)
         print(f"model: {args.model}")
         return fix(args)
     report = _report(Path(args.report)) or {}

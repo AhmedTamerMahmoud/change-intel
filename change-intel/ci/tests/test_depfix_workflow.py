@@ -163,6 +163,15 @@ def test_fix_auto_model_picks_by_key(tmp_path, monkeypatch, capsys):
                             "--test-command", "t", "--out-dir", str(tmp_path / "o")]) == 2
 
 
+def test_fix_auto_model_takes_the_first_of_a_pair(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    run_fix(tmp_path, {"depfix": "verified", "mitigate": "failed"}, "--model", "auto",
+            "--openrouter-model", "google/gemma-4-31b-it+qwen/qwen3.8-27b")
+    out = capsys.readouterr().out
+    assert "model: openrouter:google/gemma-4-31b-it\n" in out and "qwen" not in out
+
+
 # --------------------------------------------------------------------------- propose_fix.py
 
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
