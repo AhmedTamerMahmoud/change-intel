@@ -162,6 +162,39 @@ Step 10 (more code) did not help. Area naming is the one holdout target still mi
 | 11.1 | `agent.focus_areas`: for a security-relevant change that does not name them yet, one focused question about only these areas (their definitions, no examples from dev cases); each answer must quote a changed line that is in the diff. Areas are only ever added, never removed | engine tests pass; off by default; rules-only dev unchanged | - | Ahmed Tamer |
 | 11.2 | Measure the default pair with `focus_areas = ["crypto_secrets", "logging_errors"]` on dev, 3 passes, against step 9.2 | category F1 up, no measure more than 1 point worse, false alarms not up, 0 fallbacks; only then the default | 11.1 | Ahmed Tamer |
 
+## Step 12: Risk of fix commits, borderline answers, a fresh sealed set (added 22 Nov by plan change, PR #38; about $6)
+
+**Status:** merged 22 Nov at a team member's request without a team review (PR #38); the team reviews it and can change or drop any item.
+
+Why. "Risk within one" hides an under-rating: with the default pair (Gemma-4-31B + Qwen3.8-27B, step 9.2, dev, 3 passes,
+`20261122-step9.2_openrouter-gemma-4-31b-it+qwen3.8-27b_3pass.json`) real CVE fix commits get the exact risk level in 67.4% of
+runs and **23.3% are rated below their label** (Gemma-4-31B alone: 29.7%; GLM-4.7 in step 7: 32-33%). A `medium` instead of
+`high` drops `human_review` and `dast_zap_full`. A likely cause is the prompt: it says "MOST SECURITY FIX COMMITS ARE MEDIUM",
+while the labelling guide (`benchmark/README.md`) rates a fix `high` when it rewrites central auth / session / crypto logic,
+and the model is not told that exception. The same risk in all 3 runs is 90.9% for the pair (target 97%, step 2.4: majority
+voting cannot reach it). Steps 8-11 changed the model, the context and the area question, not this. Both holdouts are scored, so step 12 ends on
+a fresh sealed set.
+
+Replay on saved dev runs (`benchmark/replay_step12.py`, $0, no model call; a replay re-reads saved assessments, it is not a
+measurement):
+
+| Saved dev run (3 passes) | CVE fixes below label: now -> with 12.2(b) | over label | harmless runs raised | CVE test recall: now -> with 12.4 | unneeded tests per case |
+|---|---|---|---|---|---|
+| Gemma-4-31B + Qwen3.8-27B (step 9.2, default) | 23.3% -> 14.7% | 9.3% -> 13.6% | 0 | 98.3% -> 98.6% | 0.72 -> 0.87 |
+| Gemma-4-31B alone (step 8.1) | 29.7% -> 20.1% | 7.9% -> 12.1% | 0 | 95.7% -> 96.6% | 0.65 -> 0.81 |
+| GLM-4.7 (step 7.2) | 31.2% -> 21.9% | 3.6% -> 8.6% | 0 | 96.9% -> 97.6% | 0.65 -> 0.85 |
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 12.1 | **Fresh sealed set `holdout3`:** advisory fix commits published after 19 Nov 2026 plus benign and decoy commits from the same weeks, projects in no other split, labelled from the advisory and the diff before any engine run, split decided before any result. The dev baseline is the step 9.2 run (same engine with step 10 off), so no new baseline run is needed | at least 30 cases, at least 10 harmless, `validate.py` passes, no project in two splits | - | Ahmed Ibrahim |
+| 12.2 | **Fix-commit risk.** First check the `high` labels of dev fix commits against the guide's rule (central auth / session / crypto logic), one-line reason per changed label. Then (a) the prompt states the guide's `high` rule for fixes; (b) code in `guard.py`: a `security_fix` or `weakens_control` backed by a firm (non-hint) `authentication`, `authorization` or `crypto_secrets` signal is at least `high`. Keep (a) and (b) only if each helps on its own; measured with the default pair, 3 passes, against step 9.2 | dev CVE fixes rated below label ≤ 15% (from 23.3%); false alarms not up from 5.3%; no other measure more than 1 point worse; 0 fallbacks | - | Ahmed Tamer (labels: Ahmed Ibrahim) |
+| 12.3 | **Borderline second question** (in place of majority voting, step 2.4): only when the merged verdict is a review `change_type` at `medium`, or the two models are one level apart, one narrow question: which caller reaches the changed code, and without which check. When the answers disagree the higher risk counts (the guard only raises) | dev same risk in all 3 runs ≥ 95% (from 90.9%); false alarms not up; cost per case ≤ 1.3x | 12.2 | Ahmed Tamer |
+| 12.4 | **Access-test net at medium (optional):** the step 6.2 net (`authz_two_user_tests` for any `security_fix` or `weakens_control`) also below `high`. With the pair the replay gain is small, so the team decides whether the extra test time is worth it | dev CVE test recall up; unneeded tests per case at most +0.2 | - | Abdelrahman Eladwy |
+| 12.5 | Score `holdout3` once: rules only and the default pair, 3 passes; shown next to both earlier holdouts in the final report | the plan's targets, plus CVE fixes rated below label ≤ 15% | 12.1-12.4 | Ahmed Ibrahim |
+
+Budget: 12.1 $0, 12.2 about $2.5 (one run each for (a) and (b)), 12.3 about $2, 12.4 $0 (replayed; measured with 12.2's
+runs), 12.5 about $1. About $6 in all; the team confirms it against what is left of the USD 100 before 12.2 starts.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring

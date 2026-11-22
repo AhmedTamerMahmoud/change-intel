@@ -618,6 +618,9 @@ done or recorded in section 6.
 4. **Holdout scoring: done** (M3 and final, both 21 Nov; section 6). No holdout scoring is left: later changes can only be
    measured on dev.
    Improving the two missed holdout targets (category F1, test recall) needs a new plan step designed on dev only.
+   **Step 12 added (22 Nov, PR #38, merged without a team review; team to review):** risk of fix commits (23.3% of dev CVE-fix runs rated below their label with the default
+   pair, mostly `high` -> `medium`; a guard rule replays to 14.7%), a borderline second question in place of majority
+   voting, an optional access-test net at medium, and a fresh sealed `holdout3` scored once at the end. Details in the plan.
 5. **Final report and setup guide: done 22 Nov** (`docs/final-report.md`, `docs/setup-guide.md`); still to do: the live demo on unseen PRs.
 
 ## 9. How we work
