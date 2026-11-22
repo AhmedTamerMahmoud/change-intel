@@ -2,7 +2,8 @@
 
 Hard rule (SPEC): the AI can only add tests or raise risk.
   risk_level      = max(deterministic floor, model risk), and at least medium when the model says the change
-                    weakens a control or is a security fix (change_type)
+                    weakens a control or is a security fix (change_type); at least high when such a change is
+                    backed by a firm authentication / authorization / crypto_secrets signal (plan step 12.2(b))
   categories      = the areas the engine asserts: categories of firm signals (never dropped), plus model
                     categories that pass the rules below
   unconfirmed_areas = areas checked as a precaution, not asserted (optional field, written when non-empty).
@@ -23,6 +24,7 @@ Hard rule (SPEC): the AI can only add tests or raise risk.
   tests.added     = catalogue tests triggered by the change facts (deterministic, like the baseline)
                     ∪ catalogue tests matched by category (reported or unconfirmed) and risk ∪ model-suggested tests that exist
                     in the catalogue (unknown ids are dropped and reported in meta)
+                    ∪ the access test (authz_two_user_tests) for any weakens_control / security_fix (plan 6.2, 12.4)
   human_review    = risk_level >= high, or the model's answer was invalid
 """
 
@@ -82,8 +84,18 @@ def template_explanation(signals: list[dict], risk: str, files: int) -> str:
             f"Strongest: " + "; ".join(parts) + ".")
 
 
-# plan step 6.2: the access test added to any high-risk fix or weakening
+# plan steps 6.2 / 12.4: the access test added to any fix or weakening (6.2: at high risk or more; 12.4: at any risk)
 ACCESS_NET_TESTS = ("authz_two_user_tests",)
+
+# plan step 12.2(b): a fix or weakening in one of these areas, backed by a firm (non-hint) signal, is at least high.
+# The labelling guide rates fixes that change central auth / session / crypto logic high; the model mostly says medium.
+HIGH_REVIEW_AREAS = ("authentication", "authorization", "crypto_secrets")
+
+
+def firm_high_areas(signals: list[dict]) -> list[str]:
+    """Areas of HIGH_REVIEW_AREAS named by a firm signal (a hint signal does not count)."""
+    return sorted({s["category"] for s in signals if not s.get("hint") and s["category"] in HIGH_REVIEW_AREAS},
+                  key=CATEGORIES.index)
 
 
 def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_name: str,
@@ -96,7 +108,8 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
     """
     errors = list(errors or [])
     notes: dict = {"dropped_tests": [], "raised_to_floor": False, "kept_signal_categories": [],
-                   "dropped_model_categories": [], "raised_by_change_type": None, "fix_label_dropped": None}
+                   "dropped_model_categories": [], "raised_by_change_type": None, "fix_label_dropped": None,
+                   "raised_by_firm_area": None}
     fl = signal_floor(signals)
     sig_cats = _signal_categories(signals)
     hints = {n: c for n, c in sig_cats.items() if c.pop("hint")}      # backed only by hint signals
@@ -118,6 +131,12 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
         if change_type in REVIEW_CHANGE_TYPES and risk_rank(risk) < risk_rank("medium"):
             notes["raised_by_change_type"] = change_type
             risk = "medium"
+        # plan step 12.2(b): a fix or weakening backed by a firm authentication / authorization / crypto_secrets signal
+        # is at least high (only raises; human review follows from the risk)
+        high_areas = firm_high_areas(signals)
+        if change_type in REVIEW_CHANGE_TYPES and high_areas and risk_rank(risk) < risk_rank("high"):
+            notes["raised_by_firm_area"] = {"change_type": change_type, "areas": high_areas, "from": risk}
+            risk = "high"
         model_list = _kept_model_categories(verdict["categories"], set(sig_cats), min_model_confidence, risk)
         notes["dropped_model_categories"] = [c["name"] for c in verdict["categories"] if c not in model_list]
         promote = change_type is None or change_type in REVIEW_CHANGE_TYPES
@@ -175,14 +194,16 @@ def finalize(change_id: str, signals: list[dict], catalogue: Catalogue, model_na
             added[tid]["reason"] = (added[tid]["reason"] + "; " + tail)[:300]
             continue
         added[tid] = {"id": tid, "reason": why[:300], "categories": hit or precaution}
-    # plan step 6.2: the model says the change fixes or weakens a control and the risk is high or more: the two-user
-    # access test runs whatever area the model named (an access bypass is often fixed in a parser or a filter and named
-    # after that code). Designed on dev: test recall 96.3 -> 97.6%, unneeded tests per case +0.13; a trigger on
-    # middleware / route files added nothing there. Code, not prompt; it only adds a test.
-    if change_type in REVIEW_CHANGE_TYPES and risk_rank(risk) >= risk_rank("high"):
+    # plan steps 6.2 / 12.4: the model says the change fixes or weakens a control: the two-user access test runs
+    # whatever area the model named (an access bypass is often fixed in a parser or a filter and named after that
+    # code). 6.2 did this at high risk or more (dev: test recall 96.3 -> 97.6%, unneeded tests per case +0.13);
+    # 12.4 at any risk (a review change_type is at least medium). Replay on the default pair's saved dev run (step 9.2):
+    # CVE-fix test recall 98.3 -> 98.6%, unneeded tests per case +0.15 (optional in the plan). Code, not prompt;
+    # it only adds a test.
+    if change_type in REVIEW_CHANGE_TYPES:
         for tid in ACCESS_NET_TESTS:
             if tid in catalogue.tests and tid not in catalogue.baseline and tid not in added:
-                added[tid] = {"id": tid, "reason": f"safety net: {change_type} at risk {risk} (plan step 6.2)",
+                added[tid] = {"id": tid, "reason": f"safety net: {change_type} at risk {risk} (plan steps 6.2, 12.4)",
                               "categories": list(catalogue.tests[tid].categories)}
     if model_ok:
         for t in verdict.get("suggested_tests", []):
@@ -242,6 +263,12 @@ def check_invariants(a: dict, catalogue: Catalogue) -> None:
     _require(all(t["id"] in catalogue.tests for t in a["tests"]["added"]), "unknown test added")
     if a.get("change_type") in REVIEW_CHANGE_TYPES:
         _require(risk_rank(a["risk_level"]) >= risk_rank("medium"), "review change type below medium")
+        if firm_high_areas(a["signals"]):
+            _require(risk_rank(a["risk_level"]) >= risk_rank("high"),
+                     "fix or weakening in a firm auth / access / crypto area below high")
+        for tid in ACCESS_NET_TESTS:
+            if tid in catalogue.tests and tid not in catalogue.baseline:
+                _require(tid in {t["id"] for t in a["tests"]["added"]}, "access safety-net test missing")
     triggered = set(catalogue.triggered_by((a.get("facts") or {}).get("flags", [])))
     _require(triggered <= {t["id"] for t in a["tests"]["added"]}, "a fact-triggered test is missing")
     names = {c["name"] for c in a["categories"]}
