@@ -596,6 +596,13 @@ over-rating back to the no-rule level). **12.4 dropped:** the access test below 
 **12.2(a) dropped:** the prompt already stated the `high` exception for fixes (since 14 Nov); softening the all-caps "MOST SECURITY
 FIX COMMITS ARE MEDIUM" line ($1.43) left the model's own under-rating at 23.7% (22.6% before). Files
 `benchmark/results/20261122-step12.2b_...` and `..._step12.2a_...` (both carry `guard_notes` / `model_risk` per run).
+**Plan step 12 finished (22 Nov, at Ahmed Tamer's request):** 12.1 sealed `holdout3` (76 cases, 38 new projects, advisories of
+20-22 Nov 2026, labelled before any run; `benchmark/holdout3_selection.json`); 12.2 label check of the 93 dev fix commits (3 high
+-> medium, 2 medium -> high, reasons in `label_review`); 12.3 borderline question measured and off (stability 90.4 -> 90.9%,
+over-rating of CVE fixes 15.4 -> 36.6%); current-code dev reference: 97.5 / 4.8 / 0.846 / 99.0 / 98.5, same risk 90.4%.
+**12.5 `holdout3` once, default pair, 3 passes: detection 88.2%, false alarms 0.0%, category F1 0.694, risk within one 93.4%,
+test recall 88.2%, guard 100%**, CVE fixes below label 27.8%; rules only 8.3 / 0.0 / 0.169 / 51.3 / 25.6. 17 of 18 missed runs are
+availability-only fixes (crash / memory) the models call not security; the guide labels every fix `medium` (team question).
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
