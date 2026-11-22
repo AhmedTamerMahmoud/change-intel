@@ -114,6 +114,17 @@ commits; never tuned on, only scored once in aggregate on 19 Nov) become benchma
 | 7.2 | Generalisation changes designed on dev only (the old dev plus the new dev half), never on `holdout2` | on dev: category F1 and test recall up on the new-project cases, no measure more than 1 point down | 7.1 | Ahmed Tamer |
 | 7.3 | Score `holdout2` once, GLM-4.7 and rules only, 3 passes; it replaces the final holdout number in the final report, with both shown | category F1 >= 0.80, test recall >= 90% (the plan's targets) | 7.2 | Ahmed Ibrahim |
 
+## Step 8: Model choice (added 22 Nov by plan change, at Ahmed Tamer's request; about $5)
+
+GLM-4.7 (355B) is over the organizer's 350B limit and runs only with management's exception. Newer open-weight models may
+match it at a fraction of its size, time and cost. The engine stays the same; only the model changes.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 8.1 | Compare the hosted models on OpenRouter whose published total size is at most 350B and that can force JSON output (direct mode), plus GLM-4.7 as the reference: one dev pass each; the best three get 3 passes. Same code, same settings (reasoning off, or on only where the model cannot turn it off) | a ranked table on dev: the five measures, stability, cost, time per change | - | Ahmed Tamer |
+| 8.2 | Safety and code-writing checks for the chosen model: feature pack (3 repeats: injection, canary, merge check, depfix) and the M3 suite's dependency fixes and mitigations (3 repeats) | feature pack MUST all pass; depfix and mitigation not worse than GLM-4.7's last runs | 8.1 | Ahmed Tamer |
+| 8.3 | Switch the default hosted model in CI (`run_assess.py`, `run_depfix.py`, the workflow templates) to the chosen model, only for the parts where 8.2 shows it at least as good; GLM-4.7 stays selectable | CI tests pass; no holdout is left, so the switch rests on dev and on 8.2, and the report says so | 8.2 | Abdelrahman Eladwy |
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
@@ -128,7 +139,7 @@ only be measured on dev.
 | M3, 21 Nov (moved from 17 Dec, team agreement 21 Nov: the plan's steps were all done) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` at that day (commit recorded in the progress log) | about $1 |
 | Final, 21 Nov (moved from 31 Dec: team agreement at management's request, after step 6) | GLM-4.7 and rules only on the holdout, 3 passes, with the code of `main` that day; final benchmark report | about $1 |
 
-Total budget for this plan: about $20 of the remaining ~$90.
+Total budget for this plan: about $20 of the remaining ~$90 (steps 6-8 added about $16 by plan change).
 
 ## Progress log
 
