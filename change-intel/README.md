@@ -60,7 +60,7 @@ Models (`--model`):
 |---|---|---|
 | `none` (default) | rules only | deterministic, free, no network |
 | `qwen3:8b` (any Ollama name, or `ollama:<name>`) | local Ollama | settings in `config.toml` `[ollama]`; 4K context on a 6 GB GPU; direct mode (no tool loop), see SPEC.md |
-| `openrouter:<vendor/model>` e.g. `openrouter:google/gemma-4-31b-it` (CI default since 22 Nov, plan step 8) or `openrouter:z-ai/glm-4.7` | OpenRouter | key from `OPENROUTER_API_KEY` or `change-intel/.env` (git-ignored); reasoning off; exact USD cost per case in the results |
+| `openrouter:<vendor/model>` e.g. `openrouter:google/gemma-4-31b-it` (CI default for the assessment and the nightly fixes since 22 Nov, plan step 8) or `openrouter:z-ai/glm-4.7` | OpenRouter | key from `OPENROUTER_API_KEY` or `change-intel/.env` (git-ignored); reasoning off; exact USD cost per case in the results |
 | `claude-sonnet-5-5` (any `claude-*`) | Claude API | `uv sync --extra anthropic`; key from `ANTHROPIC_API_KEY`; tokens and USD cost in `meta.json` |
 
 `uv run change-intel check --model qwen3:8b` checks that a model answers.

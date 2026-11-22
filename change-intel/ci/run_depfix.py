@@ -134,9 +134,9 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--mitigate", action="store_true")
     f.add_argument("--model", default="none", help="none | auto (Anthropic key, else OpenRouter key, else none) | a model")
     f.add_argument("--anthropic-model", default="claude-sonnet-5-5")
-    # GLM-4.7 stays the default here (plan step 8.3): Gemma-4-31B matched it on dependency fixes but not on
-    # call-site mitigations (13/15 vs 15/15), so the assessment switched and the fixes did not
-    f.add_argument("--openrouter-model", default="z-ai/glm-4.7")
+    # Gemma-4-31B since 22 Nov (plan step 8.3, Ahmed Tamer's decision): depfix 33/33 like GLM-4.7; mitigations
+    # 13/15 vs GLM-4.7's 15/15. Pass --openrouter-model z-ai/glm-4.7 for the earlier model
+    f.add_argument("--openrouter-model", default="google/gemma-4-31b-it")
     f.add_argument("--engine-dir", default=str(PROJECT_DIR))
     f.add_argument("--engine-cmd")
     f.add_argument("--timeout", type=int, default=2400)

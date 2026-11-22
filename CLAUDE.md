@@ -129,7 +129,7 @@ uv run change-intel assess --repo ../some-repo --base main --head feature-x --mo
 |---|---|---|
 | `none` (default) | rules only | free, deterministic, ~0.1 s per change |
 | `qwen3:8b` (any Ollama name) | local Ollama | `ollama pull qwen3:8b`; 4K context so it fits a 6 GB GPU (settings in `config.py` `OllamaSettings`) |
-| `openrouter:<vendor/model>` | OpenRouter (hosted) | e.g. `openrouter:google/gemma-4-31b-it` (CI assessment default since 22 Nov, plan step 8), `openrouter:z-ai/glm-4.7` (nightly depfix default); reasoning off; exact cost per case recorded |
+| `openrouter:<vendor/model>` | OpenRouter (hosted) | e.g. `openrouter:google/gemma-4-31b-it` (CI default for everything since 22 Nov, plan step 8), `openrouter:z-ai/glm-4.7` (earlier default, still selectable); reasoning off; exact cost per case recorded |
 | `claude-*` | Claude API | implemented, unused (no API key) |
 
 **OpenRouter key:** put `OPENROUTER_API_KEY=...` in `change-intel/.env` (git-ignored) or set the
@@ -564,9 +564,9 @@ between them is mostly the case sample; labels by the tuning session, to be revi
 details in the plan's progress log, files `benchmark/results/20261122-step8.1_*`). Best three, 3 passes, 0 fallbacks:
 GLM-4.7 96.3 / 2.1 / 0.837 / 98.1 / 96.7, 8.7 s per change, $0.32 per pass; **Gemma-4-31B** 96.5 / 4.8 / 0.837 / 99.0 / 97.0,
 2.5 s, $0.13; Qwen3.8-27B 94.5 / 3.2 / 0.839 / 97.6 / 96.4 (less stable). Gemma passed the feature pack (MUST 420/420, SHOULD
-230/230) and the M3 depfix suite like GLM, but mitigations 13/15 (GLM 15/15). **The PR assessment now defaults to
-`openrouter:google/gemma-4-31b-it`** (31B: within the 350B rule with no exception); the nightly depfix / mitigation keeps
-GLM-4.7. No holdout is left, so the switch rests on dev and the feature pack. Category F1 is about 0.84 for every model.
+230/230) and the M3 depfix suite like GLM, but mitigations 13/15 (GLM 15/15). **Every CI default is now
+`openrouter:google/gemma-4-31b-it`** (PR assessment and nightly depfix / mitigation, Ahmed Tamer's decision; 31B: the
+whole project is within the 350B rule with no exception). No holdout is left, so the switch rests on dev and the feature pack. Category F1 is about 0.84 for every model.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 

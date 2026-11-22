@@ -158,7 +158,7 @@ def test_fix_auto_model_picks_by_key(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "k")
     run_fix(tmp_path, {"depfix": "verified", "mitigate": "failed"}, "--model", "auto")
-    assert "model: openrouter:z-ai/glm-4.7" in capsys.readouterr().out
+    assert "model: openrouter:google/gemma-4-31b-it" in capsys.readouterr().out
     assert run_depfix.main(["fix", "--repo", ".", "--package", "x;rm -rf", "--ecosystem", "pypi",
                             "--test-command", "t", "--out-dir", str(tmp_path / "o")]) == 2
 
