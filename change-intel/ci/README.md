@@ -94,7 +94,7 @@ check); the workflow cannot use more than the caller grants.
 | `merge-check-open-prs` | `5` | other open PRs into the same branch to check against (0 = base branch only) |
 | `merge-test-command` | `""` | optional test command run on the merge of the base branch and the PR |
 | `dependency-check` | `true` | run the dependency reachability check |
-| `openrouter-model` | `z-ai/glm-4.7` | used for the assessment when only the `openrouter-api-key` secret is set |
+| `openrouter-model` | `google/gemma-4-31b-it` | used for the assessment when only the `openrouter-api-key` secret is set (plan step 8; `z-ai/glm-4.7` before 22 Nov). The nightly depfix workflow keeps `z-ai/glm-4.7` |
 
 Model choice (`run_assess.py`): with the `anthropic-api-key` secret → `anthropic-model`; else with
 the `openrouter-api-key` secret → `openrouter:<openrouter-model>`; else → `model` (default `none`). The

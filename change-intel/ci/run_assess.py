@@ -8,7 +8,7 @@
 
 Model choice (SPEC: model input default `none`, Anthropic when the secret is set):
   * ANTHROPIC_API_KEY set and non-empty -> `--anthropic-model` (default claude-sonnet-5-5)
-  * else OPENROUTER_API_KEY set and non-empty -> openrouter:`--openrouter-model` (default z-ai/glm-4.7)
+  * else OPENROUTER_API_KEY set and non-empty -> openrouter:`--openrouter-model` (default google/gemma-4-31b-it, plan step 8)
   * otherwise                          -> `--model` (default none = deterministic rules only)
 Fork pull requests never receive secrets, so they always get the rules-only assessment.
 
@@ -36,7 +36,7 @@ from ci_common import (  # noqa: E402
 
 
 def choose_model(model: str, anthropic_model: str, env: dict | None = None,
-                 openrouter_model: str = "z-ai/glm-4.7") -> tuple[str, str]:
+                 openrouter_model: str = "google/gemma-4-31b-it") -> tuple[str, str]:
     """(model, provider). provider: 'anthropic' when that key is present, else 'openrouter' when that key is present,
     else 'default'."""
     env = os.environ if env is None else env
@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--catalogue")
     ap.add_argument("--model", default="none")
     ap.add_argument("--anthropic-model", default="claude-sonnet-5-5")
-    ap.add_argument("--openrouter-model", default="z-ai/glm-4.7")
+    ap.add_argument("--openrouter-model", default="google/gemma-4-31b-it")
     ap.add_argument("--description")
     ap.add_argument("--summary")
     ap.add_argument("--meta")

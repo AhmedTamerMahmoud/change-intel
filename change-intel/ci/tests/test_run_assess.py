@@ -64,7 +64,7 @@ def test_choose_model():
     assert run_assess.choose_model("none", "claude-sonnet-5-5", {"ANTHROPIC_API_KEY": "sk-x"}) == \
         ("claude-sonnet-5-5", "anthropic")
     assert run_assess.choose_model("", "c", {}) == ("none", "default")
-    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}) == ("openrouter:z-ai/glm-4.7", "openrouter")
+    assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}) == ("openrouter:google/gemma-4-31b-it", "openrouter")
     assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k", "ANTHROPIC_API_KEY": "a"}) == ("c", "anthropic")
     assert run_assess.choose_model("none", "c", {"OPENROUTER_API_KEY": "k"}, openrouter_model="") == ("none", "default")
 
