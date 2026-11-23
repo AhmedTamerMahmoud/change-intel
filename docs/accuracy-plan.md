@@ -196,6 +196,21 @@ measurement):
 Budget: 12.1 $0, 12.2 about $2.5 (one run each for (a) and (b)), 12.3 about $2, 12.4 $0 (replayed; measured with 12.2's
 runs), 12.5 about $1. About $6 in all; the team confirms it against what is left of the USD 100 before 12.2 starts.
 
+## Step 13: Availability fixes, and a fresh check (added 23 Nov by plan change, at Ahmed Tamer's request; about $6)
+
+`holdout3` (step 12.5) missed detection (88.2%), category F1 (0.694) and test recall (88.2%); 17 of its 18 missed risky runs are
+fixes for crashes or memory growth on attacker input, which the models rate `none` / `low`. The labels disagree with each
+other: the guide labels every fix commit `medium`, while dev has a look-alike (`decoy-pydantic-bytesize-dos-cap`) that labels
+a DoS length cap harmless. `holdout3` is scored and is never used again for tuning or for a claim of improvement; following
+the method (misses become dev cases from other projects), the fix is designed on new dev cases and checked on a new sealed set.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 13.1 | **Labelling rule for availability:** a change that bounds resource use or stops a crash on input an attacker can send (size, depth, recursion, regex backtracking, malformed input) is a security fix: `input_handling`, `medium` (a weakening of such a bound the same); written into the labelling guide and applied to every case alike, never to fit a score | guide updated; dev labels that break it changed with a reason | - | Ahmed Ibrahim (rule: team) |
+| 13.2 | **Fresh cases:** advisories published 1 Oct - 19 Nov 2026 (after both default models' release) from projects in no split and not in the live suite; a fixed hash sample of projects, sorted, alternately dev / sealed `holdout4` (decided before any engine run); in both halves the `holdout3` rule (most severe fix, every 4th reversed, the others a benign or decoy commit), labelled before any run | `holdout4` at least 30 cases, at least 10 harmless; no project in two splits | 13.1 | Ahmed Ibrahim |
+| 13.3 | **Engine:** designed on dev only (the old dev plus 13.2's dev half): the prompt states the 13.1 rule; measured with the default pair, 3 passes, against the step 12.3 reference | dev: detection and test recall not down, false alarms not up more than 1 point, the new availability dev cases mostly `medium` | 13.2 | Ahmed Tamer |
+| 13.4 | Score `holdout4` once, rules only and the default pair, 3 passes, with the 13.3 code | the plan's targets | 13.3 | Ahmed Ibrahim |
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
