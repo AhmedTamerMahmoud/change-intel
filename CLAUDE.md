@@ -603,6 +603,13 @@ over-rating of CVE fixes 15.4 -> 36.6%); current-code dev reference: 97.5 / 4.8 
 **12.5 `holdout3` once, default pair, 3 passes: detection 88.2%, false alarms 0.0%, category F1 0.694, risk within one 93.4%,
 test recall 88.2%, guard 100%**, CVE fixes below label 27.8%; rules only 8.3 / 0.0 / 0.169 / 51.3 / 25.6. 17 of 18 missed runs are
 availability-only fixes (crash / memory) the models call not security; the guide labels every fix `medium` (team question).
+**Plan step 13 (23 Nov, availability fixes, at Ahmed Tamer's request):** 13.1 labelling rule: a fix for a crash or resource use an
+attacker's input can trigger is `input_handling` / `medium`; 13.2 66 fresh dev cases (dev now 263) and a sealed `holdout4` (62 cases,
+32 new projects); 13.3 the prompt states the rule (dev, pair, 3 passes: new 66 cases detection 89.7 -> 95.2%, test recall 88.3 ->
+96.9%; older 197 false alarms 4.8 -> 6.9%, test recall 98.5 -> 97.8%: the plan's bar missed by about 1 point, kept by Ahmed Tamer's
+decision; files `benchmark/results/20261123-step13.3-*`). **13.4 `holdout4` once, default pair, 3 passes: detection 90.8%, false
+alarms 4.5%, category F1 0.678, risk within one 94.6%, test recall 92.5%, guard 100%** (every target but category F1; availability
+fixes raised 35 of 42 runs); rules only 0.0 / 4.5 / 0.103 / 48.4 / 28.9. No sealed set is left.
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
