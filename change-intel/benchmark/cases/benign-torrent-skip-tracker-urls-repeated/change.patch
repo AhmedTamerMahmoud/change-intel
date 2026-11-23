@@ -1,0 +1,32 @@
+From b682e476fd8aab888bf09512ea51041d371a3ebc
+Subject: Skip tracker URLs repeated within an added tier (#1099)
+
+diff --git a/torrent.go b/torrent.go
+index b66d179..2607263 100644
+--- a/torrent.go
++++ b/torrent.go
+@@ -1908,7 +1908,7 @@ func appendMissingStrings(old, new []string) (ret []string) {
+ 	ret = old
+ new:
+ 	for _, n := range new {
+-		for _, o := range old {
++		for _, o := range ret {
+ 			if o == n {
+ 				continue new
+ 			}
+diff --git a/torrent_test.go b/torrent_test.go
+index d653791..5ee711c 100644
+--- a/torrent_test.go
++++ b/torrent_test.go
+@@ -246,3 +246,11 @@ func TestRelativeAvailabilityHaveNone(t *testing.T) {
+ 	tt.Drop()
+ 	tt.assertAllPiecesRelativeAvailabilityZero()
+ }
++
++func TestAppendMissingStringsSkipsRepeats(t *testing.T) {
++	qt.Check(t, qt.DeepEquals(
++		appendMissingStrings(
++			[]string{"http://existing"},
++			[]string{"http://a", "http://b", "http://a", "http://existing"}),
++		[]string{"http://existing", "http://a", "http://b"}))
++}

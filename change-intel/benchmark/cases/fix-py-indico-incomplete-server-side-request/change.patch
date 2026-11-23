@@ -1,0 +1,28 @@
+From 44540e70ab4e20a12f14ddba5218a33749a86736
+Subject: Improve private URL check (#7573)
+
+diff --git a/indico/util/network.py b/indico/util/network.py
+index b42892f..ac62049 100644
+--- a/indico/util/network.py
++++ b/indico/util/network.py
+@@ -21,6 +21,8 @@ def _is_private_ip(ip):
+ 
+ def is_private_url(url):
+     """Check if the provided URL points to a private IP address."""
++    if '\\' in url:
++        return True
+     hostname = urlsplit(url).hostname
+     if not hostname:
+         # invalid url, just consider it private to avoid failing noisly...
+diff --git a/indico/util/network_test.py b/indico/util/network_test.py
+index 826ab8e..a9d9bf5 100644
+--- a/indico/util/network_test.py
++++ b/indico/util/network_test.py
+@@ -14,6 +14,7 @@ from indico.util.network import (InsecureRequestError, is_private_url, make_vali
+ 
+ @pytest.mark.parametrize(('url', 'expected'), (
+     ('http://127.0.0.1', True),
++    ('http://127.0.0.1\\@1.1.1.1', True),
+     ('https://[::1]', True),
+     ('https://localhost', True),
+     ('http://192.168.0.12', True),

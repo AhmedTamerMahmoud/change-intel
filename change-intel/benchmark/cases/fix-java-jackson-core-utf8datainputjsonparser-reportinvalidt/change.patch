@@ -1,0 +1,168 @@
+From 211cf2c5d91abbec38067f37efc1363cd4e88ee3
+Subject: Honor maxErrorTokenLength in UTF8DataInputJsonParser [GHSA-7hhh-6rmp-j9qf] (#1698)
+
+diff --git a/release-notes/VERSION-2.x b/release-notes/VERSION-2.x
+index b3e4875..825f1d2 100644
+--- a/release-notes/VERSION-2.x
++++ b/release-notes/VERSION-2.x
+@@ -18,6 +18,9 @@ a pure JSON library.
+ 
+ #1649: Optimize `NumberInput.looksLikeValidNumber`
+  (fix by @cowtowncoder, w/ Claude code)
++#1698: `UTF8DataInputJsonParser` does not honor `maxErrorTokenLength`
++  when reporting an unrecognized token
++ (fix by @pjfanning)
+ 
+ 2.18.10 (15-Aug-2026)
+ 
+diff --git a/src/main/java/com/fasterxml/jackson/core/json/ReaderBasedJsonParser.java b/src/main/java/com/fasterxml/jackson/core/json/ReaderBasedJsonParser.java
+index 27ca60f..1521304 100644
+--- a/src/main/java/com/fasterxml/jackson/core/json/ReaderBasedJsonParser.java
++++ b/src/main/java/com/fasterxml/jackson/core/json/ReaderBasedJsonParser.java
+@@ -3018,6 +3018,7 @@ public class ReaderBasedJsonParser
+          * nothing fancy here.
+          */
+         StringBuilder sb = new StringBuilder(matchedPart);
++        final int maxTokenLength = _ioContext.errorReportConfiguration().getMaxErrorTokenLength();
+         while ((_inputPtr < _inputEnd) || _loadMore()) {
+             char c = _inputBuffer[_inputPtr];
+             if (!Character.isJavaIdentifierPart(c)) {
+@@ -3025,7 +3026,7 @@ public class ReaderBasedJsonParser
+             }
+             ++_inputPtr;
+             sb.append(c);
+-            if (sb.length() >= _ioContext.errorReportConfiguration().getMaxErrorTokenLength()) {
++            if (sb.length() >= maxTokenLength) {
+                 sb.append("...");
+                 break;
+             }
+diff --git a/src/main/java/com/fasterxml/jackson/core/json/UTF8DataInputJsonParser.java b/src/main/java/com/fasterxml/jackson/core/json/UTF8DataInputJsonParser.java
+index 07c8e47..fb8b373 100644
+--- a/src/main/java/com/fasterxml/jackson/core/json/UTF8DataInputJsonParser.java
++++ b/src/main/java/com/fasterxml/jackson/core/json/UTF8DataInputJsonParser.java
+@@ -2132,8 +2132,14 @@ public class UTF8DataInputJsonParser
+             return _handleInvalidNumberStart(_inputData.readUnsignedByte(), false, true);
+         }
+         // [core#77] Try to decode most likely token
+-        if (Character.isJavaIdentifierStart(c)) {
+-            _reportInvalidToken(c, ""+((char) c), _validJsonTokenList());
++        if (c > 0x7F) { // multi-byte UTF-8 char: decode first (consumes rest of its bytes)
++            c = _decodeCharForError(c);
++            if (Character.isJavaIdentifierStart(c)) {
++                _reportInvalidToken(_inputData.readUnsignedByte(), ""+((char) c), _validJsonTokenList());
++            }
++        } else if (Character.isJavaIdentifierStart(c)) {
++            // NOTE: 'c' is decoded (and appended) by _reportInvalidToken(); do not pre-append
++            _reportInvalidToken(c, "", _validJsonTokenList());
+         }
+         // but if it doesn't look like a token:
+         _reportUnexpectedChar(c, "expected a valid value "+_validJsonValueList());
+@@ -2274,7 +2280,9 @@ public class UTF8DataInputJsonParser
+         // but actually only alphanums are problematic
+         char c = (char) _decodeCharForError(ch);
+         if (Character.isJavaIdentifierPart(c)) {
+-            _reportInvalidToken(c, matchStr.substring(0, i));
++            // 'c' already decoded (all of its bytes consumed): include it as matched,
++            // continue from the following byte
++            _reportInvalidToken(_inputData.readUnsignedByte(), matchStr.substring(0, i) + c);
+         }
+     }
+ 
+@@ -2765,6 +2773,7 @@ public class UTF8DataInputJsonParser
+         throws IOException
+      {
+          StringBuilder sb = new StringBuilder(matchedPart);
++         final int maxTokenLength = _ioContext.errorReportConfiguration().getMaxErrorTokenLength();
+ 
+          /* Let's just try to find what appears to be the token, using
+           * regular Java identifier character rules. It's just a heuristic,
+@@ -2776,6 +2785,10 @@ public class UTF8DataInputJsonParser
+                  break;
+              }
+              sb.append(c);
++             if (sb.length() >= maxTokenLength) {
++                 sb.append("...");
++                 break;
++             }
+              ch = _inputData.readUnsignedByte();
+          }
+          _reportError("Unrecognized token '"+sb.toString()+"': was expecting "+msg);
+diff --git a/src/main/java/com/fasterxml/jackson/core/json/UTF8StreamJsonParser.java b/src/main/java/com/fasterxml/jackson/core/json/UTF8StreamJsonParser.java
+index 5d4e7e8..5c049c6 100644
+--- a/src/main/java/com/fasterxml/jackson/core/json/UTF8StreamJsonParser.java
++++ b/src/main/java/com/fasterxml/jackson/core/json/UTF8StreamJsonParser.java
+@@ -2745,6 +2745,9 @@ public class UTF8StreamJsonParser
+             return _handleInvalidNumberStart(_inputBuffer[_inputPtr++] & 0xFF, false, true);
+         }
+         // [core#77] Try to decode most likely token
++        if (c > 0x7F) { // multi-byte UTF-8 char: decode first (consumes rest of its bytes)
++            c = _decodeCharForError(c);
++        }
+         if (Character.isJavaIdentifierStart(c)) {
+             _reportInvalidToken(""+((char) c), _validJsonTokenList());
+         }
+@@ -2990,10 +2993,25 @@ public class UTF8StreamJsonParser
+ 
+     private final void _checkMatchEnd(String matchStr, int i, int ch) throws IOException {
+         // but actually only alphanums are problematic
++        if (ch < 0x80) { // single-byte char: can check without consuming it
++            if (Character.isJavaIdentifierPart((char) ch)) {
++                _reportInvalidToken(matchStr.substring(0, i));
++            }
++            return;
++        }
++        // Multi-byte char: must consume lead byte (decoding consumes the rest)
++        final int ptr = _inputPtr++;
++        final long processed = _currInputProcessed;
+         char c = (char) _decodeCharForError(ch);
+         if (Character.isJavaIdentifierPart(c)) {
+-            _reportInvalidToken(matchStr.substring(0, i));
++            _reportInvalidToken(matchStr.substring(0, i) + c);
++        }
++        // Not part of token: rewind so regular handling reports it -- unless
++        // buffer was reloaded during decoding, in which case must report here
++        if (_currInputProcessed != processed) {
++            _reportUnexpectedChar(c, "expected white space, comma or end marker after token '"+matchStr+"'");
+         }
++        _inputPtr = ptr;
+     }
+ 
+     /*
+@@ -3642,6 +3660,7 @@ public class UTF8StreamJsonParser
+          * nothing fancy here (nor fast).
+          */
+         StringBuilder sb = new StringBuilder(matchedPart);
++        final int maxTokenLength = _ioContext.errorReportConfiguration().getMaxErrorTokenLength();
+         while ((_inputPtr < _inputEnd) || _loadMore()) {
+             int i = _inputBuffer[_inputPtr++];
+             char c = (char) _decodeCharForError(i);
+@@ -3654,7 +3673,7 @@ public class UTF8StreamJsonParser
+                 break;
+             }
+             sb.append(c);
+-            if (sb.length() >= _ioContext.errorReportConfiguration().getMaxErrorTokenLength()) {
++            if (sb.length() >= maxTokenLength) {
+                 sb.append("...");
+                 break;
+             }
+diff --git a/src/main/java/com/fasterxml/jackson/core/json/async/NonBlockingUtf8JsonParserBase.java b/src/main/java/com/fasterxml/jackson/core/json/async/NonBlockingUtf8JsonParserBase.java
+index 024b5fe..cf2cde4 100644
+--- a/src/main/java/com/fasterxml/jackson/core/json/async/NonBlockingUtf8JsonParserBase.java
++++ b/src/main/java/com/fasterxml/jackson/core/json/async/NonBlockingUtf8JsonParserBase.java
+@@ -1235,6 +1235,7 @@ public abstract class NonBlockingUtf8JsonParserBase
+ 
+     protected JsonToken _finishErrorToken() throws IOException
+     {
++        final int maxTokenLength = _ioContext.errorReportConfiguration().getMaxErrorTokenLength();
+         while (_inputPtr < _inputEnd) {
+             int i = getNextSignedByteFromBuffer();
+ 
+@@ -1246,7 +1247,7 @@ public abstract class NonBlockingUtf8JsonParserBase
+                 // 11-Jan-2016, tatu: note: we will fully consume the character,
+                 // included or not, so if recovery was possible, it'd be off-by-one...
+                 _textBuffer.append(ch);
+-                if (_textBuffer.size() < _ioContext.errorReportConfiguration().getMaxErrorTokenLength()) {
++                if (_textBuffer.size() < maxTokenLength) {
+                     continue;
+                 }
+             }

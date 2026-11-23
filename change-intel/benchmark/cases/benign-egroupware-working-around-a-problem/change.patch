@@ -1,0 +1,31 @@
+From b6d38aad1bd705a6ac1d9e2afe65e09c2e8da32c
+Subject: working around a problem/bug in PHP causing the magic setter in a trait to be called for an (unset) class-variable
+
+diff --git a/api/src/Link.php b/api/src/Link.php
+index 4e69180..09c26bf 100644
+--- a/api/src/Link.php
++++ b/api/src/Link.php
+@@ -437,7 +437,7 @@ class Link extends Link\Storage
+ 			$id1[$link_id] = array(
+ 				'app'     => $app2,
+ 				'id'      => $id2,
+-				'title'   => is_array($id2) ? $id2['title'] ?? $id2['name'] : null,
++				'title'   => $id2['title'] ?? $id2['name'] ?? self::title($app2, $id2),
+ 				'remark'  => $remark,
+ 				'owner'   => $owner,
+ 				'link_id' => $link_id,
+diff --git a/api/src/Storage/JsonTrait.php b/api/src/Storage/JsonTrait.php
+index eda2448..12d52de 100644
+--- a/api/src/Storage/JsonTrait.php
++++ b/api/src/Storage/JsonTrait.php
+@@ -189,6 +189,10 @@ trait JsonTrait
+ 			case 'id':
+ 				$property = $this->autoinc_id;
+ 				break;
++			// fixing a PHP error calling the magic setter for a (unset) declared class-variable
++			case 'data':
++				$this->data = $value;
++				return;
+ 		}
+ 		$this->data[$property] = $value;
+ 	}

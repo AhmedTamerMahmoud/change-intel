@@ -1,0 +1,115 @@
+From 2fa042c44931b0a4ddd585d62b97a8a987efd6c6
+Subject: Fix XInclude hardening: block at resolver level (#33)
+
+diff --git a/src/main/java/eu/copernik/xml/factory/StockJdkProvider.java b/src/main/java/eu/copernik/xml/factory/StockJdkProvider.java
+index 05a237d..158f553 100644
+--- a/src/main/java/eu/copernik/xml/factory/StockJdkProvider.java
++++ b/src/main/java/eu/copernik/xml/factory/StockJdkProvider.java
+@@ -10,7 +10,9 @@ import static eu.copernik.xml.factory.JaxpSetters.setFeature;
+ import static eu.copernik.xml.factory.JaxpSetters.setProperty;
+ 
+ import javax.xml.XMLConstants;
++import javax.xml.parsers.DocumentBuilder;
+ import javax.xml.parsers.DocumentBuilderFactory;
++import javax.xml.parsers.ParserConfigurationException;
+ import javax.xml.parsers.SAXParserFactory;
+ import javax.xml.stream.XMLInputFactory;
+ import javax.xml.transform.TransformerFactory;
+@@ -18,6 +20,7 @@ import javax.xml.transform.sax.SAXTransformerFactory;
+ import javax.xml.validation.SchemaFactory;
+ import javax.xml.xpath.XPathFactory;
+ 
++import org.xml.sax.EntityResolver;
+ import org.xml.sax.XMLReader;
+ 
+ /**
+@@ -45,6 +48,33 @@ import org.xml.sax.XMLReader;
+  */
+ final class StockJdkProvider {
+ 
++    /**
++     * {@link DocumentBuilderFactory} wrapper that installs a deny-all {@link EntityResolver} on every
++     * {@link DocumentBuilder} produced.
++     *
++     * <p>Required because the Stock JDK's XInclude processor consults the parser's {@link EntityResolver}
++     * when resolving {@code xi:include} hrefs, but does not honour {@code ACCESS_EXTERNAL_*} attributes.
++     * The wrapper installs a {@link Resolvers.FallbackDenyResolver} on each {@link DocumentBuilder} so
++     * that XInclude fetches are blocked by default; callers that want to allow-list specific resources
++     * can override the resolver on the returned builder.</p>
++     */
++    private static final class HardeningDocumentBuilderFactory extends DelegatingDocumentBuilderFactory {
++
++        private final EntityResolver resolver;
++
++        HardeningDocumentBuilderFactory(final DocumentBuilderFactory delegate, final EntityResolver resolver) {
++            super(delegate);
++            this.resolver = resolver;
++        }
++
++        @Override
++        public DocumentBuilder newDocumentBuilder() throws ParserConfigurationException {
++            final DocumentBuilder builder = super.newDocumentBuilder();
++            builder.setEntityResolver(resolver);
++            return builder;
++        }
++    }
++
+     /**
+      * {@code jdk.xml.overrideDefaultParser}: pin to the JDK's bundled SAX parser; defense-in-depth against a sysprop swap to a third-party parser.
+      */
+@@ -70,7 +100,9 @@ final class StockJdkProvider {
+         // Defense-in-depth: already FSP-secure defaults, set explicitly so they are not relaxed via system property.
+         setAttribute(factory, XMLConstants.ACCESS_EXTERNAL_DTD, "");
+         setAttribute(factory, XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+-        return factory;
++        // Required: Stock JDK XInclude processor ignores ACCESS_EXTERNAL_*; a deny-all EntityResolver on every
++        // DocumentBuilder is the only way to block xi:include href resolution. Callers can override it to allow-list.
++        return new HardeningDocumentBuilderFactory(factory, new Resolvers.FallbackDenyResolver(null));
+     }
+ 
+     static SAXParserFactory configure(final SAXParserFactory factory) {
+@@ -92,6 +124,9 @@ final class StockJdkProvider {
+         // Defense-in-depth: already FSP-secure defaults, set explicitly so they are not relaxed via system property.
+         setProperty(reader, XMLConstants.ACCESS_EXTERNAL_DTD, "");
+         setProperty(reader, XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
++        // Required: Stock JDK XInclude processor ignores ACCESS_EXTERNAL_*; the deny-all EntityResolver is the only
++        // way to block xi:include href resolution. Callers can override it on the reader to allow-list.
++        reader.setEntityResolver(new Resolvers.FallbackDenyResolver(null));
+         return reader;
+     }
+ 
+diff --git a/src/main/java/eu/copernik/xml/factory/XmlFactories.java b/src/main/java/eu/copernik/xml/factory/XmlFactories.java
+index 034bce7..4c54ace 100644
+--- a/src/main/java/eu/copernik/xml/factory/XmlFactories.java
++++ b/src/main/java/eu/copernik/xml/factory/XmlFactories.java
+@@ -189,9 +189,11 @@ public final class XmlFactories {
+     /**
+      * Returns a fresh, hardened {@link DocumentBuilderFactory}.
+      *
+-     * <p>Beyond the three universal guarantees on {@link XmlFactories}, XInclude resolution is disabled. Calling
+-     * {@link DocumentBuilderFactory#setXIncludeAware(boolean) setXIncludeAware(true)} on the returned factory does not re-enable resolution; a parse that
+-     * encounters an {@code xi:include} element fails.</p>
++     * <p>Beyond the three universal guarantees on {@link XmlFactories}, XInclude resolution is denied by default.
++     * When {@link DocumentBuilderFactory#setXIncludeAware(boolean) setXIncludeAware(true)} is called on the returned
++     * factory, the parser will process {@code xi:include} elements but every external resource lookup is rejected.
++     * To permit specific trusted resources, install an {@link org.xml.sax.EntityResolver EntityResolver} on the
++     * {@link DocumentBuilder} that allow-lists them; any href the resolver does not explicitly allow stays blocked.</p>
+      *
+      * @return a hardened factory.
+      * @throws IllegalStateException if the underlying JAXP implementation is not recognised by any bundled hardening recipe, or if the matching recipe cannot
+@@ -204,9 +206,12 @@ public final class XmlFactories {
+     /**
+      * Returns a fresh, hardened {@link SAXParserFactory}.
+      *
+-     * <p>Beyond the three universal guarantees on {@link XmlFactories}, XInclude resolution is disabled. Calling
+-     * {@link SAXParserFactory#setXIncludeAware(boolean) setXIncludeAware(true)} on the returned factory does not re-enable resolution; a parse that encounters
+-     * an {@code xi:include} element fails.</p>
++     * <p>Beyond the three universal guarantees on {@link XmlFactories}, XInclude resolution is denied by default.
++     * When {@link SAXParserFactory#setXIncludeAware(boolean) setXIncludeAware(true)} is called on the returned
++     * factory, the parser will process {@code xi:include} elements but every external resource lookup is rejected.
++     * To permit specific trusted resources, install an {@link org.xml.sax.EntityResolver EntityResolver} on the
++     * {@link org.xml.sax.XMLReader} that allow-lists them; any href the resolver does not explicitly allow stays
++     * blocked.</p>
+      *
+      * @return a hardened factory.
+      * @throws IllegalStateException if the underlying JAXP implementation is not recognised by any bundled hardening recipe, or if the matching recipe cannot

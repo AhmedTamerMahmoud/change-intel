@@ -1,0 +1,49 @@
+From b03f0ed7e5be760eecc740fa53dd166b18ae9b23
+Subject: Reject unsupported ICC conversion channels
+
+diff --git a/src/ImageSharp/ColorProfiles/Icc/Calculators/ClutCalculator.cs b/src/ImageSharp/ColorProfiles/Icc/Calculators/ClutCalculator.cs
+index 82d475e..b33d7dd 100644
+--- a/src/ImageSharp/ColorProfiles/Icc/Calculators/ClutCalculator.cs
++++ b/src/ImageSharp/ColorProfiles/Icc/Calculators/ClutCalculator.cs
+@@ -42,6 +42,10 @@ internal class ClutCalculator : IVector4Calculator
+         Guard.NotNull(clut, nameof(clut));
+         Guard.MustBeGreaterThan(clut.InputChannelCount, 0, nameof(clut.InputChannelCount));
+         Guard.MustBeGreaterThan(clut.OutputChannelCount, 0, nameof(clut.OutputChannelCount));
++        if (clut.InputChannelCount > 4 || clut.OutputChannelCount > 4)
++        {
++            throw new InvalidIccProfileException("ICC conversion supports at most four input and output channels.");
++        }
+ 
+         this.inputCount = clut.InputChannelCount;
+         this.outputCount = clut.OutputChannelCount;
+diff --git a/src/ImageSharp/ColorProfiles/Icc/Calculators/LutEntryCalculator.cs b/src/ImageSharp/ColorProfiles/Icc/Calculators/LutEntryCalculator.cs
+index c97578e..08f957b 100644
+--- a/src/ImageSharp/ColorProfiles/Icc/Calculators/LutEntryCalculator.cs
++++ b/src/ImageSharp/ColorProfiles/Icc/Calculators/LutEntryCalculator.cs
+@@ -59,6 +59,11 @@ internal class LutEntryCalculator : IVector4Calculator
+ 
+     private void Init(IccLut[] inputCurve, IccLut[] outputCurve, IccClut clut, Matrix4x4 matrix)
+     {
++        if (inputCurve.Length > 4 || outputCurve.Length > 4)
++        {
++            throw new InvalidIccProfileException("ICC conversion supports at most four input and output channels.");
++        }
++
+         this.inputCurve = InitLut(inputCurve);
+         this.outputCurve = InitLut(outputCurve);
+         this.clutCalculator = new ClutCalculator(clut);
+diff --git a/src/ImageSharp/ColorProfiles/Icc/Calculators/TrcCalculator.cs b/src/ImageSharp/ColorProfiles/Icc/Calculators/TrcCalculator.cs
+index d2fc5d9..029be68 100644
+--- a/src/ImageSharp/ColorProfiles/Icc/Calculators/TrcCalculator.cs
++++ b/src/ImageSharp/ColorProfiles/Icc/Calculators/TrcCalculator.cs
+@@ -15,6 +15,10 @@ internal class TrcCalculator : IVector4Calculator
+     public TrcCalculator(IccTagDataEntry[] entries, bool inverted)
+     {
+         Guard.NotNull(entries, nameof(entries));
++        if (entries.Length > 4)
++        {
++            throw new InvalidIccProfileException("ICC conversion supports at most four tone response curves.");
++        }
+ 
+         this.calculators = new ISingleCalculator[entries.Length];
+         for (int i = 0; i < entries.Length; i++)

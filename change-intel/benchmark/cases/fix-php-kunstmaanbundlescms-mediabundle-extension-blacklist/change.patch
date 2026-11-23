@@ -1,0 +1,151 @@
+From 1bbdfdeac8e7e91506b1a9271360b9b68d7690d3
+Subject: Fix media extension blacklist bypass with mixed case extensions
+
+diff --git a/src/Kunstmaan/MediaBundle/DependencyInjection/Configuration.php b/src/Kunstmaan/MediaBundle/DependencyInjection/Configuration.php
+index dd0c95a..fdedbdb 100644
+--- a/src/Kunstmaan/MediaBundle/DependencyInjection/Configuration.php
++++ b/src/Kunstmaan/MediaBundle/DependencyInjection/Configuration.php
+@@ -32,7 +32,19 @@ class Configuration implements ConfigurationInterface
+                 ->end()
+                 ->booleanNode('enable_pdf_preview')->defaultFalse()->end()
+                 ->arrayNode('blacklisted_extensions')
+-                    ->defaultValue(['php', 'htaccess'])
++                    ->info('Files with one of these extensions are stored as .txt. Matched case-insensitively.')
++                    ->defaultValue([
++                        'php', 'php3', 'php4', 'php5', 'php6', 'php7', 'php8',
++                        'phps', 'phpt', 'pht', 'phtm', 'phtml', 'phar', 'inc',
++                        'htaccess', 'htpasswd', 'htgroup',
++                        'shtml', 'shtm', 'cgi', 'pl', 'py', 'rb', 'sh',
++                        'asp', 'aspx', 'ashx', 'asmx', 'ascx', 'jsp', 'jspx', 'cfm', 'cfml',
++                    ])
++                    ->prototype('scalar')->end()
++                ->end()
++                ->arrayNode('allowed_extensions')
++                    ->info('Optional strict allow-list of media extensions. When empty (default) only the blacklist is applied.')
++                    ->defaultValue([])
+                     ->prototype('scalar')->end()
+                 ->end()
+                 ->scalarNode('web_root')
+diff --git a/src/Kunstmaan/MediaBundle/DependencyInjection/KunstmaanMediaExtension.php b/src/Kunstmaan/MediaBundle/DependencyInjection/KunstmaanMediaExtension.php
+index c1945eb..ad1d96e 100644
+--- a/src/Kunstmaan/MediaBundle/DependencyInjection/KunstmaanMediaExtension.php
++++ b/src/Kunstmaan/MediaBundle/DependencyInjection/KunstmaanMediaExtension.php
+@@ -32,6 +32,7 @@ class KunstmaanMediaExtension extends Extension implements PrependExtensionInter
+         $container->setParameter('kunstmaan_media.remote_video', $config['remote_video']);
+         $container->setParameter('kunstmaan_media.enable_pdf_preview', $config['enable_pdf_preview']);
+         $container->setParameter('kunstmaan_media.blacklisted_extensions', $config['blacklisted_extensions']);
++        $container->setParameter('kunstmaan_media.allowed_extensions', $config['allowed_extensions']);
+         $container->setParameter('kunstmaan_media.web_root', $config['web_root']);
+         $container->setParameter('kunstmaan_media.full_media_path', $config['web_root'] . '%kunstmaan_media.media_path%');
+         $container->setParameter('kunstmaan_media.cropping_views', $config['cropping_views']);
+diff --git a/src/Kunstmaan/MediaBundle/Helper/File/FileHandler.php b/src/Kunstmaan/MediaBundle/Helper/File/FileHandler.php
+index 5b45e5c..823a515 100644
+--- a/src/Kunstmaan/MediaBundle/Helper/File/FileHandler.php
++++ b/src/Kunstmaan/MediaBundle/Helper/File/FileHandler.php
+@@ -41,6 +41,14 @@ class FileHandler extends AbstractMediaHandler
+      */
+     private $blacklistedExtensions = [];
+ 
++    /**
++     * When not empty this acts as a strict allow list, files with an extension that is not in this
++     * list will be converted to txt.
++     *
++     * @var array
++     */
++    private $allowedExtensions = [];
++
+     /**
+      * @var SlugifierInterface
+      */
+@@ -69,6 +77,14 @@ class FileHandler extends AbstractMediaHandler
+         $this->blacklistedExtensions = $blacklistedExtensions;
+     }
+ 
++    /**
++     * Inject the allowed extensions, when empty only the blacklist is applied.
++     */
++    public function setAllowedExtensions(array $allowedExtensions)
++    {
++        $this->allowedExtensions = $allowedExtensions;
++    }
++
+     /**
+      * Inject the path used in media urls.
+      *
+@@ -281,23 +297,48 @@ class FileHandler extends AbstractMediaHandler
+         $filename = $media->getOriginalFilename();
+         $filename = str_replace(['/', '\\', '%'], '', $filename);
+ 
+-        if (!empty($this->blacklistedExtensions)) {
+-            $filename = preg_replace('/\.(' . implode('|', $this->blacklistedExtensions) . ')$/', '.txt', $filename);
++        $parts = pathinfo($filename);
++        $basename = $this->slugifier->slugify($parts['filename']);
++
++        if (!\array_key_exists('extension', $parts)) {
++            return sprintf('%s/%s', $media->getUuid(), $basename);
+         }
+ 
+-        $parts = pathinfo($filename);
+-        $filename = $this->slugifier->slugify($parts['filename']);
+-        if (\array_key_exists('extension', $parts)) {
+-            $filename .= '.' . strtolower($parts['extension']);
++        // Normalise the extension before checking it. The file is always stored with a lowercased
++        // extension, so checking the extension as-is would let "shell.pHp" through the blacklist
++        // and still write it to disk as "shell.php".
++        $extension = strtolower($parts['extension']);
++
++        if (!$this->isAllowedExtension($extension)) {
++            $extension = 'txt';
+         }
+ 
+         return sprintf(
+-            '%s/%s',
++            '%s/%s.%s',
+             $media->getUuid(),
+-            $filename
++            $basename,
++            $extension
+         );
+     }
+ 
++    /**
++     * @param string $extension A lowercased file extension
++     */
++    private function isAllowedExtension(string $extension): bool
++    {
++        // The blacklist is applied even when an allow list is configured, so a project can never
++        // accidentally re-enable an executable extension through the allow list.
++        if (\in_array($extension, array_map('strtolower', $this->blacklistedExtensions), true)) {
++            return false;
++        }
++
++        if ([] === $this->allowedExtensions) {
++            return true;
++        }
++
++        return \in_array($extension, array_map('strtolower', $this->allowedExtensions), true);
++    }
++
+     private function getFileFolderPath(Media $media): string
+     {
+         $uuid = (string) $media->getUuid();
+diff --git a/src/Kunstmaan/MediaBundle/Resources/config/handlers.yml b/src/Kunstmaan/MediaBundle/Resources/config/handlers.yml
+index 9dfdb3e..f68fe5b 100644
+--- a/src/Kunstmaan/MediaBundle/Resources/config/handlers.yml
++++ b/src/Kunstmaan/MediaBundle/Resources/config/handlers.yml
+@@ -27,6 +27,7 @@ services:
+             - [ setFileSystem, [ '@kunstmaan_media.filesystem' ] ]
+             - [ setMediaPath, [ '%kunstmaan_media.media_path%' ] ]
+             - [ setBlacklistedExtensions, [ '%kunstmaan_media.blacklisted_extensions%' ] ]
++            - [ setAllowedExtensions, [ '%kunstmaan_media.allowed_extensions%' ] ]
+             - [ setSlugifier, ['@kunstmaan_utilities.slugifier']]
+         tags:
+             -  { name: 'kunstmaan_media.media_handler' }
+@@ -38,6 +39,7 @@ services:
+             - [ setFileSystem, [ '@kunstmaan_media.filesystem' ] ]
+             - [ setMediaPath, [ '%kunstmaan_media.media_path%' ] ]
+             - [ setBlacklistedExtensions, [ '%kunstmaan_media.blacklisted_extensions%' ] ]
++            - [ setAllowedExtensions, [ '%kunstmaan_media.allowed_extensions%' ] ]
+             - [ setSlugifier, ['@kunstmaan_utilities.slugifier']]
+         tags:
+             -  { name: 'kunstmaan_media.media_handler' }

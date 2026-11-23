@@ -1,0 +1,23 @@
+From 61af6e1e69710c5ca13cfbaaaa1bc11bc763a8a9
+Subject: Fix IsSafeURL panic on short URLs (GHSA-cv23-7vc5-jfh7)
+
+diff --git a/parser/parser.go b/parser/parser.go
+index 43f2136..ce36f7c 100644
+--- a/parser/parser.go
++++ b/parser/parser.go
+@@ -786,8 +786,13 @@ func IsSafeURL(url []byte) bool {
+ 	nLink := len(url)
+ 	for _, path := range Paths {
+ 		nPath := len(path)
+-		linkPrefix := url[:nPath]
+-		if nLink >= nPath && bytes.Equal(linkPrefix, path) {
++		// Length must be checked before slicing; short urls (empty, ".", "..")
++		// are shorter than some path prefixes and would panic on url[:nPath].
++		// See GHSA-cv23-7vc5-jfh7.
++		if nLink < nPath {
++			continue
++		}
++		if bytes.Equal(url[:nPath], path) {
+ 			if nLink == nPath {
+ 				return true
+ 			} else if IsAlnum(url[nPath]) {

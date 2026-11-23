@@ -1,0 +1,103 @@
+From 59dae25a369b3d4ad485d75a56b52495318e27c3
+Subject: DEV-2569: Fix rauc info error on streaming w/o connectivity (#103)
+
+diff --git a/app/configuration/bundle_rauc.go b/app/configuration/bundle_rauc.go
+index 067b043..3bd3dfa 100644
+--- a/app/configuration/bundle_rauc.go
++++ b/app/configuration/bundle_rauc.go
+@@ -96,7 +96,8 @@ func (r RaucBundle) Execute(ctx context.Context, service *Service) error {
+ 	}
+ 
+ 	// if no errors where return, but raucPath is empty, we can assume that the bundle is already installed
+-	// and we can return without doing anything. This only happens for non-streaming installations
++	// (file download) or that we do not have connectivity to the config endpoint (streaming). In these cases
++	// we should return without doing anything
+ 	if raucPath == "" {
+ 		return nil
+ 	}
+@@ -309,6 +310,11 @@ func downloadRaucBundle(ctx context.Context, service *Service, raucPath, raucDow
+ }
+ 
+ func generateStreamingURL(service *Service, raucBundle string) (string, error) {
++	// do not generate the streaming url if config endpoint is unavailable
++	if service.IsConfigEndpointUnreachable() {
++		return "", nil
++	}
++
+ 	filePath := path.Join(fileManagerPublicAPIPath, raucBundle)
+ 	return service.urlSigner.SignURL(filePath)
+ }
+diff --git a/app/configuration/bundle_rauc_test.go b/app/configuration/bundle_rauc_test.go
+index 22c4a18..c2d8c43 100644
+--- a/app/configuration/bundle_rauc_test.go
++++ b/app/configuration/bundle_rauc_test.go
+@@ -1,13 +1,38 @@
+ package configuration
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"testing"
+ 
++	"go.qbee.io/agent/app/api"
+ 	"go.qbee.io/agent/app/image"
+ 	"go.qbee.io/agent/app/utils/assert"
+ )
+ 
++func Test_Should_Generate_Rauc_Path(t *testing.T) {
++	apiClient, _ := api.NewMockedClient()
++	appDir := t.TempDir()
++	cacheDir := t.TempDir()
++
++	service := New(apiClient, appDir, cacheDir)
++	service.configEndpointUnreachable = false
++	service.WithURLSigner(new(mockURLSigner))
++
++	raucBundle := RaucBundle{
++		RaucBundle: "/path/to/bundle.raucb",
++	}
++
++	raucPath, err := raucBundle.resolveRaucPath(context.Background(), service)
++	assert.NoError(t, err)
++	assert.True(t, raucPath != "")
++
++	service.configEndpointUnreachable = true
++	raucPath, err = raucBundle.resolveRaucPath(context.Background(), service)
++	assert.NoError(t, err)
++	assert.True(t, raucPath == "")
++}
++
+ func Test_IsCompatible(t *testing.T) {
+ 
+ 	var testCases = []struct {
+diff --git a/app/configuration/service.go b/app/configuration/service.go
+index 7ec4765..77c8cc9 100644
+--- a/app/configuration/service.go
++++ b/app/configuration/service.go
+@@ -78,6 +78,9 @@ type Service struct {
+ 
+ 	// firstRun is true if the agent is running for the first time after startup
+ 	firstRunRetryCounter int
++
++	// configEndpointUnreachable is true if the config endpoint is unreachable
++	configEndpointUnreachable bool
+ }
+ 
+ // New returns a new instance of configuration Service.
+@@ -486,6 +489,7 @@ func (srv *Service) Get(ctx context.Context) (*CommittedConfig, error) {
+ 		}
+ 
+ 		log.Warnf("failed to get config from API: %v", err)
++		srv.configEndpointUnreachable = true
+ 
+ 		return cfg, nil
+ 	}
+@@ -539,3 +543,8 @@ func (srv *Service) loadConfig(cfg *CommittedConfig) error {
+ 
+ 	return nil
+ }
++
++// IsConfigEndpointUnreachable returns true if the configuration endpoint is unreachable.
++func (srv *Service) IsConfigEndpointUnreachable() bool {
++	return srv.configEndpointUnreachable
++}

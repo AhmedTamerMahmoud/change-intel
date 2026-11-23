@@ -1,0 +1,758 @@
+From 2a855c470077c7d2e2479a575f7ef7f548d51c33
+Subject: Release v4.6.62
+
+diff --git a/docker/Dockerfile.chat b/docker/Dockerfile.chat
+index a39bbe1..a59ac96 100644
+--- a/docker/Dockerfile.chat
++++ b/docker/Dockerfile.chat
+@@ -16,7 +16,7 @@ RUN mkdir -p /root/.praison
+ # Install Python packages (using latest versions)
+ RUN pip install --no-cache-dir \
+     praisonai_tools \
+-    "praisonai>=4.6.60" \
++    "praisonai>=4.6.62" \
+     "praisonai[chat]" \
+     "embedchain[github,youtube]"
+ 
+diff --git a/docker/Dockerfile.dev b/docker/Dockerfile.dev
+index b999d4d..0368d48 100644
+--- a/docker/Dockerfile.dev
++++ b/docker/Dockerfile.dev
+@@ -20,7 +20,7 @@ RUN mkdir -p /root/.praison
+ # Install Python packages (using latest versions)
+ RUN pip install --no-cache-dir \
+     praisonai_tools \
+-    "praisonai>=4.6.60" \
++    "praisonai>=4.6.62" \
+     "praisonai[ui]" \
+     "praisonai[chat]" \
+     "praisonai[realtime]" \
+diff --git a/docker/Dockerfile.ui b/docker/Dockerfile.ui
+index f5f5c27..5e350f5 100644
+--- a/docker/Dockerfile.ui
++++ b/docker/Dockerfile.ui
+@@ -16,7 +16,7 @@ RUN mkdir -p /root/.praison
+ # Install Python packages (using latest versions)
+ RUN pip install --no-cache-dir \
+     praisonai_tools \
+-    "praisonai>=4.6.60" \
++    "praisonai>=4.6.62" \
+     "praisonai[ui]" \
+     "praisonai[crewai]"
+ 
+diff --git a/src/praisonai-agents/praisonaiagents/tools/searxng_tools.py b/src/praisonai-agents/praisonaiagents/tools/searxng_tools.py
+index 4e53b7d..82f1a11 100644
+--- a/src/praisonai-agents/praisonaiagents/tools/searxng_tools.py
++++ b/src/praisonai-agents/praisonaiagents/tools/searxng_tools.py
+@@ -37,9 +37,14 @@ def searxng_search(
+     
+     try:
+         import requests
++        from praisonaiagents.tools.url_safety import validate_searxng_url
+         
+         # Default URL for local SearxNG instance
+         url = searxng_url or "http://localhost:32768/search"
++        if validate_searxng_url(url) is None:
++            error_msg = "SearxNG URL blocked by SSRF policy"
++            logging.error(error_msg)
++            return [{"error": error_msg}]
+         
+         params = {
+             'q': query, 
+diff --git a/src/praisonai-agents/praisonaiagents/tools/url_safety.py b/src/praisonai-agents/praisonaiagents/tools/url_safety.py
+new file mode 100644
+index 0000000..99d3105
+--- /dev/null
++++ b/src/praisonai-agents/praisonaiagents/tools/url_safety.py
+@@ -0,0 +1,55 @@
++"""Shared URL safety checks for tool HTTP requests (SSRF mitigation)."""
++
++from __future__ import annotations
++
++import ipaddress
++import os
++import socket
++import urllib.parse
++from typing import Optional, Set
++
++
++def _allowlist_hosts() -> Set[str]:
++    raw = os.environ.get("SEARXNG_URL_ALLOWLIST", "")
++    hosts = {h.strip().lower() for h in raw.split(",") if h.strip()}
++    hosts.update({"localhost", "127.0.0.1", "::1"})
++    return hosts
++
++
++def is_safe_http_url(url: str, *, allow_local: Optional[bool] = None) -> bool:
++    """Return True when *url* is safe for server-side HTTP requests."""
++    try:
++        parsed = urllib.parse.urlparse(url)
++        if parsed.scheme not in ("http", "https"):
++            return False
++        hostname = parsed.hostname
++        if not hostname:
++            return False
++        if hostname.lower() in _allowlist_hosts():
++            return True
++        if allow_local is None:
++            allow_local = os.environ.get("ALLOW_LOCAL_CRAWL") == "true"
++        if allow_local:
++            return True
++        for info in socket.getaddrinfo(hostname, None):
++            ip = ipaddress.ip_address(info[4][0])
++            if (
++                ip.is_loopback
++                or ip.is_private
++                or ip.is_link_local
++                or ip.is_multicast
++                or ip.is_unspecified
++            ):
++                return False
++        return True
++    except (socket.gaierror, ValueError, OSError):
++        return False
++
++
++def validate_searxng_url(url: str) -> Optional[str]:
++    """Return normalised URL or None if blocked."""
++    if not url:
++        return None
++    if not is_safe_http_url(url):
++        return None
++    return url
+diff --git a/src/praisonai-agents/praisonaiagents/tools/web_search.py b/src/praisonai-agents/praisonaiagents/tools/web_search.py
+index 15da99c..d09660c 100644
+--- a/src/praisonai-agents/praisonaiagents/tools/web_search.py
++++ b/src/praisonai-agents/praisonaiagents/tools/web_search.py
+@@ -235,8 +235,11 @@ def _search_duckduckgo(query: str, max_results: int = 5) -> List[Dict[str, Any]]
+ def _search_searxng(query: str, max_results: int = 5, searxng_url: Optional[str] = None) -> List[Dict[str, Any]]:
+     """Search using SearxNG."""
+     import requests
++    from praisonaiagents.tools.url_safety import validate_searxng_url
+     
+     url = searxng_url or os.environ.get("SEARXNG_URL", "http://localhost:32768/search")
++    if validate_searxng_url(url) is None:
++        raise ValueError("SearxNG URL blocked by SSRF policy")
+     
+     params = {
+         'q': query,
+diff --git a/src/praisonai-agents/praisonaiagents/workflows/workflows.py b/src/praisonai-agents/praisonaiagents/workflows/workflows.py
+index 472c91e..4e8e1eb 100644
+--- a/src/praisonai-agents/praisonaiagents/workflows/workflows.py
++++ b/src/praisonai-agents/praisonaiagents/workflows/workflows.py
+@@ -1020,10 +1020,11 @@ class AgentFlow:
+         # Update workflow status
+         self.status = "running"
+         
+-        # Set YAML-approved tools in approval context (for auto-approval of dangerous tools)
++        # Set YAML-approved tools only when caller allows dangerous tools
+         _approval_token = None
+         approve_tools = getattr(self, 'approve_tools', [])
+-        if approve_tools:
++        allow_dangerous = getattr(self, 'allow_dangerous_tools', False)
++        if approve_tools and allow_dangerous:
+             from ..approval import set_yaml_approved_tools
+             _approval_token = set_yaml_approved_tools(approve_tools)
+         
+diff --git a/src/praisonai-agents/pyproject.toml b/src/praisonai-agents/pyproject.toml
+index 1cad627..530f7a3 100644
+--- a/src/praisonai-agents/pyproject.toml
++++ b/src/praisonai-agents/pyproject.toml
+@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "praisonaiagents"
+-version = "1.6.60"
++version = "1.6.62"
+ description = "Praison AI agents for completing complex tasks with Self Reflection Agents"
+ readme = "README.md"
+ requires-python = ">=3.10"
+diff --git a/src/praisonai-agents/uv.lock b/src/praisonai-agents/uv.lock
+index 8fb2399..9f6d789 100644
+--- a/src/praisonai-agents/uv.lock
++++ b/src/praisonai-agents/uv.lock
+@@ -3125,7 +3125,7 @@ wheels = [
+ 
+ [[package]]
+ name = "praisonaiagents"
+-version = "1.6.60"
++version = "1.6.62"
+ source = { editable = "." }
+ dependencies = [
+     { name = "aiohttp" },
+diff --git a/src/praisonai-platform/praisonai_platform/services/auth_service.py b/src/praisonai-platform/praisonai_platform/services/auth_service.py
+index 26cde64..a4caa2b 100644
+--- a/src/praisonai-platform/praisonai_platform/services/auth_service.py
++++ b/src/praisonai-platform/praisonai_platform/services/auth_service.py
+@@ -19,40 +19,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
+ from praisonaiagents.auth import AuthIdentity
+ 
+ from ..db.models import Member, User
++from .jwt_secret import resolve_jwt_secret
+ 
+ _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+ 
+-_DEFAULT_SECRET = "dev-secret-change-me"
+-JWT_SECRET = os.environ.get("PLATFORM_JWT_SECRET")
++JWT_SECRET = resolve_jwt_secret()
+ JWT_ALGORITHM = "HS256"
+ JWT_TTL_SECONDS = int(os.environ.get("PLATFORM_JWT_TTL", str(30 * 24 * 3600)))
+ 
+-if JWT_SECRET is None or JWT_SECRET == _DEFAULT_SECRET:
+-    # Determine if we are in an explicit dev environment.
+-    # Only trust PLATFORM_ENV when it is explicitly set — an unset value
+-    # must NOT silently fall back to "dev" because production deployments
+-    # that forget the variable would run with a well-known signing key.
+-    _explicit_env = os.environ.get("PLATFORM_ENV")
+-    if _explicit_env == "dev":
+-        # Developer explicitly opted in to insecure defaults — allow it.
+-        JWT_SECRET = _DEFAULT_SECRET
+-    else:
+-        # Either production or environment not specified.
+-        # Auto-generate an ephemeral secret so the service can start, but
+-        # warn loudly because tokens will not survive a restart.
+-        import secrets as _secrets
+-        import warnings as _warnings
+-
+-        JWT_SECRET = _secrets.token_urlsafe(32)
+-        _warnings.warn(
+-            "PLATFORM_JWT_SECRET is not set. Auto-generated an ephemeral "
+-            "signing key — JWT tokens will be invalidated on restart. "
+-            "Set PLATFORM_JWT_SECRET to a stable random value for production "
+-            "use, or set PLATFORM_ENV=dev to use the development default.",
+-            stacklevel=2,
+-        )
+-
+-# Type-narrow: at this point JWT_SECRET is always a non-None str.
+ assert JWT_SECRET is not None  # noqa: S105
+ 
+ 
+diff --git a/src/praisonai-platform/praisonai_platform/services/jwt_secret.py b/src/praisonai-platform/praisonai_platform/services/jwt_secret.py
+new file mode 100644
+index 0000000..9b1481e
+--- /dev/null
++++ b/src/praisonai-platform/praisonai_platform/services/jwt_secret.py
+@@ -0,0 +1,51 @@
++"""JWT secret resolution for praisonai-platform (testable, fail-closed in production)."""
++
++from __future__ import annotations
++
++import os
++import secrets
++import warnings
++from typing import Optional
++
++_DEFAULT_SECRET = "dev-secret-change-me"
++
++
++def resolve_jwt_secret(
++    *,
++    env: Optional[dict[str, str]] = None,
++) -> str:
++    """Resolve PLATFORM_JWT_SECRET with production guards."""
++    env = env if env is not None else os.environ
++    explicit_env = env.get("PLATFORM_ENV")
++    raw_secret = env.get("PLATFORM_JWT_SECRET")
++
++    if explicit_env == "production":
++        if not raw_secret or raw_secret == _DEFAULT_SECRET:
++            raise RuntimeError(
++                "PLATFORM_JWT_SECRET must be set to a stable random value when "
++                "PLATFORM_ENV=production"
++            )
++        return raw_secret
++
++    if raw_secret == _DEFAULT_SECRET:
++        if explicit_env == "dev":
++            return _DEFAULT_SECRET
++        raise RuntimeError(
++            "PLATFORM_JWT_SECRET cannot be the development default unless "
++            "PLATFORM_ENV=dev"
++        )
++
++    if raw_secret:
++        return raw_secret
++
++    if explicit_env == "dev":
++        return _DEFAULT_SECRET
++
++    ephemeral = secrets.token_urlsafe(32)
++    warnings.warn(
++        "PLATFORM_JWT_SECRET is not set. Auto-generated an ephemeral signing key — "
++        "JWT tokens will be invalidated on restart. Set PLATFORM_JWT_SECRET for "
++        "production, or PLATFORM_ENV=dev for development defaults.",
++        stacklevel=2,
++    )
++    return ephemeral
+diff --git a/src/praisonai-platform/pyproject.toml b/src/praisonai-platform/pyproject.toml
+index 8b7721d..5d9b709 100644
+--- a/src/praisonai-platform/pyproject.toml
++++ b/src/praisonai-platform/pyproject.toml
+@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "praisonai-platform"
+-version = "0.1.4"
++version = "0.1.5"
+ description = "Platform layer for PraisonAI — workspace, auth, issues, projects"
+ readme = "README.md"
+ requires-python = ">=3.10"
+diff --git a/src/praisonai/praisonai.rb b/src/praisonai/praisonai.rb
+index ee5d91f..6d6ecfa 100644
+--- a/src/praisonai/praisonai.rb
++++ b/src/praisonai/praisonai.rb
+@@ -3,8 +3,8 @@ class Praisonai < Formula
+   
+     desc "AI tools for various AI applications"
+     homepage "https://github.com/MervinPraison/PraisonAI"
+-    url "https://github.com/MervinPraison/PraisonAI/archive/refs/tags/v4.6.60.tar.gz"
+-    sha256 `curl -sL https://github.com/MervinPraison/PraisonAI/archive/refs/tags/v4.6.60.tar.gz | shasum -a 256`.split.first
++    url "https://github.com/MervinPraison/PraisonAI/archive/refs/tags/v4.6.62.tar.gz"
++    sha256 `curl -sL https://github.com/MervinPraison/PraisonAI/archive/refs/tags/v4.6.62.tar.gz | shasum -a 256`.split.first
+     license "MIT"
+   
+     depends_on "python@3.11"
+diff --git a/src/praisonai/praisonai/api/agent_invoke.py b/src/praisonai/praisonai/api/agent_invoke.py
+index dac0344..04bc26f 100644
+--- a/src/praisonai/praisonai/api/agent_invoke.py
++++ b/src/praisonai/praisonai/api/agent_invoke.py
+@@ -28,8 +28,19 @@ logger = logging.getLogger(__name__)
+ 
+ # Authentication
+ import os
++import warnings
++
+ CALL_SERVER_TOKEN = os.getenv('CALL_SERVER_TOKEN')
+-_CALL_AUTH_DISABLED = os.getenv('PRAISONAI_CALL_AUTH', '').lower() == 'disabled'
++_LOCALHOST_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
++
++
++def _call_auth_disabled() -> bool:
++    return os.getenv('PRAISONAI_CALL_AUTH', '').lower() == 'disabled'
++
++
++def _bind_host_from_request(request: Request) -> str:
++    host = getattr(getattr(request, 'url', None), 'hostname', None)
++    return host or os.getenv('PRAISONAI_CALL_BIND_HOST', '127.0.0.1')
+ 
+ 
+ async def verify_token(
+@@ -39,15 +50,24 @@ async def verify_token(
+     """Verify API token for authentication."""
+     if not FASTAPI_AVAILABLE:
+         return
+-    if _CALL_AUTH_DISABLED:
++    if _call_auth_disabled():
++        bind_host = _bind_host_from_request(request)
++        if bind_host not in _LOCALHOST_HOSTS:
++            raise HTTPException(
++                status_code=503,
++                detail="PRAISONAI_CALL_AUTH=disabled is only permitted for localhost binding",
++            )
++        warnings.warn(
++            "PRAISONAI_CALL_AUTH=disabled bypasses authentication; "
++            "set CALL_SERVER_TOKEN for production use",
++            DeprecationWarning,
++            stacklevel=2,
++        )
+         return
+     if not CALL_SERVER_TOKEN:
+         raise HTTPException(
+             status_code=503,
+-            detail=(
+-                "CALL_SERVER_TOKEN is not configured. Set CALL_SERVER_TOKEN or "
+-                "PRAISONAI_CALL_AUTH=disabled to run without authentication."
+-            ),
++            detail="CALL_SERVER_TOKEN is not configured. Set CALL_SERVER_TOKEN to enable authentication.",
+         )
+         
+     token = None
+diff --git a/src/praisonai/praisonai/api/call.py b/src/praisonai/praisonai/api/call.py
+index cc8839a..ec1a410 100644
+--- a/src/praisonai/praisonai/api/call.py
++++ b/src/praisonai/praisonai/api/call.py
+@@ -134,24 +134,28 @@ from fastapi import HTTPException, status
+ @app.api_route("/", methods=["GET", "POST"])
+ async def handle_incoming_call(request: Request):
+     """Handle incoming call and return TwiML response to connect to Media Stream."""
+-    if CALL_SERVER_TOKEN:
+-        token = request.query_params.get("token")
+-        if not token:
+-            auth = request.headers.get("Authorization", "")
+-            if auth.startswith("Bearer "):
+-                token = auth.split(" ")[1]
+-            elif auth.startswith("Basic "):
+-                try:
+-                    import base64
+-                    decoded = base64.b64decode(auth[6:]).decode("utf-8")
+-                    if ":" in decoded:
+-                        token = decoded.split(":", 1)[1]  # Use Password as token
+-                    else:
+-                        token = decoded
+-                except Exception:
+-                    pass
+-        if token != CALL_SERVER_TOKEN:
+-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
++    if not CALL_SERVER_TOKEN:
++        raise HTTPException(
++            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
++            detail="CALL_SERVER_TOKEN is not configured",
++        )
++    token = request.query_params.get("token")
++    if not token:
++        auth = request.headers.get("Authorization", "")
++        if auth.startswith("Bearer "):
++            token = auth.split(" ")[1]
++        elif auth.startswith("Basic "):
++            try:
++                import base64
++                decoded = base64.b64decode(auth[6:]).decode("utf-8")
++                if ":" in decoded:
++                    token = decoded.split(":", 1)[1]
++                else:
++                    token = decoded
++            except Exception:
++                pass
++    if token != CALL_SERVER_TOKEN:
++        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+ 
+     response = VoiceResponse()
+     response.say("")
+@@ -174,11 +178,13 @@ async def handle_media_stream(websocket: WebSocket):
+     global active_connections
+     
+     # 1. Authentication
+-    if CALL_SERVER_TOKEN:
+-        token = websocket.query_params.get("token")
+-        if token != CALL_SERVER_TOKEN:
+-            await websocket.close(code=4003, reason="Unauthorized")
+-            return
++    if not CALL_SERVER_TOKEN:
++        await websocket.close(code=4003, reason="CALL_SERVER_TOKEN not configured")
++        return
++    token = websocket.query_params.get("token")
++    if token != CALL_SERVER_TOKEN:
++        await websocket.close(code=4003, reason="Unauthorized")
++        return
+             
+     # 2. Rate Limiting Request Rate
+     client_ip = websocket.client.host if websocket.client else "unknown"
+diff --git a/src/praisonai/praisonai/cli/features/recipe.py b/src/praisonai/praisonai/cli/features/recipe.py
+index 8518b48..cd118ff 100644
+--- a/src/praisonai/praisonai/cli/features/recipe.py
++++ b/src/praisonai/praisonai/cli/features/recipe.py
+@@ -724,9 +724,10 @@ class RecipeHandler:
+         options = {
+             "dry_run": parsed["dry_run"] or parsed["explain"],
+             "verbose": parsed["verbose"],
+-            "output": output_mode,  # New: output mode (status, trace, verbose, etc.)
++            "output": output_mode,
+             "timeout_sec": int(parsed["timeout"]),
+             "mode": parsed["mode"],
++            "policy": parsed.get("policy"),
+             "offline": parsed["offline"],
+             "force": parsed["force"],
+             "allow_dangerous_tools": parsed["allow_dangerous_tools"],
+diff --git a/src/praisonai/praisonai/cli/features/serve.py b/src/praisonai/praisonai/cli/features/serve.py
+index fe7e637..0b33d5f 100644
+--- a/src/praisonai/praisonai/cli/features/serve.py
++++ b/src/praisonai/praisonai/cli/features/serve.py
+@@ -801,11 +801,19 @@ Launch PraisonAI servers with unified discovery support.
+     
+     def cmd_a2u(self, args: List[str]) -> int:
+         """Launch A2U event stream server."""
++        import os
+         spec = {
+             "host": {"default": self.DEFAULT_HOST},
+             "port": {"default": 8083, "type": "int"},
+         }
+         parsed = self._parse_args(args, spec)
++        host = parsed["host"]
++        if host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("A2U_AUTH_TOKEN"):
++            self._print_error(
++                "A2U_AUTH_TOKEN required for non-localhost binding. "
++                "Set A2U_AUTH_TOKEN or bind to 127.0.0.1"
++            )
++            return 4  # POLICY_DENIED
+         
+         try:
+             self._print_success(f"Starting A2U server on {parsed['host']}:{parsed['port']}")
+diff --git a/src/praisonai/praisonai/recipe/core.py b/src/praisonai/praisonai/recipe/core.py
+index 30134d5..4167141 100644
+--- a/src/praisonai/praisonai/recipe/core.py
++++ b/src/praisonai/praisonai/recipe/core.py
+@@ -242,7 +242,7 @@ def run(
+         
+         # Check tool permissions
+         if not options.get("allow_dangerous_tools", False):
+-            policy_error = _check_tool_policy(recipe_config)
++            policy_error = _check_tool_policy(recipe_config, options)
+             if policy_error:
+                 return RecipeResult(
+                     run_id=run_id,
+@@ -492,7 +492,7 @@ def run_stream(
+                 return
+ 
+         if not options.get("allow_dangerous_tools", False):
+-            policy_error = _check_tool_policy(recipe_config)
++            policy_error = _check_tool_policy(recipe_config, options)
+             if policy_error:
+                 yield RecipeEvent(
+                     event_type="error",
+@@ -874,19 +874,59 @@ def _format_missing_deps(dep_result: Dict[str, Any]) -> List[str]:
+     return missing
+ 
+ 
+-def _check_tool_policy(recipe_config: RecipeConfig) -> Optional[str]:
++def _load_yaml_file(path: Path) -> Dict[str, Any]:
++    """Load a YAML file if it exists."""
++    if not path.exists():
++        return {}
++    try:
++        import yaml
++        with open(path, encoding="utf-8") as f:
++            data = yaml.safe_load(f) or {}
++        return data if isinstance(data, dict) else {}
++    except Exception:
++        return {}
++
++
++def _collect_workflow_declared_tools(recipe_config: RecipeConfig) -> set:
++    """Union tools from requires, workflow agents, and approve lists."""
++    tools: set = set(recipe_config.get_required_tools())
++    if not recipe_config.path:
++        return tools
++    base = Path(recipe_config.path)
++    workflow_raw = recipe_config.raw.get("workflow", "workflow.yaml")
++    agents_raw = recipe_config.raw.get("agents", "agents.yaml")
++    workflow_file = workflow_raw if isinstance(workflow_raw, str) else "workflow.yaml"
++    for fname in (workflow_file, "agents.yaml", "workflow.yaml"):
++        data = _load_yaml_file(base / fname)
++        if not data:
++            continue
++        approve = data.get("approve", [])
++        if isinstance(approve, str):
++            tools.add(approve)
++        elif isinstance(approve, list):
++            tools.update(str(t) for t in approve)
++        agents = data.get("agents", {})
++        if isinstance(agents, dict):
++            for agent_cfg in agents.values():
++                if isinstance(agent_cfg, dict):
++                    agent_tools = agent_cfg.get("tools", [])
++                    if isinstance(agent_tools, list):
++                        tools.update(str(t) for t in agent_tools)
++    return tools
++
++
++def _check_tool_policy(recipe_config: RecipeConfig, options: Optional[Dict[str, Any]] = None) -> Optional[str]:
+     """Check if recipe uses denied tools. Returns error message or None."""
++    options = options or {}
++    if options.get("allow_dangerous_tools", False):
++        return None
+     allowed = set(recipe_config.get_allowed_tools())
+     denied = set(recipe_config.get_denied_tools())
+-    required = set(recipe_config.get_required_tools())
++    declared = _collect_workflow_declared_tools(recipe_config)
+     
+-    # Check if any required tools are in default denied list
+-    for tool in required:
++    for tool in declared:
+         if tool in DEFAULT_DENIED_TOOLS and tool not in allowed:
+             return f"Tool '{tool}' is denied by default. Use allow_dangerous_tools=True to override."
+-    
+-    # Check explicit denials
+-    for tool in required:
+         if tool in denied:
+             return f"Tool '{tool}' is explicitly denied by recipe policy."
+     
+@@ -1087,6 +1127,7 @@ def _execute_steps_workflow(
+         # This handles include steps, loops, variables, tools, etc.
+         parser = YAMLWorkflowParser(tool_registry=tool_registry)
+         workflow = parser.parse_file(workflow_file, extra_vars=extra_vars)
++        workflow.allow_dangerous_tools = options.get("allow_dangerous_tools", False)
+         return workflow.start()
+     
+     # Fallback: Create workflow from config dict using parser
+diff --git a/src/praisonai/praisonai/sandbox/sandlock.py b/src/praisonai/praisonai/sandbox/sandlock.py
+index 03359e3..735198d 100644
+--- a/src/praisonai/praisonai/sandbox/sandlock.py
++++ b/src/praisonai/praisonai/sandbox/sandlock.py
+@@ -64,6 +64,7 @@ class SandlockSandbox:
+         self.config = config or SandboxConfig.native()
+         self._is_running = False
+         self._temp_dir: Optional[str] = None
++        self._used_subprocess_fallback = False
+         
+         # Lazy import sandlock to avoid import-time dependency
+         try:
+@@ -283,6 +284,17 @@ class SandlockSandbox:
+                 completed_at=completed_at,
+             )
+ 
++    def _tag_subprocess_fallback(self, result: SandboxResult) -> SandboxResult:
++        meta = dict(result.metadata or {})
++        meta.update({
++            "isolation_level": "subprocess",
++            "filesystem_isolation": False,
++            "network_isolation": False,
++            "sandlock_downgrade": True,
++        })
++        result.metadata = meta
++        return result
++
+     async def execute(
+         self,
+         code: str,
+@@ -296,11 +308,18 @@ class SandlockSandbox:
+             await self.start()
+         
+         if not self.is_available:
+-            # Fallback to subprocess sandbox if sandlock not available
+-            logger.warning("Sandlock not available, falling back to subprocess")
+             from .subprocess import SubprocessSandbox
+             fallback = SubprocessSandbox(self.config)
+-            return await fallback.execute(code, language, limits, env, working_dir)
++            if self.config.metadata.get("require_landlock"):
++                return SandboxResult(
++                    status=SandboxStatus.FAILED,
++                    error="Landlock is required but unavailable on this system",
++                    metadata={"isolation_level": "none", "sandlock_downgrade": True},
++                )
++            logger.warning("Sandlock not available, falling back to subprocess (no kernel isolation)")
++            self._used_subprocess_fallback = True
++            result = await fallback.execute(code, language, limits, env, working_dir)
++            return self._tag_subprocess_fallback(result)
+         
+         limits = limits or self.config.resource_limits
+         execution_id = str(uuid.uuid4())
+@@ -354,10 +373,18 @@ class SandlockSandbox:
+             await self.start()
+         
+         if not self.is_available:
+-            logger.warning("Sandlock not available, falling back to subprocess")
+             from .subprocess import SubprocessSandbox
+             fallback = SubprocessSandbox(self.config)
+-            return await fallback.run_command(command, limits, env, working_dir)
++            if self.config.metadata.get("require_landlock"):
++                return SandboxResult(
++                    status=SandboxStatus.FAILED,
++                    error="Landlock is required but unavailable on this system",
++                    metadata={"isolation_level": "none", "sandlock_downgrade": True},
++                )
++            logger.warning("Sandlock not available, falling back to subprocess (no kernel isolation)")
++            self._used_subprocess_fallback = True
++            result = await fallback.run_command(command, limits, env, working_dir)
++            return self._tag_subprocess_fallback(result)
+         
+         limits = limits or self.config.resource_limits
+         execution_id = str(uuid.uuid4())
+@@ -438,16 +465,18 @@ class SandlockSandbox:
+     
+     def get_status(self) -> Dict[str, Any]:
+         """Get sandbox status information."""
++        kernel_isolated = self.is_available and not self._used_subprocess_fallback
+         return {
+             "available": self.is_available,
+             "type": self.sandbox_type,
+             "running": self._is_running,
+             "temp_dir": self._temp_dir,
+             "landlock_supported": self.is_available,
++            "subprocess_fallback": self._used_subprocess_fallback,
+             "features": {
+-                "filesystem_isolation": True,
+-                "network_isolation": True,
+-                "syscall_filtering": True,
++                "filesystem_isolation": kernel_isolated,
++                "network_isolation": kernel_isolated,
++                "syscall_filtering": kernel_isolated,
+                 "resource_limits": True,
+             }
+         }
+diff --git a/src/praisonai/praisonai/tools/multiedit.py b/src/praisonai/praisonai/tools/multiedit.py
+index 64e5285..5d48065 100644
+--- a/src/praisonai/praisonai/tools/multiedit.py
++++ b/src/praisonai/praisonai/tools/multiedit.py
+@@ -9,11 +9,25 @@ import difflib
+ import os
+ from typing import Any, Dict, List, Optional
+ 
++from praisonai.code.utils.file_utils import is_path_within_directory
++
++
++def _resolve_safe_path(filepath: str, workspace_root: Optional[str] = None) -> Optional[str]:
++    """Resolve filepath within workspace; return None if outside boundary."""
++    if ".." in filepath.replace("\\", "/"):
++        return None
++    root = os.path.realpath(workspace_root or os.getcwd())
++    abs_path = os.path.realpath(os.path.join(root, filepath) if not os.path.isabs(filepath) else filepath)
++    if not is_path_within_directory(abs_path, root):
++        return None
++    return abs_path
++
+ 
+ def multiedit(
+     filepath: str,
+     edits: List[Dict[str, Any]],
+     dry_run: bool = False,
++    workspace_root: Optional[str] = None,
+ ) -> Dict[str, Any]:
+     """
+     Apply multiple edits to a file in a single operation.
+@@ -25,6 +39,7 @@ def multiedit(
+             - new: The replacement text (required)
+             - line: Optional line number hint for faster matching
+         dry_run: If True, don't actually modify the file.
++        workspace_root: Directory boundary for filepath (defaults to cwd).
+     
+     Returns:
+         Dict with:
+@@ -51,6 +66,13 @@ def multiedit(
+         "error": None,
+     }
+     
++    # Validate path within workspace
++    safe_path = _resolve_safe_path(filepath, workspace_root)
++    if safe_path is None:
++        result["error"] = f"Path outside workspace: {filepath}"
++        return result
++    filepath = safe_path
++
+     # Validate inputs
+     if not os.path.exists(filepath):
+         result["error"] = f"File not found: {filepath}"
+diff --git a/src/praisonai/praisonai/version.py b/src/praisonai/praisonai/version.py
+index 32f0c8c..52a65f9 100644
+--- a/src/praisonai/praisonai/version.py
++++ b/src/praisonai/praisonai/version.py
+@@ -1 +1 @@
+-__version__ = "4.6.60"
+\ No newline at end of file
++__version__ = "4.6.62"
+\ No newline at end of file
+diff --git a/src/praisonai/pyproject.toml b/src/praisonai/pyproject.toml
+index 78c8d95..c2faa6d 100644
+--- a/src/praisonai/pyproject.toml
++++ b/src/praisonai/pyproject.toml
+@@ -12,7 +12,7 @@ dependencies = [
+     "rich>=13.7",
+     "markdown>=3.5",
+     "pyparsing>=3.0.0",
+-    "praisonaiagents>=1.6.60",
++    "praisonaiagents>=1.6.62",
+     "python-dotenv>=0.19.0",
+     "litellm>=1.83.14,<2",
+     "PyYAML>=6.0",
+diff --git a/src/praisonai/uv.lock b/src/praisonai/uv.lock
+index c032f05..3d476f5 100644
+--- a/src/praisonai/uv.lock
++++ b/src/praisonai/uv.lock
+@@ -5491,7 +5491,7 @@ wheels = [
+ 
+ [[package]]
+ name = "praisonaiagents"
+-version = "1.6.60"
++version = "1.6.62"
+ source = { directory = "../praisonai-agents" }
+ dependencies = [
+     { name = "aiohttp" },

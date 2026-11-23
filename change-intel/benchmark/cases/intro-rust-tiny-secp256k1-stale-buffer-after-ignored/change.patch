@@ -1,0 +1,466 @@
+diff --git a/package-lock.json b/package-lock.json
+index 798bf5c..8622557 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -6,7 +6,7 @@
+   "packages": {
+     "": {
+       "name": "tiny-secp256k1",
+-      "version": "2.2.4",
++      "version": "2.2.3",
+       "license": "MIT",
+       "dependencies": {
+         "uint8array-tools": "0.0.7"
+diff --git a/package.json b/package.json
+index 26d1ac1..054d7c2 100644
+--- a/package.json
++++ b/package.json
+@@ -12,6 +12,7 @@
+   },
+   "license": "MIT",
+   "type": "module",
++  "main": "./lib/cjs/index.cjs",
+   "exports": {
+     ".": {
+       "node": {
+@@ -23,7 +24,6 @@
+       "default": "./lib/index.js"
+     }
+   },
+-  "main": "./lib/cjs/index.cjs",
+   "browser": {
+     "./lib/wasm_loader.js": "./lib/wasm_loader.browser.js",
+     "./lib/rand.js": "./lib/rand.browser.js"
+diff --git a/src/lib.rs b/src/lib.rs
+index 4ee1a22..d0f8f52 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -35,13 +35,19 @@ use secp256k1_sys::recovery::{
+     RecoverableSignature,
+ };
+ 
++#[link(wasm_import_module = "./validate_error.js")]
++extern "C" {
++    #[link_name = "throwError"]
++    fn throw_error(errcode: usize);
++}
++
+ #[link(wasm_import_module = "./rand.js")]
+ extern "C" {
+     #[link_name = "generateInt32"]
+     fn generate_int32() -> i32;
+ }
+ 
+-type InvalidInputResult<T> = Result<T, i32>;
++type InvalidInputResult<T> = Result<T, usize>;
+ 
+ #[allow(clippy::large_stack_arrays)]
+ static CONTEXT_BUFFER: [u8; 192] = [0; 192];
+@@ -56,13 +62,13 @@ const HASH_SIZE: usize = 32;
+ const EXTRA_DATA_SIZE: usize = 32;
+ const SIGNATURE_SIZE: usize = 64;
+ 
+-const ERROR_BAD_PRIVATE: i32 = 0x080;
+-const ERROR_BAD_POINT: i32 = 0x180;
+-// const ERROR_BAD_TWEAK: i32 = 0x280;
+-// const ERROR_BAD_HASH: i32 = 0x380;
+-const ERROR_BAD_SIGNATURE: i32 = 0x480;
+-// const ERROR_BAD_EXTRA_DATA: i32 = 0x580;
+-// const ERROR_BAD_PARITY: i32 = 0x680;
++const ERROR_BAD_PRIVATE: usize = 0;
++const ERROR_BAD_POINT: usize = 1;
++// const ERROR_BAD_TWEAK: usize = 2;
++// const ERROR_BAD_HASH: usize = 3;
++const ERROR_BAD_SIGNATURE: usize = 4;
++// const ERROR_BAD_EXTRA_DATA: usize = 5;
++// const ERROR_BAD_PARITY: usize = 6;
+ 
+ #[no_mangle]
+ pub static mut PRIVATE_INPUT: [u8; PRIVATE_KEY_SIZE] = [0; PRIVATE_KEY_SIZE];
+@@ -93,7 +99,8 @@ macro_rules! jstry {
+         match $value {
+             Ok(value) => value,
+             Err(code) => {
+-                return $ret | code;
++                throw_error(code);
++                return $ret;
+             }
+         }
+     };
+@@ -143,10 +150,7 @@ unsafe fn create_keypair(input: *const u8) -> InvalidInputResult<KeyPair> {
+ unsafe fn x_only_pubkey_from_pubkey(input: *const u8, inputlen: usize) -> (XOnlyPublicKey, i32) {
+     let mut xonly_pk = XOnlyPublicKey::new();
+     let mut parity: i32 = 0;
+-    let pubkey = match pubkey_parse(input, inputlen) {
+-        Ok(value) => value,
+-        Err(code) => return (xonly_pk, code),
+-    };
++    let pubkey = jstry!(pubkey_parse(input, inputlen), (xonly_pk, parity));
+     x_only_pubkey_from_pubkey_struct(&mut xonly_pk, &mut parity, &pubkey)
+ }
+ 
+@@ -213,7 +217,7 @@ pub extern "C" fn initialize_context() {
+ 
+ #[no_mangle]
+ #[export_name = "isPoint"]
+-pub extern "C" fn is_point(inputlen: usize) -> i32 {
++pub extern "C" fn is_point(inputlen: usize) -> usize {
+     unsafe {
+         if inputlen == X_ONLY_PUBLIC_KEY_SIZE {
+             x_only_pubkey_parse(PUBLIC_KEY_INPUT.as_ptr()).map_or_else(|_error| 0, |_pk| 1)
+@@ -277,7 +281,7 @@ pub extern "C" fn x_only_point_add_tweak() -> i32 {
+         ) != 1
+         {
+             // infinity point
+-            return 42;
++            return -1;
+         }
+         let mut parity: i32 = 0;
+         x_only_pubkey_from_pubkey_struct(&mut xonly_pk, &mut parity, &pubkey);
+@@ -306,12 +310,11 @@ pub extern "C" fn x_only_point_add_tweak_check(tweaked_parity: i32) -> i32 {
+ 
+ #[no_mangle]
+ #[export_name = "pointCompress"]
+-pub extern "C" fn point_compress(inputlen: usize, outputlen: usize) -> i32 {
++pub extern "C" fn point_compress(inputlen: usize, outputlen: usize) {
+     unsafe {
+-        let pk = jstry!(pubkey_parse(PUBLIC_KEY_INPUT.as_ptr(), inputlen), 0);
++        let pk = jstry!(pubkey_parse(PUBLIC_KEY_INPUT.as_ptr(), inputlen));
+         pubkey_serialize(&pk, PUBLIC_KEY_INPUT.as_mut_ptr(), outputlen);
+     }
+-    1
+ }
+ 
+ #[no_mangle]
+@@ -349,11 +352,7 @@ pub extern "C" fn x_only_point_from_scalar() -> i32 {
+ #[export_name = "xOnlyPointFromPoint"]
+ pub extern "C" fn x_only_point_from_point(inputlen: usize) -> i32 {
+     unsafe {
+-        let (xonly_pk, parity) = x_only_pubkey_from_pubkey(PUBLIC_KEY_INPUT.as_ptr(), inputlen);
+-        // If parity is invalid, then it is an error code to be returned.
+-        if parity > 1 {
+-            return parity;
+-        }
++        let (xonly_pk, _parity) = x_only_pubkey_from_pubkey(PUBLIC_KEY_INPUT.as_ptr(), inputlen);
+         x_only_pubkey_serialize(&xonly_pk, X_ONLY_PUBLIC_KEY_INPUT.as_mut_ptr());
+         1
+     }
+@@ -409,19 +408,18 @@ pub extern "C" fn private_sub() -> i32 {
+ #[allow(clippy::missing_panics_doc)]
+ #[no_mangle]
+ #[export_name = "privateNegate"]
+-pub extern "C" fn private_negate() -> i32 {
++pub extern "C" fn private_negate() {
+     unsafe {
+         assert_eq!(
+             secp256k1_ec_seckey_negate(secp256k1_context_no_precomp, PRIVATE_INPUT.as_mut_ptr()),
+             1
+         );
+     }
+-    1
+ }
+ 
+ #[allow(clippy::missing_panics_doc)]
+ #[no_mangle]
+-pub extern "C" fn sign(extra_data: i32) -> i32 {
++pub extern "C" fn sign(extra_data: i32) {
+     unsafe {
+         let mut sig = Signature::new();
+         let noncedata = if extra_data == 0 {
+@@ -451,7 +449,6 @@ pub extern "C" fn sign(extra_data: i32) -> i32 {
+             1
+         );
+     }
+-    1
+ }
+ 
+ #[allow(clippy::missing_panics_doc)]
+@@ -492,7 +489,7 @@ pub extern "C" fn sign_recoverable(extra_data: i32) -> i32 {
+ #[allow(clippy::missing_panics_doc)]
+ #[no_mangle]
+ #[export_name = "signSchnorr"]
+-pub extern "C" fn sign_schnorr(extra_data: i32) -> i32 {
++pub extern "C" fn sign_schnorr(extra_data: i32) {
+     unsafe {
+         let mut keypair = KeyPair::new();
+         let noncedata = if extra_data == 0 {
+@@ -518,7 +515,6 @@ pub extern "C" fn sign_schnorr(extra_data: i32) -> i32 {
+             1
+         );
+     }
+-    1
+ }
+ 
+ #[no_mangle]
+@@ -533,7 +529,8 @@ pub extern "C" fn verify(inputlen: usize, strict: i32) -> i32 {
+             SIGNATURE_INPUT.as_ptr(),
+         ) == 0
+         {
+-            return ERROR_BAD_SIGNATURE;
++            throw_error(ERROR_BAD_SIGNATURE);
++            return 0;
+         }
+ 
+         if strict == 0 {
+@@ -559,7 +556,8 @@ pub extern "C" fn recover(outputlen: usize, recid: i32) -> i32 {
+             recid,
+         ) == 0
+         {
+-            return ERROR_BAD_SIGNATURE;
++            throw_error(ERROR_BAD_SIGNATURE);
++            return 0;
+         }
+ 
+         let mut pk = PublicKey::new();
+diff --git a/src_ts/index.ts b/src_ts/index.ts
+index 6892401..1374ba8 100644
+--- a/src_ts/index.ts
++++ b/src_ts/index.ts
+@@ -1,6 +1,5 @@
+ import { compare } from "uint8array-tools";
+ import * as validate from "./validate.js";
+-import { vCheck } from "./validate_error.js";
+ import wasm from "./wasm_loader.js";
+ 
+ const WASM_BUFFER = new Uint8Array(wasm.memory.buffer);
+@@ -63,7 +62,7 @@ function assumeCompression(compressed?: boolean, p?: Uint8Array): number {
+ function _isPoint(p: Uint8Array): boolean {
+   try {
+     PUBLIC_KEY_INPUT.set(p);
+-    return vCheck(wasm.isPoint(p.length)) === 1;
++    return wasm.isPoint(p.length) === 1;
+   } finally {
+     PUBLIC_KEY_INPUT.fill(0);
+   }
+@@ -100,7 +99,7 @@ export function pointAdd(
+   try {
+     PUBLIC_KEY_INPUT.set(pA);
+     PUBLIC_KEY_INPUT2.set(pB);
+-    return vCheck(wasm.pointAdd(pA.length, pB.length, outputlen)) === 1
++    return wasm.pointAdd(pA.length, pB.length, outputlen) === 1
+       ? PUBLIC_KEY_INPUT.slice(0, outputlen)
+       : null;
+   } finally {
+@@ -120,7 +119,7 @@ export function pointAddScalar(
+   try {
+     PUBLIC_KEY_INPUT.set(p);
+     TWEAK_INPUT.set(tweak);
+-    return vCheck(wasm.pointAddScalar(p.length, outputlen)) === 1
++    return wasm.pointAddScalar(p.length, outputlen) === 1
+       ? PUBLIC_KEY_INPUT.slice(0, outputlen)
+       : null;
+   } finally {
+@@ -134,7 +133,7 @@ export function pointCompress(p: Uint8Array, compressed?: boolean): Uint8Array {
+   const outputlen = assumeCompression(compressed, p);
+   try {
+     PUBLIC_KEY_INPUT.set(p);
+-    vCheck(wasm.pointCompress(p.length, outputlen));
++    wasm.pointCompress(p.length, outputlen);
+     return PUBLIC_KEY_INPUT.slice(0, outputlen);
+   } finally {
+     PUBLIC_KEY_INPUT.fill(0);
+@@ -149,7 +148,7 @@ export function pointFromScalar(
+   const outputlen = assumeCompression(compressed);
+   try {
+     PRIVATE_KEY_INPUT.set(d);
+-    return vCheck(wasm.pointFromScalar(outputlen)) === 1
++    return wasm.pointFromScalar(outputlen) === 1
+       ? PUBLIC_KEY_INPUT.slice(0, outputlen)
+       : null;
+   } finally {
+@@ -162,7 +161,7 @@ export function xOnlyPointFromScalar(d: Uint8Array): Uint8Array {
+   validate.validatePrivate(d);
+   try {
+     PRIVATE_KEY_INPUT.set(d);
+-    vCheck(wasm.xOnlyPointFromScalar());
++    wasm.xOnlyPointFromScalar();
+     return X_ONLY_PUBLIC_KEY_INPUT.slice(0, validate.X_ONLY_PUBLIC_KEY_SIZE);
+   } finally {
+     PRIVATE_KEY_INPUT.fill(0);
+@@ -174,7 +173,7 @@ export function xOnlyPointFromPoint(p: Uint8Array): Uint8Array {
+   validate.validatePoint(p);
+   try {
+     PUBLIC_KEY_INPUT.set(p);
+-    vCheck(wasm.xOnlyPointFromPoint(p.length));
++    wasm.xOnlyPointFromPoint(p.length);
+     return X_ONLY_PUBLIC_KEY_INPUT.slice(0, validate.X_ONLY_PUBLIC_KEY_SIZE);
+   } finally {
+     PUBLIC_KEY_INPUT.fill(0);
+@@ -193,7 +192,7 @@ export function pointMultiply(
+   try {
+     PUBLIC_KEY_INPUT.set(p);
+     TWEAK_INPUT.set(tweak);
+-    return vCheck(wasm.pointMultiply(p.length, outputlen)) === 1
++    return wasm.pointMultiply(p.length, outputlen) === 1
+       ? PUBLIC_KEY_INPUT.slice(0, outputlen)
+       : null;
+   } finally {
+@@ -211,7 +210,7 @@ export function privateAdd(
+   try {
+     PRIVATE_KEY_INPUT.set(d);
+     TWEAK_INPUT.set(tweak);
+-    return vCheck(wasm.privateAdd()) === 1
++    return wasm.privateAdd() === 1
+       ? PRIVATE_KEY_INPUT.slice(0, validate.PRIVATE_KEY_SIZE)
+       : null;
+   } finally {
+@@ -236,7 +235,7 @@ export function privateSub(
+   try {
+     PRIVATE_KEY_INPUT.set(d);
+     TWEAK_INPUT.set(tweak);
+-    return vCheck(wasm.privateSub()) === 1
++    return wasm.privateSub() === 1
+       ? PRIVATE_KEY_INPUT.slice(0, validate.PRIVATE_KEY_SIZE)
+       : null;
+   } finally {
+@@ -250,7 +249,7 @@ export function privateNegate(d: Uint8Array): Uint8Array {
+ 
+   try {
+     PRIVATE_KEY_INPUT.set(d);
+-    vCheck(wasm.privateNegate());
++    wasm.privateNegate();
+     return PRIVATE_KEY_INPUT.slice(0, validate.PRIVATE_KEY_SIZE);
+   } finally {
+     PRIVATE_KEY_INPUT.fill(0);
+@@ -270,8 +269,8 @@ export function xOnlyPointAddTweak(
+   try {
+     X_ONLY_PUBLIC_KEY_INPUT.set(p);
+     TWEAK_INPUT.set(tweak);
+-    const parity = vCheck(wasm.xOnlyPointAddTweak()) as 1 | 0 | 42;
+-    return parity !== 42
++    const parity = wasm.xOnlyPointAddTweak();
++    return parity !== -1
+       ? {
+           parity,
+           xOnlyPubkey: X_ONLY_PUBLIC_KEY_INPUT.slice(
+@@ -303,9 +302,9 @@ export function xOnlyPointAddTweakCheck(
+     X_ONLY_PUBLIC_KEY_INPUT2.set(resultToCheck);
+     TWEAK_INPUT.set(tweak);
+     if (hasParity) {
+-      return vCheck(wasm.xOnlyPointAddTweakCheck(tweakParity)) === 1;
++      return wasm.xOnlyPointAddTweakCheck(tweakParity) === 1;
+     } else {
+-      if (vCheck(wasm.xOnlyPointAddTweak()) === 42) return false;
++      wasm.xOnlyPointAddTweak();
+       const newKey = X_ONLY_PUBLIC_KEY_INPUT.slice(
+         0,
+         validate.X_ONLY_PUBLIC_KEY_SIZE
+@@ -327,7 +326,7 @@ export function sign(h: Uint8Array, d: Uint8Array, e?: Uint8Array): Uint8Array {
+     HASH_INPUT.set(h);
+     PRIVATE_KEY_INPUT.set(d);
+     if (e !== undefined) EXTRA_DATA_INPUT.set(e);
+-    vCheck(wasm.sign(e === undefined ? 0 : 1));
++    wasm.sign(e === undefined ? 0 : 1);
+     return SIGNATURE_INPUT.slice(0, validate.SIGNATURE_SIZE);
+   } finally {
+     HASH_INPUT.fill(0);
+@@ -353,9 +352,9 @@ export function signRecoverable(
+     HASH_INPUT.set(h);
+     PRIVATE_KEY_INPUT.set(d);
+     if (e !== undefined) EXTRA_DATA_INPUT.set(e);
+-    const recoveryId: RecoveryIdType = vCheck(
+-      wasm.signRecoverable(e === undefined ? 0 : 1)
+-    ) as RecoveryIdType;
++    const recoveryId: RecoveryIdType = wasm.signRecoverable(
++      e === undefined ? 0 : 1
++    );
+     const signature: Uint8Array = SIGNATURE_INPUT.slice(
+       0,
+       validate.SIGNATURE_SIZE
+@@ -384,7 +383,7 @@ export function signSchnorr(
+     HASH_INPUT.set(h);
+     PRIVATE_KEY_INPUT.set(d);
+     if (e !== undefined) EXTRA_DATA_INPUT.set(e);
+-    vCheck(wasm.signSchnorr(e === undefined ? 0 : 1));
++    wasm.signSchnorr(e === undefined ? 0 : 1);
+     return SIGNATURE_INPUT.slice(0, validate.SIGNATURE_SIZE);
+   } finally {
+     HASH_INPUT.fill(0);
+@@ -407,9 +406,7 @@ export function verify(
+     HASH_INPUT.set(h);
+     PUBLIC_KEY_INPUT.set(Q);
+     SIGNATURE_INPUT.set(signature);
+-    return vCheck(wasm.verify(Q.length, strict === true ? 1 : 0)) === 1
+-      ? true
+-      : false;
++    return wasm.verify(Q.length, strict === true ? 1 : 0) === 1 ? true : false;
+   } finally {
+     HASH_INPUT.fill(0);
+     PUBLIC_KEY_INPUT.fill(0);
+@@ -439,7 +436,7 @@ export function recover(
+     HASH_INPUT.set(h);
+     SIGNATURE_INPUT.set(signature);
+ 
+-    return vCheck(wasm.recover(outputlen, recoveryId)) === 1
++    return wasm.recover(outputlen, recoveryId) === 1
+       ? PUBLIC_KEY_INPUT.slice(0, outputlen)
+       : null;
+   } finally {
+@@ -461,7 +458,7 @@ export function verifySchnorr(
+     HASH_INPUT.set(h);
+     X_ONLY_PUBLIC_KEY_INPUT.set(Q);
+     SIGNATURE_INPUT.set(signature);
+-    return vCheck(wasm.verifySchnorr()) === 1 ? true : false;
++    return wasm.verifySchnorr() === 1 ? true : false;
+   } finally {
+     HASH_INPUT.fill(0);
+     X_ONLY_PUBLIC_KEY_INPUT.fill(0);
+diff --git a/src_ts/validate_error.ts b/src_ts/validate_error.ts
+index 88d7010..61c3734 100644
+--- a/src_ts/validate_error.ts
++++ b/src_ts/validate_error.ts
+@@ -23,17 +23,3 @@ export function throwError(errcode: number): never {
+     ERRORS_MESSAGES[errcode.toString()] || `Unknow error code: ${errcode}`;
+   throw new TypeError(message);
+ }
+-
+-/**
+- * Checks for error codes in the higher bits and throws an error if any are found.
+- * @param retval The return value of the wasm function.
+- * @returns The original return value if no error is found.
+- */
+-export function vCheck(retval: number): number {
+-  if ((retval & 0x80) !== 0) {
+-    const ERROR_MASK = 0xff00;
+-    const errorCode = (retval & ERROR_MASK) >> 8;
+-    throwError(errorCode);
+-  }
+-  return retval;
+-}
+diff --git a/src_ts/wasm_loader.ts b/src_ts/wasm_loader.ts
+index b4d7b46..8706d82 100644
+--- a/src_ts/wasm_loader.ts
++++ b/src_ts/wasm_loader.ts
+@@ -1,10 +1,12 @@
+ import { readFileSync } from "fs";
+ import { path } from "./wasm_path.js";
+ import * as rand from "./rand.js";
++import * as validate_error from "./validate_error.js";
+ 
+ const binary = readFileSync(path("secp256k1.wasm"));
+ const imports = {
+   "./rand.js": rand,
++  "./validate_error.js": validate_error,
+ };
+ 
+ const mod = new WebAssembly.Module(binary);
+@@ -41,15 +43,15 @@ interface Secp256k1WASM {
+   pointFromScalar: (outputlen: number) => number;
+   xOnlyPointFromScalar: () => number;
+   xOnlyPointFromPoint: (inputLen: number) => number;
+-  xOnlyPointAddTweak: () => 1 | 0 | 42;
++  xOnlyPointAddTweak: () => 1 | 0 | -1;
+   xOnlyPointAddTweakCheck: (parity: number) => number;
+   pointMultiply: (p: number, outputlen: number) => number;
+   privateAdd: () => number;
+   privateSub: () => number;
+-  privateNegate: () => number;
+-  sign: (e: number) => number;
++  privateNegate: () => void;
++  sign: (e: number) => void;
+   signRecoverable: (e: number) => 0 | 1 | 2 | 3;
+-  signSchnorr: (e: number) => number;
++  signSchnorr: (e: number) => void;
+   verify: (Q: number, strict: number) => number;
+   verifySchnorr: () => number;
+   recover: (outputlen: number, recoveryId: RecoveryIdType) => number;

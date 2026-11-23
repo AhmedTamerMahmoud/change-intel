@@ -1,0 +1,64 @@
+From cb2839d0e53aeafbd361e9587abc72e49e41cbb3
+Subject: Bug fix for invalid values
+
+diff --git a/src/figlet.ts b/src/figlet.ts
+index 88950e0..94b88f9 100644
+--- a/src/figlet.ts
++++ b/src/figlet.ts
+@@ -804,6 +804,16 @@ const figlet: FigletModule = (() => {
+         };
+       }
+     }
++    // No break point fits within opts.width, which happens when a single
++    // character is wider than the requested width. Emit the first character
++    // on its own line so the caller always makes forward progress; otherwise
++    // the while-loop in generateFigTextLines would spin forever.
++    if (figChars.length > 0) {
++      return {
++        outputFigText: joinFigArray([figChars[0]], len, opts),
++        chars: figChars.slice(1),
++      };
++    }
+     return { outputFigText: newFigChar(len), chars: figChars };
+   }
+ 
+@@ -1192,9 +1202,7 @@ const figlet: FigletModule = (() => {
+   const me = async function (
+     txt: string,
+     optionsOrFontOrCallback?:
+-      | FigletOptions
+-      | FontName
+-      | CallbackFunction<string>,
++      FigletOptions | FontName | CallbackFunction<string>,
+     callback?: CallbackFunction<string>,
+   ): Promise<string> {
+     return me.text(txt, optionsOrFontOrCallback, callback);
+@@ -1202,9 +1210,7 @@ const figlet: FigletModule = (() => {
+   me.text = async function (
+     txt: string,
+     optionsOrFontOrCallback?:
+-      | FigletOptions
+-      | FontName
+-      | CallbackFunction<string>,
++      FigletOptions | FontName | CallbackFunction<string>,
+     callback?: CallbackFunction<string>,
+   ): Promise<string> {
+     txt = txt + ""; // ensure string
+@@ -1388,6 +1394,17 @@ const figlet: FigletModule = (() => {
+       throw new Error("FIGlet header contains invalid values.");
+     }
+ 
++    // Counts and dimensions must not be negative, and the font must have at
++    // least one row.
++    if (
++      opts.height < 1 ||
++      opts.baseline! < 0 ||
++      opts.maxLength! < 0 ||
++      opts.numCommentLines < 0
++    ) {
++      throw new Error("FIGlet header contains invalid values.");
++    }
++
+     opts.fittingRules = getSmushingRules(opts.oldLayout, opts.fullLayout);
+     font.options = opts;
+ 

@@ -86,7 +86,7 @@ def fetch_case(case, check: bool = False) -> tuple[int, int]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--split", default="dev", choices=["dev", "holdout", "holdout2", "holdout3", "all"])
+    ap.add_argument("--split", default="dev", choices=["dev", "holdout", "holdout2", "holdout3", "holdout4", "all"])
     ap.add_argument("--case", action="append", default=[])
     ap.add_argument("--check", action="store_true", help="report what is there, fetch nothing")
     a = ap.parse_args(argv)

@@ -1,0 +1,315 @@
+From 1855061e572ae9dab727c811d8382f266bfbaaec
+Subject: Merge commit from fork
+
+diff --git a/ip.go b/ip.go
+index dfab5ab..5f64e15 100644
+--- a/ip.go
++++ b/ip.go
+@@ -224,15 +224,21 @@ func extractIP(req *http.Request) string {
+ func ExtractIPFromRealIPHeader(options ...TrustOption) IPExtractor {
+ 	checker := newIPChecker(options)
+ 	return func(req *http.Request) string {
++		directIP := extractIP(req)
++		peerIP := net.ParseIP(directIP)
++		if peerIP == nil || !checker.trust(peerIP) {
++			return directIP
++		}
++
+ 		realIP := req.Header.Get(HeaderXRealIP)
+ 		if realIP != "" {
+ 			realIP = strings.TrimPrefix(realIP, "[")
+ 			realIP = strings.TrimSuffix(realIP, "]")
+-			if ip := net.ParseIP(realIP); ip != nil && checker.trust(ip) {
++			if ip := net.ParseIP(realIP); ip != nil {
+ 				return realIP
+ 			}
+ 		}
+-		return extractIP(req)
++		return directIP
+ 	}
+ }
+ 
+diff --git a/middleware/body_dump.go b/middleware/body_dump.go
+index 0443a67..e92319b 100644
+--- a/middleware/body_dump.go
++++ b/middleware/body_dump.go
+@@ -27,6 +27,7 @@ type BodyDumpConfig struct {
+ 	// MaxRequestBytes limits how much of the request body to dump.
+ 	// If the request body exceeds this limit, only the first MaxRequestBytes
+ 	// are dumped. The handler callback receives truncated data.
++	// The next handler still receives the full request body.
+ 	// Default: 5 * MB (5,242,880 bytes)
+ 	// Set to -1 to disable limits (not recommended in production).
+ 	MaxRequestBytes int64
+@@ -102,15 +103,15 @@ func (config BodyDumpConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+ 			if readErr != nil && readErr != io.EOF {
+ 				return readErr
+ 			}
+-			if config.MaxRequestBytes > 0 {
+-				// Drain any remaining body data to prevent connection issues
+-				_, _ = io.Copy(io.Discard, c.Request().Body)
+-				_ = c.Request().Body.Close()
+-			}
+-
+ 			reqBody := make([]byte, reqBuf.Len())
+ 			copy(reqBody, reqBuf.Bytes())
+-			c.Request().Body = io.NopCloser(bytes.NewReader(reqBody))
++			c.Request().Body = struct {
++				io.Reader
++				io.Closer
++			}{
++				Reader: io.MultiReader(bytes.NewReader(reqBody), c.Request().Body),
++				Closer: c.Request().Body,
++			}
+ 
+ 			// response part
+ 			resBuf := bodyDumpBufferPool.Get().(*bytes.Buffer)
+@@ -127,11 +128,13 @@ func (config BodyDumpConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+ 			} else {
+ 				respWriter = io.MultiWriter(c.Response(), resBuf)
+ 			}
++			origResponse := c.Response()
+ 			writer := &bodyDumpResponseWriter{
+ 				Writer:         respWriter,
+-				ResponseWriter: c.Response(),
++				ResponseWriter: origResponse,
+ 			}
+ 			c.SetResponse(writer)
++			defer c.SetResponse(origResponse)
+ 
+ 			err := next(c)
+ 
+diff --git a/middleware/decompress.go b/middleware/decompress.go
+index 52febc6..355455c 100644
+--- a/middleware/decompress.go
++++ b/middleware/decompress.go
+@@ -128,7 +128,6 @@ func (config DecompressConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+ 	}, nil
+ }
+ 
+-
+ // isGzipContentEncoding reports whether Content-Encoding is gzip.
+ // Content codings are case-insensitive per RFC 9110 §8.4.1.
+ func isGzipContentEncoding(v string) bool {
+@@ -143,10 +142,22 @@ type limitedGzipReader struct {
+ }
+ 
+ func (r *limitedGzipReader) Read(p []byte) (n int, err error) {
+-	if r.remaining <= 0 {
+-		// Limit exceeded - return 413 error
++	if len(p) == 0 {
++		return 0, nil
++	}
++	if r.remaining < 0 {
+ 		return 0, echo.ErrStatusRequestEntityTooLarge
+ 	}
++	if r.remaining == 0 {
++		// Reaching the limit is valid if there is no more decompressed data.
++		var probe [1]byte
++		n, err = r.Reader.Read(probe[:])
++		if n > 0 {
++			r.remaining = -1
++			return 0, echo.ErrStatusRequestEntityTooLarge
++		}
++		return 0, err
++	}
+ 
+ 	// Limit the read to remaining bytes
+ 	if int64(len(p)) > r.remaining {
+diff --git a/middleware/proxy.go b/middleware/proxy.go
+index 8f52914..eb4d9e2 100644
+--- a/middleware/proxy.go
++++ b/middleware/proxy.go
+@@ -4,8 +4,8 @@
+ package middleware
+ 
+ import (
++	"bufio"
+ 	"context"
+-	"crypto/tls"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+@@ -23,8 +23,6 @@ import (
+ 	"github.com/labstack/echo/v5"
+ )
+ 
+-// TODO: Handle TLS proxy
+-
+ // ProxyConfig defines the config for Proxy middleware.
+ type ProxyConfig struct {
+ 	// Skipper defines a function to skip middleware.
+@@ -127,64 +125,6 @@ var DefaultProxyConfig = ProxyConfig{
+ 	ContextKey: "target",
+ }
+ 
+-func proxyRaw(c *echo.Context, t *ProxyTarget, config ProxyConfig) http.Handler {
+-	var dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+-	if transport, ok := config.Transport.(*http.Transport); ok {
+-		if transport.TLSClientConfig != nil {
+-			d := tls.Dialer{
+-				Config: transport.TLSClientConfig,
+-			}
+-			dialFunc = d.DialContext
+-		}
+-	}
+-	if dialFunc == nil {
+-		var d net.Dialer
+-		dialFunc = d.DialContext
+-	}
+-
+-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		in, _, err := http.NewResponseController(w).Hijack()
+-		if err != nil {
+-			c.Set("_error", fmt.Errorf("proxy raw, hijack error=%w, url=%s", err, t.URL))
+-			return
+-		}
+-		defer in.Close()
+-
+-		out, err := dialFunc(c.Request().Context(), "tcp", t.URL.Host)
+-		if err != nil {
+-			c.Set("_error", echo.NewHTTPError(http.StatusBadGateway, fmt.Sprintf("proxy raw, dial error=%v, url=%s", err, t.URL)))
+-			return
+-		}
+-		defer out.Close()
+-
+-		// Write header
+-		err = r.Write(out)
+-		if err != nil {
+-			c.Set("_error", echo.NewHTTPError(http.StatusBadGateway, fmt.Sprintf("proxy raw, request header copy error=%v, url=%s", err, t.URL)))
+-			return
+-		}
+-
+-		errCh := make(chan error, 2)
+-		cp := func(dst io.Writer, src io.Reader) {
+-			_, copyErr := io.Copy(dst, src)
+-			errCh <- copyErr
+-		}
+-
+-		go cp(out, in)
+-		go cp(in, out)
+-
+-		// Wait for BOTH goroutines to complete
+-		err1 := <-errCh
+-		err2 := <-errCh
+-
+-		if err1 != nil && err1 != io.EOF {
+-			c.Set("_error", fmt.Errorf("proxy raw, copy body error=%w, url=%s", err1, t.URL))
+-		} else if err2 != nil && err2 != io.EOF {
+-			c.Set("_error", fmt.Errorf("proxy raw, copy body error=%w, url=%s", err2, t.URL))
+-		}
+-	})
+-}
+-
+ // NewRandomBalancer returns a random proxy balancer.
+ func NewRandomBalancer(targets []*ProxyTarget) ProxyBalancer {
+ 	b := randomBalancer{}
+@@ -289,6 +229,8 @@ func (b *roundRobinBalancer) Next(c *echo.Context) (*ProxyTarget, error) {
+ // Proxy returns a Proxy middleware.
+ //
+ // Proxy middleware forwards the request to upstream server using a configured load balancing technique.
++// The unvalidated Forwarded header is removed; use the sanitized X-Real-IP and
++// X-Forwarded-Proto headers, with Echo's extractors configured for trusted proxies.
+ func Proxy(balancer ProxyBalancer) echo.MiddlewareFunc {
+ 	c := DefaultProxyConfig
+ 	c.Balancer = balancer
+@@ -357,15 +299,8 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+ 			req.Header.Del(echo.HeaderXForwardedSsl)
+ 			req.Header.Del(echo.HeaderXForwardedProtocol)
+ 			req.Header.Del(echo.HeaderXUrlScheme)
+-			if c.IsWebSocket() { // For HTTP, this is set by Go HTTP reverse proxy.
+-				// Append, not set, to preserve the incoming chain from upstream proxies.
+-				prior := req.Header[echo.HeaderXForwardedFor]
+-				if len(prior) > 0 {
+-					req.Header.Set(echo.HeaderXForwardedFor, strings.Join(prior, ", ")+", "+c.RealIP())
+-				} else {
+-					req.Header.Set(echo.HeaderXForwardedFor, c.RealIP())
+-				}
+-			}
++			// Do not forward an unvalidated parallel source of client identity and scheme.
++			req.Header.Del("Forwarded")
+ 
+ 			retries := config.RetryCount
+ 			for {
+@@ -390,13 +325,8 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+ 				// that Balancer may have replaced with c.SetRequest.
+ 				req = c.Request()
+ 
+-				// Proxy
+-				switch {
+-				case c.IsWebSocket():
+-					proxyRaw(c, tgt, config).ServeHTTP(res, req)
+-				default: // even SSE requests
+-					proxyHTTP(c, tgt, config).ServeHTTP(res, req)
+-				}
++				// ReverseProxy validates upgrades and closes both sides when a tunnel ends.
++				proxyHTTP(c, tgt, config).ServeHTTP(res, req)
+ 
+ 				err, hasError := c.Get("_error").(error)
+ 				if !hasError {
+@@ -422,7 +352,17 @@ func (config ProxyConfig) ToMiddleware() (echo.MiddlewareFunc, error) {
+ const StatusCodeContextCanceled = 499
+ 
+ func proxyHTTP(c *echo.Context, tgt *ProxyTarget, config ProxyConfig) http.Handler {
+-	proxy := httputil.NewSingleHostReverseProxy(tgt.URL)
++	// The HTTP transport also handles WebSocket upgrades. Normalize WebSocket
++	// target schemes on a copy so shared balancer targets remain unchanged.
++	targetURL := *tgt.URL
++	switch targetURL.Scheme {
++	case "ws":
++		targetURL.Scheme = "http"
++	case "wss":
++		targetURL.Scheme = "https"
++	}
++	proxy := httputil.NewSingleHostReverseProxy(&targetURL)
++	isWebSocket := c.IsWebSocket()
+ 	proxy.ErrorHandler = func(resp http.ResponseWriter, req *http.Request, err error) {
+ 		desc := tgt.URL.String()
+ 		if tgt.Name != "" {
+@@ -446,6 +386,44 @@ func proxyHTTP(c *echo.Context, tgt *ProxyTarget, config ProxyConfig) http.Handl
+ 		}
+ 	}
+ 	proxy.Transport = config.Transport
+-	proxy.ModifyResponse = config.ModifyResponse
+-	return proxy
++	proxy.ModifyResponse = func(response *http.Response) error {
++		if config.ModifyResponse != nil {
++			if err := config.ModifyResponse(response); err != nil {
++				return err
++			}
++		}
++		if isWebSocket && response.StatusCode == http.StatusSwitchingProtocols {
++			if body, ok := response.Body.(io.ReadWriteCloser); ok {
++				// Hide backend CloseWrite after the user's hook, so a client EOF
++				// closes the tunnel even when the upstream ignores half-close.
++				response.Body = struct{ io.ReadWriteCloser }{body}
++			}
++		}
++		return nil
++	}
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if isWebSocket {
++			w = proxyUpgradeResponseWriter{w}
++		}
++		proxy.ServeHTTP(w, r)
++	})
++}
++
++type proxyUpgradeResponseWriter struct {
++	http.ResponseWriter
++}
++
++func (w proxyUpgradeResponseWriter) Unwrap() http.ResponseWriter {
++	return w.ResponseWriter
++}
++
++func (w proxyUpgradeResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
++	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
++	if err != nil {
++		return nil, nil, err
++	}
++	// WebSocket does not support TCP half-close. Hide CloseWrite so ReverseProxy
++	// closes both connections when either direction reaches EOF, rather than
++	// waiting indefinitely for an idle peer to close its other half.
++	return struct{ net.Conn }{conn}, rw, nil
+ }

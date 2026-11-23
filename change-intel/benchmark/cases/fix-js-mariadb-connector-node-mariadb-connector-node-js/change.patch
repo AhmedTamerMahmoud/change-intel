@@ -1,0 +1,111 @@
+From 2314c03b785db482599d2befd06f4992e5fc46b3
+Subject: [CONJS-367] Uninitialized process memory leaked to server via malformed GeoJSON Polygon parameter
+
+diff --git a/lib/cmd/encoder/binary-encoder.js b/lib/cmd/encoder/binary-encoder.js
+index 142f7e5..5323942 100644
+--- a/lib/cmd/encoder/binary-encoder.js
++++ b/lib/cmd/encoder/binary-encoder.js
+@@ -58,6 +58,7 @@ class BinaryEncoder {
+     let geoBuff;
+     let pos;
+     let type;
++    if (value == null) return null;
+     if (!headerType) {
+       switch (value.type) {
+         case 'Point':
+@@ -109,6 +110,7 @@ class BinaryEncoder {
+             const numRings = value.coordinates.length;
+             let size = 0;
+             for (let i = 0; i < numRings; i++) {
++              if (!Array.isArray(value.coordinates[i])) return null;
+               size += 4 + 16 * value.coordinates[i].length;
+             }
+             geoBuff = Buffer.allocUnsafe(9 + size);
+@@ -118,23 +120,21 @@ class BinaryEncoder {
+             pos = 9;
+             for (let i = 0; i < numRings; i++) {
+               const lineString = value.coordinates[i];
+-              if (lineString && Array.isArray(lineString)) {
+-                geoBuff.writeInt32LE(lineString.length, pos);
+-                pos += 4;
+-                for (let j = 0; j < lineString.length; j++) {
+-                  if (
+-                    lineString[j] &&
+-                    Array.isArray(lineString[j]) &&
+-                    lineString[j].length >= 2 &&
+-                    !isNaN(lineString[j][0]) &&
+-                    !isNaN(lineString[j][1])
+-                  ) {
+-                    geoBuff.writeDoubleLE(lineString[j][0], pos); //X
+-                    geoBuff.writeDoubleLE(lineString[j][1], pos + 8); //Y
+-                    pos += 16;
+-                  } else {
+-                    return null;
+-                  }
++              geoBuff.writeInt32LE(lineString.length, pos);
++              pos += 4;
++              for (let j = 0; j < lineString.length; j++) {
++                if (
++                  lineString[j] &&
++                  Array.isArray(lineString[j]) &&
++                  lineString[j].length >= 2 &&
++                  !isNaN(lineString[j][0]) &&
++                  !isNaN(lineString[j][1])
++                ) {
++                  geoBuff.writeDoubleLE(lineString[j][0], pos); //X
++                  geoBuff.writeDoubleLE(lineString[j][1], pos + 8); //Y
++                  pos += 16;
++                } else {
++                  return null;
+                 }
+               }
+             }
+@@ -243,6 +243,9 @@ class BinaryEncoder {
+             const numRings = value.length;
+             let size = 0;
+             for (let i = 0; i < numRings; i++) {
++              // reject non-array rings before reserving space for them, so no byte
++              // of the allocation can be left uninitialized by the writing loop
++              if (!Array.isArray(value[i])) return null;
+               size += 4 + 16 * value[i].length;
+             }
+             geoBuff = Buffer.allocUnsafe(9 + size);
+@@ -252,23 +255,21 @@ class BinaryEncoder {
+             pos = 9;
+             for (let i = 0; i < numRings; i++) {
+               const lineString = value[i];
+-              if (lineString && Array.isArray(lineString)) {
+-                geoBuff.writeInt32LE(lineString.length, pos);
+-                pos += 4;
+-                for (let j = 0; j < lineString.length; j++) {
+-                  if (
+-                    lineString[j] &&
+-                    Array.isArray(lineString[j]) &&
+-                    lineString[j].length >= 2 &&
+-                    !isNaN(lineString[j][0]) &&
+-                    !isNaN(lineString[j][1])
+-                  ) {
+-                    geoBuff.writeDoubleLE(lineString[j][0], pos); //X
+-                    geoBuff.writeDoubleLE(lineString[j][1], pos + 8); //Y
+-                    pos += 16;
+-                  } else {
+-                    return null;
+-                  }
++              geoBuff.writeInt32LE(lineString.length, pos);
++              pos += 4;
++              for (let j = 0; j < lineString.length; j++) {
++                if (
++                  lineString[j] &&
++                  Array.isArray(lineString[j]) &&
++                  lineString[j].length >= 2 &&
++                  !isNaN(lineString[j][0]) &&
++                  !isNaN(lineString[j][1])
++                ) {
++                  geoBuff.writeDoubleLE(lineString[j][0], pos); //X
++                  geoBuff.writeDoubleLE(lineString[j][1], pos + 8); //Y
++                  pos += 16;
++                } else {
++                  return null;
+                 }
+               }
+             }

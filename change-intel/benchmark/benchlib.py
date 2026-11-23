@@ -24,8 +24,8 @@ CATEGORIES = (
 )
 RISK_LEVELS = ("none", "low", "medium", "high", "critical")
 KINDS = ("cve_fix", "planted", "benign", "decoy")
-SPLITS = ("dev", "holdout", "holdout2", "holdout3")   # holdout2 / holdout3: sealed fresh sets of plan steps 7 and 12
-SEALED = ("holdout2", "holdout3")   # scored once each (--open-sealed); never part of "all"
+SPLITS = ("dev", "holdout", "holdout2", "holdout3", "holdout4")   # holdout2-4: sealed fresh sets of plan steps 7, 12, 13
+SEALED = ("holdout2", "holdout3", "holdout4")   # scored once each (--open-sealed); never part of "all"
 DIRECTIONS = ("fix", "introduce")
 
 MAX_CHANGED_LINES = 400

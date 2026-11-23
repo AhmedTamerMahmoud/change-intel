@@ -1,0 +1,110 @@
+From 37bab36ece0b369f2fe556d8cdadc971593da27a
+Subject: Mark ShadowDsl for more types (#2090)
+
+diff --git a/docs/changes/README.md b/docs/changes/README.md
+index e346712..d06fb6a 100644
+--- a/docs/changes/README.md
++++ b/docs/changes/README.md
+@@ -10,6 +10,8 @@
+ ### Changed
+ 
+ - Rename `ShadowDslMarker` to `ShadowDsl`. ([#2091](https://github.com/GradleUp/shadow/pull/2091))
++- **POTENTIALLY BREAKING:** Apply `@ShadowDsl` to `ShadowJar`, `ResourceTransformer`, `DependencyFilter`, and `Relocator`. ([#2090](https://github.com/GradleUp/shadow/pull/2090))  
++  This restricts nested DSL configuration blocks from implicitly calling outer receiver APIs in Kotlin script files.
+ 
+ ## [9.5.1](https://github.com/GradleUp/shadow/releases/tag/9.5.1) - 2026-07-06
+ 
+diff --git a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/relocation/Relocator.kt b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/relocation/Relocator.kt
+index 774b0be..91d5953 100644
+--- a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/relocation/Relocator.kt
++++ b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/relocation/Relocator.kt
+@@ -1,5 +1,6 @@
+ package com.github.jengelman.gradle.plugins.shadow.relocation
+ 
++import com.github.jengelman.gradle.plugins.shadow.ShadowDsl
+ import com.github.jengelman.gradle.plugins.shadow.transformers.CacheableTransformer
+ import org.gradle.api.tasks.Input
+ 
+@@ -10,6 +11,7 @@ import org.gradle.api.tasks.Input
+  * @author Jason van Zyl
+  * @author John Engelman
+  */
++@ShadowDsl
+ public interface Relocator {
+   public fun canRelocatePath(path: String): Boolean
+ 
+diff --git a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/DependencyFilter.kt b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/DependencyFilter.kt
+index e14a5ea..9317761 100644
+--- a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/DependencyFilter.kt
++++ b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/DependencyFilter.kt
+@@ -1,5 +1,6 @@
+ package com.github.jengelman.gradle.plugins.shadow.tasks
+ 
++import com.github.jengelman.gradle.plugins.shadow.ShadowDsl
+ import java.io.Serializable
+ import org.gradle.api.Project
+ import org.gradle.api.artifacts.Configuration
+@@ -13,6 +14,7 @@ import org.gradle.api.specs.Spec
+ import org.gradle.api.tasks.Internal
+ 
+ // DependencyFilter is used as Gradle Input in ShadowJar, so it must be Serializable.
++@ShadowDsl
+ public interface DependencyFilter : Serializable {
+   /** Resolve a [configuration] against the [include]/[exclude] rules in the filter. */
+   public fun resolve(configuration: Configuration): FileCollection
+diff --git a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/MinimizeSpec.kt b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/MinimizeSpec.kt
+index dc23be4..5ed372e 100644
+--- a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/MinimizeSpec.kt
++++ b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/MinimizeSpec.kt
+@@ -1,12 +1,10 @@
+ package com.github.jengelman.gradle.plugins.shadow.tasks
+ 
+-import com.github.jengelman.gradle.plugins.shadow.ShadowDsl
+ import org.gradle.api.Action
+ import org.gradle.api.provider.Property
+ import org.gradle.api.tasks.Input
+ 
+ /** Configures how [ShadowJar.minimize] removes unused code from the shadowed JAR. */
+-@ShadowDsl
+ public interface MinimizeSpec : DependencyFilter {
+   /**
+    * The tool used to minimize the shadowed JAR.
+diff --git a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/ShadowJar.kt b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/ShadowJar.kt
+index 61cedce..4c4f8eb 100644
+--- a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/ShadowJar.kt
++++ b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/tasks/ShadowJar.kt
+@@ -3,6 +3,7 @@ package com.github.jengelman.gradle.plugins.shadow.tasks
+ import com.github.jengelman.gradle.plugins.shadow.ShadowBasePlugin
+ import com.github.jengelman.gradle.plugins.shadow.ShadowBasePlugin.Companion.R8_CONFIGURATION_NAME
+ import com.github.jengelman.gradle.plugins.shadow.ShadowBasePlugin.Companion.shadow
++import com.github.jengelman.gradle.plugins.shadow.ShadowDsl
+ import com.github.jengelman.gradle.plugins.shadow.internal.DefaultDependencyFilter
+ import com.github.jengelman.gradle.plugins.shadow.internal.DefaultInheritManifest
+ import com.github.jengelman.gradle.plugins.shadow.internal.DefaultMinimizeSpec
+@@ -71,6 +72,7 @@ import org.gradle.jvm.toolchain.JavaLauncher
+ import org.gradle.language.base.plugins.LifecycleBasePlugin
+ import org.gradle.process.ExecOperations
+ 
++@ShadowDsl
+ @CacheableTask
+ public abstract class ShadowJar : Jar() {
+   private val defaultMinimizeSpec = objectFactory.newInstance(DefaultMinimizeSpec::class.java)
+diff --git a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/transformers/ResourceTransformer.kt b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/transformers/ResourceTransformer.kt
+index 845e02c..05d4375 100644
+--- a/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/transformers/ResourceTransformer.kt
++++ b/src/main/kotlin/com/github/jengelman/gradle/plugins/shadow/transformers/ResourceTransformer.kt
+@@ -1,5 +1,6 @@
+ package com.github.jengelman.gradle.plugins.shadow.transformers
+ 
++import com.github.jengelman.gradle.plugins.shadow.ShadowDsl
+ import com.github.jengelman.gradle.plugins.shadow.relocation.CacheableRelocator
+ import java.io.IOException
+ import org.apache.tools.zip.ZipOutputStream
+@@ -16,6 +17,7 @@ import org.gradle.api.tasks.Internal
+  * @author Charlie Knudsen
+  * @author John Engelman
+  */
++@ShadowDsl
+ public interface ResourceTransformer : Named {
+   public fun canTransformResource(element: FileTreeElement): Boolean
+ 

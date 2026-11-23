@@ -1,0 +1,85 @@
+From b8bd750fa8c90690e859b18d6343b34421309020
+Subject: Be more defensive when parsing shortstr values in tables
+
+diff --git a/src/main/java/com/rabbitmq/client/RpcServer.java b/src/main/java/com/rabbitmq/client/RpcServer.java
+index 4ec31a8..10afad0 100644
+--- a/src/main/java/com/rabbitmq/client/RpcServer.java
++++ b/src/main/java/com/rabbitmq/client/RpcServer.java
+@@ -17,6 +17,8 @@
+ package com.rabbitmq.client;
+ 
+ import com.rabbitmq.utility.Utility;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
+ 
+ import java.io.IOException;
+ import java.util.concurrent.BlockingQueue;
+@@ -27,6 +29,9 @@ import java.util.concurrent.LinkedBlockingQueue;
+  * The class is agnostic about the format of RPC arguments / return values.
+ */
+ public class RpcServer {
++
++    private static final Logger LOGGER = LoggerFactory.getLogger(RpcServer.class);
++
+     /** Channel we are communicating on */
+     private final Channel _channel;
+     /** Queue to receive requests from */
+@@ -119,8 +124,15 @@ public class RpcServer {
+                     _mainloopRunning = false;
+                     continue;
+                 }
+-                processRequest(request);
+-                _channel.basicAck(request.getEnvelope().getDeliveryTag(), false);
++                try {
++                    processRequest(request);
++                    _channel.basicAck(request.getEnvelope().getDeliveryTag(), false);
++                } catch (ShutdownSignalException sse) {
++                    throw sse;
++                } catch (RuntimeException e) {
++                    LOGGER.warn("Discarding request that could not be processed", e);
++                    _channel.basicReject(request.getEnvelope().getDeliveryTag(), false);
++                }
+             }
+             return null;
+         } catch (ShutdownSignalException sse) {
+diff --git a/src/main/java/com/rabbitmq/client/impl/ValueReader.java b/src/main/java/com/rabbitmq/client/impl/ValueReader.java
+index 91eb09c..7d8cb9c 100644
+--- a/src/main/java/com/rabbitmq/client/impl/ValueReader.java
++++ b/src/main/java/com/rabbitmq/client/impl/ValueReader.java
+@@ -52,6 +52,9 @@ public class ValueReader
+         return extended & INT_MASK;
+     }
+ 
++    /** Maximum length, in bytes, of a shortstr on the wire. */
++    private static final int MAX_SHORTSTR_LENGTH = 255;
++
+     /** The stream we are reading from. */
+     private final DataInputStream in;
+ 
+@@ -71,7 +74,25 @@ public class ValueReader
+     {
+         byte [] b = new byte[in.readUnsignedByte()];
+         in.readFully(b);
+-        return new String(b, StandardCharsets.UTF_8);
++        return truncateToMaxUtf8Length(new String(b, StandardCharsets.UTF_8), MAX_SHORTSTR_LENGTH);
++    }
++
++    private static String truncateToMaxUtf8Length(String s, int maxBytes) {
++        if (s.length() <= maxBytes / 3 || s.indexOf('\uFFFD') < 0) {
++            return s;
++        }
++        int bytes = 0;
++        int i = 0;
++        while (i < s.length()) {
++            int codePoint = s.codePointAt(i);
++            int width = codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
++            if (bytes + width > maxBytes) {
++                return s.substring(0, i);
++            }
++            bytes += width;
++            i += Character.charCount(codePoint);
++        }
++        return s;
+     }
+ 
+     /** Public API - reads a short string. */

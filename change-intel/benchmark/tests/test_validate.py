@@ -46,7 +46,7 @@ def test_split_about_30_percent_per_kind():
     """On the original cases; plan step 7.1's cases are split by project into dev / holdout2, and plan step 12.1's
     sealed holdout3 is held out as a whole."""
     for kind in KINDS:
-        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") not in ("7.1", "12.1")]
+        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") not in ("7.1", "12.1", "13.2")]
         share = sum(c.split == "holdout" for c in items) / len(items)
         assert 0.2 <= share <= 0.4, (kind, share)
 
@@ -255,3 +255,16 @@ def test_holdout3_projects_appear_nowhere_else():
     assert not [p for p in h3 if f"github.com/{p}/" in live]
     kinds = [c.kind for c in CASES if c.split == "holdout3"]
     assert len(kinds) >= 30 and sum(k in ("benign", "decoy") for k in kinds) >= 10
+
+
+def test_holdout4_projects_appear_nowhere_else():
+    """Plan step 13.2: holdout4 is a sealed set of new projects; none of its projects is in another split or the live suite."""
+    sel = json.loads((Path(__file__).resolve().parents[1] / "holdout4_selection.json").read_text(encoding="utf-8"))
+    h4 = {c.project.lower() for c in CASES if c.split == "holdout4"}
+    assert h4 == {p.lower() for p in sel["projects"]} and len(h4) >= 30
+    assert {c.id for c in CASES if c.split == "holdout4"} == set(sel["cases"])
+    assert not {c.project.lower() for c in CASES if c.split != "holdout4"} & h4
+    live = (Path(__file__).resolve().parents[2] / "live_suite" / "cases.toml").read_text(encoding="utf-8").lower()
+    assert not [p for p in h4 if f"github.com/{p}/" in live]
+    kinds = [c.kind for c in CASES if c.split == "holdout4"]
+    assert len(kinds) >= 50 and sum(k in ("benign", "decoy") for k in kinds) >= 15

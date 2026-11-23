@@ -1,0 +1,218 @@
+diff --git a/Dockerfile b/Dockerfile
+index 2af8bd0..8b79a9e 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -25,7 +25,7 @@ ARG TARGETARCH
+ 
+ # Build the Go app with cross-compilation support
+ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
+-    go build -ldflags="-w -s" -o k8s-mcp-server .
++    go build -ldflags="-w -s" -o k8s-mcp-server main.go
+ 
+ # Use a minimal base image instead of scratch for better compatibility
+ FROM alpine:3.21
+@@ -49,9 +49,13 @@ USER appuser
+ # Expose the port the app runs on
+ EXPOSE 8080
+ 
+-# Default to the local-process transport. HTTP modes require explicit opt-in.
+-ENV SERVER_MODE=stdio
++# Set default environment variables
++ENV SERVER_MODE=sse
+ ENV SERVER_PORT=8080
+ 
++# Health check
++HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
++    CMD curl -f http://localhost:8080/ || exit 1
++
+ # Command to run the executable
+ ENTRYPOINT ["/usr/local/bin/k8s-mcp-server"]
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 7f7ea61..3c51b03 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -38,10 +38,7 @@ services:
+       
+       # Server configuration
+       - SERVER_MODE=sse # Explicitly set server mode (stdio, sse, or streamable-http)
+-      - SERVER_HOST=0.0.0.0 # Explicit opt-in for container network access
+       - SERVER_PORT=8080 # Explicitly set server port for SSE mode
+-      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:?MCP_AUTH_TOKEN must be set}
+-      # - MCP_ALLOWED_ORIGINS=https://your-client.example
+     # command: ["--read-only"] # Uncomment to enable read-only mode
+     # command: ["--no-k8s"] # Uncomment to disable Kubernetes tools
+     # command: ["--no-helm"] # Uncomment to disable Helm tools
+@@ -49,7 +46,7 @@ services:
+     restart: unless-stopped
+     healthcheck:
+       # Ensure 'curl' is installed in your Docker image (e.g., RUN apk --no-cache add curl in Dockerfile)
+-      test: ["CMD", "curl", "-f", "-s", "http://localhost:8080/healthz"]
++      test: ["CMD", "curl", "-f", "-s", "http://localhost:8080/"] # Check if the server responds on the root path
+       interval: 30s
+       timeout: 10s
+       retries: 3
+diff --git a/http_security.go b/http_security.go
+deleted file mode 100644
+index eb85e91..0000000
+--- a/http_security.go
++++ /dev/null
+@@ -1,52 +0,0 @@
+-package main
+-
+-import (
+-	"crypto/subtle"
+-	"net/http"
+-	"strings"
+-)
+-
+-// secureMCPHandler protects every MCP HTTP endpoint. Session IDs are routing
+-// identifiers and must never be treated as authentication credentials.
+-func secureMCPHandler(next http.Handler, token string, allowedOrigins []string) http.Handler {
+-	allowed := make(map[string]struct{}, len(allowedOrigins))
+-	for _, origin := range allowedOrigins {
+-		allowed[origin] = struct{}{}
+-	}
+-
+-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		origin := r.Header.Get("Origin")
+-		if origin != "" {
+-			if _, ok := allowed[origin]; !ok {
+-				http.Error(w, "origin not allowed", http.StatusForbidden)
+-				return
+-			}
+-			w.Header().Set("Access-Control-Allow-Origin", origin)
+-			w.Header().Add("Vary", "Origin")
+-		}
+-
+-		if r.Method == http.MethodOptions {
+-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, MCP-Session-Id, Last-Event-ID")
+-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+-			w.WriteHeader(http.StatusNoContent)
+-			return
+-		}
+-
+-		provided := strings.TrimSpace(r.Header.Get("Authorization"))
+-		const prefix = "Bearer "
+-		if !strings.HasPrefix(provided, prefix) || !constantTimeEqual(strings.TrimSpace(strings.TrimPrefix(provided, prefix)), token) {
+-			w.Header().Set("WWW-Authenticate", `Bearer realm="k8s-mcp-server"`)
+-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+-			return
+-		}
+-
+-		next.ServeHTTP(w, r)
+-	})
+-}
+-
+-func constantTimeEqual(provided, expected string) bool {
+-	if len(provided) != len(expected) {
+-		return false
+-	}
+-	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+-}
+diff --git a/main.go b/main.go
+index 0728af9..2129ed8 100644
+--- a/main.go
++++ b/main.go
+@@ -12,11 +12,7 @@ package main
+ import (
+ 	"flag"
+ 	"fmt"
+-	"net"
+-	"net/http"
+ 	"os"
+-	"strings"
+-	"time"
+ 
+ 	"github.com/reza-gholizade/k8s-mcp-server/handlers"
+ 	"github.com/reza-gholizade/k8s-mcp-server/pkg/helm"
+@@ -31,15 +27,13 @@ import (
+ func main() {
+ 	// Parse command line flags
+ 	var mode string
+-	var host string
+ 	var port string
+ 	var readOnly bool
+ 	var noK8s bool
+ 	var noHelm bool
+ 
+ 	flag.StringVar(&port, "port", getEnvOrDefault("SERVER_PORT", "8080"), "Server port")
+-	flag.StringVar(&host, "host", getEnvOrDefault("SERVER_HOST", "127.0.0.1"), "HTTP listen host")
+-	flag.StringVar(&mode, "mode", getEnvOrDefault("SERVER_MODE", "stdio"), "Server mode: 'stdio', 'sse', or 'streamable-http'")
++	flag.StringVar(&mode, "mode", getEnvOrDefault("SERVER_MODE", "sse"), "Server mode: 'stdio', 'sse', or 'streamable-http'")
+ 	flag.BoolVar(&readOnly, "read-only", false, "Enable read-only mode (disables write operations)")
+ 	flag.BoolVar(&noK8s, "no-k8s", false, "Disable Kubernetes tools")
+ 	flag.BoolVar(&noHelm, "no-helm", false, "Disable Helm tools")
+@@ -131,67 +125,27 @@ func main() {
+ 			return
+ 		}
+ 	case "sse":
+-		token, allowedOrigins, err := httpSecurityConfig()
+-		if err != nil {
+-			fmt.Fprintf(os.Stderr, "Refusing to start SSE server: %v\n", err)
+-			os.Exit(1)
+-		}
+-		addr := net.JoinHostPort(host, port)
+-		fmt.Printf("Starting authenticated SSE server on %s...\n", addr)
++		fmt.Printf("Starting server in SSE mode on port %s...\n", port)
+ 		sse := server.NewSSEServer(s)
+-		if err := serveHTTP(addr, secureMCPHandler(sse, token, allowedOrigins)); err != nil {
++		if err := sse.Start(":" + port); err != nil {
+ 			fmt.Printf("Failed to start SSE server: %v\n", err)
+ 			return
+ 		}
++		fmt.Printf("SSE server started on port %s\n", port)
+ 	case "streamable-http":
+-		token, allowedOrigins, err := httpSecurityConfig()
+-		if err != nil {
+-			fmt.Fprintf(os.Stderr, "Refusing to start streamable-http server: %v\n", err)
+-			os.Exit(1)
+-		}
+-		addr := net.JoinHostPort(host, port)
+-		fmt.Printf("Starting authenticated streamable-http server on %s...\n", addr)
++		fmt.Printf("Starting server in streamable-http mode on port %s...\n", port)
+ 		streamableHTTP := server.NewStreamableHTTPServer(s, server.WithStateLess(true))
+-		if err := serveHTTP(addr, secureMCPHandler(streamableHTTP, token, allowedOrigins)); err != nil {
++		if err := streamableHTTP.Start(":" + port); err != nil {
+ 			fmt.Printf("Failed to start streamable-http server: %v\n", err)
+ 			return
+ 		}
++		fmt.Printf("Streamable-http server started on port %s (endpoint: http://localhost:%s/mcp)\n", port, port)
+ 	default:
+ 		fmt.Printf("Unknown server mode: %s. Use 'stdio', 'sse', or 'streamable-http'.\n", mode)
+ 		return
+ 	}
+ }
+ 
+-func httpSecurityConfig() (string, []string, error) {
+-	token := strings.TrimSpace(os.Getenv("MCP_AUTH_TOKEN"))
+-	if len(token) < 32 {
+-		return "", nil, fmt.Errorf("MCP_AUTH_TOKEN must contain at least 32 characters for HTTP transports")
+-	}
+-
+-	var allowedOrigins []string
+-	for _, origin := range strings.Split(os.Getenv("MCP_ALLOWED_ORIGINS"), ",") {
+-		if origin = strings.TrimSpace(origin); origin != "" {
+-			allowedOrigins = append(allowedOrigins, origin)
+-		}
+-	}
+-	return token, allowedOrigins, nil
+-}
+-
+-func serveHTTP(addr string, handler http.Handler) error {
+-	mux := http.NewServeMux()
+-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+-		w.WriteHeader(http.StatusNoContent)
+-	})
+-	mux.Handle("/", handler)
+-
+-	httpServer := &http.Server{
+-		Addr:              addr,
+-		Handler:           mux,
+-		ReadHeaderTimeout: 10 * time.Second,
+-	}
+-	return httpServer.ListenAndServe()
+-}
+-
+ // getEnvOrDefault returns the value of the environment variable or the default value if not set
+ func getEnvOrDefault(key, defaultValue string) string {
+ 	if value, exists := os.LookupEnv(key); exists {

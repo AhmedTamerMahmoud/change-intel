@@ -1,0 +1,42 @@
+diff --git a/internal/container/manager.go b/internal/container/manager.go
+index 94d2665..9f36821 100644
+--- a/internal/container/manager.go
++++ b/internal/container/manager.go
+@@ -577,13 +577,8 @@ func (m *Manager) WriteVolumeBytes(ctx context.Context, workspace, filePath stri
+ 	var buf bytes.Buffer
+ 	tw := tar.NewWriter(&buf)
+ 
+-	// Defense-in-depth: reject any filePath that escapes /vol after path.Join
+-	// collapses "../" sequences (e.g. a traversal-laden upload filename).
+-	cleaned := path.Join("/vol", filePath)
+-	if cleaned != "/vol" && !strings.HasPrefix(cleaned, "/vol/") {
+-		return fmt.Errorf("invalid file path %q: escapes volume root", filePath)
+-	}
+-	targetPath := strings.TrimPrefix(cleaned, "/")
++	targetPath := path.Join("/vol", filePath)
++	targetPath = strings.TrimPrefix(targetPath, "/")
+ 
+ 	// Create parent directory entries with correct ownership
+ 	parts := strings.Split(path.Dir(targetPath), "/")
+diff --git a/internal/telegram/bot.go b/internal/telegram/bot.go
+index b5cb94e..2961754 100644
+--- a/internal/telegram/bot.go
++++ b/internal/telegram/bot.go
+@@ -425,7 +425,7 @@ func (b *Bot) processMediaGroup(ctx context.Context, msgs []telego.Message) {
+ 			slog.Error("file download failed", "file_id", att.FileID, "error", err)
+ 			continue
+ 		}
+-		volumePath := fmt.Sprintf("uploads/%d_%s", time.Now().UnixNano(), path.Base(att.Name))
++		volumePath := fmt.Sprintf("uploads/%d_%s", time.Now().UnixNano(), att.Name)
+ 		containerPath := "/workspace/agent/" + volumePath
+ 		if err := b.orch.WriteVolumeBytes(ctx, ag.Workspace, volumePath, data, image); err != nil {
+ 			slog.Error("file write to volume failed", "path", volumePath, "error", err)
+@@ -565,7 +565,7 @@ func (b *Bot) processMessage(ctx context.Context, msg telego.Message) {
+ 			}
+ 
+ 			image := b.registry.ResolveImage(agentID)
+-			volumePath := fmt.Sprintf("uploads/%d_%s", time.Now().Unix(), path.Base(attachment.Name))
++			volumePath := fmt.Sprintf("uploads/%d_%s", time.Now().Unix(), attachment.Name)
+ 			containerPath := "/workspace/agent/" + volumePath
+ 
+ 			if err := b.orch.WriteVolumeBytes(ctx, ag.Workspace, volumePath, data, image); err != nil {
