@@ -1,0 +1,91 @@
+From 5fee01752f2782e96fbe64fd13520b433d4a7535
+Subject: fix(storage-plugin): add fs.sanitizeName for the delete request as well (#22362)
+
+diff --git a/packages/storage-plugin/lib/plugin.ts b/packages/storage-plugin/lib/plugin.ts
+index 7eaa3b0..2519db2 100644
+--- a/packages/storage-plugin/lib/plugin.ts
++++ b/packages/storage-plugin/lib/plugin.ts
+@@ -1,5 +1,10 @@
+ import {BasePlugin} from 'appium/plugin';
+-import {requireValidItemOptions, Storage, StorageArgumentError} from './storage';
++import {
++  requireValidItemOptions,
++  Storage,
++  StorageArgumentError,
++  validateStorageItemName,
++} from './storage';
+ import {tempDir, fs, logger, util} from '@appium/support';
+ import type {AddRequestResult, ItemOptions, StorageItem} from './types';
+ import type {Express, Request, Response} from 'express';
+@@ -77,9 +82,17 @@ STORAGE_HANDLERS.listStorageItems = async function listStorageItems(): Promise<S
+ STORAGE_HANDLERS.deleteStorageItem = async function deleteStorageItem(
+   req: Request,
+ ): Promise<boolean> {
+-  return await executeStorageMethod(
+-    async (storage: Storage) => await storage.delete(parseRequestArgs(req, ['name']).name),
+-  );
++  let name: string;
++  try {
++    name = parseRequestArgs(req, ['name']).name;
++    validateStorageItemName(name);
++  } catch (e) {
++    log.error(
++      `Failed to parse the request body for deleting a storage item: ${(e as Error).message}`,
++    );
++    return false;
++  }
++  return await executeStorageMethod(async (storage: Storage) => await storage.delete(name));
+ };
+ 
+ STORAGE_HANDLERS.resetStorage = async function resetStorage(): Promise<void> {
+diff --git a/packages/storage-plugin/lib/storage.ts b/packages/storage-plugin/lib/storage.ts
+index d08be1a..721cbcf 100644
+--- a/packages/storage-plugin/lib/storage.ts
++++ b/packages/storage-plugin/lib/storage.ts
+@@ -234,18 +234,7 @@ export class StorageArgumentError extends Error {}
+  * @param opts Candidate item options.
+  */
+ export function requireValidItemOptions(opts: ItemOptions): ItemOptions {
+-  if (util.isEmpty(opts.name)) {
+-    throw new StorageArgumentError(`The provided file name '${opts.name}' must not be empty`);
+-  }
+-  const sanitizedName = fs.sanitizeName(opts.name, {
+-    replacement: '_',
+-  });
+-  if (opts.name !== sanitizedName) {
+-    throw new StorageArgumentError(
+-      `The provided name value '${opts.name}' must be a valid file name. ` +
+-        `Did you mean '${sanitizedName}'?`,
+-    );
+-  }
++  validateStorageItemName(opts.name);
+   if (opts.sha1?.length !== SHA1_HASH_LEN) {
+     throw new StorageArgumentError(
+       `The provided hash value '${opts.sha1}' must be a valid SHA1 string, for ` +
+@@ -255,6 +244,26 @@ export function requireValidItemOptions(opts: ItemOptions): ItemOptions {
+   return opts;
+ }
+ 
++/**
++ * Validate storage item name and throw if it is invalid.
++ * @param name The name to validate.
++ */
++export function validateStorageItemName(name: string): void {
++  if (util.isEmpty(name)) {
++    throw new StorageArgumentError(`The provided file name '${name}' must not be empty`);
++  }
++
++  const sanitizedName = fs.sanitizeName(name, {
++    replacement: '_',
++  });
++  if (name !== sanitizedName) {
++    throw new StorageArgumentError(
++      `The provided name value '${name}' must be a valid file name. ` +
++        `Did you mean '${sanitizedName}'?`,
++    );
++  }
++}
++
+ function toTempName(origName: string): string {
+   return `${origName}${TMP_EXT}`;
+ }

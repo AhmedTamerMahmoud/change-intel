@@ -156,6 +156,12 @@ is still the right call and appears in `required_tests`.
 | high | removes or weakens a control on a reachable path | authz/login check removed, raw SQL with user input, `verify=False` on calls carrying secrets, CORS reflect + credentials, public bucket, `0.0.0.0/0` DB, privileged pod, `pull_request_target` with write token; fix commits that rewrite core auth/session/crypto logic |
 | critical | direct, unauthenticated compromise | `shell=True`/`exec` with request data on a public route, `pickle.loads` on a cookie, JWT decode without verification, untrusted PR code run with secrets |
 
+**Availability** (plan step 13.1, 23 Nov 2026): a change that stops a crash, a hang or unbounded resource use (memory,
+CPU, stack, regex backtracking, decompression) that **existing** code allowed on input an attacker can send is a security
+fix: `input_handling`, `medium` (its reverse, which puts the hole back, the same). A limit that guards code the same change
+adds is not a fix (nothing was open before), and a crash only a developer can trigger (wrong configuration, late
+registration) is not security.
+
 Fix commits (`direction = "fix"`) are `medium` by default and `high` when they change central
 authentication, authorization, session or signature logic or a core query builder. Their reversed
 twins (`direction = "introduce"`, made with `git diff <fix> <fix>^` on code files only, so no

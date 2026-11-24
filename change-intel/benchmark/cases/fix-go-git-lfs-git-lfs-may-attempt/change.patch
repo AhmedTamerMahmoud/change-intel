@@ -1,0 +1,82 @@
+From 091a95a796739bd0b8f59d8deeea79a452959508
+Subject: ssh,t: quote arguments in remote SSH commands
+
+diff --git a/ssh/ssh.go b/ssh/ssh.go
+index 9bdecd5..80b1474 100644
+--- a/ssh/ssh.go
++++ b/ssh/ssh.go
+@@ -40,7 +40,7 @@ func FormatArgs(cmd string, args []string, needShell bool) (string, []string) {
+ 
+ func GetLFSExeAndArgs(osEnv config.Environment, gitEnv config.Environment, meta *SSHMetadata, command, operation string, multiplexDesired bool, multiplexControlPath string) (exe string, args []string, multiplexing bool, controlPath string) {
+ 	exe, args, needShell, multiplexing, controlPath := GetExeAndArgs(osEnv, gitEnv, meta, multiplexDesired, multiplexControlPath)
+-	args = append(args, fmt.Sprintf("%s %s %s", command, meta.Path, operation))
++	args = append(args, strings.Join(subprocess.ShellQuote([]string{command, meta.Path, operation}), " "))
+ 	exe, args = FormatArgs(exe, args, needShell)
+ 	tracerx.Printf("run_command: %s %s", exe, strings.Join(args, " "))
+ 	return exe, args, multiplexing, controlPath
+diff --git a/t/cmd/lfs-ssh-echo.go b/t/cmd/lfs-ssh-echo.go
+index 21a0a64..a11d62e 100644
+--- a/t/cmd/lfs-ssh-echo.go
++++ b/t/cmd/lfs-ssh-echo.go
+@@ -141,8 +141,8 @@ func main() {
+ 		os.Exit(1)
+ 	}
+ 
+-	// Should be either "git-lfs-(authenticate|transfer) REPO OPERATION"
+-	// or "git-(upload|receive)-pack REPO".
++	// Should be either "git-lfs-(authenticate|transfer) 'REPO' OPERATION"
++	// or "git-(upload|receive)-pack 'REPO'".
+ 	remoteCmd, err := shlex.Split(os.Args[offset+1])
+ 	if len(remoteCmd) < 2 || err != nil {
+ 		fmt.Fprintf(os.Stderr, "bad command line: %s\nargs: %v", remoteCmd, os.Args)
+diff --git a/t/t-ssh.sh b/t/t-ssh.sh
+index b69b8cd..2720823 100755
+--- a/t/t-ssh.sh
++++ b/t/t-ssh.sh
+@@ -103,7 +103,7 @@ ssh_authenticate_unavailable_test() {
+   # Requests to both the Locking API and the Batch API should fall back to
+   # an HTTPS URL, which should in turn fail because the host name is invalid.
+   if echo "$encoded_reponame" | grep -qF "%0A"; then
+-    [ 2 -eq "$(grep -c "exec: lfs-ssh-echo.*git-lfs-authenticate /${encoded_reponame%%%0A-newline}" push.log)" ]
++    [ 2 -eq "$(grep -c "exec: lfs-ssh-echo.*git-lfs-authenticate '/${encoded_reponame%%%0A-newline}" push.log)" ]
+   else
+     [ 2 -eq "$(grep -c "exec: lfs-ssh-echo.*git-lfs-authenticate /$reponame upload" push.log)" ]
+   fi
+@@ -313,3 +313,37 @@ ssh_injection_test() {
+     assert_remote_object_reponame_complete "$reponame.git$exploit" "$contents_oid" "${#contents}"
+   fi
+ }
++
++for remote_cmd in "authenticate" "transfer"; do
++  begin_test "git-lfs-$remote_cmd with injected command (lfs.url)"
++  (
++    set -e
++
++    ssh_injection_test "$remote_cmd" "default" "url" "raw"
++  )
++  end_test
++
++  begin_test "git-lfs-$remote_cmd with injected command (lfs.url, URL-encoded) (GIT_SSH_COMMAND)"
++  (
++    set -e
++
++    ssh_injection_test "$remote_cmd" "custom" "url" "encoded"
++  )
++  end_test
++
++  begin_test "git-lfs-$remote_cmd with injected command (lfs.pushurl, command list) (GIT_SSH_COMMAND)"
++  (
++    set -e
++
++    ssh_injection_test "$remote_cmd" "custom" "pushurl" "raw-list"
++  )
++  end_test
++
++  begin_test "git-lfs-$remote_cmd with injected command (lfs.pushurl, URL-encoded newline)"
++  (
++    set -e
++
++    ssh_injection_test "$remote_cmd" "default" "pushurl" "encoded-newline"
++  )
++  end_test
++done

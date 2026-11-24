@@ -1,0 +1,79 @@
+From 7a011165356e43a2a578532e25d0d0299ec4a99e
+Subject: Parse markdown inside div wrappers (fixes #5)
+
+diff --git a/parser/block.go b/parser/block.go
+index 1e16465..46bc18b 100644
+--- a/parser/block.go
++++ b/parser/block.go
+@@ -82,6 +82,7 @@ var (
+ 
+ 	markdownHTMLBlockTags = map[string]struct{}{
+ 		"details": {},
++		"div":     {},
+ 	}
+ )
+ 
+@@ -701,6 +702,9 @@ func (p *Parser) htmlMarkdownBlock(data []byte, tag string, doRender bool) int {
+ 	if consumed == 0 {
+ 		return 0
+ 	}
++	if !hasBlankLineAfter(data, openEnd) || !hasBlankLineBefore(data, closeStart) {
++		return 0
++	}
+ 
+ 	closeEnd := closeStart + len("</"+tag+">")
+ 	if doRender {
+@@ -723,6 +727,31 @@ func (p *Parser) htmlMarkdownBlock(data []byte, tag string, doRender bool) int {
+ 	return consumed
+ }
+ 
++func hasBlankLineAfter(data []byte, pos int) bool {
++	first := IsEmpty(data[pos:])
++	if first == 0 {
++		return false
++	}
++	return IsEmpty(data[pos+first:]) > 0
++}
++
++func hasBlankLineBefore(data []byte, pos int) bool {
++	if pos < 2 || data[pos-1] != '\n' {
++		return false
++	}
++	lineEnd := pos - 1
++	lineStart := lineEnd
++	for lineStart > 0 && data[lineStart-1] != '\n' {
++		lineStart--
++	}
++	for _, b := range data[lineStart:lineEnd] {
++		if b != ' ' && b != '\t' {
++			return false
++		}
++	}
++	return true
++}
++
+ func (p *Parser) findHTMLCloseTag(data []byte, tag string, start int) (closeStart int, consumed int) {
+ 	for i := start; i < len(data); i++ {
+ 		for i < len(data) && !(data[i-1] == '<' && data[i] == '/') {
+diff --git a/testdata/bug5.html b/testdata/bug5.html
+new file mode 100644
+index 0000000..6162072
+--- /dev/null
++++ b/testdata/bug5.html
+@@ -0,0 +1,5 @@
++<div>
++
++<p><em>Emphasized text</em></p>
++
++</div>
+diff --git a/testdata/bug5.text b/testdata/bug5.text
+new file mode 100644
+index 0000000..4f40e8a
+--- /dev/null
++++ b/testdata/bug5.text
+@@ -0,0 +1,5 @@
++<div>
++
++*Emphasized text*
++
++</div>

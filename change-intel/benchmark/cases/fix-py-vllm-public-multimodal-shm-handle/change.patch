@@ -1,0 +1,525 @@
+From 3d5625cc3c2474994107047d7a6ecb8e4008f9b0
+Subject: [Security] Authenticate shared-memory multimodal cache handles (#59357)
+
+diff --git a/vllm/distributed/device_communicators/shm_object_storage.py b/vllm/distributed/device_communicators/shm_object_storage.py
+index bc4f1b6..3da8c5d 100644
+--- a/vllm/distributed/device_communicators/shm_object_storage.py
++++ b/vllm/distributed/device_communicators/shm_object_storage.py
+@@ -1,7 +1,10 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import hashlib
++import hmac
+ import pickle
++import secrets
+ from abc import ABC, abstractmethod
+ from collections.abc import Callable, Iterable
+ from contextlib import contextmanager, suppress
+@@ -97,6 +100,9 @@ class SingleWriterShmRingBuffer:
+     - Reader synchronization handled by is_free_fn callback
+     - Writer handles garbage collection (free_buf) based on reader feedback
+ 
++    Shared Memory Layout:
++    `[32-byte handle-signing secret][ring buffer chunks...]`
++
+     Memory Layout per Buffer Chunk:
+     `[4-byte monotonic_id][4-byte chunk_size][actual_data...]`
+     ^metadata_start                         ^data_start
+@@ -119,6 +125,8 @@ class SingleWriterShmRingBuffer:
+         self.SIZE_NBYTES = 4
+         # 4 bytes for id, 4 bytes for buffer size
+         self.MD_SIZE = self.ID_NBYTES + self.SIZE_NBYTES
++        self.AUTH_SECRET_BYTES = 32
++        self.DATA_OFFSET = self.AUTH_SECRET_BYTES
+         self.monotonic_id_end = 0
+         self.monotonic_id_start = 0
+         self.data_buffer_start = 0
+@@ -129,8 +137,11 @@ class SingleWriterShmRingBuffer:
+             # we are creating a buffer
+             self.metadata: dict[int, int] = {}  # monotonic_id -> start address
+             self.shared_memory = shared_memory.SharedMemory(
+-                create=True, size=self.data_buffer_size, name=name
++                create=True,
++                size=self.data_buffer_size + self.DATA_OFFSET,
++                name=name,
+             )
++            self._init_auth_secret()
+         else:
+             # we are opening an existing buffer
+             # fix to https://stackoverflow.com/q/62748654/9191338
+@@ -146,7 +157,9 @@ class SingleWriterShmRingBuffer:
+                 # so the shared memory block size may be larger or equal
+                 # to the requested size. The size parameter is ignored
+                 # when attaching to an existing block.
+-                assert self.shared_memory.size >= self.data_buffer_size
++                assert (
++                    self.shared_memory.size >= self.data_buffer_size + self.DATA_OFFSET
++                )
+ 
+         logger.debug(
+             "Shared memory created/opened with name: %s, size: %d",
+@@ -164,11 +177,25 @@ class SingleWriterShmRingBuffer:
+         """Clear the ring buffer."""
+         assert self.is_writer, "Only the writer can clear the buffer."
+         self.metadata.clear()
+-        self.monotonic_id_end = 0
+-        self.monotonic_id_start = 0
++        # Keep IDs increasing so handles issued before the clear (e.g. for
++        # requests still draining) fail the ID check once their chunk is
++        # reused, instead of resolving to a different object.
++        self.monotonic_id_start = self.monotonic_id_end
+         self.data_buffer_start = 0
+         self.data_buffer_end = 0
+ 
++    def get_auth_secret(self) -> bytes:
++        """Return the current handle-signing secret."""
++        assert self.shared_memory.buf is not None, "Buffer has been closed"
++        return bytes(self.shared_memory.buf[: self.AUTH_SECRET_BYTES])
++
++    def _init_auth_secret(self) -> None:
++        assert self.is_writer, "Only the writer can set the auth secret."
++        assert self.shared_memory.buf is not None, "Buffer has been closed"
++        self.shared_memory.buf[: self.AUTH_SECRET_BYTES] = secrets.token_bytes(
++            self.AUTH_SECRET_BYTES
++        )
++
+     def close(self) -> None:
+         """Close the shared memory."""
+         if hasattr(self, "shared_memory"):
+@@ -219,13 +246,14 @@ class SingleWriterShmRingBuffer:
+ 
+         # first 4 bytes as the monotonic id
+         buf_idx = self.data_buffer_end % self.data_buffer_size
+-        self.shared_memory.buf[buf_idx : buf_idx + self.ID_NBYTES] = self.int2byte(
+-            self.monotonic_id_end
++        physical_idx = self.DATA_OFFSET + buf_idx
++        self.shared_memory.buf[physical_idx : physical_idx + self.ID_NBYTES] = (
++            self.int2byte(self.monotonic_id_end)
+         )
+         # next 4 bytes as the size of the data buffer
+-        self.shared_memory.buf[buf_idx + self.ID_NBYTES : buf_idx + self.MD_SIZE] = (
+-            self.int2byte(size)
+-        )
++        self.shared_memory.buf[
++            physical_idx + self.ID_NBYTES : physical_idx + self.MD_SIZE
++        ] = self.int2byte(size)
+ 
+         # record metadata
+         self.metadata[self.monotonic_id_end % self.ID_MAX] = self.data_buffer_end
+@@ -240,14 +268,19 @@ class SingleWriterShmRingBuffer:
+     def access_buf(self, address: int):
+         assert self.shared_memory.buf is not None, "Buffer has been closed"
+         buf_idx = address % self.data_buffer_size
++        physical_idx = self.DATA_OFFSET + buf_idx
+ 
+         # read metadata
+-        metadata_buff = self.shared_memory.buf[buf_idx : buf_idx + self.MD_SIZE]
++        metadata_buff = self.shared_memory.buf[
++            physical_idx : physical_idx + self.MD_SIZE
++        ]
+         id = self.byte2int(metadata_buff[: self.ID_NBYTES])
+         size = self.byte2int(metadata_buff[self.ID_NBYTES : self.MD_SIZE])
+ 
+         # yield the data buffer and metadata
+-        data_buff = self.shared_memory.buf[buf_idx + self.MD_SIZE : buf_idx + size]
++        data_buff = self.shared_memory.buf[
++            physical_idx + self.MD_SIZE : physical_idx + size
++        ]
+         with (
+             memoryview(data_buff) as data_view,
+         ):
+@@ -423,7 +456,8 @@ class SingleWriterShmObjectStorage:
+ 
+     Architecture:
+     - Single writer process can put(key, value) objects
+-    - Multiple reader processes can get(address, monotonic_id) objects
++    - Multiple reader processes can get(address, monotonic_id, signature, key)
++      objects
+     - Built on SingleWriterShmRingBuffer for efficient shared memory management
+     - Thread-safe operations with reader synchronization via locks
+ 
+@@ -439,6 +473,13 @@ class SingleWriterShmObjectStorage:
+     - Automatic Cleanup: Garbage collection happens transparently during
+       allocation
+ 
++    Handle Signatures:
++    - Handles are signed with an HMAC of (key, address, monotonic_id), keyed by
++      a random secret stored at the start of the shared memory
++    - The writer signs the handles it issues and rejects stale or forged
++      handles supplied by requests
++    - Readers verify the signature in get/touch before reading shared memory
++
+     Memory Layout per Object:
+     `[4-byte reference_count][metadata_size][serialized_object_data]`
+ 
+@@ -521,6 +562,76 @@ class SingleWriterShmObjectStorage:
+         else:
+             raise ValueError(f"Unsupported data type for serialization: {type(data)}")
+ 
++    def _validate_monotonic_id(
++        self,
++        address: int,
++        monotonic_id: int,
++        buf_metadata: tuple[int, int],
++    ) -> None:
++        if buf_metadata[0] != monotonic_id:
++            raise ValueError(
++                f"Data for address:id '{address}:{monotonic_id}'"
++                " has been modified or is invalid."
++            )
++
++    def _verify_reader_signature(
++        self,
++        address: int,
++        monotonic_id: int,
++        signature: list[int] | None,
++        key: str | None,
++    ) -> None:
++        if signature is None or key is None:
++            raise ValueError("Missing SHM handle signature for cache key.")
++        if (
++            not isinstance(signature, list)
++            or len(signature) != hashlib.sha256().digest_size
++            or any(type(byte) is not int or not 0 <= byte <= 255 for byte in signature)
++            or not isinstance(key, str)
++        ):
++            raise ValueError("Invalid SHM handle signature for cache key.")
++
++        expected_signature = self._make_signature(key, address, monotonic_id)
++        if not hmac.compare_digest(bytes(signature), expected_signature):
++            raise ValueError("Invalid SHM handle signature for cache key.")
++
++    def verify_signature(
++        self,
++        key: str | None,
++        address: int,
++        monotonic_id: int,
++        signature: list[int] | None,
++    ) -> None:
++        """Verify that a handle was issued for the given key.
++
++        For writers: the handle must also be the key's current entry
++        For readers: only the signature is checked
++
++        Args:
++            key: String key the handle belongs to
++            address: Address of the object
++            monotonic_id: Monotonic ID of the object
++            signature: Signature issued with the handle
++
++        """
++        if self.is_writer and (
++            key is None or self.key_index.get(key) != (address, monotonic_id)
++        ):
++            raise ValueError("Invalid SHM handle signature for cache key.")
++        self._verify_reader_signature(address, monotonic_id, signature, key)
++
++    def _make_signature(self, key: str, address: int, monotonic_id: int) -> bytes:
++        payload = (
++            hashlib.sha256(key.encode("utf-8")).digest()
++            + address.to_bytes(8, "little", signed=False)
++            + monotonic_id.to_bytes(4, "little", signed=False)
++        )
++        return hmac.new(
++            self.ring_buffer.get_auth_secret(),
++            payload,
++            hashlib.sha256,
++        ).digest()
++
+     def increment_writer_flag(self, id: int) -> None:
+         """Set the in-use flag for the writer."""
+         self.writer_flag[id] = self.writer_flag.get(id, 0) + 1
+@@ -555,6 +666,11 @@ class SingleWriterShmObjectStorage:
+         self.increment_writer_flag(monotonic_id)
+         return address, monotonic_id
+ 
++    def get_signature(self, key: str) -> list[int]:
++        """Sign the handle of a cached object so readers can verify it."""
++        address, monotonic_id = self.key_index[key]
++        return list(self._make_signature(key, address, monotonic_id))
++
+     def put(self, key: str, value: Any) -> tuple[int, int]:
+         """Store a key-value pair in the object storage.
+         Attempts to free max_object_size bytes using FIFO order
+@@ -605,15 +721,20 @@ class SingleWriterShmObjectStorage:
+         self.id_index[monotonic_id] = key
+         return address, monotonic_id
+ 
+-    def get(self, address: int, monotonic_id: int) -> Any:
++    def get(
++        self,
++        address: int,
++        monotonic_id: int,
++        signature: list[int] | None = None,
++        key: str | None = None,
++    ) -> Any:
++        if not self.is_writer:
++            # Reject forged handles before dereferencing the supplied address.
++            self.verify_signature(key, address, monotonic_id, signature)
++
+         # Read data from buffer
+         with self.ring_buffer.access_buf(address) as (data_view, buf_metadata):
+-            # check id from metadata
+-            if buf_metadata[0] != monotonic_id:
+-                raise ValueError(
+-                    f"Data for address:id '{address}:{monotonic_id}'"
+-                    " has been modified or is invalid."
+-                )
++            self._validate_monotonic_id(address, monotonic_id, buf_metadata)
+ 
+             obj = self.ser_de.deserialize(data_view[self.flag_bytes :])
+ 
+@@ -633,6 +754,7 @@ class SingleWriterShmObjectStorage:
+         key: str,
+         address: int = 0,
+         monotonic_id: int = 0,
++        signature: list[int] | None = None,
+     ) -> None:
+         """Touch an existing cached item to update its eviction status.
+ 
+@@ -643,6 +765,7 @@ class SingleWriterShmObjectStorage:
+             key: String key of the object to touch
+             address: Address of the object (only for readers)
+             monotonic_id: Monotonic ID of the object (only for readers)
++            signature: Server-issued handle signature (only for readers)
+ 
+         """
+         if self._reader_lock is None:
+@@ -652,10 +775,13 @@ class SingleWriterShmObjectStorage:
+             # Writer side: increment writer_flag to raise eviction threshold
+             self.increment_writer_flag(monotonic_id)
+         else:
++            # Reject forged handles before dereferencing the supplied address.
++            self.verify_signature(key, address, monotonic_id, signature)
+             with (
+                 self._reader_lock,
+-                self.ring_buffer.access_buf(address) as (data_view, _),
++                self.ring_buffer.access_buf(address) as (data_view, buf_metadata),
+             ):
++                self._validate_monotonic_id(address, monotonic_id, buf_metadata)
+                 reader_count = self.ring_buffer.byte2int(data_view[: self.flag_bytes])
+ 
+                 # NOTE(Long):
+diff --git a/vllm/entrypoints/scale_out/token_in_token_out/serving.py b/vllm/entrypoints/scale_out/token_in_token_out/serving.py
+index 8b0fbff..ade103b 100644
+--- a/vllm/entrypoints/scale_out/token_in_token_out/serving.py
++++ b/vllm/entrypoints/scale_out/token_in_token_out/serving.py
+@@ -39,6 +39,7 @@ from vllm.inputs import EngineInput, TokensPrompt, mm_input
+ from vllm.logger import init_logger
+ from vllm.logprobs import Logprob
+ from vllm.multimodal.inputs import (
++    MultiModalKwargsItem,
+     MultiModalKwargsItems,
+     PlaceholderRange,
+ )
+@@ -106,6 +107,23 @@ class ServingTokens(GenerateBaseServing):
+             else getattr(mc, "override_generation_config", {}).get("max_new_tokens")
+         )
+ 
++    def _validate_mm_cache_handles(
++        self,
++        mm_kwargs: dict[str, list[MultiModalKwargsItem | None]],
++        mm_hashes: dict[str, list[str]],
++    ) -> ErrorResponse | None:
++        cache = self.online_renderer.renderer.mm_processor_cache
++        if cache is None:
++            return None
++        try:
++            for modality, items in mm_kwargs.items():
++                for mm_hash, item in zip(mm_hashes[modality], items, strict=True):
++                    if item is not None:
++                        cache.validate_input_item(item, mm_hash)
++        except ValueError as error:
++            return self.create_error_response(error)
++        return None
++
+     async def serve_tokens(
+         self,
+         request: GenerateRequest,
+@@ -201,6 +219,8 @@ class ServingTokens(GenerateBaseServing):
+             # Deserialize full tensor data and optional metadata-only data.
+             # Metadata-only items are valid when ec_transfer_params is set.
+             mm_kwargs = mm_kwargs_from_features(features)
++            if error := self._validate_mm_cache_handles(mm_kwargs, features.mm_hashes):
++                return error
+ 
+             engine_input = mm_input(
+                 prompt_token_ids=request.token_ids,
+diff --git a/vllm/multimodal/cache/base.py b/vllm/multimodal/cache/base.py
+index 1b9b757..d2aaeb5 100644
+--- a/vllm/multimodal/cache/base.py
++++ b/vllm/multimodal/cache/base.py
+@@ -356,6 +356,14 @@ class BaseMultiModalProcessorCache(
+         """Close the underlying cache, if needed."""
+         pass
+ 
++    def validate_input_item(
++        self,
++        mm_item: MultiModalKwargsItem,
++        mm_hash: str,
++    ) -> None:
++        """Validate externally supplied cache metadata before engine handoff."""
++        return None
++
+     @abstractmethod
+     def touch_sender_cache_item(self, mm_hash: str) -> None:
+         """Update the cache eviction order for a multi-modal item.
+diff --git a/vllm/multimodal/cache/shm.py b/vllm/multimodal/cache/shm.py
+index dddf349..ab84dcf 100644
+--- a/vllm/multimodal/cache/shm.py
++++ b/vllm/multimodal/cache/shm.py
+@@ -4,7 +4,7 @@
+ 
+ from collections.abc import Sequence
+ from multiprocessing.synchronize import Lock as LockType
+-from typing import TYPE_CHECKING, cast
++from typing import TYPE_CHECKING, TypeAlias
+ 
+ from typing_extensions import override
+ 
+@@ -37,6 +37,29 @@ if TYPE_CHECKING:
+ 
+ logger = init_logger(__name__)
+ 
++ShmHandle: TypeAlias = tuple[int, int, list[int]]
++
++
++def _get_shm_handle(mm_item: MultiModalKwargsItem) -> ShmHandle | None:
++    if "address" not in mm_item:
++        return None
++    if "monotonic_id" not in mm_item or "signature" not in mm_item:
++        raise ValueError("Missing SHM handle signature for cache key.")
++
++    address = mm_item["address"].data
++    monotonic_id = mm_item["monotonic_id"].data
++    signature = mm_item["signature"].data
++    if (
++        type(address) is not int
++        or not 0 <= address < 2**64
++        or type(monotonic_id) is not int
++        or not 0 <= monotonic_id < 2**32
++        or not isinstance(signature, list)
++    ):
++        raise ValueError("Invalid SHM handle signature for cache key.")
++
++    return address, monotonic_id, signature
++
+ 
+ class ShmObjectStoreSenderCache(BaseMultiModalProcessorCache):
+     """The cache which is used on P0 when SHM caching is enabled.
+@@ -98,8 +121,12 @@ class ShmObjectStoreSenderCache(BaseMultiModalProcessorCache):
+             self._total += 1
+ 
+             address, monotonic_id = self._shm_cache.get_cached(mm_hash)
++            signature = self._shm_cache.get_signature(mm_hash)
+             prompt_updates = self._p0_cache[mm_hash]
+-            return self.address_as_item(address, monotonic_id), prompt_updates
++            return (
++                self.address_as_item(address, monotonic_id, signature),
++                prompt_updates,
++            )
+ 
+         assert mm_item is not None, f"Expected a cached item for {mm_hash=}"
+         item, prompt_updates = mm_item
+@@ -108,12 +135,16 @@ class ShmObjectStoreSenderCache(BaseMultiModalProcessorCache):
+ 
+         try:
+             address, monotonic_id = self._shm_cache.put(mm_hash, item)
++            signature = self._shm_cache.get_signature(mm_hash)
+             # Try to remove dangling items if p0 cache is too large.
+             if len(self._p0_cache) >= 2 * len(self._shm_cache.key_index):
+                 self.remove_dangling_items()
+ 
+             self._p0_cache[mm_hash] = prompt_updates
+-            return self.address_as_item(address, monotonic_id), prompt_updates
++            return (
++                self.address_as_item(address, monotonic_id, signature),
++                prompt_updates,
++            )
+         except ValueError as e:
+             # `put` raises ValueError either for an oversize item or for a
+             # duplicate key (concurrent insert); the latter is benign so we
+@@ -143,6 +174,21 @@ class ShmObjectStoreSenderCache(BaseMultiModalProcessorCache):
+         Increments writer_flag on sender side."""
+         self._shm_cache.touch(mm_hash)
+ 
++    @override
++    def validate_input_item(
++        self,
++        mm_item: MultiModalKwargsItem,
++        mm_hash: str,
++    ) -> None:
++        if (handle := _get_shm_handle(mm_item)) is not None:
++            address, monotonic_id, signature = handle
++            self._shm_cache.verify_signature(
++                mm_hash,
++                address,
++                monotonic_id,
++                signature,
++            )
++
+     @override
+     def clear_cache(self) -> None:
+         self._shm_cache.clear()
+@@ -171,6 +217,7 @@ class ShmObjectStoreSenderCache(BaseMultiModalProcessorCache):
+         self,
+         address: int,
+         monotonic_id: int,
++        signature: list[int],
+     ) -> MultiModalKwargsItem:
+         addr_elem = MultiModalFieldElem(
+             data=address,
+@@ -181,7 +228,18 @@ class ShmObjectStoreSenderCache(BaseMultiModalProcessorCache):
+             field=MultiModalBatchedField(),
+         )
+ 
+-        return MultiModalKwargsItem({"address": addr_elem, "monotonic_id": id_elem})
++        signature_elem = MultiModalFieldElem(
++            data=signature,
++            field=MultiModalBatchedField(),
++        )
++
++        return MultiModalKwargsItem(
++            {
++                "address": addr_elem,
++                "monotonic_id": id_elem,
++                "signature": signature_elem,
++            }
++        )
+ 
+ 
+ class ShmObjectStoreReceiverCache(BaseMultiModalReceiverCache):
+@@ -235,10 +293,9 @@ class ShmObjectStoreReceiverCache(BaseMultiModalReceiverCache):
+         mm_hash: str,
+     ) -> MultiModalKwargsItem:
+         assert mm_item is not None, f"Expected an address item for {mm_hash=}"
+-        if "address" in mm_item:
+-            address = cast(int, mm_item["address"].data)
+-            monotonic_id = cast(int, mm_item["monotonic_id"].data)
+-            return self._shm_cache.get(address, monotonic_id)
++        if (handle := _get_shm_handle(mm_item)) is not None:
++            address, monotonic_id, signature = handle
++            return self._shm_cache.get(address, monotonic_id, signature, mm_hash)
+ 
+         return mm_item
+ 
+@@ -251,10 +308,14 @@ class ShmObjectStoreReceiverCache(BaseMultiModalReceiverCache):
+         """Touch the item in shared memory cache to prevent eviction.
+         Increments reader_count on receiver side."""
+         assert mm_item is not None
+-        if "address" in mm_item:
+-            address = cast(int, mm_item["address"].data)
+-            monotonic_id = cast(int, mm_item["monotonic_id"].data)
+-            self._shm_cache.touch(mm_hash, address=address, monotonic_id=monotonic_id)
++        if (handle := _get_shm_handle(mm_item)) is not None:
++            address, monotonic_id, signature = handle
++            self._shm_cache.touch(
++                mm_hash,
++                address=address,
++                monotonic_id=monotonic_id,
++                signature=signature,
++            )
+ 
+     @override
+     def clear_cache(self) -> None:

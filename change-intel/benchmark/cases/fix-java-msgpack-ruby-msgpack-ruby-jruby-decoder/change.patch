@@ -1,0 +1,42 @@
+From ca0efc1256c687b428c46dd68ce000ff515d53f2
+Subject: Prevent overallocation in the java unpacker
+
+diff --git a/ext/java/org/msgpack/jruby/Decoder.java b/ext/java/org/msgpack/jruby/Decoder.java
+index 44357dc..be47579 100644
+--- a/ext/java/org/msgpack/jruby/Decoder.java
++++ b/ext/java/org/msgpack/jruby/Decoder.java
+@@ -137,11 +137,15 @@ public class Decoder implements Iterator<IRubyObject> {
+   }
+ 
+   private IRubyObject consumeArray(int size) {
+-    IRubyObject[] elements = new IRubyObject[size];
++    int preallocatedSize = size;
++    if (preallocatedSize > buffer.remaining()) {
++      preallocatedSize = buffer.remaining();
++    }
++    RubyArray array = runtime.newArray(preallocatedSize);
+     for (int i = 0; i < size; i++) {
+-      elements[i] = next();
++      array.push(next());
+     }
+-    return runtime.newArray(elements);
++    return array;
+   }
+ 
+   private IRubyObject consumeHash(int size) {
+@@ -184,9 +188,12 @@ public class Decoder implements Iterator<IRubyObject> {
+   }
+ 
+   private byte[] readBytes(int size) {
+-    byte[] payload = new byte[size];
+-    buffer.get(payload);
+-    return payload;
++    if (buffer.remaining() >= size) {
++      byte[] payload = new byte[size];
++      buffer.get(payload);
++      return payload;
++    }
++    throw new BufferUnderflowException();
+   }
+ 
+   @Override

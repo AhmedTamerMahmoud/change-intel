@@ -145,7 +145,10 @@ def check_split(infos: list[dict], low: float = HOLDOUT_RANGE[0], high: float = 
     """Holdout share overall and per kind must be within [low, high]."""
     errors = []
     # plan step 7.1's cases (live suite commits, `added_by = "7.1"`) are split by project into dev / holdout2 on their own
-    infos = [i for i in infos if i.get("split") != "holdout2" and i.get("added_by") != "7.1"]
+    # plan step 12.1's sealed holdout3 is all new projects, held out as a whole
+    # plan step 13.2's cases are split by project into dev / sealed holdout4 on their own
+    infos = [i for i in infos if i.get("split") not in ("holdout2", "holdout3", "holdout4")
+             and i.get("added_by") not in ("7.1", "13.2")]
     total = len(infos)
     if not total:
         return ["no cases found"]

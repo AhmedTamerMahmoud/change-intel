@@ -1,0 +1,37 @@
+From d7a07ccc7001915f049479f8ab51fd86baae8f82
+Subject: Allow changing fee of pending registrations (#7572)
+
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 6175d2c..5ec1f55 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -30,6 +30,7 @@ Improvements
+   registrations (:issue:`7415`, :pr:`7433`, thanks :user:`moliholy, unconventionaldotdev`)
+ - Automatically paste obvious email addresses into the email field when pasting in
+   the user search dialog (:pr:`7538`)
++- Allow changing/removing the registration fee of pending registrations (:pr:`7572`)
+ 
+ Bugfixes
+ ^^^^^^^^
+diff --git a/indico/modules/events/registration/controllers/management/reglists.py b/indico/modules/events/registration/controllers/management/reglists.py
+index 7820bbe..86f3f2c 100644
+--- a/indico/modules/events/registration/controllers/management/reglists.py
++++ b/indico/modules/events/registration/controllers/management/reglists.py
+@@ -980,7 +980,7 @@ class RHRegistrationsBasePrice(RHRegistrationsActionBase):
+                 prev_state = reg.state
+                 if form.apply_complete.data and reg.state == RegistrationState.complete and not reg.base_price:
+                     reg.state = RegistrationState.unpaid
+-                elif reg.state != RegistrationState.unpaid:
++                elif reg.state not in {RegistrationState.unpaid, RegistrationState.pending}:
+                     num_skipped += 1
+                     continue
+                 new_price = {
+@@ -994,7 +994,7 @@ class RHRegistrationsBasePrice(RHRegistrationsActionBase):
+                                              format_currency(new_price, self.regform.currency, locale='en_GB'))
+                     reg.base_price = new_price
+                     reg.currency = self.regform.currency
+-                if not reg.price:
++                if not reg.price and reg.state == RegistrationState.unpaid:
+                     reg.state = RegistrationState.complete
+                 if prev_state != reg.state:
+                     changes['state'] = (prev_state, reg.state)

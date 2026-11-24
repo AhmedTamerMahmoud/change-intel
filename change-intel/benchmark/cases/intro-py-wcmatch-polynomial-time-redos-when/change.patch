@@ -1,0 +1,214 @@
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index 234a564..49e9e83 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -17,8 +17,10 @@ jobs:
+       max-parallel: 4
+       matrix:
+         platform: [ubuntu-latest, windows-latest]
+-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
++        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+         include:
++          - python-version: "3.10"
++            hatch-env: py310
+           - python-version: "3.11"
+             hatch-env: py311
+           - python-version: "3.12"
+diff --git a/.pyspelling.yml b/.pyspelling.yml
+index 2b05b89..c5fb978 100644
+--- a/.pyspelling.yml
++++ b/.pyspelling.yml
+@@ -87,7 +87,4 @@ matrix:
+       # Ignore text between inline back ticks
+       - open: '(?P<open>`+)'
+         close: '(?P=open)'
+-      # Ignore `'s`'
+-      - open: '(?<=\w)''s(?!\w)'
+-        close: '\b'
+   - pyspelling.filters.url:
+diff --git a/hatch_build.py b/hatch_build.py
+index ce411c3..a10db48 100644
+--- a/hatch_build.py
++++ b/hatch_build.py
+@@ -28,6 +28,7 @@ class CustomMetadataHook(MetadataHookInterface):
+             'License :: OSI Approved :: MIT License',
+             'Operating System :: OS Independent',
+             'Programming Language :: Python :: 3',
++            'Programming Language :: Python :: 3.10',
+             'Programming Language :: Python :: 3.11',
+             'Programming Language :: Python :: 3.12',
+             'Programming Language :: Python :: 3.13',
+diff --git a/pyproject.toml b/pyproject.toml
+index d2e6307..52bbcf8 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -9,7 +9,7 @@ name = "wcmatch"
+ description = "Wildcard/glob file name matcher."
+ readme = "README.md"
+ license = "MIT"
+-requires-python = ">=3.11"
++requires-python = ">=3.10"
+ authors = [
+     { name = "Isaac Muse", email = "Isaac.Muse@gmail.com" },
+ ]
+@@ -131,10 +131,10 @@ dependencies = [
+ ]
+ 
+ [[tool.hatch.envs.dev.matrix]]
+-python = ["3.11", "3.12", "3.13", "3.14", "3.15"]
++python = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+ 
+ [[tool.hatch.envs.dev-stdlib.matrix]]
+-python = ["3.11", "3.12", "3.13", "3.14", "3.15"]
++python = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+ 
+ [tool.hatch.envs.dev.scripts]
+ types = "mypy"
+diff --git a/wcmatch/_wcparse.py b/wcmatch/_wcparse.py
+index 7de2e32..b991a97 100644
+--- a/wcmatch/_wcparse.py
++++ b/wcmatch/_wcparse.py
+@@ -314,15 +314,7 @@ class ExtPromote(str):
+ 
+ 
+ class InvPlaceholder(str):
+-    """Placeholder for inverse pattern `!(...)`."""
+-
+-
+-class AtomicStar(str):
+-    """Track `*` as needing to be an atomic `*`."""
+-
+-
+-class ExtGroup(str):
+-    """Track a top level extended glob group."""
++    """Placeholder for inverse pattern !(...)."""
+ 
+ 
+ class PathNameException(Exception):
+@@ -947,7 +939,6 @@ class WcParse(Generic[AnyStr]):
+         self.capture = self.translate and bool(flags & CAPTURE)
+         self.case_sensitive = get_case(flags)
+         self.in_list = False
+-        self.emitted_star = -1
+         self.inv_nest = False
+         self.flags = flags
+         self.inv_ext = 0
+@@ -1517,10 +1508,6 @@ class WcParse(Generic[AnyStr]):
+                 current.append(sep)
+             self.set_start_dir()
+         else:
+-            if not self.in_list:
+-                if self.emitted_star == -1:
+-                    self.emitted_star = len(current)
+-                value = AtomicStar(value)
+             current.append(value)
+ 
+     def clean_up_inverse(self, current: list[str], nested: bool = False) -> None:
+@@ -1705,27 +1692,18 @@ class WcParse(Generic[AnyStr]):
+                     temp_ext_empty = True
+ 
+             # Finalize groups of varying types.
+-            # Groups at the top level are tracked so atomic `*` segments can avoid them.
+             elif list_type == '?':
+-                current.append(
+-                    ExtGroup((_QMARK_CAPTURE_GROUP if self.capture else _QMARK_GROUP).format(''.join(extended)))
+-                )
++                current.append((_QMARK_CAPTURE_GROUP if self.capture else _QMARK_GROUP).format(''.join(extended)))
+             elif list_type == '*':
+-                current.append(
+-                    ExtGroup((_STAR_CAPTURE_GROUP if self.capture else _STAR_GROUP).format(''.join(extended)))
+-                )
++                current.append((_STAR_CAPTURE_GROUP if self.capture else _STAR_GROUP).format(''.join(extended)))
+             elif list_type == '+':
+-                current.append(
+-                    ExtGroup((_PLUS_CAPTURE_GROUP if self.capture else _PLUS_GROUP).format(''.join(extended)))
+-                )
++                current.append((_PLUS_CAPTURE_GROUP if self.capture else _PLUS_GROUP).format(''.join(extended)))
+             elif list_type == '@':
+-                current.append(ExtGroup((_CAPTURE_GROUP if self.capture else _GROUP).format(''.join(extended))))
++                current.append((_CAPTURE_GROUP if self.capture else _GROUP).format(''.join(extended)))
+             elif list_type == '!':
+                 self.inv_ext += 1
+                 # If pattern is at the end, anchor the match to the end.
+-                current.append(
+-                    ExtGroup((_EXCLA_CAPTURE_GROUP if self.capture else _EXCLA_GROUP).format(''.join(extended)))
+-                )
++                current.append((_EXCLA_CAPTURE_GROUP if self.capture else _EXCLA_GROUP).format(''.join(extended)))
+                 if self.pathname:
+                     if not temp_after_start or self.match_dot_dir:
+                         star = self.path_star
+@@ -1792,50 +1770,6 @@ class WcParse(Generic[AnyStr]):
+         except StopIteration:
+             pass
+ 
+-    def atomic_stars(self, parts: list[str]) -> None:
+-        """
+-        Wrap non-extended-glob single stars, except the last, in atomic groups.
+-
+-        Similar to CPython's `fnmatch` fix for multi-`*` backtracking.
+-
+-        A star and everything up to the next star is made atomic only if it is of fixed length.
+-        Only then is the first match of the segment guaranteed to be as good as any other,
+-        as the next star can absorb any difference.
+-
+-        Extended glob patterns are variable by nature, so if the segments contains
+-        extended glob groups, the star is left as is.
+-        """
+-
+-        # No stars were emitted; nothing to do.
+-        if self.emitted_star == -1:
+-            return
+-
+-        # Create atomic groups that contain the current star up to the next star
+-        start = -1
+-        for r in range(self.emitted_star, len(parts)):
+-            part = parts[r]
+-            # Start an atomic star
+-            if start == -1:
+-                if isinstance(part, AtomicStar):
+-                    start = r
+-            # Reject a segment if it contains extended glob groups
+-            elif isinstance(part, ExtGroup):
+-                parts[start] = str(parts[start])
+-                start = -1
+-            # Found next star; complete atomic group and start next atomic star
+-            elif isinstance(part, AtomicStar):
+-                end = r - 1
+-                parts[start] = f'(?>{parts[start]}'
+-                parts[end] = f'{parts[end]})'
+-                start = r
+-
+-        # Current star is the last star; no need to create an atomic star
+-        if start > -1:
+-            parts[start] = str(parts[start])
+-
+-        # All valid atomic stars handled
+-        self.emitted_star = -1
+-
+     def root(self, pattern: str, current: list[str]) -> None:
+         """Start parsing the pattern."""
+ 
+@@ -1884,7 +1818,6 @@ class WcParse(Generic[AnyStr]):
+             elif c == '/':
+                 if self.pathname:
+                     self.set_start_dir()
+-                    self.atomic_stars(current)
+                     self.clean_up_inverse(current)
+                     current.append(self.sep + _ONE_OR_MORE)
+                     self.consume_path_sep(i)
+@@ -1898,7 +1831,6 @@ class WcParse(Generic[AnyStr]):
+                 try:
+                     value = self._references(i)
+                     if self.dir_start:
+-                        self.atomic_stars(current)
+                         self.clean_up_inverse(current)
+                         self.consume_path_sep(i)
+                         self.matchbase = False
+@@ -1921,7 +1853,6 @@ class WcParse(Generic[AnyStr]):
+ 
+             self.update_dir_state()
+ 
+-        self.atomic_stars(current)
+         self.clean_up_inverse(current)
+ 
+         if self.pathname:

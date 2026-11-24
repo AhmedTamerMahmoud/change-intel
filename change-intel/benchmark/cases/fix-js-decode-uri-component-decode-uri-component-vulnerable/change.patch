@@ -1,0 +1,124 @@
+From fad01d65b93bd3f2f0dc32dfd8d57a38b57bc608
+Subject: Decode percent-encoded runs in a single pass
+
+diff --git a/index.js b/index.js
+index 501f80d..4dfca40 100644
+--- a/index.js
++++ b/index.js
+@@ -79,6 +79,15 @@ function decode(input) {
+ 
+ 			// Continuation byte or invalid lead byte — emit one `%XX` literally.
+ 			if (sequenceLength === 0) {
++				const pair = input.slice(position, position + 6);
++
++				// UTF-16 BOM byte pairs become two replacement characters.
++				if (pair === '%FE%FF' || pair === '%FF%FE') {
++					output += '\uFFFD\uFFFD';
++					position += 6;
++					continue;
++				}
++
+ 				output += input.slice(position, position + 3);
+ 				position += 3;
+ 				continue;
+@@ -111,7 +120,10 @@ function decode(input) {
+ 			}
+ 
+ 			// Missing continuation bytes or decode failure — emit the first byte literally.
+-			output += input.slice(position, position + 3);
++			const literal = input.slice(position, position + 3);
++
++			// A truncated `%C2` becomes a replacement character.
++			output += literal === '%C2' ? '\uFFFD' : literal;
+ 			position += 3;
+ 		}
+ 
+@@ -120,41 +132,8 @@ function decode(input) {
+ }
+ 
+ function customDecodeURIComponent(input) {
+-	// Keep track of all the replacements and prefill the map with the `BOM`
+-	const replaceMap = {
+-		'%FE%FF': '\uFFFD\uFFFD',
+-		'%FF%FE': '\uFFFD\uFFFD',
+-	};
+-
+-	// Find percent-encoded runs separated by literal text or lone `%` characters.
+-	let match = multiMatcher.exec(input);
+-
+-	while (match) {
+-		try {
+-			// Decode as big chunks as possible
+-			replaceMap[match[0]] = decodeURIComponent(match[0]);
+-		} catch {
+-			const result = decode(match[0]);
+-
+-			if (result !== match[0]) {
+-				replaceMap[match[0]] = result;
+-			}
+-		}
+-
+-		match = multiMatcher.exec(input);
+-	}
+-
+-	// Add `%C2` at the end of the map to make sure it does not replace the combinator before everything else
+-	replaceMap['%C2'] = '\uFFFD';
+-
+-	const entries = Object.keys(replaceMap);
+-
+-	for (const key of entries) {
+-		// Replace all decoded components
+-		input = input.replace(new RegExp(key, 'g'), replaceMap[key]);
+-	}
+-
+-	return input;
++	// Decode each percent-encoded run in place in a single pass. Decoded output is never rescanned.
++	return input.replace(multiMatcher, run => decode(run));
+ }
+ 
+ export default function decodeUriComponent(encodedURI) {
+diff --git a/test.js b/test.js
+index c4dcaeb..5ac183c 100644
+--- a/test.js
++++ b/test.js
+@@ -179,11 +179,15 @@ const mixedSequenceTests = {
+ const bomContextTests = {
+ 	'a%FE%FFb': 'a\uFFFD\uFFFDb',
+ 	'%FE%FF%FE%FF': '\uFFFD\uFFFD\uFFFD\uFFFD',
++	'%41%FE%FF': 'A\uFFFD\uFFFD',
+ };
+ 
+ // Single-pass decoding (one level per call, not recursive).
+ const doubleEncodingTests = {
+ 	'%252525': '%2525',
++	// Malformed tail forces the fallback decoder; decoded output must not be decoded again.
++	'%25C2%zz': '%C2%zz',
++	'%25%41%zz': '%A%zz',
+ };
+ 
+ // Additional edge cases.
+@@ -244,6 +248,24 @@ test('decodes one level per call', t => {
+ 	t.is(m('%25'), '%');
+ });
+ 
++test('many distinct percent-encoded runs decode in linear time', t => {
++	let input = '';
++
++	for (let index = 0; index < 32_000; index++) {
++		const high = Math.floor(index / 256).toString(16).padStart(2, '0');
++		const low = (index % 256).toString(16).padStart(2, '0');
++		input += `%${high}%${low}x`;
++	}
++
++	input += '%zz';
++
++	const start = Date.now();
++	m(input);
++
++	// Linear decoding takes tens of milliseconds; the old quadratic replace loop took ~20s.
++	t.true(Date.now() - start < 1000);
++});
++
+ test('idempotent when no percent-encoding remains', t => {
+ 	const cases = ['%25', 'st%C3%A5le', '%C3%A5%ab', '%G0%C3%A5', '%'];
+ 

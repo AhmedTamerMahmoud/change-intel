@@ -1,0 +1,107 @@
+From 7fc7dc6c90902132e09e1b75ad7f945ab496b559
+Subject: Fix IMGPROXY_GRACEFUL_STOP_TIMEOUT not defaulting to 2x IMGPROXY_TIMEOUT (#1721)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index eb5d325..8151442 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # Changelog
+ 
++## [4.0.15] - TBA
++### Fixed
++- `IMGPROXY_GRACEFUL_STOP_TIMEOUT` now defaults to twice `IMGPROXY_TIMEOUT` again, as documented. This had regressed to a static 20s default in the 4.x config rewrite.
++
+ ## [4.0.14] - 2026-08-24
+ ### Changed
+ - Updated dependencies.
+diff --git a/server/config.go b/server/config.go
+index d572e82..8cafbdc 100644
+--- a/server/config.go
++++ b/server/config.go
+@@ -93,14 +93,21 @@ func LoadConfigFromEnv(c *Config) (*Config, error) {
+ 	port := -1
+ 	bind := ""
+ 
++	timeoutErr := IMGPROXY_TIMEOUT.Parse(&c.RequestTimeout)
++
++	// The graceful stop timeout defaults to twice the request timeout, so it
++	// must be derived after IMGPROXY_TIMEOUT is resolved but before
++	// IMGPROXY_GRACEFUL_STOP_TIMEOUT is applied as an explicit override.
++	c.GracefulStopTimeout = c.RequestTimeout * 2
++
+ 	err := errors.Join(
+ 		rwErr,
++		timeoutErr,
+ 		PORT.Parse(&port),
+ 		IMGPROXY_BIND.Parse(&bind),
+ 		IMGPROXY_NETWORK.Parse(&c.Network),
+ 		IMGPROXY_PATH_PREFIX.Parse(&c.PathPrefix),
+ 		IMGPROXY_MAX_CLIENTS.Parse(&c.MaxClients),
+-		IMGPROXY_TIMEOUT.Parse(&c.RequestTimeout),
+ 		IMGPROXY_READ_REQUEST_TIMEOUT.Parse(&c.ReadRequestTimeout),
+ 		IMGPROXY_KEEP_ALIVE_TIMEOUT.Parse(&c.KeepAliveTimeout),
+ 		IMGPROXY_GRACEFUL_STOP_TIMEOUT.Parse(&c.GracefulStopTimeout),
+diff --git a/server/config_test.go b/server/config_test.go
+new file mode 100644
+index 0000000..e7c7f89
+--- /dev/null
++++ b/server/config_test.go
+@@ -0,0 +1,57 @@
++package server_test
++
++import (
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/imgproxy/imgproxy/v4/server"
++)
++
++func TestLoadConfigFromEnvGracefulStopTimeout(t *testing.T) {
++	tests := []struct {
++		name                string
++		timeout             string
++		gracefulStopTimeout string
++		expected            time.Duration
++	}{
++		{
++			name:     "Defaults",
++			expected: 20 * time.Second,
++		},
++		{
++			name:     "TimeoutChangesDefault",
++			timeout:  "30",
++			expected: 60 * time.Second,
++		},
++		{
++			name:                "ExplicitGracefulStopTimeoutOverridesDefault",
++			timeout:             "30",
++			gracefulStopTimeout: "5",
++			expected:            5 * time.Second,
++		},
++		{
++			name:                "ExplicitGracefulStopTimeoutWithoutTimeout",
++			gracefulStopTimeout: "5",
++			expected:            5 * time.Second,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			if tt.timeout != "" {
++				t.Setenv("IMGPROXY_TIMEOUT", tt.timeout)
++			}
++			if tt.gracefulStopTimeout != "" {
++				t.Setenv("IMGPROXY_GRACEFUL_STOP_TIMEOUT", tt.gracefulStopTimeout)
++			}
++
++			c := server.NewDefaultConfig()
++			_, err := server.LoadConfigFromEnv(&c)
++			require.NoError(t, err)
++
++			require.Equal(t, tt.expected, c.GracefulStopTimeout)
++		})
++	}
++}

@@ -1,0 +1,80 @@
+From ef760b61f3535ac8b93006212aef41bfebc237eb
+Subject: 7z files could write files outside the destination directory
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 36e1fa9..0de2b55 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -8,7 +8,7 @@ name = "sevenz-rust2"
+ readme = "README.md"
+ repository = "https://github.com/hasenbanck/sevenz-rust"
+ rust-version = "1.93"
+-version = "0.21.0"
++version = "0.21.1"
+ 
+ [lib]
+ crate-type = ["cdylib", "rlib"]
+diff --git a/src/util/decompress.rs b/src/util/decompress.rs
+index e1222a1..7695f8e 100644
+--- a/src/util/decompress.rs
++++ b/src/util/decompress.rs
+@@ -137,13 +137,40 @@ fn decompress_impl<R: Read + Seek>(
+         std::fs::create_dir_all(&dest)?;
+     }
+     seven.for_each_entries(|entry, reader| {
+-        let dest_path = dest.join(entry.name());
++        let dest_path = safe_join(&dest, entry.name())?;
+         extract_fn(entry, reader, &dest_path)
+     })?;
+ 
+     Ok(())
+ }
+ 
++/// Joins an untrusted archive entry name onto `dest`, rejecting any path that would
++/// escape the destination directory (Zip-Slip / CWE-22).
++///
++/// Both `/` and `\` are treated as separators so Windows-style names are validated on
++/// every platform, and any `..`, root, or drive-prefix component causes rejection.
++#[cfg(not(target_arch = "wasm32"))]
++fn safe_join(dest: &Path, entry_name: &str) -> Result<PathBuf, Error> {
++    use std::path::Component;
++
++    // Treat backslashes as separators too, so `..\..\x` from a Windows-authored
++    // archive is caught when extracting on Unix.
++    let normalized = entry_name.replace('\\', "/");
++    let mut result = dest.to_path_buf();
++    for component in Path::new(&normalized).components() {
++        match component {
++            Component::Normal(part) => result.push(part),
++            Component::CurDir => {}
++            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
++                return Err(Error::other(format!(
++                    "unsafe entry path escapes destination: {entry_name}"
++                )));
++            }
++        }
++    }
++    Ok(result)
++}
++
+ /// Default extraction function that handles standard file and directory extraction.
+ ///
+ /// # Arguments
+@@ -156,7 +183,16 @@ pub fn default_entry_extract_fn(
+     reader: &mut dyn Read,
+     dest: &PathBuf,
+ ) -> Result<bool, Error> {
+-    use std::{fs::File, io::BufWriter};
++    use std::{fs::File, io::BufWriter, path::Component};
++
++    // Reject any `..` component so a relative-traversal path can never reach a write.
++    // (An absolute escape cannot be detected here, as the destination root is unknown.)
++    if dest.components().any(|c| c == Component::ParentDir) {
++        return Err(Error::other(format!(
++            "unsafe entry path contains a parent-directory component: {}",
++            dest.to_string_lossy()
++        )));
++    }
+ 
+     if entry.is_directory() {
+         let dir = dest;

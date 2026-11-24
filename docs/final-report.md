@@ -71,6 +71,21 @@ A second fresh set (`holdout2`, 30 cases from advisories published 6-19 Nov 2026
 risk within one / tests): all targets met by both. Read it with care: it is small, has only 6 harmless cases and no
 look-alikes, and was labelled by the same session that tuned the engine. We lead with the first set.
 
+A third fresh set (`holdout3`, 22 Nov, plan step 12): 76 cases from 38 projects never seen anywhere in the benchmark, from
+advisories published 20-22 Nov 2026, with 14 look-alikes and 14 ordinary commits, labelled before any run and scored once:
+**caught 88.2%, false alarms 0.0%, areas 0.694, risk within one 93.4%, needed tests 88.2%**, guard 100% (rules alone: 8.3% caught).
+It is the hardest set so far (Rust, C#, protocol servers, parsers). Of 18 missed risky runs, 17 are fixes for crashes or memory
+growth (availability only) that the models call not security, while our labels rate every fix `medium`; every authentication,
+access-control, injection, SQL, path-traversal and secret case was caught. We report all four sets.
+
+A fourth fresh set (`holdout4`, 23 Nov, plan step 13): 62 cases from 32 more unseen projects (advisories of 1 Oct - 19 Nov 2026,
+11 look-alikes, 11 ordinary commits), labelled before any run under the new rule that a fix for a crash or memory growth an
+attacker can trigger is a `medium` input-handling fix, and scored once after the prompt learned that rule on dev:
+**caught 90.8%, false alarms 4.5%, areas 0.678, risk within one 94.6%, needed tests 92.5%**, guard 100% (rules alone: 0% caught).
+Availability fixes were caught in 35 of 42 runs (on `holdout3` nearly all were missed). Every target is met except naming the
+area. The price, measured on dev: on the older dev cases false alarms rose from 4.8% to 6.9%, mostly one look-alike (a longer
+export timeout that the models call a denial-of-service risk).
+
 **What the hidden sets taught us:** the AI turns the rules' 39% detection into 98% on code it has never seen, with no
 false alarms. Its weakest point is still naming *which* security area a real CVE fix touches (0.75 on CVE fixes); showing
 it the code around the change did not help (step 10), so the remaining misses look like area-boundary calls.

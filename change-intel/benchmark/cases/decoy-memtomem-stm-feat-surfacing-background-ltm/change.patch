@@ -1,0 +1,557 @@
+From ba971b6dc354467bf20fc9f6fd3448978013ffa4
+Subject: feat(surfacing): background LTM warm-up task + warmup_enabled (#664) (#671)
+
+diff --git a/docs/configuration.md b/docs/configuration.md
+index c2e262e..e0c6f8b 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -126,6 +126,7 @@ export MEMTOMEM_STM_PROXY__COMPRESSION_FEEDBACK__DB_PATH=~/.memtomem/stm_feedbac
+ 
+ ```bash
+ export MEMTOMEM_STM_SURFACING__ENABLED=true
++export MEMTOMEM_STM_SURFACING__WARMUP_ENABLED=true          # background LTM warm-up at startup (#664); false = lazy-only first-use start
+ export MEMTOMEM_STM_SURFACING__MIN_SCORE=0.03
+ export MEMTOMEM_STM_SURFACING__MAX_RESULTS=3
+ export MEMTOMEM_STM_SURFACING__MIN_RESPONSE_CHARS=5000
+diff --git a/docs/surfacing.md b/docs/surfacing.md
+index f626cee..01db037 100644
+--- a/docs/surfacing.md
++++ b/docs/surfacing.md
+@@ -74,12 +74,13 @@ The injection mode is configurable: `append` (default), `prepend`, or `section`.
+ | Setting | Default | Description |
+ |---------|---------|-------------|
+ | `enabled` | `true` | Global on/off switch |
++| `warmup_enabled` | `true` | Kick a background LTM warm-up right after server/daemon startup, pre-paying the ~9s cold start so the first surfacing call is warm **if** warm-up has finished by then (a call arriving mid-warm-up still times out, then the abandoned start finishes for the next one — see `timeout_seconds`) (#664). Runs in a host-owned task and never blocks the proxy's own MCP initialize handshake. Best-effort: on failure, the lazy start on first use is the retry. Disable when eagerly spawning an LTM child per proxy process is undesirable (e.g. many short-lived proxies). |
+ | `min_score` | `0.03` | Minimum search score to include a result |
+ | `max_results` | `3` | Maximum memories surfaced per tool call (model-scaled) |
+ | `max_injection_chars` | `3000` | Maximum total chars injected, truncated if exceeded (model-scaled) |
+ | `min_response_chars` | `5000` | Skip surfacing when a tool response is shorter than this (logged as `response_too_short`). Precision/cost gate — **distinct** from the proxy-level `ExtractionConfig.min_response_chars` (`500`); see the tuning note below. |
+ | `min_query_tokens` | `3` | Skip if extracted query has fewer tokens |
+-| `timeout_seconds` | `3.0` | Surfacing timeout (falls back to original response). First-call latency includes the LTM child spawn + embedding-model load (~9s with ONNX `bge-m3`); on timeout the in-flight start is abandoned to finish warming in the background, so a later call meets a warm session (#664). Raise via `MEMTOMEM_STM_SURFACING__TIMEOUT_SECONDS` (surfacing config is env-only) if first-call injection matters more than latency. |
++| `timeout_seconds` | `3.0` | Surfacing timeout (falls back to original response). First-call latency includes the LTM child spawn + embedding-model load (~9s with ONNX `bge-m3`); on timeout the in-flight start is abandoned to finish warming in the background, so a later call meets a warm session (#664). With `warmup_enabled` (default) the child already starts warming at startup, so the first call usually fits this budget. Raise via `MEMTOMEM_STM_SURFACING__TIMEOUT_SECONDS` (surfacing config is env-only) if warm-up is disabled and first-call injection matters more than latency. |
+ | `cooldown_seconds` | `5.0` | Skip duplicate queries (Jaccard > 0.95) within this window |
+ | `max_surfacings_per_minute` | `15` | Global rate limit |
+ | `injection_mode` | `append` | Where to inject: `prepend`, `append`, `section`. `prepend` is skipped on the progressive-delivery path (would break `stm_proxy_read_more` offsets) — counted as `progressive_mode_conflict` in `stm_surfacing_stats`. |
+diff --git a/src/memtomem_stm/daemon/protocol.py b/src/memtomem_stm/daemon/protocol.py
+index c4c84b3..845133e 100644
+--- a/src/memtomem_stm/daemon/protocol.py
++++ b/src/memtomem_stm/daemon/protocol.py
+@@ -14,6 +14,8 @@ Response (daemon → hook)::
+ 
+     {"v": 2, "ok": true, "output": {<hook-output JSON, possibly {}>}}      # surface
+     {"v": 2, "ok": true, "status": "ready", "ltm": "warm"}                 # ping
++    # ping "ltm" is one of warm | warming | down | cold (#664); clients
++    # treat it as an opaque display string.
+ 
+ ``op`` is one of :data:`OP_SURFACE`, :data:`OP_PING`, :data:`OP_SHUTDOWN`. The
+ token gates *use* of the loopback port (any local process can ``connect`` to
+diff --git a/src/memtomem_stm/daemon/server.py b/src/memtomem_stm/daemon/server.py
+index a1d5158..bc57322 100644
+--- a/src/memtomem_stm/daemon/server.py
++++ b/src/memtomem_stm/daemon/server.py
+@@ -1,8 +1,10 @@
+ """The daemon server loop — one warm engine behind a loopback socket.
+ 
+-Holds a single long-lived :class:`SurfacingEngine` and a single lazily-started
+-LTM ``McpClientSearchAdapter`` for the process lifetime, so each ``mms hook``
+-call is a sub-second round trip instead of a ~6s cold start. Requests are
++Holds a single long-lived :class:`SurfacingEngine` and a single LTM
++``McpClientSearchAdapter`` for the process lifetime — warmed at startup by a
++background task when ``surfacing.warmup_enabled`` (#664), lazily started on
++first use otherwise — so each ``mms hook`` call is a sub-second round trip
++instead of a ~6s cold start. Requests are
+ token-authenticated and dispatched over the newline-JSON
+ :mod:`~memtomem_stm.daemon.protocol`.
+ 
+@@ -229,10 +231,25 @@ class DaemonServer:
+         logger.info("STM daemon listening on %s:%d (pid=%d)", self._host, self._port, os.getpid())
+ 
+         idle_task = asyncio.create_task(self._idle_watch())
++        warmup_task: asyncio.Task[None] | None = None
++        # ``_adapter is not None`` matters beyond type-narrowing: tests stub
++        # ``_build_engine`` with an engine-only wiring that leaves the
++        # adapter unset.
++        if self._adapter is not None and self._config.surfacing.warmup_enabled:
++            warmup_task = asyncio.create_task(self._adapter.warm_up(), name="ltm-warmup")
+         try:
+             async with server:
+                 await self._shutdown_event.wait()
+         finally:
++            if warmup_task is not None:
++                # Cancelling mid-start abandons the op (#664) — it finishes
++                # in the adapter's owner task and ``_teardown``'s
++                # ``adapter.stop()`` bounded join closes it in-task.
++                warmup_task.cancel()
++                try:
++                    await warmup_task
++                except (asyncio.CancelledError, Exception):
++                    pass
+             idle_task.cancel()
+             try:
+                 await idle_task
+@@ -410,9 +427,18 @@ class DaemonServer:
+         return {"v": PROTOCOL_VERSION, "ok": False, "error": "unknown op"}
+ 
+     def _ltm_warmth(self) -> str:
+-        """Best-effort LTM connection state for ``ping`` (status nicety)."""
++        """Best-effort LTM connection state for ``ping`` (status nicety).
++
++        Priority: warm > warming > down > cold. ``warming`` covers a
++        start/reconnect op in flight (the startup warm-up task, or an
++        abandoned lazy start still finishing, #664). A *failed* warm-up
++        reads ``cold`` — accurate enough, since the lazy retry on first
++        use is still pending.
++        """
+         if getattr(self._adapter, "_session", None) is not None:
+             return "warm"
++        if getattr(self._adapter, "warming", False):
++            return "warming"
+         if getattr(self._adapter, "_start_attempted", False):
+             return "down"
+         return "cold"
+diff --git a/src/memtomem_stm/server.py b/src/memtomem_stm/server.py
+index 5f7811b..f44065a 100644
+--- a/src/memtomem_stm/server.py
++++ b/src/memtomem_stm/server.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import logging
+ import os
+ import re
+@@ -145,6 +146,7 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[STMContext]:
+     langfuse_client = None
+     tracker = TokenTracker()
+     proxy_manager: ProxyManager | None = None
++    warmup_task: asyncio.Task[None] | None = None
+ 
+     # Wrap init + yield in a single try/finally so a failure between
+     # resource acquisition and yield (e.g. proxy_cache.initialize() or
+@@ -242,7 +244,10 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[STMContext]:
+             # runs its lifecycle ops in an internal owner task (#663), so
+             # the deferred start no longer ties anyio cancel scopes to the
+             # request-handler task that happens to trigger it, and the
+-            # lifespan ``stop()`` below is task-safe.
++            # lifespan ``stop()`` below is task-safe. The warm-up spawned
++            # below (#664) pre-pays the ~9s LTM cold start in a background
++            # task — initialize is still never blocked, and the lazy start
++            # remains the fallback when warm-up is disabled or fails.
+             if config.surfacing.enabled:
+                 try:
+                     from memtomem_stm.surfacing.mcp_client import McpClientSearchAdapter
+@@ -294,6 +299,8 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[STMContext]:
+                         feedback_db,
+                         feedback_tables,
+                     )
++                    if config.surfacing.warmup_enabled:
++                        warmup_task = asyncio.create_task(mcp_adapter.warm_up(), name="ltm-warmup")
+ 
+             # Response cache
+             if config.proxy.cache.enabled:
+@@ -426,6 +433,15 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[STMContext]:
+                     resource.close()
+                 except Exception:
+                     logger.warning("Failed to close %s", name, exc_info=True)
++        if warmup_task is not None:
++            # Cancelling mid-start abandons the op (#664) — it finishes in
++            # the adapter's owner task, and ``stop()``'s bounded join below
++            # closes or cancels it in-task.
++            warmup_task.cancel()
++            try:
++                await warmup_task
++            except (asyncio.CancelledError, Exception):
++                pass
+         if mcp_adapter is not None:
+             try:
+                 await mcp_adapter.stop()
+diff --git a/src/memtomem_stm/surfacing/config.py b/src/memtomem_stm/surfacing/config.py
+index 94cdd8f..2765f41 100644
+--- a/src/memtomem_stm/surfacing/config.py
++++ b/src/memtomem_stm/surfacing/config.py
+@@ -31,6 +31,14 @@ class SurfacingConfig(BaseModel):
+     """
+ 
+     enabled: bool = True
++    warmup_enabled: bool = True
++    """Kick a background LTM warm-up right after server/daemon startup (#664).
++    The warm-up runs in a host-owned task so it never blocks the proxy's own
++    MCP initialize handshake (#338). Best-effort and single-shot: on failure
++    the lazy start on first use remains the retry path. Disable via
++    ``MEMTOMEM_STM_SURFACING__WARMUP_ENABLED=false`` when eagerly spawning an
++    LTM child per proxy process is undesirable (e.g. many short-lived
++    proxies)."""
+     feedback_db_path: Path = Path("~/.memtomem/stm_feedback.db")
+     """Path to the SQLite store for surfacing events, feedback, and
+     ``seen_memories`` cross-session dedup. Configurable so tests and
+diff --git a/src/memtomem_stm/surfacing/mcp_client.py b/src/memtomem_stm/surfacing/mcp_client.py
+index e8897f5..340edbb 100644
+--- a/src/memtomem_stm/surfacing/mcp_client.py
++++ b/src/memtomem_stm/surfacing/mcp_client.py
+@@ -322,6 +322,37 @@ class McpClientSearchAdapter:
+         """
+         await self._submit("start")
+ 
++    async def warm_up(self) -> None:
++        """Best-effort, single-shot background warm-up of the LTM child (#664).
++
++        Awaits ``start()`` and swallows every failure (including the
++        ``RuntimeError`` ``_submit`` raises when the adapter is already
++        stopped — a normal shutdown race). Deliberately never touches
++        ``_start_attempted``: a failed warm-up leaves the lazy-start gate
++        armed, so ``_heal_if_needed`` still performs its one lazy retry on
++        the first real call. Racing that first lazy start is safe — the
++        owner task serializes ops and the second start no-ops on
++        ``_do_start``'s live-session guard.
++        """
++        try:
++            await self.start()
++        except asyncio.CancelledError:
++            raise
++        except Exception as exc:
++            logger.info(
++                "LTM warm-up failed — lazy start will retry on first use: %s",
++                self._scrub_exc(exc),
++            )
++
++    @property
++    def warming(self) -> bool:
++        """True while a start/reconnect op is in flight and no session is
++        published yet — the "child is warming" window a warm-up task or an
++        abandoned start (#664) leaves behind. Cheap read for status probes
++        (daemon ``_ltm_warmth``)."""
++        req = self._current_req
++        return self._session is None and req is not None and req.op in ("start", "reconnect")
++
+     async def _do_start(self) -> None:
+         """Enter the transport/session contexts. Owner-task only (#663)."""
+         if self._session is not None:
+diff --git a/tests/daemon/test_server.py b/tests/daemon/test_server.py
+index ae1c3f7..bcf2b1e 100644
+--- a/tests/daemon/test_server.py
++++ b/tests/daemon/test_server.py
+@@ -96,6 +96,10 @@ def _config(tmp_path: Path) -> STMConfig:
+     s = cfg.surfacing
+     s.feedback_db_path = tmp_path / "feedback.db"
+     s.enabled = True
++    # Warm-up off by default in tests: real-_build_engine tests would
++    # otherwise eagerly spawn the (default memtomem-server) LTM child at
++    # startup. The dedicated warm-up tests opt back in.
++    s.warmup_enabled = False
+     s.min_response_chars = 10
+     s.timeout_seconds = 5.0
+     s.min_score = 0.02
+@@ -718,6 +722,74 @@ async def test_real_teardown_reaps_warm_ltm_child(tmp_path: Path) -> None:
+         await asyncio.sleep(0.1)
+ 
+ 
++# ── startup warm-up (#664 PR 2) ───────────────────────────────────────────────
++
++
++async def test_daemon_warmup_warms_ltm_without_a_surface_call(tmp_path: Path) -> None:
++    # End-to-end for #664 PR 2: with warmup_enabled the daemon's startup task
++    # warms the (fake) stdio LTM child on its own — no hook/surface traffic.
++    # Once it publishes the session (polled below), a call meets a warm
++    # session; the warm-up only pre-pays the cold start, it does not
++    # guarantee the very first call arrives after it completes.
++    cfg = _config(tmp_path)
++    cfg.surfacing.warmup_enabled = True
++    cfg.surfacing.ltm_mcp_command = sys.executable
++    cfg.surfacing.ltm_mcp_args = [str(_FAKE_LTM_SERVER)]
++    server, task = await _start(cfg)  # real _build_engine
++    try:
++        deadline = asyncio.get_running_loop().time() + 5.0
++        while getattr(server._adapter, "_session", None) is None:
++            if asyncio.get_running_loop().time() >= deadline:
++                raise AssertionError("warm-up never published an LTM session")
++            await asyncio.sleep(0.05)
++        hs = await client.ping(cfg, timeout=2.0)
++        assert hs is not None
++        assert hs["ltm"] == "warm"
++    finally:
++        await _stop(cfg, task)
++
++
++async def test_daemon_skips_warmup_when_disabled(tmp_path: Path) -> None:
++    cfg = _config(tmp_path)  # warmup_enabled=False from the helper
++    cfg.surfacing.ltm_mcp_command = sys.executable
++    cfg.surfacing.ltm_mcp_args = [str(_FAKE_LTM_SERVER)]
++    server, task = await _start(cfg)  # real _build_engine
++    try:
++        await asyncio.sleep(0.3)  # a would-be warm-up gets plenty of turns
++        assert getattr(server._adapter, "_session", None) is None
++        hs = await client.ping(cfg, timeout=2.0)
++        assert hs is not None
++        assert hs["ltm"] == "cold"
++    finally:
++        await _stop(cfg, task)
++
++
++class _WarmthStub:
++    """Plain attribute stub for _ltm_warmth — NOT AsyncMock/MagicMock, whose
++    auto-created attributes are truthy and would false-positive ``warming``."""
++
++    def __init__(self, session: object | None, warming: bool, start_attempted: bool) -> None:
++        self._session = session
++        self.warming = warming
++        self._start_attempted = start_attempted
++
++
++async def test_ltm_warmth_priority(tmp_path: Path) -> None:
++    # warm > warming > down > cold (#664). "warming beats down" is the fix
++    # for the PR-1-deferred misreport: an in-flight lazy start has
++    # _start_attempted=True and must read "warming", not "down".
++    server = DaemonServer(_config(tmp_path))
++    cases = [
++        (_WarmthStub(session=object(), warming=True, start_attempted=True), "warm"),
++        (_WarmthStub(session=None, warming=True, start_attempted=True), "warming"),
++        (_WarmthStub(session=None, warming=False, start_attempted=True), "down"),
++        (_WarmthStub(session=None, warming=False, start_attempted=False), "cold"),
++    ]
++    for stub, expected in cases:
++        server._adapter = stub  # type: ignore[assignment]
++        assert server._ltm_warmth() == expected, expected
++
++
+ # ── lifetime ownership lock ───────────────────────────────────────────────────
+ 
+ 
+diff --git a/tests/test_config_constraints.py b/tests/test_config_constraints.py
+index 2c420d7..3193ebd 100644
+--- a/tests/test_config_constraints.py
++++ b/tests/test_config_constraints.py
+@@ -205,6 +205,18 @@ class TestSurfacingLtmTransportConfig:
+         assert cfg.ltm_mcp_headers == {"Authorization": "Bearer token"}
+ 
+ 
++class TestSurfacingWarmupConfig:
++    """#664 PR 2: background LTM warm-up defaults on and is env-toggleable
++    (surfacing config is env-only — there is no surfacing JSON section)."""
++
++    def test_warmup_enabled_defaults_true(self) -> None:
++        assert SurfacingConfig().warmup_enabled is True
++
++    def test_warmup_enabled_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
++        monkeypatch.setenv("MEMTOMEM_STM_SURFACING__WARMUP_ENABLED", "false")
++        assert STMConfig().surfacing.warmup_enabled is False
++
++
+ class TestLLMCompressorApiKey:
+     """``provider=openai|anthropic`` with empty ``api_key`` used to send a
+     malformed ``Bearer `` header and silently fall back to truncate; validate
+diff --git a/tests/test_mcp_client_reconnect.py b/tests/test_mcp_client_reconnect.py
+index 51ffdea..a97196f 100644
+--- a/tests/test_mcp_client_reconnect.py
++++ b/tests/test_mcp_client_reconnect.py
+@@ -1455,3 +1455,118 @@ class TestOwnerTaskLifecycle:
+         # A subsequent stop() is a clean no-op (owner already gone).
+         await asyncio.wait_for(adapter.stop(), timeout=1.0)
+         assert adapter._stack is None and adapter._session is None
++
++
++# ── Background warm-up (#664 PR 2) ───────────────────────────────────────
++
++
++class TestWarmUp:
++    """``warm_up()`` pre-warms the LTM child from a host-owned background
++    task, pre-paying the ~9s cold start so a surfacing call that arrives
++    after it completes meets a warm session (#664). It is best-effort:
++    failures are swallowed and never arm the lazy-start sticky flag, so
++    ``_heal_if_needed`` keeps its one lazy retry on first real use.
++    """
++
++    def _adapter(self, monkeypatch, record: dict, gate: asyncio.Event | None = None):
++        from memtomem_stm.surfacing import mcp_client as mod
++
++        monkeypatch.setattr(mod, "stdio_client", lambda _params: _TrackingTransport(record, gate))
++        monkeypatch.setattr(mod, "ClientSession", lambda *_a, **_k: _OkSession(record))
++        return McpClientSearchAdapter(SurfacingConfig(result_format="compact"))
++
++    @pytest.mark.asyncio
++    async def test_warm_up_publishes_session_and_first_search_reuses_it(self, monkeypatch):
++        record: dict = {}
++        adapter = self._adapter(monkeypatch, record)
++
++        await adapter.warm_up()
++        assert adapter._session is not None
++        assert adapter._start_attempted is False, "warm_up must not arm the lazy-start gate"
++
++        _, _, outcome = await adapter.search("q")
++        assert outcome == "ok"
++        assert record["enters"] == 1, "first search must reuse the warmed child"
++
++        await adapter.stop()
++
++    @pytest.mark.asyncio
++    async def test_warm_up_failure_swallowed_and_lazy_retry_intact(self, monkeypatch):
++        record: dict = {"init_raise_once": True}
++        adapter = self._adapter(monkeypatch, record)
++
++        await adapter.warm_up()  # must not raise
++        assert adapter._session is None
++        assert adapter._start_attempted is False, (
++            "a failed warm-up must leave the lazy retry available"
++        )
++
++        # First real call performs the one lazy retry and succeeds.
++        _, _, outcome = await adapter.search("q")
++        assert outcome == "ok"
++        assert record["enters"] == 2, "lazy retry must spawn a fresh transport"
++
++        await adapter.stop()
++
++    @pytest.mark.asyncio
++    async def test_warming_property_during_inflight_start(self, monkeypatch):
++        record: dict = {}
++        init_gate = asyncio.Event()
++        record["init_gate"] = init_gate
++        adapter = self._adapter(monkeypatch, record)
++        assert adapter.warming is False, "fresh adapter is not warming"
++
++        task = asyncio.create_task(adapter.warm_up())
++        for _ in range(100):
++            if adapter.warming:
++                break
++            await asyncio.sleep(0)
++        else:
++            pytest.fail("warming never became True while start was in flight")
++        assert adapter._session is None
++
++        init_gate.set()
++        await asyncio.wait_for(task, timeout=1.0)
++        assert adapter._session is not None
++        assert adapter.warming is False, "published session ends the warming window"
++
++        await adapter.stop()
++        assert adapter.warming is False
++
++    @pytest.mark.asyncio
++    async def test_warm_up_cancel_abandons_inflight_start(self, monkeypatch):
++        """Cancelling the host's warm-up task (shutdown, or just teardown
++        racing a slow start) abandons the in-flight op per #664: the start
++        finishes in the owner task and still publishes the session."""
++        record: dict = {}
++        init_gate = asyncio.Event()
++        record["init_gate"] = init_gate
++        adapter = self._adapter(monkeypatch, record)
++
++        task = asyncio.create_task(adapter.warm_up())
++        for _ in range(100):
++            if adapter.warming:
++                break
++            await asyncio.sleep(0)
++        task.cancel()
++        with pytest.raises(asyncio.CancelledError):
++            await task
++
++        first_id = record["last_entered_id"]
++        owner = adapter._owner_task
++        assert owner is not None and not owner.done(), "cancel must not kill the owner"
++        await asyncio.sleep(0.02)
++        assert first_id not in record.get("exited_ids", []), (
++            "cancelled warm-up must abandon the start, not roll it back"
++        )
++
++        init_gate.set()
++        for _ in range(100):
++            if adapter._session is not None:
++                break
++            await asyncio.sleep(0)
++        else:
++            pytest.fail("abandoned warm-up start never published the session")
++
++        await adapter.stop()
++        assert record["exited_ids"] == [first_id]
+diff --git a/tests/test_server_tools.py b/tests/test_server_tools.py
+index db0f616..f81b2cf 100644
+--- a/tests/test_server_tools.py
++++ b/tests/test_server_tools.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import sqlite3
+ from types import SimpleNamespace
+ from unittest.mock import AsyncMock, MagicMock, patch
+@@ -1769,6 +1770,9 @@ class TestLifespan:
+             mock_cfg.surfacing = MagicMock()
+             mock_cfg.surfacing.enabled = True
+             mock_cfg.surfacing.feedback_enabled = True
++            # MagicMock attrs are truthy — an implicit warmup_enabled would
++            # create_task() a non-coroutine mock warm_up and blow up.
++            mock_cfg.surfacing.warmup_enabled = False
+             mock_cfg.langfuse = MagicMock()
+             mock_cfg.langfuse.enabled = False
+ 
+@@ -1905,6 +1909,7 @@ class TestLifespan:
+             mock_cfg.surfacing = MagicMock()
+             mock_cfg.surfacing.enabled = True
+             mock_cfg.surfacing.feedback_enabled = False
++            mock_cfg.surfacing.warmup_enabled = False
+             mock_cfg.langfuse = MagicMock()
+             mock_cfg.langfuse.enabled = False
+ 
+@@ -1916,6 +1921,61 @@ class TestLifespan:
+         mock_adapter.stop.assert_awaited_once()
+         mock_pm_instance.stop.assert_awaited_once()
+ 
++    async def _lifespan_with_warmup(self, warmup_enabled: bool) -> MagicMock:
++        """Run app_lifespan with a surfacing-enabled mock config and return
++        the mock adapter, so tests can assert whether warm_up() ran (#664)."""
++        from memtomem_stm.server import app_lifespan, mcp
++
++        mock_pm_instance = MagicMock()
++        mock_pm_instance.start = AsyncMock()
++        mock_pm_instance.stop = AsyncMock()
++        mock_pm_instance.get_proxy_tools.return_value = []
++
++        mock_adapter = MagicMock()
++        mock_adapter.warm_up = AsyncMock()
++        mock_adapter.stop = AsyncMock()
++
++        with (
++            patch("memtomem_stm.server.STMConfig") as MockConfig,
++            patch("memtomem_stm.server.ProxyManager", return_value=mock_pm_instance),
++            patch(
++                "memtomem_stm.surfacing.mcp_client.McpClientSearchAdapter",
++                return_value=mock_adapter,
++            ),
++            patch("memtomem_stm.server.SurfacingEngine", return_value=MagicMock(stop=AsyncMock())),
++        ):
++            mock_cfg = MockConfig.return_value
++            mock_cfg.proxy = MagicMock()
++            mock_cfg.proxy.enabled = True
++            mock_cfg.proxy.config_path = Path("/tmp/proxy.json")
++            mock_cfg.proxy.metrics.enabled = False
++            mock_cfg.proxy.compression_feedback.enabled = False
++            mock_cfg.proxy.progressive_reads.enabled = False
++            mock_cfg.proxy.selection_telemetry.enabled = False
++            mock_cfg.proxy.cache.enabled = False
++            mock_cfg.surfacing = MagicMock()
++            mock_cfg.surfacing.enabled = True
++            mock_cfg.surfacing.feedback_enabled = False
++            mock_cfg.surfacing.warmup_enabled = warmup_enabled
++            mock_cfg.langfuse = MagicMock()
++            mock_cfg.langfuse.enabled = False
++
++            async with app_lifespan(mcp) as _ctx:
++                # Give the spawned warm-up task a turn to run.
++                await asyncio.sleep(0)
++        return mock_adapter
++
++    async def test_warmup_task_spawned_when_enabled(self):
++        """#664 PR 2: with warmup_enabled the lifespan kicks the LTM warm-up
++        in a background task — the first surfacing call meets a warm child
++        without the lifespan ever awaiting the ~9s cold start inline."""
++        mock_adapter = await self._lifespan_with_warmup(warmup_enabled=True)
++        mock_adapter.warm_up.assert_awaited_once()
++
++    async def test_warmup_task_not_spawned_when_disabled(self):
++        mock_adapter = await self._lifespan_with_warmup(warmup_enabled=False)
++        mock_adapter.warm_up.assert_not_awaited()
++
+     async def test_file_config_loaded_even_when_env_enabled(self, tmp_path, monkeypatch):
+         """``MEMTOMEM_STM_PROXY__ENABLED`` used to make app_lifespan skip the
+         JSON file load entirely — the proxy started enabled but with zero

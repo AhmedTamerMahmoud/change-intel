@@ -1,0 +1,20 @@
+From f4e4bb1979832abd7e4eb1666e2b3cfc767f587a
+Subject: feat: sanitize file names in JSON output to prevent stored path traversal
+
+diff --git a/bin/storyblok-backup.mjs b/bin/storyblok-backup.mjs
+index da70276..350e907 100644
+--- a/bin/storyblok-backup.mjs
++++ b/bin/storyblok-backup.mjs
+@@ -238,6 +238,12 @@ const writeJson = (folder, file, content) => {
+ 	if (folder !== null) {
+ 		outputFile += `/${folder}`
+ 	}
++
++	// Sanitize file name
++	file = file.replaceAll('/', '_')
++	file = file.replaceAll('\\', '_')
++	file = file.replaceAll('..', '_')
++
+ 	outputFile += `/${file}.json`
+ 	fs.writeFileSync(outputFile, JSON.stringify(content, null, 2), (error) => {
+ 		if (error) {

@@ -1,0 +1,17 @@
+From ab318db7b4a3a19273852ed627f54888198c8efb
+Subject: plugin/transfer: Fix panic in CoreDNS transfer plugin caused by empty DNS record (#8207)
+
+diff --git a/plugin/transfer/transfer.go b/plugin/transfer/transfer.go
+index dc59f5d..8718b20 100644
+--- a/plugin/transfer/transfer.go
++++ b/plugin/transfer/transfer.go
+@@ -128,6 +128,9 @@ func (t *Transfer) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Ms
+ 	batchSize := 0
+ 	var soa *dns.SOA
+ 	for records := range pchan {
++		if len(records) == 0 {
++			continue
++		}
+ 		if x, ok := records[0].(*dns.SOA); ok && soa == nil {
+ 			soa = x
+ 		}

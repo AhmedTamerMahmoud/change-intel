@@ -1,0 +1,201 @@
+diff --git a/src/main/java/org/json/JSONArray.java b/src/main/java/org/json/JSONArray.java
+index 0d7fde9..d1dcf5c 100644
+--- a/src/main/java/org/json/JSONArray.java
++++ b/src/main/java/org/json/JSONArray.java
+@@ -483,29 +483,8 @@ public class JSONArray implements Iterable<Object> {
+      *             to a BigInteger.
+      */
+     public BigInteger getBigInteger (int index) throws JSONException {
+-        return this.getBigInteger(index, new JSONParserConfiguration());
+-    }
+-
+-    /**
+-     * Get the BigInteger value associated with an index.
+-     *
+-     * @param index
+-     *            The index must be between 0 and length() - 1.
+-     * @param jsonParserConfiguration
+-     *            A configuration whose {@code maxNumberLength} bounds the number of
+-     *            decimal digits in the returned integer. Values exceeding this length
+-     *            are treated as unconvertible. Pass a configuration with
+-     *            {@link ParserConfiguration#UNDEFINED_MAXIMUM_NUMBER_LENGTH} to disable
+-     *            this check.
+-     * @return The value.
+-     * @throws JSONException
+-     *             If the key is not found or if the value cannot be converted
+-     *             to a BigInteger.
+-     */
+-    public BigInteger getBigInteger (int index, JSONParserConfiguration jsonParserConfiguration)
+-            throws JSONException {
+         Object object = this.get(index);
+-        BigInteger val = JSONObject.objectToBigInteger(object, null, jsonParserConfiguration);
++        BigInteger val = JSONObject.objectToBigInteger(object, null);
+         if(val == null) {
+             throw wrongValueFormatException(index, "BigInteger", object, null);
+         }
+@@ -981,8 +960,8 @@ public class JSONArray implements Iterable<Object> {
+     }
+ 
+     /**
+-     * Get the optional BigInteger value associated with an index. The
+-     * defaultValue is returned if there is no value for the index, or if the
++     * Get the optional BigInteger value associated with an index. The 
++     * defaultValue is returned if there is no value for the index, or if the 
+      * value is not a number and cannot be converted to a number.
+      *
+      * @param index
+@@ -992,31 +971,8 @@ public class JSONArray implements Iterable<Object> {
+      * @return The value.
+      */
+     public BigInteger optBigInteger(int index, BigInteger defaultValue) {
+-        return this.optBigInteger(index, defaultValue, new JSONParserConfiguration());
+-    }
+-
+-    /**
+-     * Get the optional BigInteger value associated with an index. The
+-     * defaultValue is returned if there is no value for the index, or if the
+-     * value is not a number and cannot be converted to a number.
+-     *
+-     * @param index
+-     *            The index must be between 0 and length() - 1.
+-     * @param defaultValue
+-     *            The default value.
+-     * @param jsonParserConfiguration
+-     *            A configuration whose {@code maxNumberLength} bounds the number of
+-     *            decimal digits in the returned integer. Values exceeding this length
+-     *            are treated as unconvertible and {@code defaultValue} is returned.
+-     *            Pass a configuration with
+-     *            {@link ParserConfiguration#UNDEFINED_MAXIMUM_NUMBER_LENGTH} to disable
+-     *            this check.
+-     * @return The value.
+-     */
+-    public BigInteger optBigInteger(int index, BigInteger defaultValue,
+-            JSONParserConfiguration jsonParserConfiguration) {
+         Object val = this.opt(index);
+-        return JSONObject.objectToBigInteger(val, defaultValue, jsonParserConfiguration);
++        return JSONObject.objectToBigInteger(val, defaultValue);
+     }
+ 
+     /**
+diff --git a/src/main/java/org/json/JSONObject.java b/src/main/java/org/json/JSONObject.java
+index bf9f920..908cc69 100644
+--- a/src/main/java/org/json/JSONObject.java
++++ b/src/main/java/org/json/JSONObject.java
+@@ -760,29 +760,8 @@ public class JSONObject {
+      *             be converted to BigInteger.
+      */
+     public BigInteger getBigInteger(String key) throws JSONException {
+-        return this.getBigInteger(key, new JSONParserConfiguration());
+-    }
+-
+-    /**
+-     * Get the BigInteger value associated with a key.
+-     *
+-     * @param key
+-     *            A key string.
+-     * @param jsonParserConfiguration
+-     *            A configuration whose {@code maxNumberLength} bounds the number of
+-     *            decimal digits in the returned integer. Values exceeding this length
+-     *            are treated as unconvertible. Pass a configuration with
+-     *            {@link ParserConfiguration#UNDEFINED_MAXIMUM_NUMBER_LENGTH} to disable
+-     *            this check.
+-     * @return The numeric value.
+-     * @throws JSONException
+-     *             if the key is not found or if the value cannot
+-     *             be converted to BigInteger.
+-     */
+-    public BigInteger getBigInteger(String key, JSONParserConfiguration jsonParserConfiguration)
+-            throws JSONException {
+         Object object = this.get(key);
+-        BigInteger ret = objectToBigInteger(object, null, jsonParserConfiguration);
++        BigInteger ret = objectToBigInteger(object, null);
+         if (ret != null) {
+             return ret;
+         }
+@@ -1402,31 +1381,8 @@ public class JSONObject {
+      * @return An object which is the value.
+      */
+     public BigInteger optBigInteger(String key, BigInteger defaultValue) {
+-        return this.optBigInteger(key, defaultValue, new JSONParserConfiguration());
+-    }
+-
+-    /**
+-     * Get an optional BigInteger associated with a key, or the defaultValue if
+-     * there is no such key or if its value is not a number. If the value is a
+-     * string, an attempt will be made to evaluate it as a number.
+-     *
+-     * @param key
+-     *            A key string.
+-     * @param defaultValue
+-     *            The default.
+-     * @param jsonParserConfiguration
+-     *            A configuration whose {@code maxNumberLength} bounds the number of
+-     *            decimal digits in the returned integer. Values exceeding this length
+-     *            are treated as unconvertible and {@code defaultValue} is returned.
+-     *            Pass a configuration with
+-     *            {@link ParserConfiguration#UNDEFINED_MAXIMUM_NUMBER_LENGTH} to disable
+-     *            this check.
+-     * @return An object which is the value.
+-     */
+-    public BigInteger optBigInteger(String key, BigInteger defaultValue,
+-            JSONParserConfiguration jsonParserConfiguration) {
+         Object val = this.opt(key);
+-        return objectToBigInteger(val, defaultValue, jsonParserConfiguration);
++        return objectToBigInteger(val, defaultValue);
+     }
+ 
+     /**
+@@ -1436,29 +1392,9 @@ public class JSONObject {
+      *          to convert.
+      */
+     static BigInteger objectToBigInteger(Object val, BigInteger defaultValue) {
+-        return objectToBigInteger(val, defaultValue, new JSONParserConfiguration());
+-    }
+-
+-    /**
+-     * @param val value to convert
+-     * @param defaultValue default value to return is the conversion doesn't work or is null.
+-     * @param jsonParserConfiguration parser configuration whose {@code maxNumberLength}
+-     *            bounds the number of decimal digits in the resulting integer. Values whose
+-     *            integer part would exceed this length are treated as unconvertible and
+-     *            {@code defaultValue} is returned. Pass a configuration with
+-     *            {@link ParserConfiguration#UNDEFINED_MAXIMUM_NUMBER_LENGTH} to disable this check.
+-     * @return BigInteger conversion of the original value, or the defaultValue if unable
+-     *          to convert.
+-     */
+-    static BigInteger objectToBigInteger(Object val, BigInteger defaultValue,
+-            JSONParserConfiguration jsonParserConfiguration) {
+         if (NULL.equals(val)) {
+             return defaultValue;
+         }
+-        if (jsonParserConfiguration == null) {
+-            jsonParserConfiguration = new JSONParserConfiguration();
+-        }
+-        final int maxNumberLength = jsonParserConfiguration.getMaxNumberLength();
+         if (val instanceof BigInteger){
+             return (BigInteger) val;
+         }
+@@ -1466,10 +1402,9 @@ public class JSONObject {
+             BigDecimal bd = (BigDecimal) val;
+             // Same ceiling as the parse-time maxNumberLength guard: refuse to
+             // materialise an integer whose decimal representation would exceed
+-            // maxNumberLength digits. Prevents DoS via short exponent literals
+-            // like 1e100000000 (CVE-2026-59171, see issue #1063).
+-            if (maxNumberLength != ParserConfiguration.UNDEFINED_MAXIMUM_NUMBER_LENGTH
+-                    && (long) bd.precision() - bd.scale() > maxNumberLength) {
++            // DEFAULT_MAX_NUMBER_LENGTH digits. Prevents DoS via short exponent
++            // literals like 1e100000000 (CVE-2026-59171, see issue #1063).
++            if ((long) bd.precision() - bd.scale() > ParserConfiguration.DEFAULT_MAX_NUMBER_LENGTH) {
+                 return defaultValue;
+             }
+             return bd.toBigInteger();
+@@ -1496,8 +1431,7 @@ public class JSONObject {
+             final String valStr = val.toString();
+             if(isDecimalNotation(valStr)) {
+                 BigDecimal bd = new BigDecimal(valStr);
+-                if (maxNumberLength != ParserConfiguration.UNDEFINED_MAXIMUM_NUMBER_LENGTH
+-                        && (long) bd.precision() - bd.scale() > maxNumberLength) {
++                if ((long) bd.precision() - bd.scale() > ParserConfiguration.DEFAULT_MAX_NUMBER_LENGTH) {
+                     return defaultValue;
+                 }
+                 return bd.toBigInteger();

@@ -1,0 +1,48 @@
+From a82cd85099c1a1fb78b73b068c77c8c902fc32ce
+Subject: Merge commit from fork
+
+diff --git a/codec-ohttp/src/main/java/io/netty/incubator/codec/ohttp/OHttpClientCodec.java b/codec-ohttp/src/main/java/io/netty/incubator/codec/ohttp/OHttpClientCodec.java
+index c738cc8..0faeb2d 100644
+--- a/codec-ohttp/src/main/java/io/netty/incubator/codec/ohttp/OHttpClientCodec.java
++++ b/codec-ohttp/src/main/java/io/netty/incubator/codec/ohttp/OHttpClientCodec.java
+@@ -245,6 +245,14 @@ public final class OHttpClientCodec extends MessageToMessageCodec<HttpObject, Ht
+                 out.add(ReferenceCountUtil.retain(msg));
+             }
+             if (isLast) {
++                // Check if we can either free up some memory or release it all together.
++                if (cumulationBuffer.isReadable()) {
++                    cumulationBuffer.discardSomeReadBytes();
++                } else {
++                    cumulationBuffer.release();
++                    cumulationBuffer = Unpooled.EMPTY_BUFFER;
++                }
++
+                 OHttpRequestResponseContextHolder h = contextHolders.pollFirst();
+                 assert h != null;
+                 h.destroy();
+diff --git a/codec-ohttp/src/main/java/io/netty/incubator/codec/ohttp/OHttpServerCodec.java b/codec-ohttp/src/main/java/io/netty/incubator/codec/ohttp/OHttpServerCodec.java
+index 23b88d6..b91b66b 100644
+--- a/codec-ohttp/src/main/java/io/netty/incubator/codec/ohttp/OHttpServerCodec.java
++++ b/codec-ohttp/src/main/java/io/netty/incubator/codec/ohttp/OHttpServerCodec.java
+@@ -188,6 +188,13 @@ public class OHttpServerCodec extends MessageToMessageCodec<HttpObject, HttpObje
+                         oHttpContext.parse(ctx.alloc(), cumulationBuffer, isLast, out);
+                     } finally {
+                         if (isLast && oHttpContext.receivedLastHttpContent()) {
++                            // Check if we can either free up some memory or release it all together.
++                            if (cumulationBuffer.isReadable()) {
++                                cumulationBuffer.discardSomeReadBytes();
++                            } else {
++                                cumulationBuffer.release();
++                                cumulationBuffer = Unpooled.EMPTY_BUFFER;
++                            }
+                             destroyContext();
+                         }
+                     }
+@@ -297,7 +304,6 @@ public class OHttpServerCodec extends MessageToMessageCodec<HttpObject, HttpObje
+             destroyed = true;
+             cumulationBuffer.release();
+             cumulationBuffer = Unpooled.EMPTY_BUFFER;
+-
+             destroyContext();
+         }
+         super.handlerRemoved(ctx);

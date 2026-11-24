@@ -1,0 +1,250 @@
+diff --git a/src/Component/JsonSchema/Console/Loader/ConfigLoader.php b/src/Component/JsonSchema/Console/Loader/ConfigLoader.php
+index 1393095..92517a6 100644
+--- a/src/Component/JsonSchema/Console/Loader/ConfigLoader.php
++++ b/src/Component/JsonSchema/Console/Loader/ConfigLoader.php
+@@ -77,8 +77,6 @@ class ConfigLoader implements ConfigLoaderInterface
+             'custom-string-format-mapping' => [],
+             'validation' => false,
+             'include-null-value' => true,
+-            'allow-external-refs' => false,
+-            'external-ref-allowed-hosts' => [],
+         ];
+     }
+ }
+diff --git a/src/Component/JsonSchema/Console/Loader/SchemaLoader.php b/src/Component/JsonSchema/Console/Loader/SchemaLoader.php
+index 2bd1750..ac8579c 100644
+--- a/src/Component/JsonSchema/Console/Loader/SchemaLoader.php
++++ b/src/Component/JsonSchema/Console/Loader/SchemaLoader.php
+@@ -43,8 +43,6 @@ class SchemaLoader implements SchemaLoaderInterface
+             'custom-string-format-mapping',
+             'validation',
+             'include-null-value',
+-            'allow-external-refs',
+-            'external-ref-allowed-hosts',
+         ];
+     }
+ 
+diff --git a/src/Component/JsonSchema/Jane.php b/src/Component/JsonSchema/Jane.php
+index c2ce9ae..21fbf67 100644
+--- a/src/Component/JsonSchema/Jane.php
++++ b/src/Component/JsonSchema/Jane.php
+@@ -15,7 +15,6 @@ use Jane\Component\JsonSchema\Guesser\Validator\ChainValidatorFactory;
+ use Jane\Component\JsonSchema\JsonSchema\Normalizer\JaneObjectNormalizer;
+ use Jane\Component\JsonSchema\Registry\Registry;
+ use Jane\Component\JsonSchema\Registry\Schema;
+-use Jane\Component\JsonSchemaRuntime\Reference;
+ use PhpParser\ParserFactory;
+ use Symfony\Component\Serializer\Encoder\JsonDecode;
+ use Symfony\Component\Serializer\Encoder\JsonEncode;
+@@ -84,14 +83,6 @@ class Jane extends ChainGenerator
+ 
+     public static function build(array $options = []): self
+     {
+-        Reference::resetConfig();
+-        if ($options['allow-external-refs'] ?? false) {
+-            Reference::allowExternalRefs(true);
+-        }
+-        if (!empty($options['external-ref-allowed-hosts'] ?? [])) {
+-            Reference::setAllowedExternalHosts($options['external-ref-allowed-hosts']);
+-        }
+-
+         $serializer = self::buildSerializer();
+         $chainGuesser = JsonSchemaGuesserFactory::create($serializer, $options);
+         $naming = new Naming();
+diff --git a/src/Component/JsonSchemaRuntime/Reference.php b/src/Component/JsonSchemaRuntime/Reference.php
+index 31fd137..cd70b21 100644
+--- a/src/Component/JsonSchemaRuntime/Reference.php
++++ b/src/Component/JsonSchemaRuntime/Reference.php
+@@ -19,9 +19,6 @@ class Reference
+     private static array $pointerCache = [];
+     private static array $arrayCache = [];
+ 
+-    private static bool $allowExternalRefs = false;
+-    private static array $allowedExternalHosts = [];
+-
+     private string|array|null $resolved = null;
+     private Http $referenceUri;
+     private Http $originUri;
+@@ -44,22 +41,6 @@ class Reference
+         $this->mergedUri = method_exists(Http::class, 'fromComponents') ? Http::fromComponents($mergedParts) : Http::createFromComponents($mergedParts);
+     }
+ 
+-    public static function allowExternalRefs(bool $allow = true): void
+-    {
+-        self::$allowExternalRefs = $allow;
+-    }
+-
+-    public static function setAllowedExternalHosts(array $hosts): void
+-    {
+-        self::$allowedExternalHosts = $hosts;
+-    }
+-
+-    public static function resetConfig(): void
+-    {
+-        self::$allowExternalRefs = false;
+-        self::$allowedExternalHosts = [];
+-    }
+-
+     /**
+      * Resolve a JSON Reference.
+      *
+@@ -88,8 +69,6 @@ class Reference
+         $fragment = (string) $this->mergedUri->withFragment('');
+         $reference = \sprintf('%s_%s', $fragment, $this->mergedUri->getFragment());
+ 
+-        $this->validateReference($fragment);
+-
+         if (!\array_key_exists($fragment, self::$fileCache)) {
+             $contents = file_get_contents($fragment);
+ 
+@@ -148,110 +127,6 @@ class Reference
+         return $this->originUri;
+     }
+ 
+-    private function validateReference(string $fragment): void
+-    {
+-        $scheme = $this->mergedUri->getScheme();
+-
+-        $allowedSchemes = ['', 'http', 'https', 'file'];
+-        if (!\in_array($scheme, $allowedSchemes, true)) {
+-            throw new \RuntimeException(\sprintf('Reference scheme "%s" is not allowed. Allowed schemes: http, https, file (or local path without scheme).', $scheme));
+-        }
+-
+-        if ('' === $scheme || 'file' === $scheme) {
+-            $this->validateLocalPath($fragment);
+-        }
+-
+-        if (\in_array($scheme, ['http', 'https'], true)) {
+-            $this->validateRemoteRef();
+-        }
+-    }
+-
+-    private function validateLocalPath(string $fragment): void
+-    {
+-        $originPath = $this->originUri->getPath();
+-
+-        if ('' === $originPath || '/' === $originPath) {
+-            return;
+-        }
+-
+-        $basePath = @realpath(\dirname($originPath));
+-
+-        if (false === $basePath) {
+-            $basePath = \dirname($originPath);
+-        }
+-
+-        $basePath = rtrim($basePath, '/\\');
+-
+-        $path = $fragment;
+-        if (str_starts_with($path, 'file://')) {
+-            $path = substr($path, 7);
+-        }
+-
+-        if (!str_starts_with($path, '/') && !preg_match('#^[a-zA-Z]:/#', $path)) {
+-            $path = $basePath . '/' . $path;
+-        }
+-
+-        $normalized = @realpath($path);
+-        if (false === $normalized) {
+-            $normalized = $this->normalizePath($path);
+-        }
+-
+-        if ('' === $normalized || !str_starts_with($normalized, $basePath)) {
+-            throw new \RuntimeException(\sprintf('Local reference "%s" resolves outside the allowed directory "%s". Path traversal is not allowed.', $fragment, $basePath));
+-        }
+-    }
+-
+-    private function validateRemoteRef(): void
+-    {
+-        if (!self::$allowExternalRefs) {
+-            throw new \RuntimeException('External (HTTP/HTTPS) references are not allowed. Set "allow-external-refs" to true in your Jane configuration to enable them, or use "external-ref-allowed-hosts" to restrict to specific hosts.');
+-        }
+-
+-        if ([] !== self::$allowedExternalHosts) {
+-            $host = $this->mergedUri->getHost();
+-            $allowed = false;
+-
+-            foreach (self::$allowedExternalHosts as $allowedHost) {
+-                if ($host === $allowedHost || str_ends_with($host, '.' . $allowedHost)) {
+-                    $allowed = true;
+-                    break;
+-                }
+-            }
+-
+-            if (!$allowed) {
+-                throw new \RuntimeException(\sprintf('Remote reference host "%s" is not allowed. Must be one of: %s.', $host, implode(', ', self::$allowedExternalHosts)));
+-            }
+-        }
+-    }
+-
+-    private function normalizePath(string $path): string
+-    {
+-        $parts = explode('/', str_replace('\\', '/', $path));
+-        $resolved = [];
+-
+-        foreach ($parts as $part) {
+-            if ('.' === $part || '' === $part) {
+-                continue;
+-            }
+-
+-            if ('..' === $part) {
+-                if ([] !== $resolved) {
+-                    array_pop($resolved);
+-                }
+-                continue;
+-            }
+-
+-            $resolved[] = $part;
+-        }
+-
+-        $prefix = '';
+-        if (str_starts_with($path, '/')) {
+-            $prefix = '/';
+-        }
+-
+-        return $prefix . implode('/', $resolved);
+-    }
+-
+     /**
+      * Join path like unix path join :.
+      *
+diff --git a/src/Component/OpenApiCommon/Console/Loader/SchemaLoader.php b/src/Component/OpenApiCommon/Console/Loader/SchemaLoader.php
+index f7a2d14..17aa966 100644
+--- a/src/Component/OpenApiCommon/Console/Loader/SchemaLoader.php
++++ b/src/Component/OpenApiCommon/Console/Loader/SchemaLoader.php
+@@ -38,8 +38,6 @@ class SchemaLoader extends BaseSchemaLoader implements SchemaLoaderInterface
+             'throw-unexpected-status-code',
+             'custom-string-format-mapping',
+             'include-null-value',
+-            'allow-external-refs',
+-            'external-ref-allowed-hosts',
+         ];
+     }
+ 
+diff --git a/src/Component/OpenApiCommon/JaneOpenApi.php b/src/Component/OpenApiCommon/JaneOpenApi.php
+index dec8f53..4c38dc6 100644
+--- a/src/Component/OpenApiCommon/JaneOpenApi.php
++++ b/src/Component/OpenApiCommon/JaneOpenApi.php
+@@ -8,7 +8,6 @@ use Jane\Component\JsonSchema\Generator\Naming;
+ use Jane\Component\JsonSchema\Guesser\ChainGuesser;
+ use Jane\Component\JsonSchema\Guesser\Validator\ChainValidatorFactory;
+ use Jane\Component\JsonSchema\Registry\Registry;
+-use Jane\Component\JsonSchemaRuntime\Reference;
+ use Jane\Component\OpenApiCommon\Contracts\WhitelistFetchInterface;
+ use Jane\Component\OpenApiCommon\Guesser\Guess\ClassGuess;
+ use Jane\Component\OpenApiCommon\Guesser\Guess\ParentClass;
+@@ -155,14 +154,6 @@ abstract class JaneOpenApi extends ChainGenerator
+ 
+     public static function build(array $options = [])
+     {
+-        Reference::resetConfig();
+-        if ($options['allow-external-refs'] ?? false) {
+-            Reference::allowExternalRefs(true);
+-        }
+-        if (!empty($options['external-ref-allowed-hosts'] ?? [])) {
+-            Reference::setAllowedExternalHosts($options['external-ref-allowed-hosts']);
+-        }
+-
+         $instance = static::create($options);
+ 
+         /** @var DenormalizerInterface $denormalizer */

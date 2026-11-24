@@ -1,0 +1,979 @@
+From e015939b78df2de0fa3d3b8ed02961425e02145e
+Subject: Fix code injection via unsanitized names in openapi-codegen (GHSA-gpcc-36pq-8qxr) (#5395)
+
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/ClassDefinitionGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/ClassDefinitionGenerator.scala
+index b94455a..432a012 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/ClassDefinitionGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/ClassDefinitionGenerator.scala
+@@ -9,7 +9,7 @@ import sttp.tapir.codegen.openapi.models.OpenapiModels.OpenapiDocument
+ import sttp.tapir.codegen.openapi.models.{DefaultValueRenderer, OpenapiSchemaType, RenderConfig}
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType._
+ import sttp.tapir.codegen.util.NameHelpers.{indent, safeVariableName}
+-import sttp.tapir.codegen.util.{DocUtils, VersionedHelpers}
++import sttp.tapir.codegen.util.{DocUtils, JavaEscape, NameValidation, VersionedHelpers}
+ import sttp.tapir.codegen.xml.{XmlSerdeGenerator, XmlSerdeLib}
+ 
+ case class GeneratedClassDefinitions(
+@@ -87,6 +87,7 @@ class ClassDefinitionGenerator {
+       seperateFilesForModels: Boolean = false,
+       alwaysGenerateParamSupport: Boolean = false
+   ): Option[GeneratedClassDefinitions] = {
++    NameValidation.validateDocumentNames(doc, useHeadTagForObjectNames = false)
+     val allSchemas: Map[String, OpenapiSchemaType] = doc.components.toSeq.flatMap(_.schemas).toMap
+     val allOneOfSchemas = allSchemas.collect { case (name, oneOf: OpenapiSchemaOneOf) => name -> oneOf }.toSeq
+     val (allClassyOneOfSchemas, allOtherOneOfSchemas) = allOneOfSchemas.partition(_._2.types.forall {
+@@ -463,7 +464,7 @@ class ClassDefinitionGenerator {
+       val discriminatorDefBody = discriminatorDefFields.filter { case (n, _) => obj.properties.map(_._1).toSet.contains(n) } match {
+         case Nil    => ""
+         case fields =>
+-          val fs = fields.map { case (k, v) => s"""def ${safeVariableName(k)}: String = "$v"""" }.mkString("\n")
++          val fs = fields.map { case (k, v) => s"""def ${safeVariableName(k)}: String = "${JavaEscape.escapeString(v)}"""" }.mkString("\n")
+           s""" {
+              |${indent(2)(fs)}
+              |}""".stripMargin
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/RootGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/RootGenerator.scala
+index 0eee151..eb151a7 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/RootGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/RootGenerator.scala
+@@ -7,7 +7,9 @@ import sttp.tapir.codegen.openapi.models.OpenapiModels.OpenapiDocument
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType._
+ import sttp.tapir.codegen.openapi.models.SpecificationExtensionRenderer
+ import sttp.tapir.codegen.security.SecurityGenerator
++import sttp.tapir.codegen.util.JavaEscape
+ import sttp.tapir.codegen.util.NameHelpers
++import sttp.tapir.codegen.util.NameValidation
+ import sttp.tapir.codegen.validation.{ValidationDefns, ValidationGenerator}
+ import sttp.tapir.codegen.xml.{XmlSerdeGenerator, XmlSerdeLib}
+ 
+@@ -37,6 +39,7 @@ object RootGenerator {
+       alwaysGenerateParamSupport: Boolean
+   ): GenerationInfo = {
+     val doc = unNormalisedDoc.resolveAllOfSchemas
++    NameValidation.validateDocumentNames(doc, useHeadTagForObjectNames)
+     val normalisedJsonLib = jsonSerdeLib.toLowerCase match {
+       case "circe"    => JsonSerdeLib.Circe
+       case "jsoniter" => JsonSerdeLib.Jsoniter
+@@ -253,8 +256,9 @@ object RootGenerator {
+       .filterNot(expectedTypes.contains)
+       .map {
+         case ct @ mediaType(mainType, subType) =>
+-          s"""case class `${ct}CodecFormat`() extends CodecFormat {
+-           |  override val mediaType: sttp.model.MediaType = sttp.model.MediaType.unsafeApply(mainType = "$mainType", subType = "$subType")
++          s"""case class ${NameHelpers.codecFormatName(ct)}() extends CodecFormat {
++           |  override val mediaType: sttp.model.MediaType = sttp.model.MediaType.unsafeApply(mainType = "${JavaEscape
++              .escapeString(mainType)}", subType = "${JavaEscape.escapeString(subType)}")
+            |}""".stripMargin
+         case ct => throw new NotImplementedError(s"Cannot handle content type '$ct'")
+       }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/SchemaGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/SchemaGenerator.scala
+index dc90c33..77d8982 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/SchemaGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/SchemaGenerator.scala
+@@ -6,6 +6,7 @@ import sttp.tapir.codegen.json.JsonSerdeLib.JsonSerdeLib
+ import sttp.tapir.codegen.openapi.models.OpenapiModels.OpenapiDocument
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType._
++import sttp.tapir.codegen.util.JavaEscape
+ import sttp.tapir.codegen.util.NameHelpers.indent
+ 
+ import scala.collection.mutable
+@@ -334,14 +335,15 @@ object SchemaGenerator {
+         val fields = mapping
+           .map { case (propValue, fullRef) =>
+             val fullClassName = fullModelPrefix + fullRef
+-            s""""$propValue" -> sttp.tapir.SchemaType.SRef(sttp.tapir.Schema.SName("$fullClassName"))"""
++            s""""${JavaEscape.escapeString(propValue)}" -> sttp.tapir.SchemaType.SRef(sttp.tapir.Schema.SName("${JavaEscape
++                .escapeString(fullClassName)}"))"""
+           }
+           .mkString(",\n")
+         s"""{
+            |  val derived = implicitly[sttp.tapir.generic.Derived[sttp.tapir.Schema[$name]]].value
+            |  derived.schemaType match {
+            |    case s: sttp.tapir.SchemaType.SCoproduct[_] => derived.copy(schemaType = s.addDiscriminatorField(
+-           |      sttp.tapir.FieldName("$propertyName"),
++           |      sttp.tapir.FieldName("${JavaEscape.escapeString(propertyName)}"),
+            |      sttp.tapir.Schema.string,
+            |      Map(
+            |${indent(8)(fields)}
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/ServersGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/ServersGenerator.scala
+index c08eeba..e22fbba 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/ServersGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/ServersGenerator.scala
+@@ -2,10 +2,20 @@ package sttp.tapir.codegen
+ 
+ import sttp.tapir.codegen.RootGenerator.indent
+ import sttp.tapir.codegen.openapi.models.OpenapiServer
++import sttp.tapir.codegen.util.JavaEscape
+ import sttp.tapir.codegen.util.NameHelpers.safeVariableName
+ 
+ object ServersGenerator {
+ 
++  // The server URL is emitted both as a backtick-quoted identifier and inside a `uri"..."` interpolator (where a `$`
++  // would itself interpolate). A legitimate server URL contains none of these characters, so reject any that does
++  // rather than attempt to escape every context. See GHSA-gpcc-36pq-8qxr.
++  private def validateServerUrl(url: String): Unit =
++    if (url.exists(c => c == '"' || c == '`' || c == '\\' || c == '$' || c.isControl))
++      throw new IllegalArgumentException(
++        s"Unsafe server URL '$url': must not contain quotes, backticks, backslashes, '$$' or control characters (see GHSA-gpcc-36pq-8qxr)"
++      )
++
+   def genServerDefinitions(servers: Seq[OpenapiServer], isScala3: Boolean): Option[String] = if (servers.isEmpty) None
+   else
+     Some {
+@@ -20,6 +30,7 @@ object ServersGenerator {
+        |}""".stripMargin
+     }
+   private def genServerDefinition(server: OpenapiServer, isScala3: Boolean) = {
++    validateServerUrl(server.url)
+     if (server.variables.isEmpty) genServerUrlVal(server)
+     else genServerDefinitionWithVariables(server, isScala3)
+   }
+@@ -31,7 +42,7 @@ object ServersGenerator {
+       (
+         safeVariableName(k),
+         vs.`enum`.map(i => safeVariableName(i)),
+-        vs.default.map(v => if (vs.`enum`.isEmpty) '"' +: v :+ '"' else safeVariableName(v))
++        vs.default.map(v => if (vs.`enum`.isEmpty) JavaEscape.quote(v) else safeVariableName(v))
+       )
+     }
+     val enums = enumNames
+@@ -79,6 +90,12 @@ object ServersGenerator {
+        |}""".stripMargin
+   }
+   private def genDescription(description: Option[String]): String =
+-    description.map(d => s"/*\n${indent(2)(d)}\n*/\n").getOrElse("")
++    // Neutralise the (untrusted) description before emitting it into a block comment: double every backslash so a
++    // `*/` unicode escape cannot be reconstructed by Scala 2's unicode pre-scan (which runs before comment
++    // lexing) into a `*/`, and textually break any literal `*/`. Either could otherwise close the comment early and
++    // inject the code that follows. See GHSA-gpcc-36pq-8qxr.
++    description
++      .map(d => s"/*\n${indent(2)(d.replace("\\", "\\\\").replace("*/", "* /"))}\n*/\n")
++      .getOrElse("")
+ 
+ }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/EndpointGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/EndpointGenerator.scala
+index f3f91cc..0e51552 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/EndpointGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/EndpointGenerator.scala
+@@ -308,8 +308,9 @@ class EndpointGenerator {
+   }
+ 
+   private def tags(openapiTags: Option[Seq[String]]): String = {
+-    // .tags(List("A", "B"))
+-    openapiTags.map(_.distinct.mkString(".tags(List(\"", "\", \"", "\"))")).mkString
++    // .tags(List("A", "B")) -- tag strings come from the untrusted document and are emitted into a string literal,
++    // so escape each one (as the .name/.description sites do). See GHSA-gpcc-36pq-8qxr.
++    openapiTags.map(_.distinct.map(JavaEscape.escapeString).mkString(".tags(List(\"", "\", \"", "\"))")).mkString
+   }
+ 
+   private def attributes(atts: Map[String, Json]): Option[String] = if (atts.nonEmpty) Some {
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/EnumGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/EnumGenerator.scala
+index 56fbe8f..38045ca 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/EnumGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/EnumGenerator.scala
+@@ -1,11 +1,11 @@
+ package sttp.tapir.codegen.endpoints
+ 
++import sttp.tapir.codegen.util.NameHelpers
+ import sttp.tapir.codegen.util.NameHelpers.indent
+ import sttp.tapir.codegen.json.JsonSerdeLib
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType.OpenapiSchemaEnum
+ 
+ object EnumGenerator {
+-  val legalEnumName = "([a-zA-Z][a-zA-Z0-9_]*)".r
+ 
+   // Uses enumeratum for scala 2, but generates scala 3 enums instead where it can
+   private[codegen] def generateEnum(
+@@ -17,10 +17,9 @@ object EnumGenerator {
+       jsonParamRefs: Set[String],
+       alwaysGenerateParamSupport: Boolean
+   ): Seq[String] = {
+-    def maybeEscaped(s: String) = s match {
+-      case legalEnumName(l) => l
+-      case illegal          => s"`$illegal`"
+-    }
++    // Enum values come from the (untrusted) OpenAPI document and are emitted as Scala identifiers; the shared helper
++    // backtick-quotes them and rejects values that cannot be safely quoted. See GHSA-gpcc-36pq-8qxr.
++    def maybeEscaped(s: String) = NameHelpers.safeEnumMemberName(s)
+     if (targetScala3) {
+       val maybeCompanion =
+         if (alwaysGenerateParamSupport || queryParamRefs.contains(name)) {
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/InAndOutComponents.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/InAndOutComponents.scala
+index 9abe646..b5e78ad 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/InAndOutComponents.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/InAndOutComponents.scala
+@@ -24,7 +24,7 @@ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType.{
+ }
+ import sttp.tapir.codegen.util.ErrUtils.bail
+ import sttp.tapir.codegen.util.Location
+-import sttp.tapir.codegen.util.NameHelpers.indent
++import sttp.tapir.codegen.util.NameHelpers.{codecFormatName, indent, safeVariableName}
+ import sttp.tapir.codegen.validation.ValidationDefns
+ import sttp.tapir.codegen.xml.{XmlSerdeGenerator, XmlSerdeLib}
+ import sttp.tapir.codegen.xml.XmlSerdeLib.XmlSerdeLib
+@@ -170,11 +170,10 @@ object InAndOutComponents {
+       isEager: Boolean,
+       streamingImplementation: StreamingImplementation
+   )(implicit location: Location): MappedContentType = {
+-    def codec(baseType: String, contentType: String) = baseType match {
+-      case "Array[Byte]" =>
+-        s"Codec.id[$baseType, `${contentType}CodecFormat`](`${contentType}CodecFormat`(), Schema.schemaForByteArray)"
+-      case "String" =>
+-        s"Codec.id[$baseType, `${contentType}CodecFormat`](`${contentType}CodecFormat`(), Schema.schemaForString)"
++    def codec(baseType: String, contentType: String) = {
++      val cf = codecFormatName(contentType)
++      val schema = if (baseType == "Array[Byte]") "Schema.schemaForByteArray" else "Schema.schemaForString"
++      s"Codec.id[$baseType, $cf]($cf(), $schema)"
+     }
+ 
+     def eagerBody = contentType match {
+@@ -193,7 +192,7 @@ object InAndOutComponents {
+       case "application/xml"                   => "CodecFormat.Xml()"
+       case "application/x-www-form-urlencoded" => "CodecFormat.XWwwFormUrlencoded()"
+       case "application/zip"                   => "CodecFormat.Zip()"
+-      case o                                   => s"`${o}CodecFormat`()"
++      case o                                   => s"${codecFormatName(o)}()"
+     }
+     if (isEager) MappedContentType(eagerBody, if (contentType.startsWith("text/")) "String" else "Array[Byte]")
+     else {
+@@ -236,7 +235,9 @@ object InAndOutComponents {
+       val default = v.default
+         .map(j => " = " + DefaultValueRenderer.render(Map.empty, v.`type`, optional, RenderConfig())(j))
+         .getOrElse(if (optional) " = None" else "")
+-      s"$k: $t$default"
++      // `k` is an inline-body property name straight from the (untrusted) document and is not covered by the
++      // component-schema NameValidation pass, so quote/reject it here as the component-class path does. GHSA-gpcc-36pq-8qxr
++      s"${safeVariableName(k)}: $t$default"
+     }
+     val inlineClassDefn =
+       s"""case class $inlineClassName (
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/OutComponent.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/OutComponent.scala
+index 37916d2..8e06123 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/OutComponent.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/OutComponent.scala
+@@ -142,7 +142,8 @@ object OutComponent {
+               def callers(tpe: String, impl: Boolean) = declsByWrapperClassName
+                 .flatMap { case (_, seq) =>
+                   seq.map { case (_, t, _, ct) =>
+-                    s"""$tpe `$ct`: () => $t${if (impl) s""" = () => throw new RuntimeException("Body for content type $ct not provided")"""
++                    s"""$tpe ${NameHelpers.safeVariableName(ct)}: () => $t${if (impl)
++                        s""" = () => throw new RuntimeException("Body for content type ${JavaEscape.escapeString(ct)} not provided")"""
+                       else ","}"""
+                   }
+                 }
+@@ -152,7 +153,9 @@ object OutComponent {
+ 
+               val wrappers = declsByWrapperClassName
+                 .map { case (name, seq) =>
+-                  val defns = seq.map { case (_, t, _, ct) => s"""override def `$ct`: () => $t = () => value""" }.sorted.mkString("\n")
++                  val defns =
++                    seq.map { case (_, t, _, ct) => s"""override def ${NameHelpers.safeVariableName(ct)}: () => $t = () => value""" }.sorted
++                      .mkString("\n")
+                   s"""case class ${name}(value: ${seq.head._2}) extends $traitName{
+                      |${indent(2)(defns)}
+                      |}""".stripMargin
+@@ -179,8 +182,8 @@ object OutComponent {
+             if (needsAliases)
+               decls.zip(tpes).zip(seq.map(_.contentType)).map { case ((decl, _), ct) =>
+                 wrapBinType(
+-                  s"$decl.map(${classNameByDecl(decl)}(_))(_.`$ct`())\n" +
+-                    s".map(_.asInstanceOf[$traitName])(p => ${classNameByDecl(decl)}(p.`$ct`()))$d"
++                  s"$decl.map(${classNameByDecl(decl)}(_))(_.${NameHelpers.safeVariableName(ct)}())\n" +
++                    s".map(_.asInstanceOf[$traitName])(p => ${classNameByDecl(decl)}(p.${NameHelpers.safeVariableName(ct)}()))$d"
+                 )
+               }
+             else decls.map(_ + d)
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/ParamComponent.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/ParamComponent.scala
+index d634df8..4ca02f8 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/ParamComponent.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/ParamComponent.scala
+@@ -11,6 +11,16 @@ import sttp.tapir.codegen.validation.ValidationGenerator
+ 
+ object ParamComponent {
+ 
++  // Valid OpenAPI parameter locations. `param.in` is emitted as a raw method name (e.g. `query[...](...)`),
++  // so an unvalidated value could inject arbitrary code; reject anything outside this allow-list.
++  // See GHSA-gpcc-36pq-8qxr.
++  private val validParamLocations = Set("query", "header", "path", "cookie")
++  private def checkParamLocation(param: OpenapiParameter): Unit =
++    if (!validParamLocations.contains(param.in))
++      throw new IllegalArgumentException(
++        s"Unsupported parameter location 'in': '${param.in}' (parameter '${param.name}') (see GHSA-gpcc-36pq-8qxr)"
++      )
++
+   private def toOutType(baseType: String, isArray: Boolean, noOptionWrapper: Boolean) = (isArray, noOptionWrapper) match {
+     case (true, true)   => s"List[$baseType]"
+     case (true, false)  => s"Option[List[$baseType]]"
+@@ -26,6 +36,7 @@ object ParamComponent {
+       e: OpenapiSchemaEnum,
+       isArray: Boolean
+   ): (String, Some[Seq[String]], String, String) = {
++    checkParamLocation(param)
+     val enumName = endpointName.capitalize + strippedToCamelCase(param.name).capitalize
+     val enumParamRefs = if (param.in == "query" || param.in == "path") Set(enumName) else Set.empty[String]
+     val enumDefn = EnumGenerator.generateEnum(
+@@ -51,7 +62,7 @@ object ParamComponent {
+       if (!isArray) "" else if (noOptionWrapper) s".map(_.values)($arrayType(_))" else s".map(_.map(_.values))(_.map($arrayType(_)))"
+ 
+     val desc = param.description.map(d => JavaEscape.escapeString(d)).fold("")(d => s""".description("$d")""")
+-    (s"""${param.in}[$req]("${param.name}")$mapToList$desc""", Some(enumDefn), outType, enumName)
++    (s"""${param.in}[$req]("${JavaEscape.escapeString(param.name)}")$mapToList$desc""", Some(enumDefn), outType, enumName)
+   }
+   private[endpoints] def genParamDefn(
+       endpointName: String,
+@@ -62,7 +73,8 @@ object ParamComponent {
+       generateValidators: Boolean
+   )(implicit
+       location: Location
+-  ): (String, Option[Seq[String]], String) =
++  ): (String, Option[Seq[String]], String) = {
++    checkParamLocation(param)
+     param.schema match {
+       case st: OpenapiSchemaSimpleType =>
+         val (t, _) = mapSchemaSimpleTypeToType(st)
+@@ -70,7 +82,7 @@ object ParamComponent {
+         val req = if (required) t else s"Option[$t]"
+         val desc = param.description.map(JavaEscape.escapeString).fold("")(d => s""".description("$d")""")
+         val validation = if (generateValidators) ValidationGenerator.mkValidations(doc, st, required) else ""
+-        (s"""${param.in}[$req]("${param.name}")$validation$desc""", None, req)
++        (s"""${param.in}[$req]("${JavaEscape.escapeString(param.name)}")$validation$desc""", None, req)
+       case OpenapiSchemaArray(st: OpenapiSchemaSimpleType, _, _, _) =>
+         val (t, _) = mapSchemaSimpleTypeToType(st)
+         val arrayType = if (param.isExploded) "ExplodedValues" else "CommaSeparatedValues"
+@@ -84,7 +96,7 @@ object ParamComponent {
+ 
+         val desc = param.description.map(JavaEscape.escapeString).fold("")(d => s""".description("$d")""")
+         val outType = toOutType(t, true, noOptionWrapper)
+-        (s"""${param.in}[$req]("${param.name}")$mapToList$desc""", None, outType)
++        (s"""${param.in}[$req]("${JavaEscape.escapeString(param.name)}")$mapToList$desc""", None, outType)
+       case e @ OpenapiSchemaEnum(_, _, _) =>
+         getEnumParamDefn(endpointName, targetScala3, jsonSerdeLib, param, e, isArray = false) match {
+           case (a, b, c, _) => (a, b, c)
+@@ -95,4 +107,5 @@ object ParamComponent {
+         }
+       case x => bail(s"Can't create non-simple params - found $x")
+     }
++  }
+ }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/SimpleTypes.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/SimpleTypes.scala
+index 249ad64..6c1595c 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/SimpleTypes.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/SimpleTypes.scala
+@@ -1,6 +1,7 @@
+ package sttp.tapir.codegen.endpoints
+ 
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType._
++import sttp.tapir.codegen.util.NameValidation
+ 
+ object SimpleTypes {
+ 
+@@ -35,7 +36,13 @@ object SimpleTypes {
+       case OpenapiSchemaAny(nb, t) =>
+         (AnyType.toCirceTpe(t), nb)
+       case OpenapiSchemaRef(t) =>
+-        (t.split('/').last, false)
++        // The ref target is spliced raw as a type identifier here, and this is the single choke point through which
++        // every $ref (in component schemas, parameters — method- and path-level, resolved or component-indirected —
++        // request/response bodies, and response headers) becomes a type. Validate it here rather than relying on
++        // every document location being enumerated by NameValidation. See GHSA-gpcc-36pq-8qxr.
++        val name = t.split('/').last
++        NameValidation.validateName("schema $ref", name)
++        (name, false)
+       case x => throw new NotImplementedError(s"Not all simple types supported! Found $x")
+     }
+   }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/UrlEndpointComponent.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/UrlEndpointComponent.scala
+index 49117e6..ca2f03c 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/UrlEndpointComponent.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/endpoints/UrlEndpointComponent.scala
+@@ -6,7 +6,7 @@ import sttp.tapir.codegen.json.JsonSerdeLib.JsonSerdeLib
+ import sttp.tapir.codegen.openapi.models.OpenapiModels.{OpenapiDocument, OpenapiParameter}
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType.{OpenapiSchemaEnum, OpenapiSchemaSimpleType}
+ import sttp.tapir.codegen.util.ErrUtils.bail
+-import sttp.tapir.codegen.util.Location
++import sttp.tapir.codegen.util.{JavaEscape, Location}
+ import sttp.tapir.codegen.validation.ValidationGenerator
+ 
+ case class UrlMapResponse(
+@@ -47,9 +47,9 @@ object UrlEndpointComponent {
+             p.schema match {
+               case st: OpenapiSchemaSimpleType =>
+                 val (t, _) = mapSchemaSimpleTypeToType(st)
+-                val desc = p.description.fold("")(d => s""".description("$d")""")
++                val desc = p.description.fold("")(d => s""".description("${JavaEscape.escapeString(d)}")""")
+                 val validations = if (generateValidators) ValidationGenerator.mkValidations(doc, st, true) else ""
+-                (s"""path[$t]("$name")$validations$desc""", Some(t), None)
++                (s"""path[$t]("${JavaEscape.escapeString(name)}")$validations$desc""", Some(t), None)
+               case e: OpenapiSchemaEnum =>
+                 val (param, inlineDefn, tpe, enumName) =
+                   ParamComponent.getEnumParamDefn(endpointName, targetScala3, jsonSerdeLib, p, e, false)
+@@ -64,7 +64,9 @@ object UrlEndpointComponent {
+             }
+           }
+         } else {
+-          ('"' + segment + '"', None, None)
++          // Literal path segments come from the (untrusted) `paths` keys and are emitted into a string literal, so
++          // escape them like the adjacent path-parameter and description sites. See GHSA-gpcc-36pq-8qxr.
++          (JavaEscape.quote(segment), None, None)
+         }
+       }
+       .unzip3
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/CirceSerdeImpl.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/CirceSerdeImpl.scala
+index ee2fea3..e2ffe03 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/CirceSerdeImpl.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/CirceSerdeImpl.scala
+@@ -23,6 +23,7 @@ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType.{
+   OpenapiSchemaUUID
+ }
+ import sttp.tapir.codegen.dedup.PackageReuseContext
++import sttp.tapir.codegen.util.JavaEscape
+ import sttp.tapir.codegen.util.NameHelpers.{indent, uncapitalise}
+ 
+ object CirceSerdeImpl {
+@@ -149,19 +150,19 @@ object CirceSerdeImpl {
+         }
+         val encoders = subtypeNames
+           .map { t =>
+-            val jsonTypeName = schemaToJsonMapping(t)
+-            s"""case x: $t => io.circe.Encoder[$t].apply(x).mapObject(_.add("${discriminator.propertyName}", io.circe.Json.fromString("$jsonTypeName")))"""
++            val jsonTypeName = JavaEscape.escapeString(schemaToJsonMapping(t))
++            s"""case x: $t => io.circe.Encoder[$t].apply(x).mapObject(_.add("${JavaEscape.escapeString(discriminator.propertyName)}", io.circe.Json.fromString("$jsonTypeName")))"""
+           }
+           .mkString("\n")
+         val decoders = subtypeNames
+-          .map { t => s"""case "${schemaToJsonMapping(t)}" => c.as[$t]""" }
++          .map { t => s"""case "${JavaEscape.escapeString(schemaToJsonMapping(t))}" => c.as[$t]""" }
+           .mkString("\n")
+         s"""implicit lazy val ${uncapitalisedName}JsonEncoder: io.circe.Encoder[$name] = io.circe.Encoder.instance {
+            |${indent(2)(encoders)}
+            |}
+            |implicit lazy val ${uncapitalisedName}JsonDecoder: io.circe.Decoder[$name] = io.circe.Decoder { (c: io.circe.HCursor) =>
+            |  for {
+-           |    discriminator <- c.downField("${discriminator.propertyName}").as[String]
++           |    discriminator <- c.downField("${JavaEscape.escapeString(discriminator.propertyName)}").as[String]
+            |    res <- discriminator match {
+            |${indent(6)(decoders)}
+            |    }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/JsoniterSerdeImpl.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/JsoniterSerdeImpl.scala
+index b5e4683..1d08335 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/JsoniterSerdeImpl.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/JsoniterSerdeImpl.scala
+@@ -23,6 +23,7 @@ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType.{
+   OpenapiSchemaUUID
+ }
+ import sttp.tapir.codegen.dedup.PackageReuseContext
++import sttp.tapir.codegen.util.JavaEscape
+ import sttp.tapir.codegen.util.NameHelpers.{addName, indent, uncapitalise}
+ 
+ object JsoniterSerdeImpl {
+@@ -263,16 +264,16 @@ object JsoniterSerdeImpl {
+         val body = if (schemaToJsonMapping.exists { case (className, jsonValue) => className != jsonValue }) {
+           val discriminatorMap = indent(2)(
+             schemaToJsonMapping
+-              .map { case (k, v) => s"""case "$k" => "$v"""" }
++              .map { case (k, v) => s"""case "${JavaEscape.escapeString(k)}" => "${JavaEscape.escapeString(v)}"""" }
+               .mkString("\n", "\n", "\n")
+           )
+           val codecName = getJsoniterName(name)
+           val serde =
+             if (useCustomJsoniterSerdes)
+-              s"""implicit lazy val $codecName: $jsoniterPkgCore.JsonValueCodec[$name] = $jsoniterPkgMacros.JsonCodecMaker.makeOpenapiLike("${discriminator.propertyName}", {$discriminatorMap})"""
++              s"""implicit lazy val $codecName: $jsoniterPkgCore.JsonValueCodec[$name] = $jsoniterPkgMacros.JsonCodecMaker.makeOpenapiLike("${JavaEscape.escapeString(discriminator.propertyName)}", {$discriminatorMap})"""
+             else {
+               val config =
+-                s"""$jsoniterBaseConfig.withRequireDiscriminatorFirst(false).withDiscriminatorFieldName(Some("${discriminator.propertyName}")).withAdtLeafClassNameMapper(x => com.github.plokhotnyuk.jsoniter_scala.macros.JsonCodecMaker.simpleClassName(x) match {$discriminatorMap})"""
++                s"""$jsoniterBaseConfig.withRequireDiscriminatorFirst(false).withDiscriminatorFieldName(Some("${JavaEscape.escapeString(discriminator.propertyName)}")).withAdtLeafClassNameMapper(x => com.github.plokhotnyuk.jsoniter_scala.macros.JsonCodecMaker.simpleClassName(x) match {$discriminatorMap})"""
+               s"implicit lazy val $codecName: $jsoniterPkgCore.JsonValueCodec[$name] = $jsoniterPkgMacros.JsonCodecMaker.make($config)"
+             }
+ 
+@@ -280,10 +281,10 @@ object JsoniterSerdeImpl {
+              |""".stripMargin
+         } else {
+           if (useCustomJsoniterSerdes)
+-            s"""implicit lazy val $codecName: $jsoniterPkgCore.JsonValueCodec[$name] = $jsoniterPkgMacros.JsonCodecMaker.makeOpenapiLike("${discriminator.propertyName}")"""
++            s"""implicit lazy val $codecName: $jsoniterPkgCore.JsonValueCodec[$name] = $jsoniterPkgMacros.JsonCodecMaker.makeOpenapiLike("${JavaEscape.escapeString(discriminator.propertyName)}")"""
+           else {
+             val config =
+-              s"""$jsoniterBaseConfig.withRequireDiscriminatorFirst(false).withDiscriminatorFieldName(Some("${discriminator.propertyName}"))"""
++              s"""$jsoniterBaseConfig.withRequireDiscriminatorFirst(false).withDiscriminatorFieldName(Some("${JavaEscape.escapeString(discriminator.propertyName)}"))"""
+             s"implicit lazy val $codecName: $jsoniterPkgCore.JsonValueCodec[$name] = $jsoniterPkgMacros.JsonCodecMaker.make($config)"
+           }
+         }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/ZioSerdeImpl.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/ZioSerdeImpl.scala
+index d8bff5a..0939573 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/ZioSerdeImpl.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/json/ZioSerdeImpl.scala
+@@ -23,6 +23,7 @@ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType.{
+   OpenapiSchemaUUID
+ }
+ import sttp.tapir.codegen.dedup.PackageReuseContext
++import sttp.tapir.codegen.util.JavaEscape
+ import sttp.tapir.codegen.util.NameHelpers.{indent, uncapitalise}
+ 
+ object ZioSerdeImpl {
+@@ -144,12 +145,12 @@ object ZioSerdeImpl {
+         }
+         val encoders = subtypeNames
+           .map { t =>
+-            val jsonTypeName = schemaToJsonMapping(t)
+-            s"""case x: $t => zio.json.ast.Json.decoder.decodeJson(zio.json.JsonEncoder[$t].encodeJson(x)).getOrElse(throw new RuntimeException("Unable to encode tagged ADT type ${name} to json")).mapObject(_.add("${discriminator.propertyName}", zio.json.ast.Json.Str("$jsonTypeName")))"""
++            val jsonTypeName = JavaEscape.escapeString(schemaToJsonMapping(t))
++            s"""case x: $t => zio.json.ast.Json.decoder.decodeJson(zio.json.JsonEncoder[$t].encodeJson(x)).getOrElse(throw new RuntimeException("Unable to encode tagged ADT type ${name} to json")).mapObject(_.add("${JavaEscape.escapeString(discriminator.propertyName)}", zio.json.ast.Json.Str("$jsonTypeName")))"""
+           }
+           .mkString("\n")
+         val decoders = subtypeNames
+-          .map { t => s"""case zio.json.ast.Json.Str("${schemaToJsonMapping(t)}") => zio.json.JsonDecoder[$t].fromJsonAST(json)""" }
++          .map { t => s"""case zio.json.ast.Json.Str("${JavaEscape.escapeString(schemaToJsonMapping(t))}") => zio.json.JsonDecoder[$t].fromJsonAST(json)""" }
+           .mkString("\n")
+         s"""implicit lazy val ${uncapitalisedName}JsonEncoder: zio.json.JsonEncoder[$name] = zio.json.JsonEncoder[zio.json.ast.Json].contramap {
+            |${indent(2)(encoders)}
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/DefaultValueRenderer.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/DefaultValueRenderer.scala
+index 43f8df0..bfa97d8 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/DefaultValueRenderer.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/DefaultValueRenderer.scala
+@@ -1,6 +1,7 @@
+ package sttp.tapir.codegen.openapi.models
+ 
+ import io.circe.Json
++import sttp.tapir.codegen.util.{JavaEscape, NameHelpers}
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType.{
+   OpenapiSchemaAllOf,
+   OpenapiSchemaArray,
+@@ -34,13 +35,13 @@ object DefaultValueRenderer {
+     thisType match {
+       case ref: OpenapiSchemaRef =>
+         renderStringWithName(value)(allModels, lookup(allModels, ref), ref.stripped)
+-      case OpenapiSchemaString(_, _, _, _) => '"' +: value :+ '"'
+-      case OpenapiSchemaEnum(_, _, _)      => s"$name.$value"
+-      case OpenapiSchemaDate(_)            => s"""java.time.LocalDate.parse("$value")"""
+-      case OpenapiSchemaDateTime(_)        => s"""java.time.Instant.parse("$value")"""
+-      case OpenapiSchemaDuration(_)        => s"""java.time.Duration.parse("$value")"""
+-      case OpenapiSchemaBinary(_)          => s""""$value".getBytes("utf-8")"""
+-      case OpenapiSchemaUUID(_)            => s"""java.util.UUID.fromString("$value")"""
++      case OpenapiSchemaString(_, _, _, _) => JavaEscape.quote(value)
++      case OpenapiSchemaEnum(_, _, _)      => s"$name.${NameHelpers.safeEnumMemberName(value)}"
++      case OpenapiSchemaDate(_)            => s"""java.time.LocalDate.parse("${JavaEscape.escapeString(value)}")"""
++      case OpenapiSchemaDateTime(_)        => s"""java.time.Instant.parse("${JavaEscape.escapeString(value)}")"""
++      case OpenapiSchemaDuration(_)        => s"""java.time.Duration.parse("${JavaEscape.escapeString(value)}")"""
++      case OpenapiSchemaBinary(_)          => s""""${JavaEscape.escapeString(value)}".getBytes("utf-8")"""
++      case OpenapiSchemaUUID(_)            => s"""java.util.UUID.fromString("${JavaEscape.escapeString(value)}")"""
+       case other => throw new IllegalArgumentException(s"Cannot render ${value} as type ${other.getClass.getName}")
+     }
+   private def renderMapWithName(
+@@ -52,7 +53,9 @@ object DefaultValueRenderer {
+     thisType match {
+       case ref: OpenapiSchemaRef         => renderMapWithName(kvs)(allModels, lookup(allModels, ref), ref.stripped)
+       case OpenapiSchemaMap(types, _, _) =>
+-        s"Map(${kvs.map { case (k, v) => s""""$k" -> ${render(allModels, types, isOptional = false, RenderConfig())(v)}""" }.mkString(", ")})"
++        s"Map(${kvs.map { case (k, v) =>
++            s""""${JavaEscape.escapeString(k)}" -> ${render(allModels, types, isOptional = false, RenderConfig())(v)}"""
++          }.mkString(", ")})"
+       case OpenapiSchemaObject(properties, required, _, _) =>
+         val kvsWithProps = kvs.map { case (k, v) => (k, (v, properties.get(k).getOrElse(errorForKey(k)))) }
+         s"$name(${kvsWithProps
+@@ -97,15 +100,15 @@ object DefaultValueRenderer {
+           thisType match {
+             case ref: OpenapiSchemaRef =>
+               renderStringWithName(jsonString)(allModels, lookup(allModels, ref), ref.stripped)
+-            case OpenapiSchemaString(_, _, _, _)                              => '"' +: jsonString :+ '"'
+-            case OpenapiSchemaDate(_)                                         => s"""java.time.LocalDate.parse("$jsonString")"""
+-            case OpenapiSchemaDateTime(_)                                     => s"""java.time.Instant.parse("$jsonString")"""
+-            case OpenapiSchemaDuration(_)                                     => s"""java.time.Duration.parse("$jsonString")"""
+-            case OpenapiSchemaBinary(_)                                       => s""""$jsonString".getBytes("utf-8")"""
+-            case OpenapiSchemaUUID(_)                                         => s"""java.util.UUID.fromString("$jsonString")"""
+-            case OpenapiSchemaAllOf(Seq(singleElement))                       => render(allModels, singleElement, false, config)(json)
++            case OpenapiSchemaString(_, _, _, _)        => JavaEscape.quote(jsonString)
++            case OpenapiSchemaDate(_)                   => s"""java.time.LocalDate.parse("${JavaEscape.escapeString(jsonString)}")"""
++            case OpenapiSchemaDateTime(_)               => s"""java.time.Instant.parse("${JavaEscape.escapeString(jsonString)}")"""
++            case OpenapiSchemaDuration(_)               => s"""java.time.Duration.parse("${JavaEscape.escapeString(jsonString)}")"""
++            case OpenapiSchemaBinary(_)                 => s""""${JavaEscape.escapeString(jsonString)}".getBytes("utf-8")"""
++            case OpenapiSchemaUUID(_)                   => s"""java.util.UUID.fromString("${JavaEscape.escapeString(jsonString)}")"""
++            case OpenapiSchemaAllOf(Seq(singleElement)) => render(allModels, singleElement, false, config)(json)
+             case OpenapiSchemaEnum(_, _, _) if config.maybeEnumName.isDefined =>
+-              s"${config.maybeEnumName.get}.$jsonString"
++              s"${config.maybeEnumName.get}.${NameHelpers.safeEnumMemberName(jsonString)}"
+             //      case OpenapiSchemaEnum(_, _, _) => // inline enum definitions are not currently supported, so let it throw
+             case other => fail("string", other)
+           },
+@@ -124,7 +127,9 @@ object DefaultValueRenderer {
+               renderMapWithName(jsonObject.toMap)(allModels, lookup(allModels, ref), ref.stripped)
+             case OpenapiSchemaAllOf(Seq(singleElement)) => render(allModels, singleElement, isOptional = false, config)(json)
+             case OpenapiSchemaMap(types, _, _)          =>
+-              s"Map(${jsonObject.toMap.map { case (k, v) => s""""$k" -> ${render(allModels, types, isOptional = false, config)(v)}""" }.mkString(", ")})"
++              s"Map(${jsonObject.toMap.map { case (k, v) =>
++                  s""""${JavaEscape.escapeString(k)}" -> ${render(allModels, types, isOptional = false, config)(v)}"""
++                }.mkString(", ")})"
+             case other => fail("map", other)
+           }
+       )
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/OpenapiComponent.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/OpenapiComponent.scala
+index a0da923..199b06c 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/OpenapiComponent.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/OpenapiComponent.scala
+@@ -12,10 +12,16 @@ case class OpenapiComponent(
+ 
+ object OpenapiComponent {
+   import io.circe._
++  import NameValidation._
++  import cats.implicits._
+ 
+   implicit val OpenapiComponentDecoder: Decoder[OpenapiComponent] = { (c: HCursor) =>
+     for {
+       schemas <- c.getOrElse[Map[String, OpenapiSchemaType]]("schemas")(Map.empty)
++      nonMatching = schemas.keySet.filter(!_.matches(validName))
++      _ <- Right(()).ensure(
++        DecodingFailure(s"Schema names ${nonMatching} do not match expected regex! Expecting legal scala type names", c.history)
++      )(_ => nonMatching.isEmpty)
+       securitySchemes <- c.getOrElse[Map[String, OpenapiSecuritySchemeType]]("securitySchemes")(Map.empty)
+       parameters <- c.getOrElse[Map[String, OpenapiParameter]]("parameters")(Map.empty)
+       responses <- c.getOrElse[Map[String, OpenapiResponseDefn]]("responses")(Map.empty)
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/OpenapiSchemaType.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/OpenapiSchemaType.scala
+index 0bc2ee4..686e3b9 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/OpenapiSchemaType.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/OpenapiSchemaType.scala
+@@ -5,6 +5,14 @@ import sttp.tapir.codegen.openapi.models.OpenapiModels.OpenapiDocument
+ 
+ import scala.collection.mutable
+ 
++object NameValidation {
++  val validName = """[a-zA-Z_$][a-zA-Z0-9_$]*"""
++  val validOrHyphen = """[a-zA-Z_$][a-zA-Z0-9_$-]*"""
++  // Schema refs have stricter validation, since used directly as types; parameters etc can also contain hyphens
++  val validRef = s"""#/components/(schemas/$validName|(?!schemas)[a-zA-Z]+/$validOrHyphen)"""
++}
++import NameValidation._
++
+ sealed trait OpenapiSchemaType {
+   def nullable: Boolean
+ }
+@@ -216,6 +224,7 @@ object OpenapiSchemaType {
+   implicit val OpenapiSchemaRefDecoder: Decoder[OpenapiSchemaRef] = { (c: HCursor) =>
+     for {
+       r <- c.downField("$ref").as[String]
++      _ <- Right(r).ensure(DecodingFailure(s"Ref $r does not match expected regex!", c.history))(_.matches(validRef))
+     } yield {
+       OpenapiSchemaRef(r)
+     }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/SpecificationExtensionRenderer.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/SpecificationExtensionRenderer.scala
+index 63ee7c0..d62a242 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/SpecificationExtensionRenderer.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/openapi/models/SpecificationExtensionRenderer.scala
+@@ -1,6 +1,7 @@
+ package sttp.tapir.codegen.openapi.models
+ 
+ import io.circe.Json
++import sttp.tapir.codegen.util.JavaEscape
+ 
+ object SpecificationExtensionRenderer {
+ 
+@@ -39,10 +40,10 @@ object SpecificationExtensionRenderer {
+     "null",
+     bool => bool.toString,
+     n => n.toLong.map(l => s"${l}L") getOrElse s"${n.toDouble}d", // the long repr is fine even if type expanded to Double
+-    s => '"' +: s :+ '"',
++    s => JavaEscape.quote(s),
+     arr => if (arr.isEmpty) "Vector.empty" else s"Vector(${arr.map(renderValue).mkString(", ")})",
+     obj =>
+       if (obj.isEmpty) "Map.empty[String, Nothing]"
+-      else s"Map(${obj.toMap.map { case (k, v) => s""""$k" -> ${renderValue(v)}""" }.mkString(", ")})"
++      else s"Map(${obj.toMap.map { case (k, v) => s""""${JavaEscape.escapeString(k)}" -> ${renderValue(v)}""" }.mkString(", ")})"
+   )
+ }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/security/SecurityGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/security/SecurityGenerator.scala
+index d073c49..a0b19f2 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/security/SecurityGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/security/SecurityGenerator.scala
+@@ -4,6 +4,7 @@ import sttp.tapir.codegen.dedup.PackageReuseContext
+ import sttp.tapir.codegen.openapi.models.OpenapiSecuritySchemeType
+ import sttp.tapir.codegen.openapi.models.OpenapiSecuritySchemeType.OAuth2FlowType
+ import sttp.tapir.codegen.util.ErrUtils.bail
++import sttp.tapir.codegen.util.JavaEscape
+ import sttp.tapir.codegen.util.NameHelpers.indent
+ import sttp.tapir.codegen.util.Location
+ 
+@@ -103,7 +104,7 @@ object SecurityGenerator {
+             Seq(("auth.basic[UsernamePassword]()", "Basic", schemeName))
+ 
+           case Some(OpenapiSecuritySchemeType.OpenapiSecuritySchemeApiKeyType(in, name)) =>
+-            Seq((s"""auth.apiKey($in[${wrap("String")}]("$name"))""", schemeName, schemeName))
++            Seq((s"""auth.apiKey($in[${wrap("String")}]("${JavaEscape.escapeString(name)}"))""", schemeName, schemeName))
+ 
+           case Some(OpenapiSecuritySchemeType.OpenapiSecuritySchemeOAuth2Type(flows)) if flows.isEmpty => Nil
+           case Some(OpenapiSecuritySchemeType.OpenapiSecuritySchemeOAuth2Type(flows))                  =>
+@@ -111,17 +112,17 @@ object SecurityGenerator {
+               case (_, _) if multi                => (s"auth.bearer[${wrap("String")}]()", "Bearer", schemeName)
+               case (OAuth2FlowType.password, _)   => (s"auth.bearer[${wrap("String")}]()", "Bearer", schemeName)
+               case (OAuth2FlowType.`implicit`, f) =>
+-                val authUrl = f.authorizationUrl.getOrElse(bail("authorizationUrl required for implicit flow"))
+-                val refreshUrl = f.refreshUrl.map(u => s"""Some("$u")""").getOrElse("None")
++                val authUrl = JavaEscape.escapeString(f.authorizationUrl.getOrElse(bail("authorizationUrl required for implicit flow")))
++                val refreshUrl = f.refreshUrl.map(u => s"""Some("${JavaEscape.escapeString(u)}")""").getOrElse("None")
+                 (s"""auth.oauth2.implicitFlow("$authUrl", $refreshUrl)""", "Bearer", schemeName)
+               case (OAuth2FlowType.clientCredentials, f) =>
+-                val tokenUrl = f.tokenUrl.getOrElse(bail("tokenUrl required for clientCredentials flow"))
+-                val refreshUrl = f.refreshUrl.map(u => s"""Some("$u")""").getOrElse("None")
++                val tokenUrl = JavaEscape.escapeString(f.tokenUrl.getOrElse(bail("tokenUrl required for clientCredentials flow")))
++                val refreshUrl = f.refreshUrl.map(u => s"""Some("${JavaEscape.escapeString(u)}")""").getOrElse("None")
+                 (s"""auth.oauth2.clientCredentialsFlow("$tokenUrl", $refreshUrl)""", "Bearer", schemeName)
+               case (OAuth2FlowType.authorizationCode, f) =>
+-                val authUrl = f.authorizationUrl.getOrElse(bail("authorizationUrl required for authorizationCode flow"))
+-                val tokenUrl = f.tokenUrl.getOrElse(bail("tokenUrl required for authorizationCode flow"))
+-                val refreshUrl = f.refreshUrl.map(u => s"""Some("$u")""").getOrElse("None")
++                val authUrl = JavaEscape.escapeString(f.authorizationUrl.getOrElse(bail("authorizationUrl required for authorizationCode flow")))
++                val tokenUrl = JavaEscape.escapeString(f.tokenUrl.getOrElse(bail("tokenUrl required for authorizationCode flow")))
++                val refreshUrl = f.refreshUrl.map(u => s"""Some("${JavaEscape.escapeString(u)}")""").getOrElse("None")
+                 (s"""auth.oauth2.authorizationCodeFlow("$authUrl", "$tokenUrl", $refreshUrl)""", "Bearer", schemeName)
+             }
+ 
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/util/NameValidation.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/util/NameValidation.scala
+new file mode 100644
+index 0000000..79b46d0
+--- /dev/null
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/util/NameValidation.scala
+@@ -0,0 +1,84 @@
++package sttp.tapir.codegen.util
++
++import sttp.tapir.codegen.openapi.models.OpenapiModels.{OpenapiDocument, OpenapiRequestBodyDefn, OpenapiResponseDef}
++import sttp.tapir.codegen.openapi.models.OpenapiSchemaType
++import sttp.tapir.codegen.openapi.models.OpenapiSchemaType._
++
++/** Ingestion-time validation of names taken from an (untrusted) OpenAPI document that the code generator emits into
++  * *identifier* positions — component schema names, `$ref` targets, object property names and (when used for object
++  * names) tags. These become class/trait/type/field/val names in the generated source, frequently by raw string
++  * concatenation (e.g. `${name.capitalize}Decoder`) rather than backtick-quoting, so a name containing characters
++  * outside the OpenAPI-permitted identifier set could inject arbitrary Scala code.
++  *
++  * We restrict them to a safe character set: the set OpenAPI permits for component names
++  * (https://spec.openapis.org/oas/v3.1.0#components-object) plus `$` and `+`. None of these can form executable Scala
++  * (`$` is a valid Scala identifier character; `+`/`.`/`-` at worst yield a non-compiling identifier, never a break-out),
++  * while `$`/`+` occur in real-world property names (e.g. GitHub's `+1`, .NET's `$type`). Values that are emitted as
++  * string literals instead (parameter names, URLs, descriptions, default values, discriminator values, enum values,
++  * XML names) can legitimately contain any character and are escaped at their emission site rather than restricted
++  * here. See GHSA-gpcc-36pq-8qxr.
++  */
++object NameValidation {
++
++  private val SafeNamePattern = "[A-Za-z0-9._$+-]+"
++
++  private def check(kind: String, name: String): Unit =
++    if (!name.matches(SafeNamePattern))
++      throw new IllegalArgumentException(
++        s"Unsafe $kind '$name' in OpenAPI document: only characters [A-Za-z0-9._$$+-] are permitted (see GHSA-gpcc-36pq-8qxr)"
++      )
++
++  /** Validate a single name that is about to be emitted into an identifier position (e.g. a `$ref` target spliced as
++    * a type). Use this as a sink-side guard where a name may not have passed through document-level validation (path
++    * schemas resolved from components, response headers, etc.).
++    */
++  def validateName(kind: String, name: String): Unit = check(kind, name)
++
++  // Collect (kind, name) pairs for every $ref target and (identifier-emitting) property name reachable from a schema.
++  private def namesIn(schema: OpenapiSchemaType): Seq[(String, String)] = schema match {
++    case r: OpenapiSchemaRef                 => Seq("schema $ref" -> r.stripped)
++    case OpenapiSchemaArray(i, _, _, _)      => namesIn(i)
++    case OpenapiSchemaMap(i, _, _)           => namesIn(i)
++    case OpenapiSchemaNot(i)                 => namesIn(i)
++    case OpenapiSchemaObject(props, _, _, _) =>
++      // Every property name can reach a *raw* (string-concatenated, non-backtick-quoted) identifier position under
++      // some feature: nested class/enum names via `addName` (object/array/map/enum properties), derived codec `val`
++      // names via `${n.capitalize}` in the XML serde generator ($ref/array properties), and per-field validator `val`
++      // names in ValidationGenerator (scalar properties with a restriction). Only the plain case-class FIELD position
++      // is backtick-quoted and tolerant. Rather than enumerate which property types reach which raw sink — a census
++      // that has repeatedly proven incomplete — restrict EVERY property name. This is a deliberate, fail-closed
++      // over-approximation: a name that would in fact sanitise to a valid identifier (e.g. "@odata.type", "first
++      // name") is rejected rather than accepted. See GHSA-gpcc-36pq-8qxr.
++      props.toSeq.flatMap { case (propName, field) => ("property name" -> propName) +: namesIn(field.`type`) }
++    case OpenapiSchemaOneOf(types, _) => types.flatMap(namesIn)
++    case OpenapiSchemaAnyOf(types)    => types.flatMap(namesIn)
++    case OpenapiSchemaAllOf(types)    => types.flatMap(namesIn)
++    // Remaining variants are leaf simple types (validated as $refs above where relevant) with no nested names.
++    case _ => Nil
++  }
++
++  /** Validate every name in the document that reaches an identifier position. Throws IllegalArgumentException on the
++    * first unsafe name. Idempotent and cheap, so it is safe to call from each public generator entry point.
++    */
++  def validateDocumentNames(doc: OpenapiDocument, useHeadTagForObjectNames: Boolean): Unit = {
++    val schemas = doc.components.toSeq.flatMap(_.schemas)
++    schemas.foreach { case (name, _) => check("schema name", name) }
++    // Schemas reachable from paths (parameter schemas, request/response body content) are NOT limited to component
++    // schemas: they can be inline objects or dangling `$ref`s. Their `$ref` targets are spliced raw as type
++    // identifiers (mapSchemaSimpleTypeToType) and their property names reach the same raw sinks, so validate them too.
++    val pathSchemas: Seq[OpenapiSchemaType] = doc.paths.flatMap(_.methods).flatMap { m =>
++      m.resolvedParameters.map(_.schema) ++
++        m.requestBody.collect { case b: OpenapiRequestBodyDefn => b.content.map(_.schema) }.toSeq.flatten ++
++        m.responses.collect { case r: OpenapiResponseDef => r.content.map(_.schema) }.flatten
++    }
++    (schemas.map(_._2) ++ pathSchemas).flatMap(namesIn).distinct.foreach { case (kind, name) => check(kind, name) }
++    // Security-scheme names (both the scheme definitions and the per-operation requirement keys that reference them)
++    // are emitted as raw class/trait identifiers (e.g. `case class ${name.capitalize}SecurityIn(...)`).
++    doc.components.toSeq.flatMap(_.securitySchemes.keys).distinct.foreach(check("security scheme name", _))
++    val requirementKeys = doc.security.flatMap(_.keys) ++
++      doc.paths.flatMap(_.methods).flatMap(_.security.toSeq.flatten.flatMap(_.keys))
++    requirementKeys.distinct.foreach(check("security requirement", _))
++    if (useHeadTagForObjectNames)
++      doc.paths.flatMap(_.methods).flatMap(_.tags.toSeq.flatten).distinct.foreach(check("tag", _))
++  }
++}
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/util/StringUtils.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/util/StringUtils.scala
+index c1ee9df..3de539f 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/util/StringUtils.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/util/StringUtils.scala
+@@ -13,18 +13,47 @@ object JavaEscape {
+       case char => char.toString
+     }
+   }
++
++  /** An untrusted string as a complete, escaped Scala string literal (surrounding quotes included). Prefer this over
++    * hand-writing `"\"" + escapeString(x) + "\""` so the escape and the quotes can't get out of sync.
++    */
++  def quote(str: String): String = "\"" + escapeString(str) + "\""
+ }
+ 
+ object NameHelpers {
+   val reservedKeys: Set[String] = VersionedHelpers.reservedKeys.toSet
+ 
++  // A backtick-quoted Scala identifier can contain almost any character, but NOT a backtick or a line
++  // terminator/control character. A name from an (untrusted) OpenAPI document that contains such a character
++  // therefore cannot be safely emitted as an identifier and could otherwise break out of the quoting to inject
++  // arbitrary code, so we reject it rather than emit it raw. See GHSA-gpcc-36pq-8qxr.
++  private def backtickQuoteOrReject(kind: String, s: String): String =
++    if (s.isEmpty || s.exists(c => c == '`' || c.isControl))
++      throw new IllegalArgumentException(
++        s"Cannot generate a safe Scala identifier from $kind '$s': it must be non-empty and must not contain backticks or control characters (see GHSA-gpcc-36pq-8qxr)"
++      )
++    else s"`$s`"
++
+   def safeVariableName(s: String): String =
+-    if ((reservedKeys ++ Set("enum", "given", "using")).contains(s) || !s.matches("[A-Za-z_$][A-Za-z_$0-9]*")) s"`$s`" else s
++    if (!(reservedKeys ++ Set("enum", "given", "using")).contains(s) && s.matches("[A-Za-z_$][A-Za-z_$0-9]*")) s
++    else backtickQuoteOrReject("name", s)
++
++  // Enum member values become `case object`/`enum case` identifiers. Same backtick-escape gap as safeVariableName.
++  def safeEnumMemberName(s: String): String =
++    if (s.matches("[a-zA-Z][a-zA-Z0-9_]*")) s else backtickQuoteOrReject("enum value", s)
++
++  // The generated `CodecFormat` class name for a content type. The definition site and every reference must produce
++  // the same identifier, so this single derivation is the source of truth (and safely quotes/rejects the content type).
++  def codecFormatName(contentType: String): String = safeVariableName(contentType + "CodecFormat")
+ 
+   // Derives the class name of a schema nested under `parentName` at property `key`. Shared by the class generator and
+   // the json serde generators so that emitted codec types cannot drift from the generated class names.
++  // Derives a nested class/type identifier by camel-casing `key`. Every character the (untrusted) name may legally
++  // contain but that is illegal in a raw Scala identifier — `_`, `-`, `.`, `+` (`$` is a valid identifier char) — is
++  // treated as a word separator, so any name that passes NameValidation's [A-Za-z0-9._$+-] set yields a valid
++  // identifier rather than non-compiling generated code. See GHSA-gpcc-36pq-8qxr.
+   def addName(parentName: String, key: String): String =
+-    parentName + key.replace('_', ' ').replace('-', ' ').capitalize.replace(" ", "")
++    parentName + key.replace('_', ' ').replace('-', ' ').replace('.', ' ').replace('+', ' ').capitalize.replace(" ", "")
+ 
+   def indent(i: Int)(str: String): String = {
+     str.linesIterator.map(" " * i + _).mkString("\n")
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/validation/ValidationGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/validation/ValidationGenerator.scala
+index e329442..4f778d7 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/validation/ValidationGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/validation/ValidationGenerator.scala
+@@ -7,7 +7,7 @@ import sttp.tapir.codegen.openapi.models.OpenapiModels.OpenapiDocument
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType
+ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType._
+ import sttp.tapir.codegen.util.JavaEscape
+-import sttp.tapir.codegen.util.NameHelpers.indent
++import sttp.tapir.codegen.util.NameHelpers.{indent, safeVariableName, strippedToCamelCase}
+ 
+ import scala.annotation.tailrec
+ 
+@@ -261,7 +261,9 @@ object ValidationGenerator {
+       val rawTpeName = name.capitalize
+       val tpeName = opt(rawTpeName, nb)
+       val elemValidators = ts.map { case (fn, f) =>
+-        val defns = genValidationDefn(schemas, ignoreRefs)(s"${name}${fn.capitalize}", f.`type`)
++        // `fn` is a property name that may be a plain scalar (not restricted by NameValidation) and is concatenated
++        // into a raw `val` identifier here, so strip it to a safe identifier fragment. See GHSA-gpcc-36pq-8qxr.
++        val defns = genValidationDefn(schemas, ignoreRefs)(s"${name}${strippedToCamelCase(fn).capitalize}", f.`type`)
+         defns
+           .filterNot(ignoreRefs && _.refOnly)
+           .map { defn =>
+@@ -280,12 +282,15 @@ object ValidationGenerator {
+         .flatMap(_.map { case (fn, (defn, nb, tpe)) => (fn, (defn.name, nb, tpe)) }.headOption)
+         .toMap
+       def mkElemValidation(fname: String, validatorName: String, nullable: Boolean) = {
+-        val applied = if (nullable) s"obj.$fname.toSeq.flatMap($validatorName.apply)" else s"$validatorName.apply(obj.$fname)"
++        // `fname` is a property name (possibly a plain scalar not restricted by NameValidation); quote it for the
++        // field access and escape it for the message literal so it cannot inject. See GHSA-gpcc-36pq-8qxr.
++        val fieldAccess = s"obj.${safeVariableName(fname)}"
++        val applied = if (nullable) s"$fieldAccess.toSeq.flatMap($validatorName.apply)" else s"$validatorName.apply($fieldAccess)"
+         s"""Validator.custom(
+          |  (obj: $rawTpeName) => $applied match {
+          |    case Nil => ValidationResult.Valid
+          |    case errs =>
+-         |      val msgs: List[String] = "Object element validation failed for $rawTpeName.$fname" +:
++         |      val msgs: List[String] = "Object element validation failed for $rawTpeName.${JavaEscape.escapeString(fname)}" +:
+          |        errs.flatMap(_.customMessage).toList
+          |      ValidationResult.Invalid(msgs)
+          |  }
+diff --git a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/xml/XmlSerdeGenerator.scala b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/xml/XmlSerdeGenerator.scala
+index 58e9e8c..e7d2d3a 100644
+--- a/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/xml/XmlSerdeGenerator.scala
++++ b/openapi-codegen/core/src/main/scala/sttp/tapir/codegen/xml/XmlSerdeGenerator.scala
+@@ -12,6 +12,7 @@ import sttp.tapir.codegen.openapi.models.OpenapiSchemaType.{
+   OpenapiSchemaSimpleType
+ }
+ import sttp.tapir.codegen.openapi.models.OpenapiXml
++import sttp.tapir.codegen.util.JavaEscape
+ import sttp.tapir.codegen.util.NameHelpers.indent
+ 
+ object XmlSerdeLib extends Enumeration {
+@@ -49,9 +50,10 @@ object XmlSerdeGenerator {
+         val w = c.exists(_.isWrapped)
+         val in = c.flatMap(_.itemName).getOrElse(t)
+         Some(seqSubtype -> s"""type $seqSubtype <: Seq[$t]
+-         |implicit val ${seqSubtype}SeqDecoder: cats.xml.codec.Decoder[$seqSubtype] = seqDecoder[$t]("$name", isWrapped = $w).map(_.asInstanceOf[$seqSubtype])
++         |implicit val ${seqSubtype}SeqDecoder: cats.xml.codec.Decoder[$seqSubtype] = seqDecoder[$t]("${JavaEscape
++              .escapeString(name)}", isWrapped = $w).map(_.asInstanceOf[$seqSubtype])
+          |implicit val ${seqSubtype}SeqEncoder: cats.xml.codec.Encoder[$seqSubtype] =
+-         |  seqEncoder[$t]("$name", isWrapped = $w, itemName = "$in").contramap(_.asInstanceOf[Seq[$t]])
++         |  seqEncoder[$t]("${JavaEscape.escapeString(name)}", isWrapped = $w, itemName = "${JavaEscape.escapeString(in)}").contramap(_.asInstanceOf[Seq[$t]])
+          |implicit val ${seqSubtype}SeqSchema: sttp.tapir.Schema[${seqSubtype}] =
+          |  implicitly[Schema[Seq[$t]]].map(x => Some(x.asInstanceOf[${seqSubtype}]))(_.asInstanceOf[Seq[$t]])""".stripMargin)
+       case _ => None
+@@ -112,7 +114,8 @@ object XmlSerdeGenerator {
+                   case ScopedAuxCodecParams(n, t, _, ArrayType, c: Option[OpenapiXml.XmlArrayConfiguration @unchecked]) =>
+                     val name = c.flatMap(_.name).getOrElse(n)
+                     val w = c.exists(_.isWrapped)
+-                    s"""implicit val $ref${n.capitalize}SeqDecoder: Decoder[Seq[$t]] = seqDecoder[$t]("$name", isWrapped = $w)"""
++                    s"""implicit val $ref${n.capitalize}SeqDecoder: Decoder[Seq[$t]] = seqDecoder[$t]("${JavaEscape
++                        .escapeString(name)}", isWrapped = $w)"""
+                   case ScopedAuxCodecParams(n, t, _, OtherType, _) =>
+                     s"""// implicit val $ref${n.capitalize}Decoder: Decoder[$t] = deriveConfiguredDecoder[$t]"""
+                   case ScopedAuxCodecParams(n, t, tpe, EnumType, _) if t == tpe =>
+@@ -132,13 +135,15 @@ object XmlSerdeGenerator {
+                     val in = c.flatMap(_.itemName).getOrElse(n)
+                     val w = c.exists(_.isWrapped)
+                     s"""implicit val $ref${n.capitalize}SeqEncoder: Encoder[Seq[$t]] =
+-                       |  seqEncoder[$t]("${c.flatMap(_.name).getOrElse(n)}", isWrapped = $w, itemName = "$in")""".stripMargin
++                       |  seqEncoder[$t]("${JavaEscape.escapeString(c.flatMap(_.name).getOrElse(n))}", isWrapped = $w, itemName = "${JavaEscape
++                        .escapeString(in)}")""".stripMargin
+                   case ScopedAuxCodecParams(n, t, _, OtherType, _) =>
+                     s"""implicit val $ref${n.capitalize}Encoder: Encoder[$t] = deriveConfiguredEncoder[$t]""".stripMargin
+                   case ScopedAuxCodecParams(n, t, tpe, EnumType, _) if t == tpe =>
+-                    s"""implicit val $ref${n.capitalize}Encoder: Encoder[$tpe] = enumEncoder[$tpe]("$n")""".stripMargin
++                    s"""implicit val $ref${n.capitalize}Encoder: Encoder[$tpe] = enumEncoder[$tpe]("${JavaEscape
++                        .escapeString(n)}")""".stripMargin
+                   case ScopedAuxCodecParams(n, t, tpe, EnumType, _) =>
+-                    s"""implicit val $ref${n.capitalize}Encoder: Encoder[$tpe] = enumEncoder[$tpe]("$n")
++                    s"""implicit val $ref${n.capitalize}Encoder: Encoder[$tpe] = enumEncoder[$tpe]("${JavaEscape.escapeString(n)}")
+                        |implicit val $ref${n.capitalize}OptionEncoder: Encoder[$t] = optionEncoder[$tpe]($ref${n.capitalize}Encoder)""".stripMargin
+                 } match {
+                 case s if s.isEmpty => None
+@@ -170,8 +175,9 @@ object XmlSerdeGenerator {
+                 if (renamedFields.nonEmpty) {
+                   val cases = renamedFields
+                     .map { case (from, to) =>
+-                      s"""case (cats.xml.utils.generic.ParamName("$from"), _) =>
+-                         |  (XmlElemType.Child, { case "$from" => "$to"; case "$to" => "$from"; case x => x})""".stripMargin
++                      val (ef, et) = (JavaEscape.escapeString(from), JavaEscape.escapeString(to))
++                      s"""case (cats.xml.utils.generic.ParamName("$ef"), _) =>
++                         |  (XmlElemType.Child, { case "$ef" => "$et"; case "$et" => "$ef"; case x => x})""".stripMargin
+                     }
+                     .mkString("\n")
+                   s"""XmlTypeInterpreter.fullOf[$ref]{

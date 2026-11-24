@@ -1,0 +1,49 @@
+From 685a3bdd223483420d8d604608f5c9a620395a3a
+Subject: fix: reject array-of-tables headers that descend into a static array
+
+diff --git a/src/load/interpreter.ts b/src/load/interpreter.ts
+index ccb945d..66e3a2e 100644
+--- a/src/load/interpreter.ts
++++ b/src/load/interpreter.ts
+@@ -268,6 +268,9 @@ export class Interpreter extends BaseCstVisitor {
+     const first = keys[idx];
+     if (idx < keys.length - 1) {
+       if (Array.isArray(object[first])) {
++        if (hasSymbol(object[first], notEditable)) {
++          throw new DuplicateKeyError();
++        }
+         const toAdd = object[first][object[first].length - 1];
+         return this.getOrCreateArray(keys, toAdd, idx + 1);
+       }
+diff --git a/test/arrayOfTables.ts b/test/arrayOfTables.ts
+index 4645689..4abfc02 100644
+--- a/test/arrayOfTables.ts
++++ b/test/arrayOfTables.ts
+@@ -109,3 +109,27 @@ color = "green"`;
+ 
+   expect(() => load(input)).toThrow(SyntaxParseError);
+ });
++
++it('should throw error if a nested array of tables targets an empty statically defined array', () => {
++  const input = `fruits = []
++
++[[fruits.varieties]] # INVALID: fruits is a static array, not a table`;
++
++  expect(() => load(input)).toThrow(SyntaxParseError);
++});
++
++it('should throw error if a nested array of tables targets a non-empty statically defined array', () => {
++  const input = `fruits = [{ name = "apple" }]
++
++[[fruits.varieties]] # INVALID: fruits is a static array of inline tables`;
++
++  expect(() => load(input)).toThrow(SyntaxParseError);
++});
++
++it('should throw error if a nested array of tables targets a statically defined array of primitives', () => {
++  const input = `fruits = [1, 2]
++
++[[fruits.varieties]] # INVALID: cannot descend into a static array`;
++
++  expect(() => load(input)).toThrow(SyntaxParseError);
++});

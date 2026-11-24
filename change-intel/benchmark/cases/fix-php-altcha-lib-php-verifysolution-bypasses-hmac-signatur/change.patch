@@ -1,0 +1,23 @@
+From 8b02ad2c9b82998613bac4d093517d457061cbbe
+Subject: fix: verifySolution -  reject missing challenge signature when secret is set
+
+diff --git a/src/Altcha.php b/src/Altcha.php
+index f6ed05c..57fc7e0 100644
+--- a/src/Altcha.php
++++ b/src/Altcha.php
+@@ -116,7 +116,14 @@ class Altcha
+         }
+ 
+         // Verify challenge signature
+-        if (null !== $payload->challenge->signature && null !== $this->hmacSignatureSecret) {
++        if (null !== $this->hmacSignatureSecret) {
++            if (null === $payload->challenge->signature) {
++                return new VerifySolutionResult(
++                    verified: false,
++                    invalidSignature: true,
++                    time: microtime(true) - $startTime,
++                );
++            }
+             $expectedSignature = $this->hmacHex($params->toCanonicalJson(), $this->hmacSignatureSecret);
+             if (!hash_equals($expectedSignature, $payload->challenge->signature)) {
+                 return new VerifySolutionResult(

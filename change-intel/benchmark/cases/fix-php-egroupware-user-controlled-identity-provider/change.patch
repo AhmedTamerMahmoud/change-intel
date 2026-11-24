@@ -1,0 +1,19 @@
+From a87be9c177eaa9ac392f02fce45df833f638a7af
+Subject: check if one of the configured IdP's is requested, deny login if not
+
+diff --git a/api/src/Auth/Saml.php b/api/src/Auth/Saml.php
+index 881fc36..0648df4 100644
+--- a/api/src/Auth/Saml.php
++++ b/api/src/Auth/Saml.php
+@@ -125,6 +125,11 @@ class Saml implements BackendSSO
+ 	 */
+ 	function login()
+ 	{
++		// check if one of the configured IdP's is requested, deny login if not
++		if (!in_array($_REQUEST['idp'], self::splitIdP($GLOBALS['egw_info']['server']['saml_idp'])))
++		{
++			return null;
++		}
+ 		// login (redirects to IdP)
+ 		$as = new SimpleSAML\Auth\Simple(self::$auth_source);
+ 		$as->requireAuth(preg_match('|^https://|', $_REQUEST['idp']) ?

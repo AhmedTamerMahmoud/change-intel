@@ -1,0 +1,183 @@
+diff --git a/plugins/baser-core/config/permission.php b/plugins/baser-core/config/permission.php
+index e3dc2ce..a8d558e 100644
+--- a/plugins/baser-core/config/permission.php
++++ b/plugins/baser-core/config/permission.php
+@@ -283,7 +283,7 @@ return [
+             'items' => [
+                 'CheckSendmail' => ['title' => __d('baser_core', 'メール送信テスト'), 'url' => '/baser/api/admin/baser-core/site_configs/check_sendmail.json', 'method' => 'POST', 'auth' => false],
+                 'Edit' => ['title' => __d('baser_core', '編集'), 'url' => '/baser/api/admin/baser-core/site_configs/edit.json', 'method' => 'POST', 'auth' => false],
+-                'View' => ['title' => __d('baser_core', '設定取得'), 'url' => '/baser/api/admin/baser-core/site_configs/view.json', 'method' => 'GET', 'auth' => false],
++                'View' => ['title' => __d('baser_core', '設定取得'), 'url' => '/baser/api/admin/baser-core/site_configs/view.json', 'method' => 'GET', 'auth' => true],
+             ]
+         ],
+ 
+@@ -295,9 +295,9 @@ return [
+                 'Add' => ['title' => __d('baser_core', '新規登録'), 'url' => '/baser/api/admin/baser-core/sites/add.json', 'method' => 'POST', 'auth' => false],
+                 'Delete' => ['title' => __d('baser_core', '削除'), 'url' => '/baser/api/admin/baser-core/sites/delete/*.json', 'method' => 'POST', 'auth' => false],
+                 'Edit' => ['title' => __d('baser_core', '編集'), 'url' => '/baser/api/admin/baser-core/sites/edit/*.json', 'method' => 'POST', 'auth' => false],
+-                'GetSelectableDevicesAndLang' => ['title' => __d('baser_core', '選択可能な言語とデバイス取得'), 'url' => '/baser/api/admin/baser-core/sites/get_selectable_devices_and_lang/*.json', 'method' => 'GET', 'auth' => false],
+-                'Index' => ['title' => __d('baser_core', '一覧取得'), 'url' => '/baser/api/admin/baser-core/sites/index.json', 'method' => 'GET', 'auth' => false],
+-                'View' => ['title' => __d('baser_core', '単一取得'), 'url' => '/baser/api/admin/baser-core/sites/view/*.json', 'method' => 'GET', 'auth' => false],
++                'GetSelectableDevicesAndLang' => ['title' => __d('baser_core', '選択可能な言語とデバイス取得'), 'url' => '/baser/api/admin/baser-core/sites/get_selectable_devices_and_lang/*.json', 'method' => 'GET', 'auth' => true],
++                'Index' => ['title' => __d('baser_core', '一覧取得'), 'url' => '/baser/api/admin/baser-core/sites/index.json', 'method' => 'GET', 'auth' => true],
++                'View' => ['title' => __d('baser_core', '単一取得'), 'url' => '/baser/api/admin/baser-core/sites/view/*.json', 'method' => 'GET', 'auth' => true],
+             ]
+         ],
+ 
+diff --git a/plugins/baser-core/src/BaserCorePlugin.php b/plugins/baser-core/src/BaserCorePlugin.php
+index 066ef1b..a853966 100644
+--- a/plugins/baser-core/src/BaserCorePlugin.php
++++ b/plugins/baser-core/src/BaserCorePlugin.php
+@@ -510,12 +510,8 @@ class BaserCorePlugin extends BcPlugin implements AuthenticationServiceProviderI
+                 break;
+             case 'Jwt':
+                 $this->setupJwtAuth($service, $authSetting, $prefix);
+-                if ($prefix === 'Api/Admin') {
+-                    // GHSA-wgvx-x5g3-9v29: なりすまし可能な Referer 一致判定（CWE-290）を撤去し、
+-                    // 管理画面 SPA（セッション Cookie で稼働）向けに Session authenticator を常時ロードする。
+-                    // ロード順は JWT(先)→Session(後)。JWT ヘッダ付きは JWT が、無ければ Session が
+-                    // 認証 provider となる。USE_CORE_ADMIN_API=false 時のアクセス可否は
+-                    // BcAdminApiController::beforeFilter() で「provider が SessionAuthenticator か」で判定する。
++                if ($prefix === 'Api/Admin' && BcUtil::isSameReferrerAsCurrent()) {
++                    // セッションを持っている場合もログイン状態とみなす
+                     $service->loadAuthenticator('Authentication.Session', [
+                         'sessionKey' => $authSetting['sessionKey'],
+                     ]);
+diff --git a/plugins/baser-core/src/Controller/Api/Admin/BcAdminApiController.php b/plugins/baser-core/src/Controller/Api/Admin/BcAdminApiController.php
+index 55f1127..10cc778 100644
+--- a/plugins/baser-core/src/Controller/Api/Admin/BcAdminApiController.php
++++ b/plugins/baser-core/src/Controller/Api/Admin/BcAdminApiController.php
+@@ -11,10 +11,10 @@
+ namespace BaserCore\Controller\Api\Admin;
+ 
+ use Authentication\Authenticator\JwtAuthenticator;
+-use Authentication\Authenticator\SessionAuthenticator;
+ use BaserCore\Controller\Api\BcApiController;
+ use BaserCore\Error\BcException;
+ use BaserCore\Utility\BcContainerTrait;
++use BaserCore\Utility\BcUtil;
+ use Cake\Core\Configure;
+ use Cake\Event\EventInterface;
+ use Cake\Http\Exception\ForbiddenException;
+@@ -63,13 +63,9 @@ class BcAdminApiController extends BcApiController
+         }
+ 
+         // 管理画面APIが許可されていない場合は弾く
+-        // ただし、Webブラウザの管理画面 SPA（セッション認証）からのAJAXは通す。
+-        // GHSA-wgvx-x5g3-9v29: なりすまし可能な Referer 一致判定（CWE-290）に代えて、
+-        // 認証 provider が SessionAuthenticator かどうかで「ブラウザ管理画面か外部クライアントか」を判定する。
+-        // （JWT 認証や未認証は SessionAuthenticator にならないため 403 となる）
++        // ただし、同じリファラからのアクセスは、Webブラウザの管理画面からのAJAXとして通す
+         if (!filter_var(env('USE_CORE_ADMIN_API', false), FILTER_VALIDATE_BOOLEAN)) {
+-            $provider = $this->Authentication->getAuthenticationService()->getAuthenticationProvider();
+-            if (!($provider instanceof SessionAuthenticator)) {
++            if (!BcUtil::isSameReferrerAsCurrent()) {
+                 throw new ForbiddenException(__d('baser_core', 'baser Admin APIは許可されていません。'));
+             }
+         }
+diff --git a/plugins/baser-core/src/Controller/Api/BcApiController.php b/plugins/baser-core/src/Controller/Api/BcApiController.php
+index 16db476..a17133b 100644
+--- a/plugins/baser-core/src/Controller/Api/BcApiController.php
++++ b/plugins/baser-core/src/Controller/Api/BcApiController.php
+@@ -55,10 +55,8 @@ class BcApiController extends AppController
+     public function beforeFilter(EventInterface $event)
+     {
+         // APIが許可されていない場合は弾く
+-        // GHSA-wgvx-x5g3-9v29: なりすまし可能な Referer 前方一致判定（CWE-290）に代えて、
+-        // Origin ヘッダ優先・scheme+host+port 完全一致の同一オリジン検証で自サイトJSからの利用のみ通す。
+         if (!filter_var(env('USE_CORE_API', false), FILTER_VALIDATE_BOOLEAN)) {
+-            if(BcUtil::isCorePlugin($this->getRequest()->getParam('plugin')) && !BcUtil::isSameOriginAsCurrent()) {
++            if(BcUtil::isCorePlugin($this->getRequest()->getParam('plugin')) && !BcUtil::isSameReferrerAsCurrent()) {
+                 throw new ForbiddenException(__d('baser_core', 'baser APIは許可されていません。'));
+             }
+         }
+diff --git a/plugins/baser-core/src/Utility/BcUtil.php b/plugins/baser-core/src/Utility/BcUtil.php
+index 365de26..0d91873 100644
+--- a/plugins/baser-core/src/Utility/BcUtil.php
++++ b/plugins/baser-core/src/Utility/BcUtil.php
+@@ -2089,9 +2089,6 @@ class BcUtil
+      * @checked
+      * @noTodo
+      * @unitTest
+-     * @deprecated 5.3.0 Referer のみに依存しスキーム・ポートを検証しないため、なりすまし（CWE-290）に
+-     *   弱い。同一オリジン判定には {@see BcUtil::isSameOriginAsCurrent()} を使用すること。
+-     *   後方互換のため残置しているが、新規コードでは利用しないこと。
+      */
+     public static function isSameReferrerAsCurrent()
+     {
+@@ -2100,74 +2097,12 @@ class BcUtil
+             return false;
+         }
+         $refererDomain = BcUtil::getDomain($_SERVER['HTTP_REFERER']);
+-        // GHSA-gwfr-7r8h-c5mp: 前方一致（末尾アンカー無し）だと `example.com.attacker.test` のような
+-        // lookalike ドメインが通ってしまう（CWE-290 / CWE-625）ため、ホストを完全一致で比較する。
+-        if ($refererDomain !== $siteDomain) {
++        if (!preg_match('/^' . preg_quote($siteDomain, '/') . '/', $refererDomain)) {
+             return false;
+         }
+         return true;
+     }
+ 
+-    /**
+-     * リクエスト元が現在のサイトと同一オリジンかどうかを判定する
+-     *
+-     * なりすましに弱い {@see BcUtil::isSameReferrerAsCurrent()}（ホスト前方一致・スキーム未検証）の
+-     * 堅牢版。ブラウザが設定し JavaScript から偽造できない `Origin` ヘッダを優先し、scheme + host + port
+-     * の完全一致で判定する。`Origin` が存在しない場合（同一オリジン GET 等）のみ `Referer` に
+-     * フォールバックし、同様に scheme + host + port の完全一致で判定する。
+-     *
+-     * 前方一致を廃止することで `example.com.evil.com` のような攻撃者ドメインを排除し、http/https の
+-     * スキーム差も検出する。
+-     *
+-     * @return bool
+-     * @noTodo
+-     * @unitTest
+-     */
+-    public static function isSameOriginAsCurrent()
+-    {
+-        $https = !empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off';
+-        $host = $_SERVER['HTTP_HOST'] ?? '';
+-        if ($host === '') {
+-            return false;
+-        }
+-        $current = self::normalizeOrigin(($https? 'https' : 'http') . '://' . $host);
+-        if ($current === '') {
+-            return false;
+-        }
+-        // ブラウザが付与する Origin ヘッダを優先（JS から偽造不可）
+-        if (!empty($_SERVER['HTTP_ORIGIN'])) {
+-            return self::normalizeOrigin($_SERVER['HTTP_ORIGIN']) === $current;
+-        }
+-        // Origin 不在時（同一オリジン GET 等）は Referer に完全一致でフォールバック
+-        if (!empty($_SERVER['HTTP_REFERER'])) {
+-            return self::normalizeOrigin($_SERVER['HTTP_REFERER']) === $current;
+-        }
+-        return false;
+-    }
+-
+-    /**
+-     * URL／オリジン文字列を scheme://host[:port] の正規形へ変換する
+-     *
+-     * scheme と host を欠く場合は空文字を返す。isSameOriginAsCurrent() の比較用。
+-     *
+-     * @param string $url
+-     * @return string
+-     * @noTodo
+-     * @unitTest
+-     */
+-    protected static function normalizeOrigin(string $url): string
+-    {
+-        $parts = parse_url($url);
+-        if (empty($parts['scheme']) || empty($parts['host'])) {
+-            return '';
+-        }
+-        $origin = strtolower($parts['scheme']) . '://' . strtolower($parts['host']);
+-        if (!empty($parts['port'])) {
+-            $origin .= ':' . $parts['port'];
+-        }
+-        return $origin;
+-    }
+-
+     /**
+      * 認証プレフィックスのリストを取得
+      *

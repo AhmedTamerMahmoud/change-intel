@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from . import ensemble
-from .agent import assess_with_model
+from .agent import ask_borderline, assess_with_model, is_borderline
 from .change import Change
 from .config import Settings, load_settings
 from .facts import extract as extract_facts
@@ -74,6 +74,9 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
             meta["model_seconds"] = max(m.get("model_seconds", 0) for *_x, m, _c in results)
             meta["models"] = [{"model": name, "verdict": v} for name, v, _e, _m, _c in results]
             verdict = ensemble.merge_verdicts([v for _n, v, _e, _m, _c in results])
+        member_verdicts = [verdict] if not n else [v for _n, v, _e, _m, _c in results]
+        if s.agent.borderline_question and is_borderline(verdict, member_verdicts):
+            _borderline(provider, n, change, signals, catalogue, s, facts, verdict, meta)
     assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
                                        files_changed=len(change.files), facts=facts,
                                        min_model_confidence=s.agent.min_model_category_confidence)
@@ -81,6 +84,33 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     meta["model_verdict"] = verdict
     meta["seconds"] = round(time.monotonic() - t0, 2)
     return assessment, meta
+
+
+def _borderline(provider, n: int, change: Change, signals, catalogue, s: Settings, facts, verdict: dict,
+                meta: dict) -> None:
+    """Plan step 12.3: ask every model (each in its own thread for a pair) who reaches the changed code; any answer
+    "high" raises a medium verdict to high. Usage is added to the run's usage."""
+    def one(i):
+        PairProvider.member(i)
+        try:
+            answer, usage = ask_borderline(provider, change, signals, catalogue, s.agent, facts, verdict)
+            cost = provider.cost(usage) if hasattr(provider, "cost") else 0.0
+            return answer, usage, cost
+        finally:
+            PairProvider.member(None)
+    results = ensemble.run_parallel([lambda i=i: one(i) for i in (range(n) if n else [None])])
+    u = meta.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+    for _a, usage, cost in results:
+        for k in ("input_tokens", "output_tokens"):
+            u[k] = (u.get(k) or 0) + (usage.get(k) or 0)
+        if isinstance(cost, (int, float)) and isinstance(u.get("cost_usd"), (int, float)):
+            u["cost_usd"] = round(u["cost_usd"] + cost, 6)
+    answers = [a for a, _u, _c in results]
+    raised = any(a and a["risk"] == "high" for a in answers) and verdict["risk_level"] == "medium"
+    verdict["borderline"] = {"answers": answers, "raised": raised}
+    if raised:
+        verdict["risk_level"] = "high"
+        verdict["security_relevant"] = True
 
 
 def change_from_spec(spec: dict) -> Change:

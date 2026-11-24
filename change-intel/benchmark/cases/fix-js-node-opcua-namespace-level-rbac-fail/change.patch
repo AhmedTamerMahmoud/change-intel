@@ -1,0 +1,105 @@
+From 0261e873900800983c622e01120f484dc6063698
+Subject: fix(address-space): honour namespace default role permissions on the enforcement path
+
+diff --git a/packages/node-opcua-address-space/source/session_context.ts b/packages/node-opcua-address-space/source/session_context.ts
+index 93c04fa..f9b8547 100644
+--- a/packages/node-opcua-address-space/source/session_context.ts
++++ b/packages/node-opcua-address-space/source/session_context.ts
+@@ -245,28 +245,36 @@ function getDefaultUserRolePermissionsOnNamespace(
+     }
+ 
+     const namespaces = namespace.addressSpace.rootFolder?.objects?.server?.namespaces;
+-    if (!namespaces) {
+-        return null;
+-    }
+-    const uaNamespaceObject = namespaces.getChildByName(namespace.namespaceUri);
+-    if (!uaNamespaceObject) {
+-        return null;
+-    }
+-    const defaultUserRolePermissions = uaNamespaceObject.getChildByName("DefaultUserRolePermissions") as UAVariable;
+-    if (defaultUserRolePermissions) {
+-        const dataValue = defaultUserRolePermissions.readValue();
+-        if (dataValue?.statusCode.isGood() && dataValue.value.value && dataValue.value.value.length > 0) {
+-            return dataValue.value.value as RolePermissionType[];
++    const uaNamespaceObject = namespaces?.getChildByName(namespace.namespaceUri);
++    if (uaNamespaceObject) {
++        // DefaultUserRolePermissions is the user-specific policy and wins when it carries a value.
++        const defaultUserRolePermissions = uaNamespaceObject.getChildByName("DefaultUserRolePermissions") as UAVariable;
++        if (defaultUserRolePermissions) {
++            const dataValue = defaultUserRolePermissions.readValue();
++            if (dataValue?.statusCode.isGood() && dataValue.value.value && dataValue.value.value.length > 0) {
++                return dataValue.value.value as RolePermissionType[];
++            }
+         }
+-    }
+-    const defaultRolePermissions = uaNamespaceObject.getChildByName("DefaultRolePermissions") as UAVariable;
+-    if (defaultRolePermissions) {
+-        const dataValue = defaultRolePermissions.readValue();
+-        if (dataValue?.statusCode.isGood()) {
+-            return dataValue.value.value as RolePermissionType[] | null;
++        const defaultRolePermissions = uaNamespaceObject.getChildByName("DefaultRolePermissions") as UAVariable;
++        if (defaultRolePermissions) {
++            const dataValue = defaultRolePermissions.readValue();
++            const value = dataValue?.value?.value as RolePermissionType[] | null | undefined;
++            // Honour a real value only. The metadata node is left Null-typed (value === null)
++            // unless setNamespaceMetaData() bound it, so a null must fall through to the
++            // namespace policy below instead of short-circuiting the whole lookup to null.
++            if (dataValue?.statusCode.isGood() && value !== null && value !== undefined) {
++                return value;
++            }
+         }
+     }
+-    return null;
++
++    // Fall back to the policy configured programmatically via Namespace.setDefaultRolePermissions().
++    // The NamespaceMetadata node is only bound to that field when setNamespaceMetaData() is called
++    // (which throws on NodeSet2-loaded namespaces), and is absent entirely for a programmatically
++    // created namespace. Consulting the field here keeps the configured default consistent between
++    // the local getter (BaseNode.getRolePermissions(inherited=true)) and this enforcement path,
++    // so setDefaultRolePermissions() takes effect without also requiring setNamespaceMetaData().
++    return namespace.getDefaultRolePermissions();
+ }
+ 
+ /**
+diff --git a/packages/node-opcua-server/source/server_engine.ts b/packages/node-opcua-server/source/server_engine.ts
+index e7cbeac..2e4240d 100644
+--- a/packages/node-opcua-server/source/server_engine.ts
++++ b/packages/node-opcua-server/source/server_engine.ts
+@@ -970,20 +970,28 @@ export class ServerEngine extends EventEmitter implements IAddressSpaceAccessor
+                     set: null // read only
+                 });
+ 
+-                // fix DefaultUserRolePermissions and DefaultUserRolePermissions
+-                // of namespaces
++                // Make each namespace's DefaultRolePermissions / DefaultUserRolePermissions
++                // Property readable. A Property loaded from a NodeSet2 without a Value reads back
++                // uninitialized; give it a Good, Null value so a client can read it. A Property
++                // that already carries a value (a default declared by the nodeset) is left as is,
++                // since overwriting it would silently drop the declared namespace default.
+                 const namespaces = makeNodeId(ObjectIds.Server_Namespaces);
+                 const namespacesNode = addressSpace.findNode(namespaces) as UAObject;
+                 if (namespacesNode) {
+-                    for (const ns of namespacesNode.getComponents()) {
+-                        const defaultUserRolePermissions = ns.getChildByName("DefaultUserRolePermissions") as UAVariable | null;
+-                        if (defaultUserRolePermissions) {
+-                            defaultUserRolePermissions.setValueFromSource({ dataType: DataType.Null });
++                    const initializeIfUnset = (variable: UAVariable | null) => {
++                        if (!variable) {
++                            return;
+                         }
+-                        const defaultRolePermissions = ns.getChildByName("DefaultRolePermissions") as UAVariable | null;
+-                        if (defaultRolePermissions) {
+-                            defaultRolePermissions.setValueFromSource({ dataType: DataType.Null });
++                        const dataValue = variable.readValue();
++                        const value = dataValue?.value?.value;
++                        const hasValue = dataValue?.statusCode.isGood() && value !== null && value !== undefined;
++                        if (!hasValue) {
++                            variable.setValueFromSource({ dataType: DataType.Null });
+                         }
++                    };
++                    for (const ns of namespacesNode.getComponents()) {
++                        initializeIfUnset(ns.getChildByName("DefaultUserRolePermissions") as UAVariable | null);
++                        initializeIfUnset(ns.getChildByName("DefaultRolePermissions") as UAVariable | null);
+                     }
+                 }
+ 

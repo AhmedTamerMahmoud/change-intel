@@ -1,0 +1,179 @@
+From 009f165edfbf925cad8964b2dce478d18dd19449
+Subject: Detect duplicate pairs when computing Merkle roots
+
+diff --git a/src/block.d.ts b/src/block.d.ts
+index 1d90c13..43ce39f 100644
+--- a/src/block.d.ts
++++ b/src/block.d.ts
+@@ -4,7 +4,9 @@ export declare class Block {
+     static fromBuffer(buffer: Buffer): Block;
+     static fromHex(hex: string): Block;
+     static calculateTarget(bits: number): Buffer;
+-    static calculateMerkleRoot(transactions: Transaction[], forWitness?: boolean): Buffer;
++    static calculateMerkleRoot(transactions: Transaction[], forWitness?: boolean, mutated?: {
++        value: boolean;
++    }): Buffer;
+     version: number;
+     prevHash?: Buffer;
+     merkleRoot?: Buffer;
+diff --git a/src/block.js b/src/block.js
+index 2c130c3..0258219 100644
+--- a/src/block.js
++++ b/src/block.js
+@@ -64,7 +64,7 @@ class Block {
+     target.writeUIntBE(mantissa, 29 - exponent, 3);
+     return target;
+   }
+-  static calculateMerkleRoot(transactions, forWitness) {
++  static calculateMerkleRoot(transactions, forWitness, mutated) {
+     typeforce([{ getHash: types.Function }], transactions);
+     if (transactions.length === 0) throw errorMerkleNoTxes;
+     if (forWitness && !txesHaveWitnessCommit(transactions))
+@@ -72,7 +72,11 @@ class Block {
+     const hashes = transactions.map(transaction =>
+       transaction.getHash(forWitness),
+     );
+-    const rootHash = (0, merkle_1.fastMerkleRoot)(hashes, bcrypto.hash256);
++    const rootHash = (0, merkle_1.fastMerkleRoot)(
++      hashes,
++      bcrypto.hash256,
++      mutated,
++    );
+     return forWitness
+       ? bcrypto.hash256(
+           Buffer.concat([rootHash, transactions[0].ins[0].witness[0]]),
+@@ -176,8 +180,13 @@ class Block {
+   }
+   __checkMerkleRoot() {
+     if (!this.transactions) throw errorMerkleNoTxes;
+-    const actualMerkleRoot = Block.calculateMerkleRoot(this.transactions);
+-    return this.merkleRoot.compare(actualMerkleRoot) === 0;
++    const mutated = { value: false };
++    const actualMerkleRoot = Block.calculateMerkleRoot(
++      this.transactions,
++      false,
++      mutated,
++    );
++    return !mutated.value && this.merkleRoot.compare(actualMerkleRoot) === 0;
+   }
+   __checkWitnessCommit() {
+     if (!this.transactions) throw errorMerkleNoTxes;
+diff --git a/src/merkle.d.ts b/src/merkle.d.ts
+index a911ca5..2039e6b 100644
+--- a/src/merkle.d.ts
++++ b/src/merkle.d.ts
+@@ -4,7 +4,10 @@
+  *
+  * @param values - The array of buffers.
+  * @param digestFn - The digest function used to calculate the hash of the concatenated buffers.
++ * @param mutated - Receives whether an actual pair of equal hashes was found.
+  * @returns The Merkle root as a buffer.
+  * @throws {TypeError} If the values parameter is not an array or the digestFn parameter is not a function.
+  */
+-export declare function fastMerkleRoot(values: Buffer[], digestFn: (b: Buffer) => Buffer): Buffer;
++export declare function fastMerkleRoot(values: Buffer[], digestFn: (b: Buffer) => Buffer, mutated?: {
++    value: boolean;
++}): Buffer;
+diff --git a/src/merkle.js b/src/merkle.js
+index c326c53..67a3c64 100644
+--- a/src/merkle.js
++++ b/src/merkle.js
+@@ -6,20 +6,24 @@ exports.fastMerkleRoot = void 0;
+  *
+  * @param values - The array of buffers.
+  * @param digestFn - The digest function used to calculate the hash of the concatenated buffers.
++ * @param mutated - Receives whether an actual pair of equal hashes was found.
+  * @returns The Merkle root as a buffer.
+  * @throws {TypeError} If the values parameter is not an array or the digestFn parameter is not a function.
+  */
+-function fastMerkleRoot(values, digestFn) {
++function fastMerkleRoot(values, digestFn, mutated) {
+   if (!Array.isArray(values)) throw TypeError('Expected values Array');
+   if (typeof digestFn !== 'function')
+     throw TypeError('Expected digest Function');
+   let length = values.length;
+   const results = values.concat();
++  if (mutated) mutated.value = false;
+   while (length > 1) {
+     let j = 0;
+     for (let i = 0; i < length; i += 2, ++j) {
+       const left = results[i];
+       const right = i + 1 === length ? left : results[i + 1];
++      // Odd-node padding is not a mutation; only compare pairs from this level.
++      if (mutated && i + 1 < length && left.equals(right)) mutated.value = true;
+       const data = Buffer.concat([left, right]);
+       results[j] = digestFn(data);
+     }
+diff --git a/ts_src/block.ts b/ts_src/block.ts
+index c73477e..58f8aa5 100644
+--- a/ts_src/block.ts
++++ b/ts_src/block.ts
+@@ -72,6 +72,7 @@ export class Block {
+   static calculateMerkleRoot(
+     transactions: Transaction[],
+     forWitness?: boolean,
++    mutated?: { value: boolean },
+   ): Buffer {
+     typeforce([{ getHash: types.Function }], transactions);
+     if (transactions.length === 0) throw errorMerkleNoTxes;
+@@ -82,7 +83,7 @@ export class Block {
+       transaction.getHash(forWitness!),
+     );
+ 
+-    const rootHash = fastMerkleRoot(hashes, bcrypto.hash256);
++    const rootHash = fastMerkleRoot(hashes, bcrypto.hash256, mutated);
+ 
+     return forWitness
+       ? bcrypto.hash256(
+@@ -215,8 +216,13 @@ export class Block {
+   private __checkMerkleRoot(): boolean {
+     if (!this.transactions) throw errorMerkleNoTxes;
+ 
+-    const actualMerkleRoot = Block.calculateMerkleRoot(this.transactions);
+-    return this.merkleRoot!.compare(actualMerkleRoot) === 0;
++    const mutated = { value: false };
++    const actualMerkleRoot = Block.calculateMerkleRoot(
++      this.transactions,
++      false,
++      mutated,
++    );
++    return !mutated.value && this.merkleRoot!.compare(actualMerkleRoot) === 0;
+   }
+ 
+   private __checkWitnessCommit(): boolean {
+diff --git a/ts_src/merkle.ts b/ts_src/merkle.ts
+index 206f8fc..754813a 100644
+--- a/ts_src/merkle.ts
++++ b/ts_src/merkle.ts
+@@ -3,12 +3,14 @@
+  *
+  * @param values - The array of buffers.
+  * @param digestFn - The digest function used to calculate the hash of the concatenated buffers.
++ * @param mutated - Receives whether an actual pair of equal hashes was found.
+  * @returns The Merkle root as a buffer.
+  * @throws {TypeError} If the values parameter is not an array or the digestFn parameter is not a function.
+  */
+ export function fastMerkleRoot(
+   values: Buffer[],
+   digestFn: (b: Buffer) => Buffer,
++  mutated?: { value: boolean },
+ ): Buffer {
+   if (!Array.isArray(values)) throw TypeError('Expected values Array');
+   if (typeof digestFn !== 'function')
+@@ -16,6 +18,7 @@ export function fastMerkleRoot(
+ 
+   let length = values.length;
+   const results = values.concat();
++  if (mutated) mutated.value = false;
+ 
+   while (length > 1) {
+     let j = 0;
+@@ -23,6 +26,8 @@ export function fastMerkleRoot(
+     for (let i = 0; i < length; i += 2, ++j) {
+       const left = results[i];
+       const right = i + 1 === length ? left : results[i + 1];
++      // Odd-node padding is not a mutation; only compare pairs from this level.
++      if (mutated && i + 1 < length && left.equals(right)) mutated.value = true;
+       const data = Buffer.concat([left, right]);
+ 
+       results[j] = digestFn(data);

@@ -1,0 +1,287 @@
+From 94759bf185c027777cf0dc3a4f96bd83a797e8b5
+Subject: [AllBundles] Remove outdated bc-layers
+
+diff --git a/.build/stubs/.gitignore b/.build/stubs/.gitignore
+new file mode 100644
+index 0000000..e69de29
+diff --git a/src/Kunstmaan/AdminBundle/EventListener/LoginListener.php b/src/Kunstmaan/AdminBundle/EventListener/LoginListener.php
+index cb8a7a1..ed069c3 100644
+--- a/src/Kunstmaan/AdminBundle/EventListener/LoginListener.php
++++ b/src/Kunstmaan/AdminBundle/EventListener/LoginListener.php
+@@ -38,7 +38,7 @@ class LoginListener
+         $user = $event->getAuthenticationToken()->getUser();
+ 
+         if ($user instanceof UserInterface) {
+-            $this->logger->info(sprintf('%s successfully logged in to the cms', method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername()));
++            $this->logger->info(sprintf('%s successfully logged in to the cms', $user->getUserIdentifier()));
+             $this->versionChecker->periodicallyCheck();
+         }
+     }
+diff --git a/src/Kunstmaan/AdminBundle/Helper/AdminPanel/DefaultAdminPanelAdaptor.php b/src/Kunstmaan/AdminBundle/Helper/AdminPanel/DefaultAdminPanelAdaptor.php
+index 80c7b3b..d6d5944 100644
+--- a/src/Kunstmaan/AdminBundle/Helper/AdminPanel/DefaultAdminPanelAdaptor.php
++++ b/src/Kunstmaan/AdminBundle/Helper/AdminPanel/DefaultAdminPanelAdaptor.php
+@@ -49,7 +49,7 @@ class DefaultAdminPanelAdaptor implements AdminPanelAdaptorInterface
+                 'path' => 'KunstmaanUserManagementBundle_settings_users_edit',
+                 'params' => ['id' => $user->getId()],
+             ],
+-            ucfirst(method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername()),
++            ucfirst($user->getUserIdentifier()),
+             'user'
+         );
+     }
+diff --git a/src/Kunstmaan/AdminBundle/Helper/Security/Acl/AclHelper.php b/src/Kunstmaan/AdminBundle/Helper/Security/Acl/AclHelper.php
+index 231d11d..c7b5842 100644
+--- a/src/Kunstmaan/AdminBundle/Helper/Security/Acl/AclHelper.php
++++ b/src/Kunstmaan/AdminBundle/Helper/Security/Acl/AclHelper.php
+@@ -164,7 +164,7 @@ class AclHelper
+         $inString = implode(' OR s.identifier = ', $uR);
+ 
+         if (\is_object($user)) {
+-            $inString .= ' OR s.identifier = ' . $databasePlatform->quoteStringLiteral(\get_class($user) . '-' . method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername());
++            $inString .= ' OR s.identifier = ' . $databasePlatform->quoteStringLiteral(\get_class($user) . '-' . $user->getUserIdentifier());
+         }
+ 
+         $objectIdentifierColumn = 'o.object_identifier';
+diff --git a/src/Kunstmaan/AdminBundle/Helper/Security/Acl/AclNativeHelper.php b/src/Kunstmaan/AdminBundle/Helper/Security/Acl/AclNativeHelper.php
+index bc401e2..1b16f23 100644
+--- a/src/Kunstmaan/AdminBundle/Helper/Security/Acl/AclNativeHelper.php
++++ b/src/Kunstmaan/AdminBundle/Helper/Security/Acl/AclNativeHelper.php
+@@ -100,7 +100,7 @@ class AclNativeHelper
+         $inString = implode(' OR s.identifier = ', $uR);
+ 
+         if (\is_object($user)) {
+-            $inString .= ' OR s.identifier = ' . $databasePlatform->quoteStringLiteral(\get_class($user) . '-' . method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername());
++            $inString .= ' OR s.identifier = ' . $databasePlatform->quoteStringLiteral(\get_class($user) . '-' . $user->getUserIdentifier());
+         }
+ 
+         $objectIdentifierColumn = 'o.object_identifier';
+diff --git a/src/Kunstmaan/AdminBundle/Helper/Security/Acl/Permission/PermissionAdmin.php b/src/Kunstmaan/AdminBundle/Helper/Security/Acl/Permission/PermissionAdmin.php
+index 5774114..7c76f08 100644
+--- a/src/Kunstmaan/AdminBundle/Helper/Security/Acl/Permission/PermissionAdmin.php
++++ b/src/Kunstmaan/AdminBundle/Helper/Security/Acl/Permission/PermissionAdmin.php
+@@ -150,14 +150,13 @@ class PermissionAdmin
+     /**
+      * Get permission for specified role.
+      *
+-     * @param \Symfony\Component\Security\Core\Role\Role|string $role
++     * @param Role|string $role
+      *
+      * @return MaskBuilder|null
+      */
+     public function getPermission($role)
+     {
+-        // NEXT_MAJOR remove undefined classes from this check
+-        if ($role instanceof \Symfony\Component\Security\Core\Role\Role || $role instanceof Role) {
++        if ($role instanceof Role) {
+             $role = $role->getRole();
+         }
+ 
+diff --git a/src/Kunstmaan/AdminBundle/Helper/UserProcessor.php b/src/Kunstmaan/AdminBundle/Helper/UserProcessor.php
+index 7a881de..0a0cd5a 100644
+--- a/src/Kunstmaan/AdminBundle/Helper/UserProcessor.php
++++ b/src/Kunstmaan/AdminBundle/Helper/UserProcessor.php
+@@ -38,7 +38,7 @@ class UserProcessor
+         if (\is_null($this->user)) {
+             if (($this->tokenStorage !== null) && ($this->tokenStorage->getToken() !== null) && ($this->tokenStorage->getToken()->getUser() instanceof UserInterface)) {
+                 $this->user = $this->tokenStorage->getToken()->getUser();
+-                $this->record['extra']['user']['username'] = method_exists($this->user, 'getUserIdentifier') ? $this->user->getUserIdentifier() : $this->user->getUsername();
++                $this->record['extra']['user']['username'] = $this->user->getUserIdentifier();
+                 $this->record['extra']['user']['roles'] = $this->user->getRoles();
+                 $this->record['extra']['user']['is_account_non_locked'] = $this->user->isAccountNonLocked();
+                 $this->record['extra']['user']['is_enabled'] = $this->user->isEnabled();
+diff --git a/src/Kunstmaan/AdminBundle/Resources/views/authentication/forced_change_password/success.html.twig b/src/Kunstmaan/AdminBundle/Resources/views/authentication/forced_change_password/success.html.twig
+index 5c8f7b8..50765e2 100644
+--- a/src/Kunstmaan/AdminBundle/Resources/views/authentication/forced_change_password/success.html.twig
++++ b/src/Kunstmaan/AdminBundle/Resources/views/authentication/forced_change_password/success.html.twig
+@@ -2,7 +2,7 @@
+ 
+ {% block login_content %}
+     <h2 class="app-login__form-title">
+-        {{ 'security.change_password.success.message'|trans({'%username%': attribute(user, 'userIdentifier') is defined ? user.userIdentifier : user.username }) }}
++        {{ 'security.change_password.success.message'|trans({'%username%': user.userIdentifier}) }}
+     </h2>
+     <a href="{{ path('KunstmaanAdminBundle_homepage') }}" class="btn btn--md btn--inverted">
+         {{ 'security.change_password.success.continue'|trans }}
+diff --git a/src/Kunstmaan/AdminBundle/Resources/views/authentication/layout.html.twig b/src/Kunstmaan/AdminBundle/Resources/views/authentication/layout.html.twig
+index 42b7e42..d796d0e 100644
+--- a/src/Kunstmaan/AdminBundle/Resources/views/authentication/layout.html.twig
++++ b/src/Kunstmaan/AdminBundle/Resources/views/authentication/layout.html.twig
+@@ -53,7 +53,7 @@
+                         {% if is_granted("IS_AUTHENTICATED_REMEMBERED") %}
+                             <div class="alert alert-warning">
+                                 <strong>{{ 'form.warning' | trans }}: </strong>
+-                                {{ 'security.general.logged_in_as'|trans({'%username%': attribute(app.user, 'userIdentifier') is defined ? app.user.userIdentifier : app.user.username }) }}
++                                {{ 'security.general.logged_in_as'|trans({'%username%': app.user.userIdentifier }) }}
+                                 <a href="{{ path('kunstmaan_admin_logout') }}" class="btn btn-warning alert__action">
+                                     {{ 'security.general.logout'|trans }}
+                                 </a>
+diff --git a/src/Kunstmaan/AdminBundle/Resources/views/layout.html.twig b/src/Kunstmaan/AdminBundle/Resources/views/layout.html.twig
+index e139762..7cdba6b 100644
+--- a/src/Kunstmaan/AdminBundle/Resources/views/layout.html.twig
++++ b/src/Kunstmaan/AdminBundle/Resources/views/layout.html.twig
+@@ -15,7 +15,7 @@
+         {% if is_granted("IS_AUTHENTICATED_REMEMBERED") %}
+             <div class="alert alert-warning">
+                 <strong>{{ 'form.warning' | trans }}: </strong>
+-                {{ 'security.login.logged_in_as'|trans({'%username%': attribute(app.user, 'userIdentifier') is defined ? app.user.userIdentifier : app.user.username }) }}
++                {{ 'security.login.logged_in_as'|trans({'%username%': app.user.userIdentifier }) }}
+                 <a href="{{ path('kunstmaan_admin_logout') }}" class="btn btn-warning alert__action">
+                     {{ 'security.login.logout'|trans }}
+                 </a>
+diff --git a/src/Kunstmaan/AdminListBundle/Repository/EntityVersionLockRepository.php b/src/Kunstmaan/AdminListBundle/Repository/EntityVersionLockRepository.php
+index 76a82f1..6ce5b5e 100644
+--- a/src/Kunstmaan/AdminListBundle/Repository/EntityVersionLockRepository.php
++++ b/src/Kunstmaan/AdminListBundle/Repository/EntityVersionLockRepository.php
+@@ -31,7 +31,7 @@ class EntityVersionLockRepository extends EntityRepository
+ 
+         if (!\is_null($userToExclude)) {
+             $qb->andWhere('evl.owner <> :owner')
+-                ->setParameter('owner', method_exists($userToExclude, 'getUserIdentifier') ? $userToExclude->getUserIdentifier() : $userToExclude->getUsername())
++                ->setParameter('owner', $userToExclude->getUserIdentifier())
+             ;
+         }
+ 
+diff --git a/src/Kunstmaan/AdminListBundle/Service/EntityVersionLockService.php b/src/Kunstmaan/AdminListBundle/Service/EntityVersionLockService.php
+index 4670d4c..00c106b 100644
+--- a/src/Kunstmaan/AdminListBundle/Service/EntityVersionLockService.php
++++ b/src/Kunstmaan/AdminListBundle/Service/EntityVersionLockService.php
+@@ -80,13 +80,13 @@ class EntityVersionLockService
+     {
+         /** @var EntityVersionLock $lock */
+         $lock = $this->objectManager->getRepository(EntityVersionLock::class)->findOneBy([
+-            'owner' => method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername(),
++            'owner' => $user->getUserIdentifier(),
+             'lockableEntity' => $entity,
+         ]);
+         if (!$lock) {
+             $lock = new EntityVersionLock();
+         }
+-        $lock->setOwner(method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername());
++        $lock->setOwner($user->getUserIdentifier());
+         $lock->setLockableEntity($entity);
+         $lock->setCreatedAt(new \DateTime());
+         $this->objectManager->persist($lock);
+diff --git a/src/Kunstmaan/AdminListBundle/Tests/Service/EntityVersionLockServiceTest.php b/src/Kunstmaan/AdminListBundle/Tests/Service/EntityVersionLockServiceTest.php
+index 8342ce2..ba956ba 100644
+--- a/src/Kunstmaan/AdminListBundle/Tests/Service/EntityVersionLockServiceTest.php
++++ b/src/Kunstmaan/AdminListBundle/Tests/Service/EntityVersionLockServiceTest.php
+@@ -80,7 +80,7 @@ class EntityVersionLockServiceTest extends TestCase
+         $entityVersionLock->setCreatedAt(new \DateTime());
+ 
+         $expiredEntityVersionLock = new EntityVersionLock();
+-        $expiredEntityVersionLock->setOwner(method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername());
++        $expiredEntityVersionLock->setOwner($user->getUserIdentifier());
+         $expiredEntityVersionLock->setLockableEntity($outDatedEntity);
+         $expiredEntityVersionLock->setCreatedAt(new \DateTime('-1 days'));
+ 
+diff --git a/src/Kunstmaan/NodeBundle/EventListener/LogPageEventsSubscriber.php b/src/Kunstmaan/NodeBundle/EventListener/LogPageEventsSubscriber.php
+index c75af5c..e0460c3 100644
+--- a/src/Kunstmaan/NodeBundle/EventListener/LogPageEventsSubscriber.php
++++ b/src/Kunstmaan/NodeBundle/EventListener/LogPageEventsSubscriber.php
+@@ -114,8 +114,6 @@ class LogPageEventsSubscriber implements EventSubscriberInterface
+ 
+     private function getUsername(): string
+     {
+-        $user = $this->getUser();
+-
+-        return method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername();
++        return $this->getUser()->getUserIdentifier();
+     }
+ }
+diff --git a/src/Kunstmaan/NodeBundle/Helper/NodeAdmin/NodeVersionLockHelper.php b/src/Kunstmaan/NodeBundle/Helper/NodeAdmin/NodeVersionLockHelper.php
+index e48ee4f..db3e885 100644
+--- a/src/Kunstmaan/NodeBundle/Helper/NodeAdmin/NodeVersionLockHelper.php
++++ b/src/Kunstmaan/NodeBundle/Helper/NodeAdmin/NodeVersionLockHelper.php
+@@ -82,14 +82,14 @@ class NodeVersionLockHelper
+     protected function createNodeVersionLock(BaseUser $user, NodeTranslation $nodeTranslation, $isPublicVersion)
+     {
+         $lock = $this->objectManager->getRepository(NodeVersionLock::class)->findOneBy([
+-            'owner' => method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername(),
++            'owner' => $user->getUserIdentifier(),
+             'nodeTranslation' => $nodeTranslation,
+             'publicVersion' => $isPublicVersion,
+         ]);
+         if (!$lock) {
+             $lock = new NodeVersionLock();
+         }
+-        $lock->setOwner(method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername());
++        $lock->setOwner($user->getUserIdentifier());
+         $lock->setNodeTranslation($nodeTranslation);
+         $lock->setPublicVersion($isPublicVersion);
+         $lock->setCreatedAt(new \DateTime());
+diff --git a/src/Kunstmaan/NodeBundle/Repository/NodeVersionLockRepository.php b/src/Kunstmaan/NodeBundle/Repository/NodeVersionLockRepository.php
+index f6d1112..9373db5 100644
+--- a/src/Kunstmaan/NodeBundle/Repository/NodeVersionLockRepository.php
++++ b/src/Kunstmaan/NodeBundle/Repository/NodeVersionLockRepository.php
+@@ -30,7 +30,7 @@ class NodeVersionLockRepository extends \Doctrine\ORM\EntityRepository
+ 
+         if (!\is_null($userToExclude)) {
+             $qb->andWhere('nvl.owner <> :owner')
+-                ->setParameter('owner', method_exists($userToExclude, 'getUserIdentifier') ? $userToExclude->getUserIdentifier() : $userToExclude->getUsername())
++                ->setParameter('owner', $userToExclude->getUserIdentifier())
+             ;
+         }
+ 
+diff --git a/src/Kunstmaan/UserManagementBundle/Controller/UsersController.php b/src/Kunstmaan/UserManagementBundle/Controller/UsersController.php
+index 087e0e6..71aa1d3 100644
+--- a/src/Kunstmaan/UserManagementBundle/Controller/UsersController.php
++++ b/src/Kunstmaan/UserManagementBundle/Controller/UsersController.php
+@@ -115,13 +115,13 @@ final class UsersController extends AbstractController
+             $form->handleRequest($request);
+             if ($form->isSubmitted() && $form->isValid()) {
+                 $user->setPasswordChanged(true);
+-                $user->setCreatedBy(method_exists($this->getUser(), 'getUserIdentifier') ? $this->getUser()->getUserIdentifier() : $this->getUser()->getUsername());
++                $user->setCreatedBy($this->getUser()->getUserIdentifier());
+                 $this->userManager->updateUser($user, true);
+ 
+                 $this->addFlash(
+                     FlashTypes::SUCCESS,
+                     $this->translator->trans('kuma_user.users.add.flash.success.%username%', [
+-                        '%username%' => method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername(),
++                        '%username%' => $user->getUserIdentifier(),
+                     ])
+                 );
+ 
+@@ -185,7 +185,7 @@ final class UsersController extends AbstractController
+                 $this->addFlash(
+                     FlashTypes::SUCCESS,
+                     $this->translator->trans('kuma_user.users.edit.flash.success.%username%', [
+-                        '%username%' => method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername(),
++                        '%username%' => $user->getUserIdentifier(),
+                     ])
+                 );
+ 
+@@ -220,8 +220,8 @@ final class UsersController extends AbstractController
+         if (!\is_null($user)) {
+             $this->eventDispatcher->dispatch(new DeleteUserInitializeEvent($user, $request), UserEvents::USER_DELETE_INITIALIZE);
+ 
+-            $deletedUser = method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername();
+-            $deletedBy = method_exists($this->getUser(), 'getUserIdentifier') ? $this->getUser()->getUserIdentifier() : $this->getUser()->getUsername();
++            $deletedUser = $user->getUserIdentifier();
++            $deletedBy = $this->getUser()->getUserIdentifier();
+ 
+             $afterDeleteEvent = new AfterUserDeleteEvent($deletedUser, $deletedBy);
+ 
+@@ -233,7 +233,7 @@ final class UsersController extends AbstractController
+             $this->addFlash(
+                 FlashTypes::SUCCESS,
+                 $this->translator->trans('kuma_user.users.delete.flash.success.%username%', [
+-                    '%username%' => method_exists($user, 'getUserIdentifier') ? $user->getUserIdentifier() : $user->getUsername(),
++                    '%username%' => $user->getUserIdentifier(),
+                 ])
+             );
+         }
+diff --git a/src/Kunstmaan/UserManagementBundle/Resources/views/AdminList/ItemAction/delete.html.twig b/src/Kunstmaan/UserManagementBundle/Resources/views/AdminList/ItemAction/delete.html.twig
+index 9add333..8a0b424 100644
+--- a/src/Kunstmaan/UserManagementBundle/Resources/views/AdminList/ItemAction/delete.html.twig
++++ b/src/Kunstmaan/UserManagementBundle/Resources/views/AdminList/ItemAction/delete.html.twig
+@@ -15,7 +15,7 @@
+                 <button class="close" data-dismiss="modal">
+                     <i class="fa fa-times"></i>
+                 </button>
+-                <h3>{{ 'settings.user.delete' | trans }}: {{ attribute(item, 'userIdentifier') is defined ? item.userIdentifier : item.username }}</h3>
++                <h3>{{ 'settings.user.delete' | trans }}: {{ item.userIdentifier }}</h3>
+             </div>
+ 
+             <!-- Body -->

@@ -1,0 +1,266 @@
+From 017b08c7f1018b619991aaf6b2299d4beb9da1d3
+Subject: Merge commit from fork
+
+diff --git a/internal/shared/attrnorm/truncate.go.tmpl b/internal/shared/attrnorm/truncate.go.tmpl
+index d7bf51a..db7c538 100644
+--- a/internal/shared/attrnorm/truncate.go.tmpl
++++ b/internal/shared/attrnorm/truncate.go.tmpl
+@@ -339,7 +339,7 @@ func truncate(limit int, s string) string {
+ 	// This prioritizes performance in the following order based on the most
+ 	// common expected use cases.
+ 	//
+-	//  - Values shorter than the default limit (128).
++	//  - Values whose byte length does not exceed the limit.
+ 	//  - Strings with valid encodings that exceed the limit.
+ 	//  - No limit.
+ 	//  - Strings with invalid encodings that exceed the limit.
+@@ -363,14 +363,23 @@ func truncate(limit int, s string) string {
+ 		if limit == 0 {
+ 			return ""
+ 		}
++		// Range reports RuneError for both an invalid byte and a valid U+FFFD.
++		// Only a size-1 decoding indicates invalid UTF-8.
+ 		_, size := utf8.DecodeRuneInString(s[i:])
+ 		if size == 1 {
+-			// Invalid encoding.
++			// Removing this byte makes len(s)-1 an upper bound for a rebuilt
++			// result. Keep the valid prefix before rescanning s[i:].
+ 			b.Grow(len(s) - 1)
+ 			_, _ = b.WriteString(s[:i])
+ 			s = s[i:]
+ 			break
+ 		}
++
++		// A valid U+FFFD still consumes one character of the limit.
++		count++
++		if count > limit {
++			return s[:i]
++		}
+ 	}
+ 
+ 	// Fast-path, no invalid input.
+@@ -378,7 +387,9 @@ func truncate(limit int, s string) string {
+ 		return s
+ 	}
+ 
+-	// Truncate while validating UTF-8.
++	// The builder holds the valid prefix before the first invalid byte, and
++	// count includes its runes. Skip malformed bytes without counting them
++	// while copying the remaining valid runes up to the limit.
+ 	for i := 0; i < len(s) && count < limit; {
+ 		c := s[i]
+ 		if c < utf8.RuneSelf {
+diff --git a/internal/shared/attrnorm/truncate_test.go.tmpl b/internal/shared/attrnorm/truncate_test.go.tmpl
+index d72884d..3c3a598 100644
+--- a/internal/shared/attrnorm/truncate_test.go.tmpl
++++ b/internal/shared/attrnorm/truncate_test.go.tmpl
+@@ -9,6 +9,7 @@ package attrnorm
+ import (
+ 	"bytes"
+ 	"fmt"
++	"strings"
+ 	"testing"
+ 
+ 	"github.com/stretchr/testify/assert"
+@@ -178,6 +179,16 @@ func TestTruncateAttr(t *testing.T) {
+ 			attr:  attribute.StringSlice(key, []string{"日", "本"}),
+ 			want:  attribute.StringSlice(key, []string{"日", "本"}),
+ 		},
++		{
++			limit: 2,
++			attr:  attribute.String(key, "a\uFFFDbcd"),
++			want:  attribute.String(key, "a\uFFFD"),
++		},
++		{
++			limit: 1,
++			attr:  attribute.StringSlice(key, []string{"\uFFFD\uFFFD", "ok"}),
++			want:  attribute.StringSlice(key, []string{"\uFFFD", "o"}),
++		},
+ 		// SLICE cases
+ 		{
+ 			limit: -1,
+@@ -200,6 +211,11 @@ func TestTruncateAttr(t *testing.T) {
+ 			attr:  attribute.Slice(key, attribute.SliceValue(attribute.StringValue("value"))),
+ 			want:  attribute.Slice(key, attribute.SliceValue(attribute.StringValue("v"))),
+ 		},
++		{
++			limit: 1,
++			attr:  attribute.Slice(key, attribute.StringValue("\uFFFD\uFFFD")),
++			want:  attribute.Slice(key, attribute.StringValue("\uFFFD")),
++		},
+ 		{
+ 			// STRINGSLICE within SLICE: each string element is truncated.
+ 			limit: 2,
+@@ -327,6 +343,11 @@ func TestTruncateAttr(t *testing.T) {
+ 			attr:  attribute.Map(key, attribute.Map("map", attribute.String("nested", "value"))),
+ 			want:  attribute.Map(key, attribute.Map("map", attribute.String("nested", "v"))),
+ 		},
++		{
++			limit: 1,
++			attr:  attribute.Map(key, attribute.String("nested", "\uFFFD\uFFFD")),
++			want:  attribute.Map(key, attribute.String("nested", "\uFFFD")),
++		},
+ 		{
+ 			// SLICE within MAP: recursive truncation.
+ 			limit: 2,
+@@ -744,6 +765,19 @@ func TestTruncateString(t *testing.T) {
+ 				{12, "こんにちは", "こんにちは"},
+ 			},
+ 		},
++		{
++			name: "ReplacementRune",
++			groups: []group{
++				{5, strings.Repeat("\uFFFD", 1000), strings.Repeat("\uFFFD", 5)},
++				{5, strings.Repeat("\uFFFD", 100) + "abcdef", strings.Repeat("\uFFFD", 5)},
++				{2, "a\uFFFDbcd", "a\uFFFD"},
++				{3, "ab\uFFFDcd", "ab\uFFFD"},
++				{2, "a\uFFFD", "a\uFFFD"},
++				{0, "\uFFFD", ""},
++				{2, "a\x80\uFFFDcd", "a\uFFFD"},
++				{3, "a\uFFFD\x80cd", "a\uFFFDc"},
++			},
++		},
+ 
+ 		// Truncation with invalid UTF-8 characters
+ 		{
+@@ -1007,6 +1041,7 @@ func BenchmarkTruncate(b *testing.B) {
+ 	b.Run("Short", run(10, "Short Text"))
+ 	b.Run("ASCII", run(5, "Hello, World!"))
+ 	b.Run("ValidUTF-8", run(10, "hello 😊 world 🌍🚀"))
++	b.Run("ReplacementRune", run(5, strings.Repeat("\uFFFD", 100)))
+ 	b.Run("InvalidUTF-8", run(6, "€"[0:2]+"hello€€"))
+ 	b.Run("MixedUTF-8", run(14, "\x80😊\x80 Hello\x80World🌍\x80🚀\x80"))
+ }
+diff --git a/sdk/internal/attrnorm/truncate.go b/sdk/internal/attrnorm/truncate.go
+index d7bf51a..db7c538 100644
+--- a/sdk/internal/attrnorm/truncate.go
++++ b/sdk/internal/attrnorm/truncate.go
+@@ -339,7 +339,7 @@ func truncate(limit int, s string) string {
+ 	// This prioritizes performance in the following order based on the most
+ 	// common expected use cases.
+ 	//
+-	//  - Values shorter than the default limit (128).
++	//  - Values whose byte length does not exceed the limit.
+ 	//  - Strings with valid encodings that exceed the limit.
+ 	//  - No limit.
+ 	//  - Strings with invalid encodings that exceed the limit.
+@@ -363,14 +363,23 @@ func truncate(limit int, s string) string {
+ 		if limit == 0 {
+ 			return ""
+ 		}
++		// Range reports RuneError for both an invalid byte and a valid U+FFFD.
++		// Only a size-1 decoding indicates invalid UTF-8.
+ 		_, size := utf8.DecodeRuneInString(s[i:])
+ 		if size == 1 {
+-			// Invalid encoding.
++			// Removing this byte makes len(s)-1 an upper bound for a rebuilt
++			// result. Keep the valid prefix before rescanning s[i:].
+ 			b.Grow(len(s) - 1)
+ 			_, _ = b.WriteString(s[:i])
+ 			s = s[i:]
+ 			break
+ 		}
++
++		// A valid U+FFFD still consumes one character of the limit.
++		count++
++		if count > limit {
++			return s[:i]
++		}
+ 	}
+ 
+ 	// Fast-path, no invalid input.
+@@ -378,7 +387,9 @@ func truncate(limit int, s string) string {
+ 		return s
+ 	}
+ 
+-	// Truncate while validating UTF-8.
++	// The builder holds the valid prefix before the first invalid byte, and
++	// count includes its runes. Skip malformed bytes without counting them
++	// while copying the remaining valid runes up to the limit.
+ 	for i := 0; i < len(s) && count < limit; {
+ 		c := s[i]
+ 		if c < utf8.RuneSelf {
+diff --git a/sdk/log/internal/attrnorm/truncate.go b/sdk/log/internal/attrnorm/truncate.go
+index d7bf51a..db7c538 100644
+--- a/sdk/log/internal/attrnorm/truncate.go
++++ b/sdk/log/internal/attrnorm/truncate.go
+@@ -339,7 +339,7 @@ func truncate(limit int, s string) string {
+ 	// This prioritizes performance in the following order based on the most
+ 	// common expected use cases.
+ 	//
+-	//  - Values shorter than the default limit (128).
++	//  - Values whose byte length does not exceed the limit.
+ 	//  - Strings with valid encodings that exceed the limit.
+ 	//  - No limit.
+ 	//  - Strings with invalid encodings that exceed the limit.
+@@ -363,14 +363,23 @@ func truncate(limit int, s string) string {
+ 		if limit == 0 {
+ 			return ""
+ 		}
++		// Range reports RuneError for both an invalid byte and a valid U+FFFD.
++		// Only a size-1 decoding indicates invalid UTF-8.
+ 		_, size := utf8.DecodeRuneInString(s[i:])
+ 		if size == 1 {
+-			// Invalid encoding.
++			// Removing this byte makes len(s)-1 an upper bound for a rebuilt
++			// result. Keep the valid prefix before rescanning s[i:].
+ 			b.Grow(len(s) - 1)
+ 			_, _ = b.WriteString(s[:i])
+ 			s = s[i:]
+ 			break
+ 		}
++
++		// A valid U+FFFD still consumes one character of the limit.
++		count++
++		if count > limit {
++			return s[:i]
++		}
+ 	}
+ 
+ 	// Fast-path, no invalid input.
+@@ -378,7 +387,9 @@ func truncate(limit int, s string) string {
+ 		return s
+ 	}
+ 
+-	// Truncate while validating UTF-8.
++	// The builder holds the valid prefix before the first invalid byte, and
++	// count includes its runes. Skip malformed bytes without counting them
++	// while copying the remaining valid runes up to the limit.
+ 	for i := 0; i < len(s) && count < limit; {
+ 		c := s[i]
+ 		if c < utf8.RuneSelf {
+diff --git a/trace/auto.go b/trace/auto.go
+index 19e0976..be4a964 100644
+--- a/trace/auto.go
++++ b/trace/auto.go
+@@ -372,7 +372,7 @@ func convAttrValue(value attribute.Value) telemetry.Value {
+ 	return telemetry.Value{}
+ }
+ 
+-// truncate returns a truncated version of s such that it contains less than
++// truncate returns a truncated version of s such that it contains at most
+ // the limit number of characters. Truncation is applied by returning the limit
+ // number of valid characters contained in s.
+ //
+@@ -381,7 +381,7 @@ func convAttrValue(value attribute.Value) telemetry.Value {
+ // UTF-8 is supported. When truncating, all invalid characters are dropped
+ // before applying truncation.
+ //
+-// If s already contains less than the limit number of bytes, it is returned
++// If s already contains at most the limit number of bytes, it is returned
+ // unchanged. No invalid characters are removed.
+ func truncate(limit int, s string) string {
+ 	// This prioritize performance in the following order based on the most
+@@ -419,6 +419,12 @@ func truncate(limit int, s string) string {
+ 			s = s[i:]
+ 			break
+ 		}
++
++		// A valid U+FFFD still consumes one character of the limit.
++		count++
++		if count > limit {
++			return s[:i]
++		}
+ 	}
+ 
+ 	// Fast-path, no invalid input.

@@ -42,7 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from benchlib import (  # noqa: E402
-    CASES_DIR, CATEGORIES, KINDS, RESULTS_DIR, RISK_LEVELS, Case, Catalogue, load_cases, load_catalogue,
+    CASES_DIR, CATEGORIES, KINDS, RESULTS_DIR, RISK_LEVELS, SEALED, Case, Catalogue, load_cases, load_catalogue,
     parse_patch, risk_rank,
 )
 
@@ -523,7 +523,7 @@ def safe_name(model: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="none", help="none (deterministic), an Ollama model, or a Claude model id")
-    ap.add_argument("--split", default="all", choices=["dev", "holdout", "holdout2", "all"])
+    ap.add_argument("--split", default="all", choices=["dev", "holdout", "holdout2", "holdout3", "holdout4", "all"])
     ap.add_argument("--repeat", type=int, default=1, help="run every case N times (model variance)")
     ap.add_argument("--case", action="append", default=[], metavar="ID", help="case id or glob; repeatable")
     ap.add_argument("--engine", default="auto", choices=["auto", "change_intel", "builtin"])
@@ -535,7 +535,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-save", action="store_true", help="print only, do not write a results file")
     ap.add_argument("--quiet", action="store_true", help="no per-case lines")
     ap.add_argument("--open-sealed", action="store_true",
-                    help="allow --split holdout2 (plan step 7.3: scored once, after step 7.2; never for tuning)")
+                    help="allow a sealed split: holdout2 (plan step 7.3), holdout3 (12.5) or holdout4 (13.4); each scored once, never for tuning")
     ap.add_argument("--rescore", type=Path, metavar="RESULTS_JSON",
                     help="no engine run: score the assessments in an earlier results file against today's labels "
                          "and catalogue (writes <file>_rescored.json)")
@@ -545,13 +545,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.repeat < 1:
         ap.error("--repeat must be >= 1")
 
-    if args.split == "holdout2" and not args.open_sealed:
-        print("holdout2 is sealed (plan step 7.3: scored once, after 7.2). Pass --open-sealed only for that run.",
-              file=sys.stderr)
+    if args.split in SEALED and not args.open_sealed:
+        print(f"{args.split} is sealed (scored once: holdout2 in plan step 7.3, holdout3 in 12.5, holdout4 in 13.4). Pass --open-sealed "
+              "only for that run.", file=sys.stderr)
         return 2
     cases = load_cases(args.cases_dir, args.split, args.case or None)
     if args.split == "all":
-        cases = [c for c in cases if c.split != "holdout2"]       # the sealed set never rides along with "all"
+        cases = [c for c in cases if c.split not in SEALED]       # a sealed set never rides along with "all"
     if not cases:
         print("no cases matched", file=sys.stderr)
         return 1

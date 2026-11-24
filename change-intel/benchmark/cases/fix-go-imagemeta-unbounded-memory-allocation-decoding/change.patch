@@ -1,0 +1,82 @@
+From 2289fdf83fcd238d86f72e65c588da687c998437
+Subject: png: Bound allocations in the zTXt Raw profile type iptc path
+
+diff --git a/imagedecoder_png.go b/imagedecoder_png.go
+index 1a28aab..ef0a73e 100644
+--- a/imagedecoder_png.go
++++ b/imagedecoder_png.go
+@@ -7,6 +7,7 @@ import (
+ 	"bytes"
+ 	"compress/zlib"
+ 	"encoding/hex"
++	"errors"
+ 	"fmt"
+ 	"io"
+ )
+@@ -90,6 +91,9 @@ func (e *imageDecoderPNG) decode() error {
+ 					if err != nil {
+ 						return newInvalidFormatError(fmt.Errorf("decompressing zTXt: %w", err))
+ 					}
++					if int64(len(data)) < profileNameLength {
++						return newInvalidFormatErrorf("zTXt data too short: %d", len(data))
++					}
+ 					data = data[profileNameLength:] // Skip the header bytes.
+ 					data = bytes.ReplaceAll(data, []byte("\n"), []byte(""))
+ 					d := make([]byte, hex.DecodedLen(len(data)))
+@@ -120,6 +124,9 @@ func (e *imageDecoderPNG) decode() error {
+ }
+ 
+ func decompressZTXt(data []byte) ([]byte, error) {
++	if len(data) == 0 {
++		return nil, errors.New("no zTXt data")
++	}
+ 	// The first byte indicates the compression method, for which only deflate is currently defined (method zero).
+ 	compressionMethod := data[0]
+ 	if compressionMethod != 0 {
+@@ -131,6 +138,14 @@ func decompressZTXt(data []byte) ([]byte, error) {
+ 		return nil, err
+ 	}
+ 	defer z.Close()
+-	p, err := io.ReadAll(z)
+-	return p, err
++
++	// Bound the inflated size; a small zlib stream can otherwise expand to gigabytes.
++	p, err := io.ReadAll(io.LimitReader(z, maxBufSize+1))
++	if err != nil {
++		return nil, err
++	}
++	if len(p) > maxBufSize {
++		return nil, fmt.Errorf("uncompressed zTXt size exceeds max %d", maxBufSize)
++	}
++	return p, nil
+ }
+diff --git a/io.go b/io.go
+index c40d702..04541af 100644
+--- a/io.go
++++ b/io.go
+@@ -289,6 +289,12 @@ func (e *streamReader) readNFromRIntoBuf(n int, r io.Reader) {
+ }
+ 
+ func (e *streamReader) readNFromRIntoBufE(n int, r io.Reader) error {
++	if n < 0 {
++		return newInvalidFormatErrorf("negative length %d", n)
++	}
++	if n > maxBufSize {
++		return newInvalidFormatErrorf("length %d exceeds max %d", n, maxBufSize)
++	}
+ 	e.allocateBuf(n)
+ 	n2, err := io.ReadFull(r, e.buf[:n])
+ 	if err != nil {
+diff --git a/metadecoder_iptc.go b/metadecoder_iptc.go
+index f42b4b9..082fb49 100644
+--- a/metadecoder_iptc.go
++++ b/metadecoder_iptc.go
+@@ -405,7 +405,7 @@ func resolveCodedCharacterSet(b []byte) string {
+ 		return characterSetISO88591
+ 	}
+ 
+-	if len(b) > 3 && b[0] == esc && (b[1] == dot || b[2] == dot || b[3] == dot) && b[4] == latinCapitalA {
++	if len(b) > 4 && b[0] == esc && (b[1] == dot || b[2] == dot || b[3] == dot) && b[4] == latinCapitalA {
+ 		return characterSetISO88591
+ 	}
+ 

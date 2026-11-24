@@ -1,0 +1,36 @@
+From 99e4d5fb12119a43ea40f054b7a9490b4a5a17f0
+Subject: Remove newsletter deny list entries upon activation (see #8688)
+
+diff --git a/newsletter-bundle/contao/modules/ModuleSubscribe.php b/newsletter-bundle/contao/modules/ModuleSubscribe.php
+index 2b771cf..018a0c5 100644
+--- a/newsletter-bundle/contao/modules/ModuleSubscribe.php
++++ b/newsletter-bundle/contao/modules/ModuleSubscribe.php
+@@ -219,6 +219,15 @@ class ModuleSubscribe extends Module
+ 
+ 			$optInToken->confirm();
+ 
++			// Remove the deny list entries (see #4999)
++			foreach ($arrRecipients as $objRecipient)
++			{
++				if ($objDenyList = NewsletterDenyListModel::findByHashAndPid(md5($objRecipient->email), $objRecipient->pid))
++				{
++					$objDenyList->delete();
++				}
++			}
++
+ 			// HOOK: post activation callback
+ 			if (isset($GLOBALS['TL_HOOKS']['activateRecipient']) && \is_array($GLOBALS['TL_HOOKS']['activateRecipient']))
+ 			{
+@@ -342,12 +351,6 @@ class ModuleSubscribe extends Module
+ 			$objRecipient->addedOn = $time;
+ 			$objRecipient->save();
+ 
+-			// Remove the deny list entry (see #4999)
+-			if (($objDenyList = NewsletterDenyListModel::findByHashAndPid(md5($strEmail), $id)) !== null)
+-			{
+-				$objDenyList->delete();
+-			}
+-
+ 			$arrRelated['tl_newsletter_recipients'][] = $objRecipient->id;
+ 		}
+ 

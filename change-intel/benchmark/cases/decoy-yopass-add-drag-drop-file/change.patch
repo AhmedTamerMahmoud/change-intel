@@ -1,0 +1,445 @@
+From 4d1118bbedadcc4e42e6090c423701e35d91c894
+Subject: Add drag & drop file upload for importing request exports
+
+diff --git a/website/src/features/request-secret/ImportRequestPanel.tsx b/website/src/features/request-secret/ImportRequestPanel.tsx
+index e9d7099..fce8ad7 100644
+--- a/website/src/features/request-secret/ImportRequestPanel.tsx
++++ b/website/src/features/request-secret/ImportRequestPanel.tsx
+@@ -13,11 +13,12 @@ export default function ImportRequestPanel({
+   const { t } = useTranslation();
+   const [importText, setImportText] = useState('');
+   const [importError, setImportError] = useState('');
++  const [dragActive, setDragActive] = useState(false);
+ 
+-  function onImport() {
++  function importJson(json: string) {
+     setImportError('');
+     try {
+-      importStoredRequest(importText);
++      importStoredRequest(json);
+       setImportText('');
+       onImported();
+     } catch {
+@@ -25,6 +26,36 @@ export default function ImportRequestPanel({
+     }
+   }
+ 
++  // Reads the exported file locally — the contents never leave the browser.
++  async function importFile(file: File) {
++    setImportError('');
++    let json: string;
++    try {
++      json = await file.text();
++    } catch {
++      setImportError(t('request.importError'));
++      return;
++    }
++    importJson(json);
++  }
++
++  function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
++    e.preventDefault();
++    setDragActive(true);
++  }
++
++  function handleDragLeave(e: React.DragEvent<HTMLDivElement>) {
++    e.preventDefault();
++    setDragActive(false);
++  }
++
++  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
++    e.preventDefault();
++    setDragActive(false);
++    const f = e.dataTransfer.files?.[0];
++    if (f) importFile(f);
++  }
++
+   return (
+     <div className="mb-6 p-5 bg-base-200/50 border border-base-300 rounded-lg">
+       <div className="font-semibold text-base mb-1">
+@@ -38,6 +69,57 @@ export default function ImportRequestPanel({
+           {importError}
+         </div>
+       )}
++      <div
++        data-testid="import-dropzone"
++        className={`border-2 border-dashed rounded-lg p-4 text-center transition-colors ${
++          dragActive
++            ? 'border-primary bg-base-200'
++            : 'border-base-300 bg-base-100'
++        }`}
++        onDragOver={handleDragOver}
++        onDragLeave={handleDragLeave}
++        onDrop={handleDrop}
++      >
++        <input
++          type="file"
++          className="hidden"
++          id="request-import-file-input"
++          accept=".json,application/json"
++          onChange={e => {
++            const f = e.target.files?.[0];
++            if (f) importFile(f);
++            // Allow re-selecting the same file after a failed import.
++            e.target.value = '';
++          }}
++        />
++        <label
++          htmlFor="request-import-file-input"
++          className="cursor-pointer block"
++        >
++          <div className="flex flex-col items-center">
++            <svg
++              xmlns="http://www.w3.org/2000/svg"
++              fill="none"
++              viewBox="0 0 24 24"
++              strokeWidth={1.5}
++              stroke="currentColor"
++              className="w-8 h-8 text-base-content/60"
++            >
++              <path
++                strokeLinecap="round"
++                strokeLinejoin="round"
++                d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"
++              />
++            </svg>
++            <div className="mt-1 text-sm font-medium">
++              {t('request.importDropText')}
++            </div>
++          </div>
++        </label>
++      </div>
++      <div className="divider my-1 text-xs text-base-content/60">
++        {t('request.importDivider')}
++      </div>
+       <textarea
+         className="textarea textarea-bordered w-full font-mono text-xs"
+         rows={4}
+@@ -47,7 +129,7 @@ export default function ImportRequestPanel({
+       />
+       <button
+         className="btn btn-primary btn-sm mt-2"
+-        onClick={onImport}
++        onClick={() => importJson(importText)}
+         disabled={!importText.trim()}
+       >
+         {t('request.buttonImportConfirm')}
+diff --git a/website/src/shared/locales/by.json b/website/src/shared/locales/by.json
+index f20f7c1..3582432 100644
+--- a/website/src/shared/locales/by.json
++++ b/website/src/shared/locales/by.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Імпартаваць",
+     "buttonNewRequest": "Новы запыт",
+     "importTitle": "Імпартаваць запыт",
+-    "importDescription": "Устаўце экспарт запыту з іншага браўзера для кіравання ім тут, уключаючы закрыты ключ.",
++    "importDescription": "Імпартуйце экспарт запыту з іншага браўзера для кіравання ім тут, уключаючы закрыты ключ.",
++    "importDropText": "Перацягніце экспартаваны файл .json сюды або націсніце, каб выбраць яго",
++    "importDivider": "або ўстаўце яго ніжэй",
+     "importError": "Гэта не падобна на сапраўдны экспарт запыту.",
+     "buttonImportConfirm": "Імпартаваць запыт",
+     "unnamedRequest": "Запыт без назвы",
+diff --git a/website/src/shared/locales/cs.json b/website/src/shared/locales/cs.json
+index b13e7ab..dd68a3f 100644
+--- a/website/src/shared/locales/cs.json
++++ b/website/src/shared/locales/cs.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importovat",
+     "buttonNewRequest": "Nová žádost",
+     "importTitle": "Importovat žádost",
+-    "importDescription": "Vložte export žádosti z jiného prohlížeče, abyste ji mohli spravovat zde, včetně soukromého klíče.",
++    "importDescription": "Importujte export žádosti z jiného prohlížeče, abyste ji mohli spravovat zde, včetně soukromého klíče.",
++    "importDropText": "Přetáhněte sem exportovaný soubor .json nebo klikněte pro jeho výběr",
++    "importDivider": "nebo jej vložte níže",
+     "importError": "Toto nevypadá jako platný export žádosti.",
+     "buttonImportConfirm": "Importovat žádost",
+     "unnamedRequest": "Žádost bez názvu",
+diff --git a/website/src/shared/locales/de.json b/website/src/shared/locales/de.json
+index 8539bd0..d42a88b 100644
+--- a/website/src/shared/locales/de.json
++++ b/website/src/shared/locales/de.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importieren",
+     "buttonNewRequest": "Neue Anfrage",
+     "importTitle": "Anfrage importieren",
+-    "importDescription": "Füge einen Anfrage-Export aus einem anderen Browser ein, um ihn hier zu verwalten – einschließlich des privaten Schlüssels.",
++    "importDescription": "Importiere einen Anfrage-Export aus einem anderen Browser, um ihn hier zu verwalten – einschließlich des privaten Schlüssels.",
++    "importDropText": "Exportierte .json-Datei hierher ziehen & ablegen oder klicken, um sie auszuwählen",
++    "importDivider": "oder unten einfügen",
+     "importError": "Das sieht nicht wie ein gültiger Anfrage-Export aus.",
+     "buttonImportConfirm": "Anfrage importieren",
+     "unnamedRequest": "Unbenannte Anfrage",
+diff --git a/website/src/shared/locales/en.json b/website/src/shared/locales/en.json
+index ab686aa..d2922f6 100644
+--- a/website/src/shared/locales/en.json
++++ b/website/src/shared/locales/en.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Import",
+     "buttonNewRequest": "New request",
+     "importTitle": "Import a request",
+-    "importDescription": "Paste a request export from another browser to manage it here, including its private key.",
++    "importDescription": "Import a request export from another browser to manage it here, including its private key.",
++    "importDropText": "Drag & drop the exported .json file here, or click to choose it",
++    "importDivider": "or paste it below",
+     "importError": "That doesn't look like a valid request export.",
+     "buttonImportConfirm": "Import request",
+     "unnamedRequest": "Untitled request",
+diff --git a/website/src/shared/locales/es.json b/website/src/shared/locales/es.json
+index 5a6520a..452ecad 100644
+--- a/website/src/shared/locales/es.json
++++ b/website/src/shared/locales/es.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importar",
+     "buttonNewRequest": "Nueva solicitud",
+     "importTitle": "Importar una solicitud",
+-    "importDescription": "Pega una exportación de solicitud de otro navegador para gestionarla aquí, incluyendo su clave privada.",
++    "importDescription": "Importa una exportación de solicitud de otro navegador para gestionarla aquí, incluyendo su clave privada.",
++    "importDropText": "Arrastra y suelta aquí el archivo .json exportado, o haz clic para seleccionarlo",
++    "importDivider": "o pégalo abajo",
+     "importError": "Eso no parece una exportación de solicitud válida.",
+     "buttonImportConfirm": "Importar solicitud",
+     "unnamedRequest": "Solicitud sin título",
+diff --git a/website/src/shared/locales/fr.json b/website/src/shared/locales/fr.json
+index 28ffe09..f1e763e 100644
+--- a/website/src/shared/locales/fr.json
++++ b/website/src/shared/locales/fr.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importer",
+     "buttonNewRequest": "Nouvelle demande",
+     "importTitle": "Importer une demande",
+-    "importDescription": "Collez un export de demande d'un autre navigateur pour le gérer ici, y compris sa clé privée.",
++    "importDescription": "Importez un export de demande d'un autre navigateur pour le gérer ici, y compris sa clé privée.",
++    "importDropText": "Glissez-déposez le fichier .json exporté ici, ou cliquez pour le choisir",
++    "importDivider": "ou collez-le ci-dessous",
+     "importError": "Cela ne ressemble pas à un export de demande valide.",
+     "buttonImportConfirm": "Importer la demande",
+     "unnamedRequest": "Demande sans titre",
+diff --git a/website/src/shared/locales/it.json b/website/src/shared/locales/it.json
+index fda61f4..51c5ec4 100644
+--- a/website/src/shared/locales/it.json
++++ b/website/src/shared/locales/it.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importa",
+     "buttonNewRequest": "Nuova richiesta",
+     "importTitle": "Importa una richiesta",
+-    "importDescription": "Incolla un'esportazione di richiesta da un altro browser per gestirla qui, inclusa la sua chiave privata.",
++    "importDescription": "Importa un'esportazione di richiesta da un altro browser per gestirla qui, inclusa la sua chiave privata.",
++    "importDropText": "Trascina e rilascia qui il file .json esportato, oppure fai clic per sceglierlo",
++    "importDivider": "oppure incollalo qui sotto",
+     "importError": "Non sembra un'esportazione di richiesta valida.",
+     "buttonImportConfirm": "Importa richiesta",
+     "unnamedRequest": "Richiesta senza titolo",
+diff --git a/website/src/shared/locales/ja.json b/website/src/shared/locales/ja.json
+index 60ec1a7..72ff95d 100644
+--- a/website/src/shared/locales/ja.json
++++ b/website/src/shared/locales/ja.json
+@@ -168,7 +168,9 @@
+     "buttonImport": "インポート",
+     "buttonNewRequest": "新しいリクエスト",
+     "importTitle": "リクエストをインポート",
+-    "importDescription": "別のブラウザからのリクエストエクスポートを貼り付けて、秘密鍵を含めてここで管理します。",
++    "importDescription": "別のブラウザからのリクエストエクスポートをインポートして、秘密鍵を含めてここで管理します。",
++    "importDropText": "エクスポートした .json ファイルをここにドラッグ＆ドロップするか、クリックして選択してください",
++    "importDivider": "または以下に貼り付け",
+     "importError": "有効なリクエストエクスポートではないようです。",
+     "buttonImportConfirm": "リクエストをインポート",
+     "unnamedRequest": "無題のリクエスト",
+diff --git a/website/src/shared/locales/nl.json b/website/src/shared/locales/nl.json
+index a7f1d0e..110a048 100644
+--- a/website/src/shared/locales/nl.json
++++ b/website/src/shared/locales/nl.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importeren",
+     "buttonNewRequest": "Nieuwe aanvraag",
+     "importTitle": "Aanvraag importeren",
+-    "importDescription": "Plak een aanvraagexport vanuit een andere browser om het hier te beheren, inclusief de privésleutel.",
++    "importDescription": "Importeer een aanvraagexport vanuit een andere browser om het hier te beheren, inclusief de privésleutel.",
++    "importDropText": "Sleep het geëxporteerde .json-bestand hierheen of klik om het te kiezen",
++    "importDivider": "of plak het hieronder",
+     "importError": "Dat ziet er niet uit als een geldige aanvraagexport.",
+     "buttonImportConfirm": "Aanvraag importeren",
+     "unnamedRequest": "Naamloze aanvraag",
+diff --git a/website/src/shared/locales/no.json b/website/src/shared/locales/no.json
+index 6652634..bfa66cb 100644
+--- a/website/src/shared/locales/no.json
++++ b/website/src/shared/locales/no.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importer",
+     "buttonNewRequest": "Ny forespørsel",
+     "importTitle": "Importer en forespørsel",
+-    "importDescription": "Lim inn en forespørselseksport fra en annen nettleser for å administrere den her, inkludert den private nøkkelen.",
++    "importDescription": "Importer en forespørselseksport fra en annen nettleser for å administrere den her, inkludert den private nøkkelen.",
++    "importDropText": "Dra og slipp den eksporterte .json-filen her, eller klikk for å velge den",
++    "importDivider": "eller lim den inn nedenfor",
+     "importError": "Det ser ikke ut som en gyldig forespørselseksport.",
+     "buttonImportConfirm": "Importer forespørsel",
+     "unnamedRequest": "Navnløs forespørsel",
+diff --git a/website/src/shared/locales/pl.json b/website/src/shared/locales/pl.json
+index 96ced63..ac26aba 100644
+--- a/website/src/shared/locales/pl.json
++++ b/website/src/shared/locales/pl.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importuj",
+     "buttonNewRequest": "Nowe żądanie",
+     "importTitle": "Importuj żądanie",
+-    "importDescription": "Wklej eksport żądania z innej przeglądarki, aby zarządzać nim tutaj, w tym jego kluczem prywatnym.",
++    "importDescription": "Zaimportuj eksport żądania z innej przeglądarki, aby zarządzać nim tutaj, w tym jego kluczem prywatnym.",
++    "importDropText": "Przeciągnij i upuść tutaj wyeksportowany plik .json lub kliknij, aby go wybrać",
++    "importDivider": "lub wklej go poniżej",
+     "importError": "To nie wygląda jak prawidłowy eksport żądania.",
+     "buttonImportConfirm": "Importuj żądanie",
+     "unnamedRequest": "Żądanie bez nazwy",
+diff --git a/website/src/shared/locales/ro.json b/website/src/shared/locales/ro.json
+index d70afe7..8a542e0 100644
+--- a/website/src/shared/locales/ro.json
++++ b/website/src/shared/locales/ro.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importă",
+     "buttonNewRequest": "Solicitare nouă",
+     "importTitle": "Importă o solicitare",
+-    "importDescription": "Lipește un export al unei solicitări din alt browser pentru a o gestiona aici, inclusiv cheia sa privată.",
++    "importDescription": "Importă un export al unei solicitări din alt browser pentru a o gestiona aici, inclusiv cheia sa privată.",
++    "importDropText": "Trage și plasează aici fișierul .json exportat sau apasă pentru a-l alege",
++    "importDivider": "sau lipește-l mai jos",
+     "importError": "Acesta nu pare a fi un export valid al unei solicitări.",
+     "buttonImportConfirm": "Importă solicitarea",
+     "unnamedRequest": "Solicitare fără titlu",
+diff --git a/website/src/shared/locales/ru.json b/website/src/shared/locales/ru.json
+index c8b2ad7..153da29 100644
+--- a/website/src/shared/locales/ru.json
++++ b/website/src/shared/locales/ru.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Импортировать",
+     "buttonNewRequest": "Новый запрос",
+     "importTitle": "Импортировать запрос",
+-    "importDescription": "Вставьте экспорт запроса из другого браузера для управления им здесь, включая закрытый ключ.",
++    "importDescription": "Импортируйте экспорт запроса из другого браузера для управления им здесь, включая закрытый ключ.",
++    "importDropText": "Перетащите экспортированный файл .json сюда или нажмите, чтобы выбрать его",
++    "importDivider": "или вставьте его ниже",
+     "importError": "Это не похоже на действительный экспорт запроса.",
+     "buttonImportConfirm": "Импортировать запрос",
+     "unnamedRequest": "Запрос без названия",
+diff --git a/website/src/shared/locales/sv.json b/website/src/shared/locales/sv.json
+index 057cd78..ae46839 100644
+--- a/website/src/shared/locales/sv.json
++++ b/website/src/shared/locales/sv.json
+@@ -175,7 +175,9 @@
+     "buttonImport": "Importera",
+     "buttonNewRequest": "Ny förfrågan",
+     "importTitle": "Importera en förfrågan",
+-    "importDescription": "Klistra in en export från en annan webbläsare för att hantera den här, inklusive dess privata nyckel.",
++    "importDescription": "Importera en export från en annan webbläsare för att hantera den här, inklusive dess privata nyckel.",
++    "importDropText": "Dra och släpp den exporterade .json-filen här, eller klicka för att välja den",
++    "importDivider": "eller klistra in den nedan",
+     "importError": "Det ser inte ut som en giltig export.",
+     "buttonImportConfirm": "Importera förfrågan",
+     "unnamedRequest": "Namnlös förfrågan",
+diff --git a/website/src/shared/types/i18n.ts b/website/src/shared/types/i18n.ts
+index 1766605..a71ae80 100644
+--- a/website/src/shared/types/i18n.ts
++++ b/website/src/shared/types/i18n.ts
+@@ -141,6 +141,8 @@ export interface TranslationResources {
+     errorPurgeFailed: string;
+     importTitle: string;
+     importDescription: string;
++    importDropText: string;
++    importDivider: string;
+     importError: string;
+     buttonImportConfirm: string;
+     unnamedRequest: string;
+diff --git a/website/tests/secret-request.spec.ts b/website/tests/secret-request.spec.ts
+index 2268176..5775853 100644
+--- a/website/tests/secret-request.spec.ts
++++ b/website/tests/secret-request.spec.ts
+@@ -329,6 +329,91 @@ test.describe('Secret Requests', () => {
+     await expect(page.locator('text=No secret requests yet')).toBeVisible();
+   });
+ 
++  test('exported request can be imported from a file', async ({ page }) => {
++    // Create a request and export it to a file
++    await page.goto('/#/request');
++    await page.fill('#request-label', 'Imported via file');
++    await page.click('button:has-text("Create request link")');
++    await expect(page.locator('h2:has-text("Request created")')).toBeVisible({
++      timeout: 15000,
++    });
++
++    await page.goto('/#/requests');
++    await page.click('button[aria-label="More actions"]');
++    const downloadPromise = page.waitForEvent('download');
++    await page.click('button:has-text("Export")');
++    const download = await downloadPromise;
++    const exportPath = await download.path();
++
++    // Simulate another browser by wiping the local store
++    await page.evaluate(() => localStorage.clear());
++    await page.reload();
++    await expect(page.locator('text=No secret requests yet')).toBeVisible();
++
++    // Import the exported file through the file picker
++    await page.click('button:has-text("Import")');
++    await page.setInputFiles('#request-import-file-input', exportPath!);
++    await expect(page.locator('text=Imported via file')).toBeVisible();
++    await expect(
++      page.locator('.badge:has-text("Awaiting secret")'),
++    ).toBeVisible();
++  });
++
++  test('exported request can be imported by drag and drop', async ({
++    page,
++  }) => {
++    await page.goto('/#/request');
++    await page.fill('#request-label', 'Imported via drop');
++    await page.click('button:has-text("Create request link")');
++    await expect(page.locator('h2:has-text("Request created")')).toBeVisible({
++      timeout: 15000,
++    });
++
++    // Build the export payload from the stored request, then wipe the store
++    await page.goto('/#/requests');
++    const exported = await page.evaluate(() => {
++      const requests = JSON.parse(
++        localStorage.getItem('yopass-secret-requests') || '[]',
++      );
++      return JSON.stringify({ yopassSecretRequest: 1, ...requests[0] });
++    });
++    await page.evaluate(() => localStorage.clear());
++    await page.reload();
++    await expect(page.locator('text=No secret requests yet')).toBeVisible();
++
++    // Drop the export as a file onto the import dropzone
++    await page.click('button:has-text("Import")');
++    await page.evaluate(json => {
++      const dataTransfer = new DataTransfer();
++      dataTransfer.items.add(
++        new File([json], 'yopass-request.json', { type: 'application/json' }),
++      );
++      const dropzone = document.querySelector(
++        '[data-testid="import-dropzone"]',
++      )!;
++      dropzone.dispatchEvent(
++        new DragEvent('drop', { dataTransfer, bubbles: true }),
++      );
++    }, exported);
++    await expect(page.locator('text=Imported via drop')).toBeVisible();
++    await expect(
++      page.locator('.badge:has-text("Awaiting secret")'),
++    ).toBeVisible();
++  });
++
++  test('importing an invalid file shows an error', async ({ page }) => {
++    await page.goto('/#/requests');
++    await page.click('button:has-text("Import")');
++    await page.setInputFiles('#request-import-file-input', {
++      name: 'not-a-request.json',
++      mimeType: 'application/json',
++      buffer: Buffer.from('{"foo": "bar"}'),
++    });
++    await expect(
++      page.locator("text=That doesn't look like a valid request export."),
++    ).toBeVisible();
++  });
++
+   test('purge all revokes active requests and wipes the local store', async ({
+     page,
+   }) => {

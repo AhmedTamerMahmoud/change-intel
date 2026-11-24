@@ -1,0 +1,183 @@
+From b9024faa4cb416c4c6980760b4d7f55336315f2d
+Subject: Merge commit from fork
+
+diff --git a/aedes.js b/aedes.js
+index 383c821..7dca917 100644
+--- a/aedes.js
++++ b/aedes.js
+@@ -5,7 +5,7 @@ import Packet from 'aedes-packet'
+ import memory from 'aedes-persistence'
+ import mqemitter from 'mqemitter'
+ import Client from './lib/client.js'
+-import { $SYS_PREFIX, batch, noop, runSeries } from './lib/utils.js'
++import { $SYS_PREFIX, batch, noop, runSeries, topicLevelCount } from './lib/utils.js'
+ import pkg from './package.json' with { type: 'json' }
+ 
+ const defaultOptions = {
+@@ -24,10 +24,17 @@ const defaultOptions = {
+   trustedProxies: [],
+   queueLimit: 42,
+   maxClientsIdLength: 23,
++  maxTopicLevels: 100,
+   keepaliveLimit: 0
+ }
+ const version = pkg.version
+ 
++// Hard ceiling for maxTopicLevels: the bundled mqemitter and aedes-persistence
++// build qlobber with its default max_words of 100 and aedes cannot raise it, so
++// a larger value would pass our guard yet still throw `too many words` in the
++// matcher. Clamp to [1, MAX_TOPIC_LEVELS] to keep the option safe.
++const MAX_TOPIC_LEVELS = 100
++
+ export class Aedes extends EventEmitter {
+   constructor (opts) {
+     super()
+@@ -43,6 +50,8 @@ export class Aedes extends EventEmitter {
+     this.connectTimeout = opts.connectTimeout
+     this.keepaliveLimit = opts.keepaliveLimit
+     this.maxClientsIdLength = opts.maxClientsIdLength
++    // clamp to a safe [1, 100] range; see MAX_TOPIC_LEVELS
++    this.maxTopicLevels = Math.min(Math.max(opts.maxTopicLevels, 1), MAX_TOPIC_LEVELS)
+     this.mq = opts.mq || mqemitter({
+       concurrency: opts.concurrency,
+       matchEmptyLevels: true // [MQTT-4.7.1-3]
+@@ -195,6 +204,14 @@ export class Aedes extends EventEmitter {
+       done = client
+       client = null
+     }
++    // reject deeply nested topics before they reach qlobber (via mqemitter and
++    // the persistence trie), whose synchronous `too many words` throw would
++    // otherwise crash the broker. The protocol handlers validate the wire paths
++    // earlier; this also covers the will publish and direct programmatic use.
++    // See lib/utils.js#topicLevelCount.
++    if (topicLevelCount(packet.topic) > this.maxTopicLevels) {
++      return (done || noop)(new Error('topic has too many levels'))
++    }
+     const p = new Packet(packet, this)
+     const publishFuncs = p.qos > 0 ? publishFuncsQoS : publishFuncsSimple
+ 
+@@ -202,10 +219,17 @@ export class Aedes extends EventEmitter {
+   }
+ 
+   subscribe (topic, func, done) {
++    // see publish(): guard against qlobber's synchronous `too many words` throw
++    if (topicLevelCount(topic) > this.maxTopicLevels) {
++      return (done || noop)(new Error('topic has too many levels'))
++    }
+     this.mq.on(topic, func, done)
+   }
+ 
+   unsubscribe (topic, func, done) {
++    if (topicLevelCount(topic) > this.maxTopicLevels) {
++      return (done || noop)(new Error('topic has too many levels'))
++    }
+     this.mq.removeListener(topic, func, done)
+   }
+ 
+diff --git a/lib/handlers/publish.js b/lib/handlers/publish.js
+index 0ae4b8b..33e1b3c 100644
+--- a/lib/handlers/publish.js
++++ b/lib/handlers/publish.js
+@@ -1,4 +1,4 @@
+-import { runSeries } from '../utils.js'
++import { runSeries, topicLevelCount } from '../utils.js'
+ import write from '../write.js'
+ 
+ class PubAck {
+@@ -34,6 +34,12 @@ function handlePublish (client, packet, done) {
+     err = new Error('+ is not allowed in PUBLISH')
+     return done(err)
+   }
++  // reject deeply nested topics before any ack/persistence side-effect; see
++  // lib/utils.js#topicLevelCount. broker.publish guards the will/API paths.
++  if (topicLevelCount(topic) > client.broker.maxTopicLevels) {
++    err = new Error('topic has too many levels')
++    return done(err)
++  }
+   runSeries(client, publishActions, packet, done)
+ }
+ 
+diff --git a/lib/handlers/subscribe.js b/lib/handlers/subscribe.js
+index f7c9566..cfae537 100644
+--- a/lib/handlers/subscribe.js
++++ b/lib/handlers/subscribe.js
+@@ -102,11 +102,11 @@ function doSubscribe (sub, done) {
+ }
+ 
+ function authorize (sub, done) {
+-  const err = validateTopic(sub.topic, 'SUBSCRIBE')
++  const client = this.client
++  const err = validateTopic(sub.topic, 'SUBSCRIBE', client.broker.maxTopicLevels)
+   if (err) {
+     return done(err)
+   }
+-  const client = this.client
+   client.broker.authorizeSubscribe(client, sub, done)
+ }
+ 
+diff --git a/lib/handlers/unsubscribe.js b/lib/handlers/unsubscribe.js
+index ba35351..c9e598f 100644
+--- a/lib/handlers/unsubscribe.js
++++ b/lib/handlers/unsubscribe.js
+@@ -23,7 +23,7 @@ function handleUnsubscribe (client, packet, finish) {
+   let err
+ 
+   for (let i = 0; i < unsubscriptions.length; i++) {
+-    err = validateTopic(unsubscriptions[i], 'UNSUBSCRIBE')
++    err = validateTopic(unsubscriptions[i], 'UNSUBSCRIBE', broker.maxTopicLevels)
+     if (err) {
+       return done(err)
+     }
+diff --git a/lib/utils.js b/lib/utils.js
+index 497dc13..ba175fd 100644
+--- a/lib/utils.js
++++ b/lib/utils.js
+@@ -2,11 +2,35 @@ import { Transform } from 'stream'
+ 
+ export function noop () { }
+ 
+-export function validateTopic (topic, message) {
++// The routing libraries (mqemitter and the persistence trie) are backed by
++// qlobber, which splits a topic on '/' and throws `too many words` once the
++// number of levels exceeds its `max_words` limit (default 100). That throw is
++// synchronous and uncaught, so a single deeply nested topic would crash the
++// broker. We mirror qlobber's level count here (levels === split('/').length)
++// to reject such topics before they reach qlobber. The '/' separator is the
++// mqemitter/aedes-persistence default and is not configurable through aedes.
++// Non-string topics have no level count; return 0 so the caller's own empty/
++// invalid-topic checks handle them instead of this throwing a TypeError.
++export function topicLevelCount (topic) {
++  if (typeof topic !== 'string') return 0
++  let levels = 1
++  for (let i = 0; i < topic.length; i++) {
++    if (topic.charCodeAt(i) === 47) levels++ // '/'
++  }
++  return levels
++}
++
++export function validateTopic (topic, message, maxTopicLevels) {
+   if (!topic || topic.length === 0) { // [MQTT-3.8.3-3]
+     return new Error('impossible to ' + message + ' to an empty topic')
+   }
+ 
++  // Reject deeply nested topics at the protocol boundary, before any
++  // persistence side-effect or qlobber call. See topicLevelCount above.
++  if (maxTopicLevels && topicLevelCount(topic) > maxTopicLevels) {
++    return new Error('topic has too many levels')
++  }
++
+   const end = topic.length - 1
+   const endMinus = end - 1
+   const slashInPreEnd = endMinus > 0 && topic.charCodeAt(endMinus) !== 47
+diff --git a/types/instance.d.ts b/types/instance.d.ts
+index bd72a1b..d10ac59 100644
+--- a/types/instance.d.ts
++++ b/types/instance.d.ts
+@@ -84,6 +84,7 @@ export interface AedesOptions {
+   keepaliveLimit?: number;
+   queueLimit?: number;
+   maxClientsIdLength?: number;
++  maxTopicLevels?: number; // default: 100, clamped to [1, 100]
+   decodeProtocol?: DecodeProtocolHandler;
+   trustProxy?: boolean;
+   trustedProxies?: string[];
