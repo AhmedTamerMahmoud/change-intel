@@ -15,7 +15,7 @@ changes keep the fast path, risky changes get targeted tests and a human reviewe
 | Model | the CI default, Gemma-4-31B + Qwen3.8-27B through OpenRouter (`OPENROUTER_API_KEY` repository secret, set by the repo owner; never in this repository) |
 | Human review | environment `security-review`, required reviewer: BRHM1 (add more reviewers in Settings → Environments) |
 | Nightly jobs | `security nightly full scan` and `security dependency fixes` are **disabled** until demo day (no unattended runs or model spend); enable them in the Actions tab to show them |
-| Slides | `Change-Intel-Demo.pptx`, 13 slides on the AppSec template, with speaker notes; shared outside this repository (company template, "Classification: Internal") |
+| Slides | `Change-Intel-Demo.pptx`, 15 slides on the AppSec template, with speaker notes; shared outside this repository (company template, "Classification: Internal") |
 
 ## 2. How it works
 
@@ -114,12 +114,52 @@ Merging #6 would also give the nightly dependency job something to fix (it then 
      **Approve** in the review step: the human stays in control.
    - Scene 3, **#6**: the dependency table in the comment: pyyaml reachable at `app.py:182`.
    - Scene 4, **#8** next to **#7**: the merge-check section of the comment.
-3. **Slides 7-12** (5 min): demo results, beyond one PR, results on unseen code (all four hidden sets, misses included),
-   time and cost, limits, next steps and the ask.
+3. **Slides 7-10** (4 min): demo results, beyond one PR, **how we know it works on new code** (the proof, and rules
+   alone vs rules + AI), results on unseen code (all four hidden sets, misses included).
+4. **Slide 11, the live challenge** (3 min): management picks a fresh fix, the agent assesses it live (section 5).
+5. **Slides 12-14** (2 min): time and cost, limits, next steps and the ask.
 
 Present from the PR pages and the PR comments, not the job logs: GitHub hides a run's logs while it waits for approval.
 
-## 5. Process before and after
+## 5. Live challenge: a fix nobody has seen
+
+The strongest proof that the engine works on data it was not tuned on: management picks a security fix published in the
+last few days, from a project the benchmark never used, and the engine assesses it live. Script:
+`change-intel/demo/live_challenge.py` (not the benchmark; nothing is tuned on what it shows).
+
+**The morning of the demo** (from `change-intel/`, list only, free):
+
+```bash
+uv run python demo/live_challenge.py candidates --days 5 --limit 10
+```
+
+It lists reviewed GitHub advisories from OSV published in the last N days that link a fix commit on github.com, from
+projects in no benchmark split, with at most 400 changed code lines. Do not run the engine on them before the meeting:
+they must stay unseen. Put the list on screen.
+
+**In the meeting**, for the advisory management picks (needs `OPENROUTER_API_KEY`; about $0.002 and 5-15 s per run):
+
+```bash
+uv run python demo/live_challenge.py run GHSA-xxxx-xxxx-xxxx
+```
+
+The engine gets **only the fix commit's code diff** (test and doc files dropped): no advisory title, no commit message,
+no PR text, so it cannot read the answer. It prints the risk, change type, security areas, explanation with file:line,
+the tests it would add, time and cost, and only then reveals the advisory (summary, severity, CWE) for comparison.
+
+**Rehearsal, 24 Nov** (advisories published 23-24 Nov, not reused on the day): 3 of 4 caught.
+
+| Advisory | Engine (from the code only) | Advisory |
+|---|---|---|
+| GHSA-2r3w-c2vx-fv5g, Xen Orchestra | **high**, authentication, review: "an attacker could provide an empty object instead of a string for the token" | critical, "Empty-object login token", CWE-287 |
+| GHSA-j44m-77cc-p3cc, AVideo | medium, input_handling | OS command injection, CWE-78 |
+| GHSA-9x82-4j54-863h, isomorphic-git | medium, input_handling | unbounded memory allocation (DoS), CWE-400 |
+| GHSA-mqwm-5m85-gmcv, Gradle | **none** (missed) | repositories not disabled, untrusted artifacts, CWE-494 |
+
+Frame it honestly before the first pick ("it catches about 9 in 10 on new code"), and take 2-3 picks so one miss does
+not define the demo. The miss above is the hard kind: a 7-line build-configuration fix.
+
+## 6. Process before and after
 
 **Before demo day**
 - Team members get write access to the demo repository (invited by the owner) and look through the 8 PRs.
@@ -134,7 +174,7 @@ Present from the PR pages and the PR comments, not the job logs: GitHub hides a 
 - Disable the nightly workflows again if they were enabled, or leave them disabled.
 - Record what management decided in CLAUDE.md section 6.
 
-## 6. Cost and safety notes
+## 7. Cost and safety notes
 
 - Only the assessment job calls the model: about $0.0015 per PR run (two models). Merge check, dependency check,
   nightly full scan and all added tests use no model.
