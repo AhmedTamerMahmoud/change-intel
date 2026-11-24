@@ -17,7 +17,73 @@ changes keep the fast path, risky changes get targeted tests and a human reviewe
 | Nightly jobs | `security nightly full scan` and `security dependency fixes` are **disabled** until demo day (no unattended runs or model spend); enable them in the Actions tab to show them |
 | Slides | `Change-Intel-Demo.pptx`, 13 slides on the AppSec template, with speaker notes; shared outside this repository (company template, "Classification: Internal") |
 
-## 2. The pull requests and what each one shows
+## 2. How it works
+
+### What triggers the agent
+
+The demo repository's `.github/workflows/security.yml` runs on every pull request event GitHub sends:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+```
+
+So the pipeline, agent included, starts when a PR is **opened**, **updated** (a new commit pushed to its branch), **reopened**
+or marked ready for review, and by hand with **Re-run all jobs** on the PR's Checks tab. Nobody calls the agent directly: it
+is part of the PR's normal checks, on a fresh GitHub runner. To trigger it on a brand-new change, push any commit to a PR
+branch (GitHub's web editor is enough).
+
+### The agent is one step that steers the later steps
+
+```
+PR opened / updated
+  |
+  +- plan          the base branch and the other open PRs
+  +- baseline      Semgrep + Trivy + Gitleaks: always, the agent cannot touch them
+  +- assess        THE AGENT: reads the PR's diff, calls the AI, the guard enforces "only add, never remove"
+  |                -> assessment.json: risk level + the extra tests this change needs
+  +- merge-check   this PR against main and against up to 5 other open PRs (rules, no AI)
+  +- dependencies  is a vulnerable library in this PR really called by the code? (rules, no AI)
+  +- comment       the PR comment: risk, explanation with file:line, chosen tests
+  +- added-tests   only the tests the agent chose (the app is started when a test needs it)
+  +- human-review  only at high risk: waits until a reviewer approves
+  +- gate          the final green / red check that decides whether the PR can merge
+```
+
+The agent is the pipeline's **decision point**: the pipeline is no longer fixed, the agent shapes it per change. For #1 it
+said "none, no extra tests" and the run stayed short; for #3 it said "high, add the two-user and session tests" and the run
+grew those jobs and stopped for review.
+
+### What the agent evaluates, and what it does not
+
+| It reads | It does not read |
+|---|---|
+| the PR's diff: lines added and removed | the pipeline run itself, or other jobs' results |
+| facts about the change: files, languages, libraries, routes | its own output or performance |
+| the rule signals (e.g. "a login check was removed at `app.py:162`") | |
+
+It decides once, before the extra tests run, and never sees whether they pass: that is the gate's job. It evaluates the
+**code change**, not the pipeline that runs it.
+
+When a PR changes the pipeline's own files (`.github/workflows/...`), the agent assesses that like any other change (area
+CI/CD pipeline; actionlint and zizmor are added). Even then the PR cannot change how it is judged: the engine and the guard
+come from the demo repository's `main`, not from the PR, and the guard only lets the AI add tests or raise risk.
+
+### Why 8 pull requests
+
+They are not real development work: `setup_demo_repo.py` made each branch from a prepared patch, and **each PR is one
+scenario that shows one capability**: #1 safe changes stay fast; #2 dependency changes get dependency scans; #3 a real
+security bug is caught *and proven* (the two-user test logs in as another user and deletes someone else's note); #4
+container changes get container scans; #5 new routes get API scanning; #6 a vulnerable library is checked for whether its
+vulnerable code is really used; #7 + #8 a bug that exists only when two PRs combine. Together they show the whole range:
+the agent doing nothing when nothing is needed, and the right extra test when something is.
+
+**#7 and #8 must be open at the same time.** #7 adds CSRF protection to every write route; #8, written in parallel, adds a
+new write route without it. Each is fine alone and git sees no conflict, but merged together the new route is unprotected.
+The merge check compares a PR with the other *open* PRs, so both stay open until the demo.
+
+## 3. The pull requests and what each one shows
 
 Rehearsal on GitHub, 24 Nov 2026, all 8 PRs opened at once. Model cost of the whole round: **$0.012** (8 assessments,
 summed from each run's `meta.json`).
@@ -38,7 +104,7 @@ Unplanned extra: the merge check also found that #6's new `import_notes` route w
 **Do not approve or merge any PR before the demo**: #3, #6, #7 and #8 wait at "human review" for the live approval click.
 Merging #6 would also give the nightly dependency job something to fix (it then calls the model every night).
 
-## 3. Running order on the day (about 20 minutes)
+## 4. Running order on the day (about 20 minutes)
 
 1. **Slides 1-5** (5 min): problem, how it works, the safety rule, team.
 2. **Slide 6, then GitHub** (10 min), with the PR pages open in tabs beforehand:
@@ -53,7 +119,7 @@ Merging #6 would also give the nightly dependency job something to fix (it then 
 
 Present from the PR pages and the PR comments, not the job logs: GitHub hides a run's logs while it waits for approval.
 
-## 4. Process before and after
+## 5. Process before and after
 
 **Before demo day**
 - Team members get write access to the demo repository (invited by the owner) and look through the 8 PRs.
@@ -68,7 +134,7 @@ Present from the PR pages and the PR comments, not the job logs: GitHub hides a 
 - Disable the nightly workflows again if they were enabled, or leave them disabled.
 - Record what management decided in CLAUDE.md section 6.
 
-## 5. Cost and safety notes
+## 6. Cost and safety notes
 
 - Only the assessment job calls the model: about $0.0015 per PR run (two models). Merge check, dependency check,
   nightly full scan and all added tests use no model.
