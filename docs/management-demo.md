@@ -181,3 +181,102 @@ not define the demo. The miss above is the hard kind: a 7-line build-configurati
 - The nightly dependency job calls the model only when `main` has a reachable vulnerable dependency (after #6 merges).
 - The repository is public on purpose: the app is a toy with planted bugs; the only secret-looking string is AWS's
   published example key, used as a test case in `rules/content.toml`.
+
+## 8. Practise, roll back, rebuild
+
+Practise freely before the real demo: almost nothing breaks it, and the whole demo repository can be rebuilt in about
+10 minutes for about $0.01 of model credit. **The one rule: never merge a demo PR.**
+
+### What practising can and cannot break
+
+| Action while practising | Breaks the demo? | What to do |
+|---|---|---|
+| Open PRs, read comments, click around | no | nothing |
+| *Re-run all jobs* | no (about $0.002 per run) | nothing |
+| *Approve* the review step | no: approval does not change code, and a later re-run waits for approval again | nothing |
+| Close a PR | yes, for that scene | reopen it: `gh pr reopen <N> --repo BRHM1/change-intel-demo` |
+| Push a commit to a PR branch | the PR now shows that commit's result | roll the branch back (below) |
+| Delete a PR branch | yes, the PR closes | the PR page's *Restore branch* button, then reopen the PR |
+| **Merge a PR** | **yes**: `main` changes, other PRs' results change (merging #7 changes #8's merge check), and a merged PR cannot be reopened | roll back `main` and rebuild that PR, or rebuild everything (below) |
+| Enable a nightly workflow | no, but it runs every night (the dependency job may spend credit) | Actions tab → the workflow → *Disable workflow* |
+| OpenRouter slow or out of credit | the assessment falls back to the rules only (weaker comment), or a run is slow | *Re-run all jobs* later; on the day, use the recorded video |
+
+### Roll back to the original state
+
+The demo repository as built on 24 Nov 2026 (`main` of `change-intel` at 3b89e37). After a rebuild these IDs change:
+record the new ones with `gh api repos/BRHM1/change-intel-demo/branches --jq '.[] | "\(.name) \(.commit.sha)"'`.
+
+| Branch | Original commit |
+|---|---|
+| `main` | `5944399044fcfad80a05976b2e869148efe94e7c` |
+| `demo/01-benign` (#1) | `773a3a347acc46549c63dec92704b6c81aa7b631` |
+| `demo/02-dependency-bump` (#2) | `6dbb7b37fa2ded369ec818a93cf723a3a47a5976` |
+| `demo/03-authz-removal` (#3) | `2bcd3ded387777c3212da5d347b41f3a07e5ee6a` |
+| `demo/04-dockerfile-change` (#4) | `b673abafd1ccc36de79dd0cb3265c777cbcc8d2a` |
+| `demo/05-new-endpoint` (#5) | `7372d1e6d5a63f5bc43396625c3a6a70084833eb` |
+| `demo/06-yaml-import` (#6) | `2c6c3a4262ec1fdd05710b44e708ae8abec8a457` |
+| `demo/08-csrf-rollout` (#7) | `30ee9105a86d566cbb4c0a351667462935ec1ee7` |
+| `demo/07-duplicate-note` (#8) | `2f40c859420322031d8eab6623511da5d288748e` |
+
+From a clone of the demo repository (`gh repo clone BRHM1/change-intel-demo`; every original commit is still in it):
+
+- **A PR branch got an extra commit:** put the branch back; the PR reruns its checks by itself.
+  ```bash
+  git push --force origin 2bcd3ded387777c3212da5d347b41f3a07e5ee6a:refs/heads/demo/03-authz-removal
+  ```
+- **A PR was merged into `main`:** put `main` back, then rerun the other open PRs so their merge check sees the old `main`
+  (*Re-run all jobs* on each). The merged PR itself cannot be reopened: open it again from its branch
+  (`gh pr create --repo BRHM1/change-intel-demo --base main --head <branch> --fill`). It gets a new number, so if it was a
+  demo scene (#1, #3, #6, #7, #8) and the slides' numbers matter, **rebuild everything** instead.
+  ```bash
+  git push --force origin 5944399044fcfad80a05976b2e869148efe94e7c:refs/heads/main
+  ```
+  If GitHub refuses the force push, a branch protection rule is on: Settings → Branches → edit the rule → *Allow force
+  pushes*, push, then switch it off again.
+
+### Rebuild everything (about 10 minutes, about $0.012)
+
+Needs `git`, Python 3.11 or later, the GitHub CLI logged in as the repository owner (BRHM1), and the OpenRouter key in the
+owner's Windows user environment.
+
+1. **The engine:** a fresh clone of this repository on `main`.
+   ```bash
+   git clone https://github.com/AhmedTamerMahmoud/change-intel.git
+   cd change-intel
+   python change-intel/demo/setup_demo_repo.py ../change-intel-demo --vendor-engine --m3
+   ```
+2. **Delete the old demo repository** (one-time extra CLI permission first):
+   ```bash
+   gh auth refresh -h github.com -s delete_repo
+   gh repo delete BRHM1/change-intel-demo --yes
+   ```
+3. **Create it again, public, and push everything:**
+   ```bash
+   cd ../change-intel-demo
+   gh repo create BRHM1/change-intel-demo --public --source . --push
+   git push origin demo/01-benign demo/02-dependency-bump demo/03-authz-removal demo/04-dockerfile-change demo/05-new-endpoint demo/06-yaml-import demo/07-duplicate-note demo/08-csrf-rollout
+   ```
+4. **Settings** (PowerShell): the key as a repository secret (never printed), the owner as required reviewer, the
+   nightly workflows off.
+   ```powershell
+   [Environment]::GetEnvironmentVariable('OPENROUTER_API_KEY','User') | gh secret set OPENROUTER_API_KEY --repo BRHM1/change-intel-demo
+   $id = gh api user --jq .id; '{"reviewers":[{"type":"User","id":' + $id + '}],"prevent_self_review":false}' | gh api -X PUT repos/BRHM1/change-intel-demo/environments/security-review --input -
+   gh workflow disable security-nightly.yml --repo BRHM1/change-intel-demo; gh workflow disable security-depfix.yml --repo BRHM1/change-intel-demo
+   ```
+   Deleting a repository removes its collaborators: invite the team again (Settings → Collaborators, role *Write*), and
+   add them as reviewers of `security-review` if they should approve during the demo.
+5. **Open the PRs in this order**, so the numbers match the slides (#7 = CSRF rollout, #8 = duplicate route):
+   ```bash
+   for b in 01-benign 02-dependency-bump 03-authz-removal 04-dockerfile-change 05-new-endpoint 06-yaml-import 08-csrf-rollout 07-duplicate-note; do gh pr create --repo BRHM1/change-intel-demo --base main --head demo/$b --fill; done
+   ```
+6. **After about 5 minutes, check every PR against section 3** (#1 none and green; #3 high with the two-user test failing;
+   #6 critical with pyyaml reachable; #8 blocked by the merge check; #3, #6, #7, #8 waiting for review), then record the
+   new commit IDs as above.
+
+### The other pieces
+
+- **Slides:** a file, not rebuilt by any of this; keep a spare copy.
+- **Live challenge:** nothing to rebuild. Practise on any day's list; on demo day take a **fresh** list in the morning
+  (section 5) and do not run the engine on it before the meeting.
+- **Fallback:** record a screen video of one full walk-through after the last rehearsal; if GitHub or OpenRouter is slow
+  on the day, show the video and the already-finished PR pages.
