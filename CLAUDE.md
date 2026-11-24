@@ -613,6 +613,12 @@ fixes raised 35 of 42 runs); rules only 0.0 / 4.5 / 0.103 / 48.4 / 28.9. No seal
 Qwen3-235B (`qwen/qwen3-235b-a22b-2507`) was tried on dev and dropped: 29 of 107 cases fell back to the
 rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores are not a model measurement.
 
+**Management demo rehearsal (24 Nov, `Plan step: none (demo)`):** new public demo repository `BRHM1/change-intel-demo`
+(`setup_demo_repo.py --vendor-engine --m3`, `main` 3b89e37, default pair). All 8 PRs on GitHub as intended: #1 none (fast
+path), #3 high with the two-user test failing 4 of 11 checks (IDOR), #6 critical with pyyaml reachable at `app.py:182`, #8
+blocked by the merge check next to #7 (plus an unplanted finding: #6's import route vs #7). Model cost $0.012 for 8
+assessments. Nightly workflows disabled until demo day. Guide: `docs/management-demo.md`.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -638,6 +644,9 @@ done or recorded in section 6.
    three workflows and the app's tests; preview of the 7 open PRs with the model pair on 22 Nov in the runbook: 6 of 7 at the intended risk, all within one): the PR pipeline with the current code, the nightly depfix job (first real run of the
    `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
    public repo (or Enterprise), so the approval itself is not shown yet.
+   **Management demo (24 Nov):** a public demo repo, `BRHM1/change-intel-demo` (engine from `main` 3b89e37, all 8 PRs
+   rehearsed on GitHub with the default pair, $0.012, every PR as intended; the approval step works there). Running order,
+   process and expected results: [docs/management-demo.md](docs/management-demo.md).
 4. **Holdout scoring: done** (M3 and final, both 21 Nov; section 6). No holdout scoring is left: later changes can only be
    measured on dev.
    Improving the two missed holdout targets (category F1, test recall) needs a new plan step designed on dev only.

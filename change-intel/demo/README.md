@@ -3,6 +3,10 @@
 A tiny multi-user **Notes** app (Flask, `app/`) and five pull requests against it (`patches/`),
 used to show the whole pipeline: baseline scans → assessment → added tests → comment → review gate.
 
+**Live on GitHub:** the public demo repository [BRHM1/change-intel-demo](https://github.com/BRHM1/change-intel-demo) has all
+8 PRs open (24 Nov 2026). The management demo's running order, process and expected results are in
+[docs/management-demo.md](../../docs/management-demo.md).
+
 | Patch | Change | Assessment (`expected/`) | Added tests | Gate |
 |---|---|---|---|---|
 | `01-benign` | page title and empty-state text | `none`, not security relevant | none (baseline only) | passes after the baseline |
