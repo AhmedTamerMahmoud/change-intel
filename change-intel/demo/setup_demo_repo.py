@@ -88,18 +88,30 @@ README_VENDOR = """
 cannot change the engine or the test policy it is judged by).
 """
 
+README_IMAGE = """
+There is no copy of the engine here: the workflow takes it from its container image, pinned by digest
+(`engine-image` in `.github/workflows/security.yml`; see the engine repository's `docs/engine-image.md`). A PR
+cannot change the engine or the test policy it is judged by.
+"""
+
+IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
+
 
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", *GIT_ID, *args], cwd=cwd, check=True, text=True, capture_output=True).stdout.strip()
 
 
-def caller_yaml(engine_repo: str, engine_ref: str, app_url: str) -> str:
+def caller_yaml(engine_repo: str, engine_ref: str, app_url: str, image: str = "") -> str:
     text = (PROJECT / "ci" / "github" / "example-caller.yml").read_text(encoding="utf-8")
     repo = engine_repo or '""'
     ref = engine_ref or '""'
     text = re.sub(r"(?m)^(\s+engine-repository:).*$", lambda m: f"{m.group(1)} {repo}", text)
     text = re.sub(r"(?m)^(\s+engine-ref:).*$", lambda m: f"{m.group(1)} {ref}", text)
     text = re.sub(r'(?m)^(\s+app-url:).*$', lambda m: f'{m.group(1)} "{app_url}"', text)
+    if image:
+        text, n = re.subn(r"(?m)^(\s+)# engine-image:.*$", lambda m: f"{m.group(1)}engine-image: {image}", text)
+        if n != 1:
+            raise SystemExit("error: ci/github/example-caller.yml has no commented engine-image line")
     return text
 
 
@@ -134,14 +146,14 @@ def nightly_caller_yaml(app_url: str) -> str:
     return _set(text, "app-url", f'"{app_url}"')
 
 
-def install_workflows(dest: Path, engine_repo: str, engine_ref: str, app_url: str) -> None:
+def install_workflows(dest: Path, engine_repo: str, engine_ref: str, app_url: str, image: str = "") -> None:
     """The three reusable workflows and their callers: PR checks, nightly dependency fixes, nightly full scan."""
     wf = dest / ".github" / "workflows"
     wf.mkdir(parents=True, exist_ok=True)
     for name in WORKFLOWS:
         shutil.copyfile(PROJECT / "ci" / "github" / name, wf / name)
         to_lf(wf / name)
-    for name, text in (("security.yml", caller_yaml(engine_repo, engine_ref, app_url)),
+    for name, text in (("security.yml", caller_yaml(engine_repo, engine_ref, app_url, image)),
                        ("security-depfix.yml", depfix_caller_yaml(engine_repo, engine_ref)),
                        ("security-nightly.yml", nightly_caller_yaml(app_url))):
         (wf / name).write_text(text, encoding="utf-8", newline="\n")
@@ -183,19 +195,24 @@ def refresh(dest: Path, app_url: str) -> bool:
 
 
 def build(dest: Path, engine_repo: str, engine_ref: str, app_url: str, *, vendor: bool = False,
-          m3: bool = False) -> list[str]:
+          m3: bool = False, image: str = "") -> list[str]:
     if dest.exists() and any(dest.iterdir()):
         raise SystemExit(f"error: {dest} exists and is not empty")
-    if vendor:
-        engine_repo, engine_ref = "", ""     # this repository, its base branch as it is now
+    if image and vendor:
+        raise SystemExit("error: --engine-image and --vendor-engine exclude each other")
+    if image and not IMAGE_REF.fullmatch(image):
+        raise SystemExit("error: --engine-image must be pinned by digest: registry/name@sha256:<64 hex digits>")
+    if vendor or image:
+        engine_repo, engine_ref = "", ""     # vendored: this repository, its base branch now; image: not used
     elif not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", engine_repo):
         raise SystemExit("error: --engine-repository must look like owner/repo")
     if engine_ref and not re.fullmatch(r"[A-Za-z0-9_./-]+", engine_ref):
         raise SystemExit("error: bad --engine-ref")
     shutil.copytree(DEMO / "app", dest, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.db"))
-    install_workflows(dest, engine_repo, engine_ref, app_url)
-    readme = README + (README_M3 if m3 else "") + README_END + (README_VENDOR if vendor else "")
+    install_workflows(dest, engine_repo, engine_ref, app_url, image)
+    readme = (README + (README_M3 if m3 else "") + README_END + (README_VENDOR if vendor else "")
+              + (README_IMAGE if image else ""))
     (dest / "README.md").write_text(readme, encoding="utf-8", newline="\n")
     (dest / ".gitignore").write_text("__pycache__/\n*.pyc\n*.db\nreports/\n.env\n", encoding="utf-8", newline="\n")
     if vendor:
@@ -224,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--app-url", default="http://127.0.0.1:5000")
     ap.add_argument("--vendor-engine", action="store_true",
                     help="copy the engine into the demo repo (no token needed for a private engine repo)")
+    ap.add_argument("--engine-image", default="", metavar="REGISTRY/NAME@sha256:DIGEST",
+                    help="take the engine from this container image instead (no engine copy, no engine token)")
     ap.add_argument("--m3", action="store_true", help="add the merge-check and dependency-check PR branches")
     ap.add_argument("--refresh", action="store_true",
                     help="update the engine copy and workflows of an existing --vendor-engine demo repo (one commit "
@@ -234,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         print("committed an update" if refresh(dest, args.app_url) else "already up to date")
         return 0
     branches = build(dest, args.engine_repository, args.engine_ref, args.app_url, vendor=args.vendor_engine,
-                     m3=args.m3)
+                     m3=args.m3, image=args.engine_image)
     first = [b for b in branches if not b.endswith(("07-duplicate-note", "08-csrf-rollout"))]
     print(f"demo repository ready: {dest}")
     print("branches: main, " + ", ".join(branches))
@@ -243,7 +262,9 @@ def main(argv: list[str] | None = None) -> int:
     print("  gh repo create change-intel-demo --private --source . --push")
     print("  git push origin " + " ".join(branches))
     print("  # Settings -> Environments -> security-review -> add required reviewers")
-    if not args.vendor_engine:
+    if args.engine_image:
+        print("  # the image must be pullable: public, or Secrets -> ENGINE_TOKEN (read:packages for ghcr.io)")
+    elif not args.vendor_engine:
         print("  # Settings -> Secrets: ENGINE_TOKEN (read access to the engine repo, if private)")
     print("  # Optional secrets: OPENROUTER_API_KEY or ANTHROPIC_API_KEY (model assessment; without: rules only)")
     for b in first:

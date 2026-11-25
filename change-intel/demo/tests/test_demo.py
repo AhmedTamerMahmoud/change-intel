@@ -178,6 +178,25 @@ def test_setup_demo_repo_vendored_engine_and_m3(tmp_path):
         setup_demo_repo.refresh(tmp_path, "http://x")                  # not a vendored demo repo
 
 
+@needs_git
+def test_setup_demo_repo_engine_image(tmp_path):
+    """--engine-image: same app, PRs and workflows as --vendor-engine, the engine from a digest-pinned image."""
+    import setup_demo_repo
+    image = "ghcr.io/owner/change-intel@sha256:" + "a" * 64
+    dest = tmp_path / "demo-image"
+    branches = setup_demo_repo.build(dest, "ignored/with-image", "", "http://127.0.0.1:5000", m3=True, image=image)
+    assert len(branches) == 8 and branches[-1] == "demo/08-csrf-rollout"
+    caller = (dest / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    assert f"\n      engine-image: {image}\n" in caller and "# engine-image" not in caller
+    assert 'engine-repository: ""' in caller and 'engine-ref: ""' in caller
+    tracked = subprocess.run(["git", "ls-files"], cwd=dest, capture_output=True, text=True, check=True).stdout.split()
+    assert not [t for t in tracked if t.startswith("change-intel/")], "no engine copy"
+    assert "engine-image" in (dest / "README.md").read_text(encoding="utf-8")
+    for bad, kw in (("ghcr.io/owner/change-intel:latest", {}), (image, {"vendor": True})):
+        with pytest.raises(SystemExit):
+            setup_demo_repo.build(tmp_path / ("x" + str(len(kw))), "o/r", "", "http://x", image=bad, **kw)
+
+
 def test_setup_rejects_bad_inputs(tmp_path):
     import setup_demo_repo
     with pytest.raises(SystemExit):
