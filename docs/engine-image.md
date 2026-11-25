@@ -37,7 +37,18 @@ Checked on 25 Nov 2026 with the demo's pull requests, the engine running in the 
 scripts, on a Linux runner set-up with the same-path mounts: PR #3 assess `high` with the same added tests as the
 engine run directly; PR #8 vs PR #7 merge check `block`, `control_gap` (`duplicate_note` lacks `@csrf_protect`);
 PR #6 dependencies `pyyaml 5.3.1`, 2 advisories, reachable at `app.py:182`; one model run with the OpenRouter key
-passed into the container ($0.002). Not yet run on GitHub itself: the first published image is needed for that.
+passed into the container ($0.002).
+
+**On GitHub, 25 Nov 2026:** [BRHM1/change-intel-demo-image](https://github.com/BRHM1/change-intel-demo-image), the
+management demo rebuilt with `setup_demo_repo.py --m3 --engine-image ghcr.io/brhm1/change-intel@sha256:163fdb63…`
+(image from this branch, pushed by hand while the publish workflow is unmerged): same app, same 8 PR diffs (byte for
+byte), no `change-intel/` folder, every job took the engine from the image. Against the original demo
+(`BRHM1/change-intel-demo`, vendored engine): PRs #1, #3, #5, #7 identical in every field; the deterministic results
+(floor, merge-check findings incl. #6's import route vs #7, dependency review) identical on all 8. Differences: #4 high
+instead of medium, #6 one more area, #8 one optional test fewer (the models vary between runs: the first image run
+gave #4, #7 and #8 exactly as the original); #2 / #4 / #6 image scan finds CVE-2026-124851 (libzstd1, fixed upstream
+after the original rehearsal: the original would report it today). Found and fixed on the way: the copy out of the
+image lacked `README.md`, which `uv run --project` needs to build the copy (`sast_bandit`, `sca_new_packages`).
 
 ## Publishing
 
@@ -90,3 +101,6 @@ built with `--target full`): engine and scanners in one place.
   not on the next PR. Roll back by pinning the previous digest.
 - **The nightly workflows** (`change-intel-depfix.yml`, `change-intel-nightly.yml`) still check out the engine; they
   can take the same `engine-image` input in a follow-up.
+- **A PR's run uses its merge commit as GitHub last computed it.** After changing the pipeline on `main`, closing and
+  reopening a PR can still run the old file; read the PR (`gh api repos/<repo>/pulls/<n>`) until its
+  `merge_commit_sha` has the new file, then reopen, or push to the PR branch.

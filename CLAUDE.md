@@ -627,8 +627,13 @@ out of the image instead of checking out the engine, and assess / merge-check / 
 same-path mounts, `TMPDIR` on `$RUNNER_TEMP` (without it the merge check's temp report is lost), model keys to the assess
 container only. `.github/workflows/engine-image.yml` builds, tests and scans on PRs; on main / `v*` tags it pushes to
 `ghcr.io/<owner>/change-intel`, signs with cosign (keyless) and attaches a CycloneDX SBOM; cosign 3.1.4 pinned in
-`ci/tools.lock.toml`. Checked on a Linux same-path set-up with the demo PRs: #3 / #8 vs #7 / #6 give the demo's results;
-not yet run on GitHub (needs the first published image). Default unchanged (checkout). Guide: `docs/engine-image.md`.
+`ci/tools.lock.toml`. Checked on a Linux same-path set-up with the demo PRs: #3 / #8 vs #7 / #6 give the demo's results.
+**On GitHub (25 Nov):** second management demo `BRHM1/change-intel-demo-image` (`setup_demo_repo.py --engine-image`, image
+`ghcr.io/brhm1/change-intel@sha256:163fdb63…` from this branch, pushed by hand, public; same 8 PR diffs, no engine folder,
+same members invited): #1 / #3 / #5 / #7 identical to the original demo, deterministic results identical on all 8; #4 / #6 /
+#8 differ by model run-to-run variation; #2 / #4 / #6 image scan finds the new CVE-2026-124851 (libzstd1). Fixed on the
+way: `README.md` was not copied out of the image (`uv run --project` test helpers failed). Default unchanged (checkout).
+Guide: `docs/engine-image.md`.
 
 ## 7. Milestones
 
