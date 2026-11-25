@@ -181,6 +181,8 @@ def test_engine_image_replaces_every_engine_checkout():
         assert co["if"].replace("== ''", "") == img["if"].replace("!= ''", ""), job
         run = img["run"]
         assert 'docker cp "$cid:/opt/change-intel/$p"' in run and ".venv" not in run.split("for p in")[1], job
+        # some test runners `uv run --project` the copy: it must build, and pyproject.toml declares README.md
+        assert "for p in ci policy rules src pyproject.toml uv.lock README.md; do" in run, job
         assert "docker pull" in run and "--password-stdin" in run and "docker logout" in run, job
         assert set(img["env"]) == {"IMAGE", "ENGINE_DIR", "REGISTRY_TOKEN", "ACTOR"}, job
         assert img["env"]["REGISTRY_TOKEN"] == "${{ secrets.engine-token }}", job
