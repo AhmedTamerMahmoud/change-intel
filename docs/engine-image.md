@@ -1,0 +1,92 @@
+# Engine container image
+
+`change-intel/` builds into one container image, so a repository that uses the agent needs **no copy of the
+engine** and no checkout of this repository: the pipeline takes everything from the image, pinned by digest.
+
+## What is in it
+
+| Target | Size | Contents |
+|---|---|---|
+| `engine` (default) | about 250 MB | Python 3.12, git, the engine with its locked dependencies (`uv.lock`, incl. the Anthropic extra) in `/opt/change-intel/.venv`, `src/`, `rules/`, `policy/` and `ci/` (the pipeline scripts). Runs as user 10001. Entry point: `change-intel`. |
+| `full` | about 1.3 GB | `engine` plus every scanner of `ci/tools.lock.toml` at its pinned version and SHA-256 (Semgrep, Trivy, Gitleaks, OSV-Scanner, hadolint, kube-linter, actionlint, Checkov, Bandit, zizmor). For CI systems other than GitHub Actions. ZAP stays its own image. |
+
+Benchmark, tests, feature pack, live suite and demo are not in the image (`change-intel/.dockerignore` is
+deny-by-default). Base images are pinned by digest in `change-intel/Dockerfile`.
+
+## How the PR pipeline uses it
+
+Set the `engine-image` input of `ci/github/change-intel.yml` (the caller in `ci/github/example-caller.yml` shows
+it). Then, in every job that used to check out the engine:
+
+1. **Take the engine from the image:** `docker pull` the pinned digest (logging in to its registry with the
+   `engine-token` secret when one is given), and copy `ci/`, `policy/`, `rules/` and `src/` out of it. The pipeline
+   scripts (matrix, gate, test runner, comment) run from that copy, exactly as from a checkout.
+2. **Run the engine inside the image:** `assess`, `merge-check` and `reach` go through the scripts'
+   `--engine-cmd` option as `docker run --rm -u <runner user> -v $GITHUB_WORKSPACE:$GITHUB_WORKSPACE
+   -v $RUNNER_TEMP:$RUNNER_TEMP -w $PWD <image>`: the same paths inside and outside (the scripts pass absolute
+   paths), files written as the runner's user, `TMPDIR` on the mounted temp folder. Only the assess container
+   gets the model keys (`-e ANTHROPIC_API_KEY -e OPENROUTER_API_KEY`); no container gets the Docker socket or
+   host networking.
+3. **Tests run as before:** baseline and added tests still run on the runner (they start the app, ZAP and image
+   builds need the runner's Docker), with tools from `ci/install_tools.py`.
+
+The plan job refuses an image that is not pinned by digest (`registry/name@sha256:<64 hex>`): a tag can be moved
+after review, a digest names exactly one engine.
+
+Checked on 25 Nov 2026 with the demo's pull requests, the engine running in the image through the pipeline's own
+scripts, on a Linux runner set-up with the same-path mounts: PR #3 assess `high` with the same added tests as the
+engine run directly; PR #8 vs PR #7 merge check `block`, `control_gap` (`duplicate_note` lacks `@csrf_protect`);
+PR #6 dependencies `pyyaml 5.3.1`, 2 advisories, reachable at `app.py:182`; one model run with the OpenRouter key
+passed into the container ($0.002). Not yet run on GitHub itself: the first published image is needed for that.
+
+## Publishing
+
+`.github/workflows/engine-image.yml`:
+
+- **pull requests** that touch the image's inputs: build, test (a rules-only assessment of a benchmark case, the
+  CI scripts inside the image, no development files) and scan (Trivy, HIGH/CRITICAL, report only);
+- **main and `v*` tags**: the same, then push to `ghcr.io/<owner>/change-intel` (tags `sha-<12>`, `main`, `vX.Y.Z`),
+  sign the digest with cosign (keyless, GitHub's OIDC identity) and attach a CycloneDX SBOM as an attestation.
+  The job summary prints the line to paste: `engine-image: ghcr.io/<owner>/change-intel@sha256:...`.
+
+No third-party setup actions: Docker is on the runner; Trivy and cosign come from `ci/install_tools.py` with their
+SHA-256 checked (`ci/tools.lock.toml`).
+
+Verify a published image before you pin it:
+
+```bash
+cosign verify ghcr.io/<owner>/change-intel@sha256:<digest> \
+  --certificate-identity-regexp 'https://github.com/<owner>/change-intel/.github/workflows/engine-image.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+## Use it elsewhere
+
+```bash
+docker build -t change-intel change-intel/                    # or pull the published image
+docker run --rm -v "$PWD:/src" -w /src change-intel assess --repo . --base origin/main --head HEAD --text
+docker run --rm -v "$PWD:/src" -w /src change-intel reach --repo . --all
+docker run --rm -e OPENROUTER_API_KEY -v "$PWD:/src" -w /src change-intel assess --repo . --base origin/main \
+  --head HEAD --model openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b
+```
+
+On GitLab CI or Jenkins, the `full` image can be the job image itself (`image: .../change-intel:<digest>-full`
+built with `--target full`): engine and scanners in one place.
+
+## Limits
+
+- **The pipeline file still lives in the target repository** (`.github/workflows/change-intel.yml` plus the small
+  caller), unless it is called from this repository (`uses: owner/change-intel/.github/workflows/...@sha`), which
+  GitHub allows only within one organization (or one account) with access turned on. Org-level required
+  workflows / rulesets remove even the caller.
+- **Linux runners with Docker** only (GitHub-hosted `ubuntu-*` have it). Without `engine-image` the pipeline works
+  as before, on any runner.
+- **`merge-test-command` runs inside the engine image** in image mode, where the project's own dependencies are
+  not installed. Leave it empty with `engine-image`, or install what it needs inside the command.
+- **Each job pulls the image** (about 250 MB; a few seconds on GitHub-hosted runners). Self-hosted runners keep it.
+- **A private image needs a pull token** (`engine-token`): the token problem moves from the engine repository to
+  the registry; an internal company registry solves it.
+- **Updates are releases:** a rule or prompt change reaches a repository when its `engine-image` digest is bumped,
+  not on the next PR. Roll back by pinning the previous digest.
+- **The nightly workflows** (`change-intel-depfix.yml`, `change-intel-nightly.yml`) still check out the engine; they
+  can take the same `engine-image` input in a follow-up.

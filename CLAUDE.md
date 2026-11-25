@@ -77,6 +77,7 @@ change-intel/
   policy/measured_minutes.toml  measured runtime per test on GitHub (plan step 5.1; ci/measure/durations.py writes it)
   ci/                         GitHub Actions templates (PR pipeline, nightly depfix, nightly full scan), gate/guard
                               scripts, two-user authz tester, measure/ (runtime measurement)
+  Dockerfile, .dockerignore   engine container image (docs/engine-image.md); the PR pipeline's `engine-image` input
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
   benchmark/                  220 labelled cases, scorer (`--rescore`), labelling guide, not_needed.py (5.2), results/
   feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
@@ -618,6 +619,16 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 path), #3 high with the two-user test failing 4 of 11 checks (IDOR), #6 critical with pyyaml reachable at `app.py:182`, #8
 blocked by the merge check next to #7 (plus an unplanted finding: #6's import route vs #7). Model cost $0.012 for 8
 assessments. Nightly workflows disabled until demo day. Guide: `docs/management-demo.md`.
+
+**Engine container image (25 Nov, `Plan step: none (packaging / CI)`; team to review):** `change-intel/Dockerfile` builds
+the engine (about 250 MB, non-root, base images pinned by digest; `--target full` adds the pinned scanners, about 1.3 GB).
+The PR pipeline takes a new `engine-image` input (digest-pinned only): every job copies `ci/`, `policy/`, `rules/`, `src/`
+out of the image instead of checking out the engine, and assess / merge-check / reach run inside it via `--engine-cmd`,
+same-path mounts, `TMPDIR` on `$RUNNER_TEMP` (without it the merge check's temp report is lost), model keys to the assess
+container only. `.github/workflows/engine-image.yml` builds, tests and scans on PRs; on main / `v*` tags it pushes to
+`ghcr.io/<owner>/change-intel`, signs with cosign (keyless) and attaches a CycloneDX SBOM; cosign 3.1.4 pinned in
+`ci/tools.lock.toml`. Checked on a Linux same-path set-up with the demo PRs: #3 / #8 vs #7 / #6 give the demo's results;
+not yet run on GitHub (needs the first published image). Default unchanged (checkout). Guide: `docs/engine-image.md`.
 
 ## 7. Milestones
 
