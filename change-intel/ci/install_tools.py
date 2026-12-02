@@ -115,6 +115,8 @@ def install_docker(name: str, spec: dict, runner=subprocess.run) -> None:
 
 
 def tools_for_tests(test_ids: list[str], catalogue: str | None = None) -> list[str]:
+    if not test_ids:  # tools named directly need no catalogue (the image publish job checks out ci/ only)
+        return []
     cat = load_catalogue(catalogue)
     out: list[str] = []
     for tid in test_ids:

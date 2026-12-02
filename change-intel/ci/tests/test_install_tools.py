@@ -129,6 +129,14 @@ def test_cli_nothing_to_install_writes_path(tmp_path, capsys):
     assert gh_path.read_text().strip().endswith("d")
 
 
+def test_named_tools_need_no_catalogue(tmp_path, capsys):
+    # engine-image.yml publish job: sparse checkout of ci/ only, so policy/tests.toml is absent
+    missing = str(tmp_path / "no-such-catalogue.toml")
+    assert it.tools_for_tests([], missing) == []
+    assert it.main(["--dest", str(tmp_path / "d"), "--catalogue", missing, "not-a-tool"]) == 1
+    assert "not in tools.lock.toml" in capsys.readouterr().err
+
+
 def test_cli_list(capsys):
     assert it.main(["--list"]) == 0
     assert "trivy" in capsys.readouterr().out
