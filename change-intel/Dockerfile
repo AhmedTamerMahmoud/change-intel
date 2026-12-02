@@ -1,0 +1,67 @@
+# change-intel engine as a container image: the target repository needs no copy of the engine.
+#
+#   docker build -t change-intel change-intel/                     # engine only (the default)
+#   docker build -t change-intel:full --target full change-intel/  # + the pinned scanners of ci/tools.lock.toml
+#
+#   docker run --rm -v "$PWD:/src" -w /src change-intel assess --repo . --base main --head HEAD --text
+#
+# The engine reads rules/ and policy/ next to its source (config.PROJECT_DIR), so the source tree is kept as it
+# is under /opt/change-intel and installed editable into /opt/change-intel/.venv (same path in every stage, the
+# venv is not relocatable); ci/ (the pipeline scripts) is included so a pipeline can take everything from the
+# image. Base images are pinned by digest: update them on purpose (docker buildx imagetools inspect <image>:<tag>)
+# and let .github/workflows/engine-image.yml rebuild, test and scan.
+
+ARG PYTHON_IMAGE=python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f
+
+FROM ${UV_IMAGE} AS uv
+
+# ------------------------------------------------------------------------------------------------ build
+FROM ${PYTHON_IMAGE} AS build
+COPY --from=uv /uv /usr/local/bin/
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+WORKDIR /opt/change-intel
+# dependencies first (cached while only the source changes); anthropic extra so every --model works
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --extra anthropic --no-install-project
+COPY src ./src
+COPY rules ./rules
+COPY policy ./policy
+COPY ci ./ci
+RUN uv sync --frozen --no-dev --extra anthropic
+
+# ------------------------------------------------------------------------------------------------ engine
+FROM ${PYTHON_IMAGE} AS engine
+# git: diffs, merge-tree and worktrees; ca-certificates: model API, OSV, registries, GitHub
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ # repositories are mounted from the host and owned by another user: git must still read them
+ && git config --system --add safe.directory '*' \
+ && useradd --uid 10001 --home-dir /home/change-intel --create-home change-intel
+COPY --from=build /opt/change-intel /opt/change-intel
+ENV PATH=/opt/change-intel/.venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    CHANGE_INTEL_ENGINE_DIR=/opt/change-intel
+WORKDIR /opt/change-intel
+USER 10001
+ENTRYPOINT ["change-intel"]
+CMD ["--help"]
+
+# ------------------------------------------------------------------------------------------------ full
+# + the scanners the catalogue runs, at the versions (and SHA-256) of ci/tools.lock.toml. ZAP is a container of
+# its own (kind = "docker"): run it next to this one.
+FROM engine AS full
+USER root
+COPY --from=uv /uv /usr/local/bin/
+ENV UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/opt/tools UV_PYTHON_DOWNLOADS=never
+RUN mkdir -p /opt/tools \
+ && python ci/install_tools.py --dest /opt/tools \
+      gitleaks trivy osv-scanner hadolint kube-linter actionlint semgrep checkov bandit zizmor \
+ && rm -rf /root/.cache
+ENV PATH=/opt/tools:$PATH
+USER 10001
+
+# ------------------------------------------------------------------------------------------------ default
+# a plain `docker build` builds the last stage: keep it the slim engine
+FROM engine AS default

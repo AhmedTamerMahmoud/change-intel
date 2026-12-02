@@ -167,6 +167,60 @@ def test_engine_comes_from_a_trusted_ref():
     assert 'ref="${IN_REF:-$tip}"' in plan
 
 
+ENGINE_JOBS = ["plan", "baseline", "assess", "merge-check", "dependencies", "added-tests", "gate"]
+
+
+def test_engine_image_replaces_every_engine_checkout():
+    """engine-image: every job that checks out the engine takes it from the image instead, never both."""
+    for job in ENGINE_JOBS:
+        names = [s.get("name") for s in steps(job)]
+        i = names.index("Check out the engine (trusted ref)")
+        assert names[i + 1] == "Take the engine from the image (trusted)", job
+        co, img = steps(job)[i], steps(job)[i + 1]
+        assert "engine_image == ''" in co["if"] and "engine_image != ''" in img["if"], job
+        assert co["if"].replace("== ''", "") == img["if"].replace("!= ''", ""), job
+        run = img["run"]
+        assert 'docker cp "$cid:/opt/change-intel/$p"' in run and ".venv" not in run.split("for p in")[1], job
+        # some test runners `uv run --project` the copy: it must build, and pyproject.toml declares README.md
+        assert "for p in ci policy rules src pyproject.toml uv.lock README.md; do" in run, job
+        assert "docker pull" in run and "--password-stdin" in run and "docker logout" in run, job
+        assert set(img["env"]) == {"IMAGE", "ENGINE_DIR", "REGISTRY_TOKEN", "ACTOR"}, job
+        assert img["env"]["REGISTRY_TOKEN"] == "${{ secrets.engine-token }}", job
+    assert sum(s.get("name") == "Take the engine from the image (trusted)" for _, s in all_steps()) == len(ENGINE_JOBS)
+
+
+def test_engine_runs_inside_the_image_with_keys_only_in_assess():
+    runs = {"assess": "change-intel assess", "merge-check": "change-intel merge-check",
+            "dependencies": "change-intel reach (dependencies with advisories)"}
+    for job, step_name in runs.items():
+        s = next(x for x in steps(job) if x.get("name") == step_name)
+        assert s["env"]["IMAGE"] == "${{ needs.plan.outputs.engine_image }}", job
+        run = s["run"]
+        assert "--engine-cmd" in run and 'if [ -n "$IMAGE" ]' in run, job
+        # same paths inside the container: the scripts pass absolute paths and temp files
+        assert "-v '$GITHUB_WORKSPACE:$GITHUB_WORKSPACE'" in run and "-v '$RUNNER_TEMP:$RUNNER_TEMP'" in run, job
+        assert "-w '$PWD'" in run and 'export TMPDIR="$RUNNER_TEMP"' in run, job
+        assert "-u $(id -u):$(id -g)" in run, job           # files it writes belong to the runner user
+        has_keys = "-e OPENROUTER_API_KEY" in run or "-e ANTHROPIC_API_KEY" in run
+        assert has_keys is (job == "assess"), job
+        assert "--network host" not in run and "docker.sock" not in run, job
+
+
+def test_dockerfile_is_pinned_slim_and_non_root():
+    df = (CI_DIR.parent / "Dockerfile").read_text(encoding="utf-8")
+    for image in re.findall(r"^ARG \w+_IMAGE=(\S+)", df, re.M):
+        assert re.search(r"@sha256:[0-9a-f]{64}$", image), image
+    stages = re.findall(r"^FROM (\S+) AS (\w+)", df, re.M)
+    assert stages[-1] == ("engine", "default"), "a plain docker build must give the slim engine"
+    engine = df.split("AS engine")[1].split("AS full")[0]
+    assert "USER 10001" in engine and "/uv" not in engine, "engine stage: non-root, no build tools"
+    assert 'ENTRYPOINT ["change-intel"]' in engine
+    ignore = (CI_DIR.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "**" in ignore, "the build context is deny-by-default"
+    allowed = {ln[1:].rstrip("/") for ln in ignore if ln.startswith("!")}
+    assert allowed == {"pyproject.toml", "uv.lock", "README.md", "src", "rules", "policy", "ci"}, allowed
+
+
 def test_change_checkouts_use_the_head_sha():
     for name, s in all_steps():
         if s.get("name") == "Check out the change":
@@ -278,6 +332,14 @@ esac
     ({"IN_PATH": "../x"}, False, "bad engine-path"),
     ({"IN_REF": "main;id"}, False, "bad engine-ref"),
     ({"IN_REPO": "o/r x"}, False, "bad engine-repository"),
+    # engine-image: only a digest names one engine (a tag can be moved after review)
+    ({"IN_IMAGE": "ghcr.io/o/change-intel@sha256:" + "a" * 64}, True,
+     "engine_image=ghcr.io/o/change-intel@sha256:" + "a" * 64),
+    ({"IN_IMAGE": "ghcr.io/o/change-intel:v1@sha256:" + "a" * 64}, True, "engine_image=ghcr.io/o/change-intel:v1@sha256:"),
+    ({"IN_IMAGE": "ghcr.io/o/change-intel:latest"}, False, "pinned by digest"),
+    ({"IN_IMAGE": "ghcr.io/o/x@sha256:" + "a" * 63}, False, "pinned by digest"),
+    ({"IN_IMAGE": "ghcr.io/o/x@sha256:" + "a" * 64 + ";id"}, False, "pinned by digest"),
+    ({}, True, "engine_image=\n"),
 ])
 def test_plan_script(tmp_path, env, ok, expect):
     """Found on the demo repository: the event's base.sha stays where the PR was opened, so the plan reads the

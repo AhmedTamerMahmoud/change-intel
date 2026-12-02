@@ -21,6 +21,9 @@
 #     secrets, so they run rules-only (`model: none`) and cannot post comments;
 #   * the engine, the catalogue and these scripts come from a trusted ref (the base branch as it is now, or
 #     a pinned engine repo/ref), never from the PR head, so a PR cannot weaken its own policy;
+#   * or, with `engine-image`, from a container image pinned by digest (change-intel/Dockerfile): the scripts are
+#     copied out of the image and the engine itself runs inside it, so the target repository holds no engine copy
+#     and needs no engine checkout (docs/engine-image.md);
 #   * permissions: {} at the top, each job asks for the least it needs; every checkout has
 #     persist-credentials: false; every action is pinned to a full commit SHA;
 #   * no ${{ }} expression is expanded inside a shell script: values go through env variables;
@@ -43,6 +46,10 @@ on:
         description: "Folder of the engine inside engine-repository."
         type: string
         default: "change-intel"
+      engine-image:
+        description: "Engine container image pinned by digest (registry/name@sha256:...). When set, the engine and its CI scripts come from this image instead of engine-repository / engine-ref."
+        type: string
+        default: ""
       model:
         description: "Model when no Anthropic key is available: none (rules only) or an Ollama model name."
         type: string
@@ -103,7 +110,7 @@ on:
         description: "Optional. Enables an OpenRouter model (openrouter-model) when there is no Anthropic key."
         required: false
       engine-token:
-        description: "Optional. Read token for engine-repository when it is private."
+        description: "Optional. Read token for engine-repository when it is private, or pull token for the engine-image registry (e.g. a read:packages token for a private ghcr.io image)."
         required: false
     outputs:
       risk:
@@ -129,6 +136,7 @@ jobs:
       engine_repo: ${{ steps.refs.outputs.engine_repo }}
       engine_ref: ${{ steps.refs.outputs.engine_ref }}
       engine_dir: ${{ steps.refs.outputs.engine_dir }}
+      engine_image: ${{ steps.refs.outputs.engine_image }}
       baseline: ${{ steps.baseline.outputs.matrix }}
     steps:
       # base_tip = the base branch now: the first parent of GitHub's test merge commit (github.sha), whose second
@@ -146,6 +154,7 @@ jobs:
           IN_REPO: ${{ inputs.engine-repository }}
           IN_REF: ${{ inputs.engine-ref }}
           IN_PATH: ${{ inputs.engine-path }}
+          IN_IMAGE: ${{ inputs.engine-image }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -166,6 +175,12 @@ jobs:
           [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "::error::bad engine-repository"; exit 1; }
           [[ "$ref" =~ ^[A-Za-z0-9_./-]*$ ]] || { echo "::error::bad engine-ref"; exit 1; }
           [[ "$IN_PATH" =~ ^[A-Za-z0-9_./-]+$ && "$IN_PATH" != *..* ]] || { echo "::error::bad engine-path"; exit 1; }
+          # an image tag can be moved after review; only a digest names exactly one engine
+          image="${IN_IMAGE:-}"
+          if [ -n "$image" ] && ! [[ "$image" =~ ^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::engine-image must be pinned by digest: registry/name@sha256:<64 hex digits>"
+            exit 1
+          fi
           echo "base branch now $tip, branched off at $base, head $PR_HEAD"
           {
             echo "base=$base"
@@ -174,8 +189,10 @@ jobs:
             echo "engine_repo=$repo"
             echo "engine_ref=$ref"
             echo "engine_dir=engine/$IN_PATH"
+            echo "engine_image=$image"
           } >> "$GITHUB_OUTPUT"
       - name: Check out the engine (trusted ref)
+        if: steps.refs.outputs.engine_image == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ steps.refs.outputs.engine_repo }}
@@ -184,6 +201,25 @@ jobs:
           path: engine
           sparse-checkout: ${{ inputs.engine-path }}
           persist-credentials: false
+      - name: Take the engine from the image (trusted)
+        if: steps.refs.outputs.engine_image != ''
+        env:
+          IMAGE: ${{ steps.refs.outputs.engine_image }}
+          ENGINE_DIR: ${{ steps.refs.outputs.engine_dir }}
+          REGISTRY_TOKEN: ${{ secrets.engine-token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          host="${IMAGE%%/*}"
+          case "$host" in *.*|*:*|localhost) ;; *) host=docker.io ;; esac
+          if [ -n "$REGISTRY_TOKEN" ]; then printf '%s' "$REGISTRY_TOKEN" | docker login "$host" -u "$ACTOR" --password-stdin; fi
+          docker pull -q "$IMAGE"
+          if [ -n "$REGISTRY_TOKEN" ]; then docker logout "$host"; fi
+          cid=$(docker create "$IMAGE")
+          mkdir -p "$ENGINE_DIR"
+          # what the pipeline scripts read; the engine itself runs inside the image (no .venv on the runner)
+          for p in ci policy rules src pyproject.toml uv.lock README.md; do docker cp "$cid:/opt/change-intel/$p" "$ENGINE_DIR/$p"; done
+          docker rm "$cid" > /dev/null
       - name: Baseline matrix
         id: baseline
         env:
@@ -209,6 +245,7 @@ jobs:
           fetch-depth: ${{ matrix.fetch_depth }}
           persist-credentials: false
       - name: Check out the engine (trusted ref)
+        if: needs.plan.outputs.engine_image == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.plan.outputs.engine_repo }}
@@ -217,6 +254,25 @@ jobs:
           path: engine
           sparse-checkout: ${{ inputs.engine-path }}
           persist-credentials: false
+      - name: Take the engine from the image (trusted)
+        if: needs.plan.outputs.engine_image != ''
+        env:
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          REGISTRY_TOKEN: ${{ secrets.engine-token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          host="${IMAGE%%/*}"
+          case "$host" in *.*|*:*|localhost) ;; *) host=docker.io ;; esac
+          if [ -n "$REGISTRY_TOKEN" ]; then printf '%s' "$REGISTRY_TOKEN" | docker login "$host" -u "$ACTOR" --password-stdin; fi
+          docker pull -q "$IMAGE"
+          if [ -n "$REGISTRY_TOKEN" ]; then docker logout "$host"; fi
+          cid=$(docker create "$IMAGE")
+          mkdir -p "$ENGINE_DIR"
+          # what the pipeline scripts read; the engine itself runs inside the image (no .venv on the runner)
+          for p in ci policy rules src pyproject.toml uv.lock README.md; do docker cp "$cid:/opt/change-intel/$p" "$ENGINE_DIR/$p"; done
+          docker rm "$cid" > /dev/null
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -269,6 +325,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check out the engine (trusted ref)
+        if: needs.plan.outputs.engine_image == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.plan.outputs.engine_repo }}
@@ -277,6 +334,25 @@ jobs:
           path: engine
           sparse-checkout: ${{ inputs.engine-path }}
           persist-credentials: false
+      - name: Take the engine from the image (trusted)
+        if: needs.plan.outputs.engine_image != ''
+        env:
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          REGISTRY_TOKEN: ${{ secrets.engine-token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          host="${IMAGE%%/*}"
+          case "$host" in *.*|*:*|localhost) ;; *) host=docker.io ;; esac
+          if [ -n "$REGISTRY_TOKEN" ]; then printf '%s' "$REGISTRY_TOKEN" | docker login "$host" -u "$ACTOR" --password-stdin; fi
+          docker pull -q "$IMAGE"
+          if [ -n "$REGISTRY_TOKEN" ]; then docker logout "$host"; fi
+          cid=$(docker create "$IMAGE")
+          mkdir -p "$ENGINE_DIR"
+          # what the pipeline scripts read; the engine itself runs inside the image (no .venv on the runner)
+          for p in ci policy rules src pyproject.toml uv.lock README.md; do docker cp "$cid:/opt/change-intel/$p" "$ENGINE_DIR/$p"; done
+          docker rm "$cid" > /dev/null
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -300,13 +376,22 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.anthropic-api-key }}
           OPENROUTER_MODEL: ${{ inputs.openrouter-model }}
           OPENROUTER_API_KEY: ${{ secrets.openrouter-api-key }}
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
         run: |
+          set -euo pipefail
+          eng=()
+          if [ -n "$IMAGE" ]; then
+            # the engine runs inside the image, on the same paths, as the runner's user; the keys reach only it.
+            # Temporary files (reports written to a temp dir) must be on a mounted path too.
+            export TMPDIR="$RUNNER_TEMP"
+            eng=(--engine-cmd "docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -e ANTHROPIC_API_KEY -e OPENROUTER_API_KEY -v '$GITHUB_WORKSPACE:$GITHUB_WORKSPACE' -v '$RUNNER_TEMP:$RUNNER_TEMP' -w '$PWD' $IMAGE")
+          fi
           python3 "$ENGINE_DIR/ci/run_assess.py" --repo target --base "$BASE" --head "$HEAD" \
             --id "pr-$PR_NUMBER" --engine-dir "$ENGINE_DIR" --model "$MODEL" \
             --anthropic-model "$ANTHROPIC_MODEL" --openrouter-model "$OPENROUTER_MODEL" \
             --description "$RUNNER_TEMP/pr.txt" \
             --out out/assessment.json --summary out/summary.md --meta out/meta.json \
-            --github-output "$GITHUB_OUTPUT"
+            --github-output "$GITHUB_OUTPUT" "${eng[@]}"
       - name: Matrix of added tests
         id: matrix
         env:
@@ -359,6 +444,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check out the engine (trusted ref)
+        if: needs.plan.outputs.engine_image == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.plan.outputs.engine_repo }}
@@ -367,6 +453,25 @@ jobs:
           path: engine
           sparse-checkout: ${{ inputs.engine-path }}
           persist-credentials: false
+      - name: Take the engine from the image (trusted)
+        if: needs.plan.outputs.engine_image != ''
+        env:
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          REGISTRY_TOKEN: ${{ secrets.engine-token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          host="${IMAGE%%/*}"
+          case "$host" in *.*|*:*|localhost) ;; *) host=docker.io ;; esac
+          if [ -n "$REGISTRY_TOKEN" ]; then printf '%s' "$REGISTRY_TOKEN" | docker login "$host" -u "$ACTOR" --password-stdin; fi
+          docker pull -q "$IMAGE"
+          if [ -n "$REGISTRY_TOKEN" ]; then docker logout "$host"; fi
+          cid=$(docker create "$IMAGE")
+          mkdir -p "$ENGINE_DIR"
+          # what the pipeline scripts read; the engine itself runs inside the image (no .venv on the runner)
+          for p in ci policy rules src pyproject.toml uv.lock README.md; do docker cp "$cid:/opt/change-intel/$p" "$ENGINE_DIR/$p"; done
+          docker rm "$cid" > /dev/null
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -399,11 +504,16 @@ jobs:
           BASE_TIP: ${{ needs.plan.outputs.base_tip }}
           HEAD: ${{ needs.plan.outputs.head }}
           TEST_CMD: ${{ inputs.merge-test-command }}
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
         run: |
           set -euo pipefail
           args=()
           while IFS= read -r o; do args+=(--other "$o"); done < "$RUNNER_TEMP/others.txt"
           [ -z "$TEST_CMD" ] || args+=(--test-cmd "$TEST_CMD")
+          if [ -n "$IMAGE" ]; then
+            export TMPDIR="$RUNNER_TEMP"   # run_merge.py has the engine write its report into a temp dir
+            args+=(--engine-cmd "docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v '$GITHUB_WORKSPACE:$GITHUB_WORKSPACE' -v '$RUNNER_TEMP:$RUNNER_TEMP' -w '$PWD' $IMAGE")
+          fi
           python3 "$ENGINE_DIR/ci/run_merge.py" --repo target --head "$HEAD" --base-tip "$BASE_TIP" \
             --engine-dir "$ENGINE_DIR" --out-dir merge "${args[@]}" --github-output "$GITHUB_OUTPUT"
           cat merge/section.md >> "$GITHUB_STEP_SUMMARY"
@@ -435,6 +545,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check out the engine (trusted ref)
+        if: needs.plan.outputs.engine_image == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.plan.outputs.engine_repo }}
@@ -443,6 +554,25 @@ jobs:
           path: engine
           sparse-checkout: ${{ inputs.engine-path }}
           persist-credentials: false
+      - name: Take the engine from the image (trusted)
+        if: needs.plan.outputs.engine_image != ''
+        env:
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          REGISTRY_TOKEN: ${{ secrets.engine-token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          host="${IMAGE%%/*}"
+          case "$host" in *.*|*:*|localhost) ;; *) host=docker.io ;; esac
+          if [ -n "$REGISTRY_TOKEN" ]; then printf '%s' "$REGISTRY_TOKEN" | docker login "$host" -u "$ACTOR" --password-stdin; fi
+          docker pull -q "$IMAGE"
+          if [ -n "$REGISTRY_TOKEN" ]; then docker logout "$host"; fi
+          cid=$(docker create "$IMAGE")
+          mkdir -p "$ENGINE_DIR"
+          # what the pipeline scripts read; the engine itself runs inside the image (no .venv on the runner)
+          for p in ci policy rules src pyproject.toml uv.lock README.md; do docker cp "$cid:/opt/change-intel/$p" "$ENGINE_DIR/$p"; done
+          docker rm "$cid" > /dev/null
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -453,10 +583,16 @@ jobs:
           ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
           BASE: ${{ needs.plan.outputs.base }}
           HEAD: ${{ needs.plan.outputs.head }}
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
         run: |
           set -euo pipefail
+          eng=()
+          if [ -n "$IMAGE" ]; then
+            export TMPDIR="$RUNNER_TEMP"
+            eng=(--engine-cmd "docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v '$GITHUB_WORKSPACE:$GITHUB_WORKSPACE' -v '$RUNNER_TEMP:$RUNNER_TEMP' -w '$PWD' $IMAGE")
+          fi
           python3 "$ENGINE_DIR/ci/run_deps.py" --repo target --base "$BASE" --head "$HEAD" \
-            --engine-dir "$ENGINE_DIR" --out-dir deps --github-output "$GITHUB_OUTPUT"
+            --engine-dir "$ENGINE_DIR" --out-dir deps --github-output "$GITHUB_OUTPUT" "${eng[@]}"
           cat deps/section.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload dependency report
         if: always()
@@ -541,6 +677,7 @@ jobs:
           fetch-depth: ${{ matrix.fetch_depth }}
           persist-credentials: false
       - name: Check out the engine (trusted ref)
+        if: needs.plan.outputs.engine_image == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.plan.outputs.engine_repo }}
@@ -549,6 +686,25 @@ jobs:
           path: engine
           sparse-checkout: ${{ inputs.engine-path }}
           persist-credentials: false
+      - name: Take the engine from the image (trusted)
+        if: needs.plan.outputs.engine_image != ''
+        env:
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          REGISTRY_TOKEN: ${{ secrets.engine-token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          host="${IMAGE%%/*}"
+          case "$host" in *.*|*:*|localhost) ;; *) host=docker.io ;; esac
+          if [ -n "$REGISTRY_TOKEN" ]; then printf '%s' "$REGISTRY_TOKEN" | docker login "$host" -u "$ACTOR" --password-stdin; fi
+          docker pull -q "$IMAGE"
+          if [ -n "$REGISTRY_TOKEN" ]; then docker logout "$host"; fi
+          cid=$(docker create "$IMAGE")
+          mkdir -p "$ENGINE_DIR"
+          # what the pipeline scripts read; the engine itself runs inside the image (no .venv on the runner)
+          for p in ci policy rules src pyproject.toml uv.lock README.md; do docker cp "$cid:/opt/change-intel/$p" "$ENGINE_DIR/$p"; done
+          docker rm "$cid" > /dev/null
       - name: Set up uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -629,7 +785,7 @@ jobs:
       contents: read
     steps:
       - name: Check out the engine (trusted ref)
-        if: needs.plan.result == 'success'
+        if: needs.plan.result == 'success' && needs.plan.outputs.engine_image == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ needs.plan.outputs.engine_repo }}
@@ -638,6 +794,25 @@ jobs:
           path: engine
           sparse-checkout: ${{ inputs.engine-path }}
           persist-credentials: false
+      - name: Take the engine from the image (trusted)
+        if: needs.plan.result == 'success' && needs.plan.outputs.engine_image != ''
+        env:
+          IMAGE: ${{ needs.plan.outputs.engine_image }}
+          ENGINE_DIR: ${{ needs.plan.outputs.engine_dir }}
+          REGISTRY_TOKEN: ${{ secrets.engine-token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          host="${IMAGE%%/*}"
+          case "$host" in *.*|*:*|localhost) ;; *) host=docker.io ;; esac
+          if [ -n "$REGISTRY_TOKEN" ]; then printf '%s' "$REGISTRY_TOKEN" | docker login "$host" -u "$ACTOR" --password-stdin; fi
+          docker pull -q "$IMAGE"
+          if [ -n "$REGISTRY_TOKEN" ]; then docker logout "$host"; fi
+          cid=$(docker create "$IMAGE")
+          mkdir -p "$ENGINE_DIR"
+          # what the pipeline scripts read; the engine itself runs inside the image (no .venv on the runner)
+          for p in ci policy rules src pyproject.toml uv.lock README.md; do docker cp "$cid:/opt/change-intel/$p" "$ENGINE_DIR/$p"; done
+          docker rm "$cid" > /dev/null
       - name: Download assessment and results
         if: needs.plan.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
