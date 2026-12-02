@@ -79,6 +79,19 @@ cosign verify ghcr.io/<owner>/change-intel@sha256:<digest> \
 Anchor the identity to this repository and to `main` or a version tag. A looser pattern (`.*/engine-image.yml@.*`)
 also accepts a signature made by a workflow of that name in any other repository, or from a pull request's ref.
 
+## Releases
+
+Pin a release's digest, not `main`'s: `main` gets a new digest on every merge. Each release is signed by this repository's
+workflow from its `vX.Y.Z` tag (verify as above) and carries its CycloneDX SBOM.
+
+| Release | Date | Commit | Image (pin this) |
+|---|---|---|---|
+| v0.1.0 | 2 Dec 2026 | b56915b | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0929bcaa33e5d3519318ddcf40b8574ba506d074d1e3f428da4fdcbd607383b7` |
+
+v0.1.0: the engine with the client integration in advisory mode (`ci/decide.py`, `ci/client_gate.py`,
+`ci/client_catalogue.py`; docs/decision-maker-integration.md). `ci/github/client-pipeline-example.yml` pins it;
+for the PR pipeline, put it in the caller's `engine-image` input.
+
 ## Use it elsewhere
 
 ```bash
