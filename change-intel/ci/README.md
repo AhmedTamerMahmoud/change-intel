@@ -48,6 +48,7 @@ schedule (nightly, separate workflow change-intel-depfix.yml)
 | `ci_common.py` | shared: catalogue loader, assessment checks, the selection rule |
 | `sast/changed_scan.py` | runs a SAST tool on the files a change touched and keeps only findings on added lines (used by `sast_bandit`; tokens `@FILES@ @DIRS@ @OUT@`; exit 0 clean, 1 new findings, 2 tool/input error). A finding reported on an unchanged line is missed: the whole-repo run belongs to the nightly job |
 | `selftest/<test_id>/{base,head}/` | one case per change-scoped test; `tests/test_selftest.py` builds a two-commit repo and runs the real tool through `run_test.py`. Language SAST tests: the planted line is reported and the old vulnerable line is not. Container and IaC tests (hadolint, image scan, Checkov, Trivy config, kube-linter): the planted rule (`DL3002`, `github-pat`, `CKV_K8S_16`, `KSV-0017`, `privileged-container`) is reported on the head commit and not on the base. The ZAP tests have no self-test yet (they need the 3.8 GB ZAP image and a running app); the demo patch 05 run is the end-to-end check. Skipped when a tool is not installed; Semgrep packs, Trivy databases and the image case's base image need `CHANGE_INTEL_SELFTEST_NET=1`, the image case a running Docker daemon |
+| `decide.py`, `client_gate.py`, `client_catalogue.py`, `client_results.py` + `client-catalogue.example.toml`, `github/client-pipeline-example.yml` | the agent as a decision maker over the **client's own** security jobs (below); advisory mode |
 | `catalogue_doc.py` | regenerates the table in `policy/README.md` |
 | `fixtures/` | sample assessments: `none`, `low`, `medium`, `high`, `invalid_model_fallback`, `hostile_text`, and `bad/` ones the guard must reject |
 | `tests/` | pytest for all of the above, plus actionlint and zizmor on the workflows. In this repo they run on Ubuntu and Windows via `.github/workflows/change-intel-ci.yml` |
@@ -99,6 +100,23 @@ check); the workflow cannot use more than the caller grants.
 Model choice (`run_assess.py`): with the `anthropic-api-key` secret → `anthropic-model`; else with
 the `openrouter-api-key` secret → `openrouter:<openrouter-model>`; else → `model` (default `none`). The
 merge and dependency jobs always run rules only (no key reaches them). Fork PRs never receive secrets, so they always run rules-only.
+
+## The client's own security jobs (decision maker, advisory mode)
+
+Direction proposed in [docs/decision-maker-integration.md](../../docs/decision-maker-integration.md) (PR #50): the agent
+decides which of the client's own security jobs run on a PR and judges their results; it ships no scanners. The
+engine runs from the image of [docs/engine-image.md](../../docs/engine-image.md).
+
+| Piece | What |
+|---|---|
+| `.change-intel/catalogue.toml` (example: `client-catalogue.example.toml`) | the client's jobs: workflow job id, result file and format (`sarif`, `junit`, `exit`), and for selection `categories` / `min_risk` / `triggers`. `settings.baseline` is the client's minimum. Validate with `python ci/client_catalogue.py --catalogue ...`. Read from the **base branch**, never from the PR |
+| `decide.py` | assessment + catalogue -> `run` (JSON list of ids), `review`, `risk`. **Advisory mode: every job runs.** Choosing among the client's jobs is accuracy-plan step 14 and is not switched on before 14.4 |
+| `client_gate.py` | the one required check. Re-derives the decision; a chosen job that was skipped, cancelled, not wired into `needs`, left no readable result file, or reported findings (when `fail_on_findings`) fails; so does a failed `decide` or a missing approval when review is required. Results only from `change-intel-result-<id>/<file>` |
+| `github/client-pipeline-example.yml` | GitHub adapter: the `decide`, `human-review` (approval by someone other than the PR author) and `gate` jobs, and the `needs` / `if` / upload lines each security job gets |
+
+Every security job `needs: decide`, so decide's artifact exists before any job that runs the PR's code starts; a job
+that uploads another job's `change-intel-result-<id>` makes that job's own upload fail, and the gate then fails.
+Other platforms (Azure DevOps, GitLab child pipeline, Jenkins) are not written yet.
 
 ## Nightly dependency fixes
 
