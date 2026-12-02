@@ -98,6 +98,23 @@ A pull request runs the workflow of its *merge commit*, which GitHub rebuilds wh
 always when `main` changes: after a refresh, push a commit to the PR branch (an empty one will do) to run it with
 the new engine.
 
+## 3. The client's own jobs, change-intel as decision maker (advisory mode)
+
+The integration of `docs/decision-maker-integration.md`: the client keeps its own scanners and change-intel decides,
+asks for review and gates. Live: `abdelrahman-eladwy/change-intel-client-demo` (2 Dec 2026).
+
+```bash
+python demo/setup_demo_repo.py ../../change-intel-client-demo --client \
+  --engine-image ghcr.io/ahmedtamermahmoud/change-intel@sha256:<digest from the engine-image run on main>
+```
+
+The client's jobs are `demo/client/jobs.yml` (the app's tests, Gitleaks, Bandit, OSV-Scanner, pinned), spliced into
+`ci/github/client-pipeline-example.yml`; the catalogue is `demo/client/catalogue.toml`. Branches 01, 03, 05 and 06
+(06's PyYAML line on top of the newer Flask / Werkzeug pins of `main`). The script prints the remaining steps: public
+repo, `security-review` reviewers who are not the PRs' author, branch protection on `change-intel gate`, optional
+`CHANGE_INTEL_MODEL_KEY` secret. Results on 2 Dec with the model pair: 01 none, 05 low (gates pass), 03 high and
+06 critical (both need review; 03's own tests fail, 06 has Bandit B506 and two PyYAML advisories, so both gates fail).
+
 ## Juice Shop instead of the Notes app
 
 The pipeline is app-agnostic. To run it on a fork of
