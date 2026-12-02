@@ -197,6 +197,64 @@ def test_setup_demo_repo_engine_image(tmp_path):
             setup_demo_repo.build(tmp_path / ("x" + str(len(kw))), "o/r", "", "http://x", image=bad, **kw)
 
 
+@needs_git
+def test_setup_demo_repo_client(tmp_path, capsys):
+    """--client: the client's own jobs with change-intel as decision maker; catalogue and workflow agree."""
+    import tomllib
+
+    import setup_demo_repo
+    import yaml
+    sys.path.insert(0, str(setup_demo_repo.PROJECT / "ci"))
+    import client_catalogue
+
+    image = "ghcr.io/owner/change-intel@sha256:" + "b" * 64
+    dest = tmp_path / "client-demo"
+    assert setup_demo_repo.main([str(dest), "--client", "--engine-image", image]) == 0
+    assert "--public" in capsys.readouterr().out
+    git = lambda *a: subprocess.run(["git", *a], cwd=dest, capture_output=True, text=True, check=True).stdout  # noqa: E731
+    assert git("branch", "--format=%(refname:short)").split() == [
+        "demo/01-benign", "demo/03-authz-removal", "demo/05-new-endpoint", "demo/06-yaml-import", "main"]
+    tracked = git("ls-files").split()
+    assert {".github/workflows/security.yml", ".change-intel/catalogue.toml", "README.md", "app.py"} <= set(tracked)
+    assert not [t for t in tracked if t.startswith("change-intel/")], "no engine copy"
+    for t in tracked:
+        assert b"\r\n" not in (dest / t).read_bytes(), t
+
+    cat = client_catalogue.load(str(dest / ".change-intel" / "catalogue.toml"))
+    assert not cat.errors and cat.baseline == ["tests", "gitleaks"]
+    wf_text = (dest / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    assert "OWNER" not in wf_text and "replace with the client's own scan step" not in wf_text
+    wf = yaml.safe_load(wf_text)
+    assert wf["env"]["CHANGE_INTEL_IMAGE"] == image
+    jobs = wf["jobs"]
+    assert set(jobs) == {"decide", "human-review", "gate", *cat.jobs}
+    assert jobs["gate"]["needs"] == ["decide", *cat.jobs, "human-review"]
+    for jid, job in cat.jobs.items():
+        j = jobs[job.job]
+        assert j["needs"] == "decide" and j["permissions"] == {"contents": "read"}
+        if jid not in cat.baseline:
+            assert f"""contains(needs.decide.outputs.run, '"{jid}"')""" in j["if"]
+        steps = j["steps"]
+        assert steps[0]["with"]["persist-credentials"] is False
+        if job.format != "exit":
+            upload = steps[-1]["with"]
+            assert upload["name"] == f"change-intel-result-{jid}" and upload["path"] == job.results
+
+    req = (dest / "requirements.txt").read_text(encoding="utf-8")
+    for name, version in setup_demo_repo.CLIENT_REQUIREMENTS.items():
+        assert f"{name}=={version}\n" in req
+    git("checkout", "-q", "demo/06-yaml-import")
+    assert "yaml.FullLoader" in (dest / "app.py").read_text(encoding="utf-8")
+    assert (dest / "requirements.txt").read_text(encoding="utf-8") == req + "pyyaml==5.3.1\n"
+    assert git("log", "-1", "--format=%s").strip() == "Import notes from YAML"
+    assert tomllib.loads((dest / ".change-intel" / "catalogue.toml").read_text(encoding="utf-8"))["schema"] == 1
+
+    with pytest.raises(SystemExit):
+        setup_demo_repo.main([str(tmp_path / "x"), "--client", "--engine-image", "ghcr.io/o/c:latest"])
+    with pytest.raises(SystemExit):
+        setup_demo_repo.main([str(tmp_path / "y"), "--client", "--engine-image", image, "--m3"])
+
+
 def test_setup_rejects_bad_inputs(tmp_path):
     import setup_demo_repo
     with pytest.raises(SystemExit):

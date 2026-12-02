@@ -32,6 +32,11 @@ repository and a PR cannot change the engine it is judged by.
 07 and 08 merge without a git conflict, but merged, the new route is the only write route without the CSRF check:
 the merge check flags it on whichever PR runs while the other is open or already merged.
 
+--client --engine-image REF builds the decision-maker demo instead (docs/decision-maker-integration.md): the client's
+own security jobs (the app's tests, Gitleaks, Bandit, OSV-Scanner; demo/client/jobs.yml) spliced into
+ci/github/client-pipeline-example.yml with change-intel's decide / human-review / gate jobs, the client catalogue
+(demo/client/catalogue.toml) and branches demo/01-benign, 03-authz-removal, 05-new-endpoint, 06-yaml-import.
+
 --refresh updates the engine copy and the workflows of an existing --vendor-engine demo repo (one commit on its
 current branch, for example main after an engine change).
 
@@ -95,6 +100,28 @@ cannot change the engine or the test policy it is judged by.
 """
 
 IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}")
+
+# --client: the client's own jobs with change-intel as decision maker (docs/decision-maker-integration.md)
+CLIENT = DEMO / "client"
+CLIENT_PATCHES = ("patches/01-benign.patch", "patches/03-authz-removal.patch", "patches/05-new-endpoint.patch")
+CLIENT_YAML_PATCH = "m3/06-yaml-import.patch"   # app.py applied as is; its requirements line appended (see below)
+# OSV lists advisories for flask 3.1.2 and werkzeug 3.1.8 (Dec 2026), which would fail every client PR's OSV job:
+# the client demo starts from the fixed versions (demo/02-dependency-bump's), so only a PR's own change is found.
+CLIENT_REQUIREMENTS = {"flask": "3.1.3", "werkzeug": "3.1.9", "markupsafe": "3.0.4"}
+CLIENT_HEADER = """# The client's own security workflow, with change-intel as the decision maker (advisory mode).
+# Set up from change-intel's ci/github/client-pipeline-example.yml; catalogue: .change-intel/catalogue.toml.
+#
+# The client's jobs are real tools: the app's tests, Gitleaks, Bandit and OSV-Scanner (pinned versions, downloads
+# checked by SHA-256). change-intel adds three jobs: decide, human-review and gate. Branch protection requires only
+# the `change-intel gate` check.
+#
+# ADVISORY MODE: choosing among the client's jobs is change-intel's accuracy-plan step 14 and is not switched on,
+# so decide puts every catalogue job in `run`.
+
+"""
+_JOBS_MARK = "  # ---------------------------------------------------------------------------------------------- the client's jobs"
+_GATE_MARK = "  # ---------------------------------------------------------------------------------------------- review + gate"
+_PLACEHOLDER_IMAGE = "ghcr.io/OWNER/change-intel@sha256:" + "0" * 64
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -233,6 +260,109 @@ def build(dest: Path, engine_repo: str, engine_ref: str, app_url: str, *, vendor
     return branches
 
 
+def client_workflow_yaml(image: str) -> str:
+    """ci/github/client-pipeline-example.yml with the demo's real jobs (client/jobs.yml) in place of its placeholder
+    jobs, the engine image pinned, and the gate waiting for every job in client/catalogue.toml."""
+    import tomllib
+    text = (PROJECT / "ci" / "github" / "client-pipeline-example.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    jobs = (CLIENT / "jobs.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    jobs = jobs[jobs.index(_JOBS_MARK):]
+    ids = list(tomllib.loads((CLIENT / "catalogue.toml").read_text(encoding="utf-8"))["jobs"])
+    try:
+        a, b = text.index(_JOBS_MARK), text.index(_GATE_MARK)
+        body = text[text.index("name: security"):a] + jobs.rstrip("\n") + "\n\n" + text[b:]
+    except ValueError:
+        raise SystemExit("error: ci/github/client-pipeline-example.yml lost its section markers") from None
+    for old, new in ((_PLACEHOLDER_IMAGE, image),
+                     ("# The engine image, pinned by digest (docs/engine-image.md). Replace with the published digest.",
+                      "# The engine image, pinned by digest (signed with cosign by change-intel's engine-image "
+                      "workflow on main).")):
+        if old not in body:
+            raise SystemExit(f"error: ci/github/client-pipeline-example.yml has no line {old[:40]!r}...")
+        body = body.replace(old, new)
+    body, n = re.subn(r"(?m)^(    needs: )\[decide, [^\]]*\]", lambda m: m.group(1) + "[" + ", ".join(
+        ["decide", *ids, "human-review"]) + "]", body)
+    if n != 1:
+        raise SystemExit("error: ci/github/client-pipeline-example.yml: no gate `needs: [decide, ...]` line")
+    missing = [j for j in ids if not re.search(rf"(?m)^  {re.escape(j)}:$", body)]
+    if missing:
+        raise SystemExit(f"error: demo/client/jobs.yml has no job for {missing}")
+    return CLIENT_HEADER + body
+
+
+def _pin(requirements: str, pins: dict[str, str]) -> str:
+    out = []
+    for line in requirements.splitlines():
+        name = line.split("==", 1)[0].strip().lower()
+        out.append(f"{name}=={pins[name]}" if name in pins and "==" in line else line)
+    return "\n".join(out) + "\n"
+
+
+def build_client(dest: Path, image: str) -> list[str]:
+    """The Notes app with the client's own security jobs (tests, Gitleaks, Bandit, OSV-Scanner) and change-intel's
+    decide / human-review / gate jobs, advisory mode; four PR branches."""
+    if dest.exists() and any(dest.iterdir()):
+        raise SystemExit(f"error: {dest} exists and is not empty")
+    if not IMAGE_REF.fullmatch(image or ""):
+        raise SystemExit("error: --client needs --engine-image pinned by digest: registry/name@sha256:<64 hex digits>")
+    workflow = client_workflow_yaml(image)
+    # .change-intel/authz.toml is the two-user harness of the change-intel pipeline: not used here
+    shutil.copytree(DEMO / "app", dest, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.db", ".change-intel"))
+    to_lf(dest)
+    req = dest / "requirements.txt"
+    req.write_text(_pin(req.read_text(encoding="utf-8"), CLIENT_REQUIREMENTS), encoding="utf-8", newline="\n")
+    (dest / ".github" / "workflows").mkdir(parents=True)
+    (dest / ".github" / "workflows" / "security.yml").write_text(workflow, encoding="utf-8", newline="\n")
+    (dest / ".change-intel").mkdir()
+    shutil.copyfile(CLIENT / "catalogue.toml", dest / ".change-intel" / "catalogue.toml")
+    shutil.copyfile(CLIENT / "README.md", dest / "README.md")
+    to_lf(dest / ".change-intel")
+    to_lf(dest / "README.md")
+    (dest / ".gitignore").write_text("__pycache__/\n*.pyc\n*.db\n.env\n", encoding="utf-8", newline="\n")
+    git(dest, "init", "-q", "-b", "main")
+    git(dest, "config", "core.autocrlf", "false")
+    git(dest, "add", "-A")
+    git(dest, "commit", "-q", "-m",
+        "Notes app with the client's security pipeline and change-intel as decision maker (advisory mode)")
+    branches = []
+    for rel in CLIENT_PATCHES:
+        branch = f"demo/{Path(rel).stem}"
+        git(dest, "checkout", "-q", "-b", branch, "main")
+        git(dest, "am", "-q", "--keep-cr", str(DEMO / rel))
+        branches.append(branch)
+    # 06 as in the M3 demo, but its requirements hunk has the old pins as context: add its new lines to ours
+    patch = DEMO / CLIENT_YAML_PATCH
+    text = patch.read_text(encoding="utf-8")
+    branch = f"demo/{patch.stem}"
+    git(dest, "checkout", "-q", "-b", branch, "main")
+    git(dest, "apply", "--include=app.py", str(patch))
+    req_hunk = text[text.index("+++ b/requirements.txt"):].splitlines()[1:]
+    added = [ln[1:] for ln in req_hunk if ln.startswith("+") and ln[1:].strip()]
+    with open(req, "a", encoding="utf-8", newline="\n") as f:
+        f.write("".join(a + "\n" for a in added))
+    git(dest, "add", "-A")
+    git(dest, "commit", "-q", "-m", re.search(r"(?m)^Subject: \[PATCH\] (.+)$", text).group(1).strip())
+    branches.append(branch)
+    git(dest, "checkout", "-q", "main")
+    return branches
+
+
+def print_client_steps(dest: Path, branches: list[str]) -> None:
+    print(f"client demo repository ready: {dest}")
+    print("branches: main, " + ", ".join(branches))
+    print("\nNext steps (GitHub CLI; a public repo, so the review environment can have required reviewers):")
+    print(f"  cd {dest}")
+    print("  gh repo create change-intel-client-demo --public --source . --push")
+    print("  git push origin " + " ".join(branches))
+    print("  # Settings -> Environments -> security-review -> required reviewers (not the PRs' author: their own")
+    print("  # approval does not count); Branches -> protect main, require the `change-intel gate` check")
+    print("  # Optional: gh secret set CHANGE_INTEL_MODEL_KEY (OpenRouter key; without it: rules only)")
+    print("  # The engine image must be pullable without a token (public package)")
+    for b in branches:
+        print(f"  gh pr create --base main --head {b} --fill")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Create the stand-alone change-intel demo repository")
     ap.add_argument("dest")
@@ -247,8 +377,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--refresh", action="store_true",
                     help="update the engine copy and workflows of an existing --vendor-engine demo repo (one commit "
                          "on its current branch; push it yourself)")
+    ap.add_argument("--client", action="store_true",
+                    help="the client's own security jobs with change-intel as decision maker (advisory mode); "
+                         "needs --engine-image")
     args = ap.parse_args(argv)
     dest = Path(args.dest).resolve()
+    if args.client:
+        if args.vendor_engine or args.m3 or args.refresh:
+            raise SystemExit("error: --client goes with --engine-image only")
+        print_client_steps(dest, build_client(dest, args.engine_image))
+        return 0
     if args.refresh:
         print("committed an update" if refresh(dest, args.app_url) else "already up to date")
         return 0
