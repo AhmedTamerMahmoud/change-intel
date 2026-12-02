@@ -56,9 +56,14 @@ image lacked `README.md`, which `uv run --project` needs to build the copy (`sas
 
 - **pull requests** that touch the image's inputs: build, test (a rules-only assessment of a benchmark case, the
   CI scripts inside the image, no development files) and scan (Trivy, HIGH/CRITICAL, report only);
-- **main and `v*` tags**: the same, then push to `ghcr.io/<owner>/change-intel` (tags `sha-<12>`, `main`, `vX.Y.Z`),
-  sign the digest with cosign (keyless, GitHub's OIDC identity) and attach a CycloneDX SBOM as an attestation.
-  The job summary prints the line to paste: `engine-image: ghcr.io/<owner>/change-intel@sha256:...`.
+- **main and `v*` tags**: the same, then a separate `publish` job pushes the tested image to
+  `ghcr.io/<owner>/change-intel` (tags `sha-<12>`, `main`, `vX.Y.Z`), signs the digest with cosign (keyless,
+  GitHub's OIDC identity) and attaches a CycloneDX SBOM as an attestation. The job summary prints the line to paste:
+  `engine-image: ghcr.io/<owner>/change-intel@sha256:...`.
+
+The build / test job has read-only permissions: on a pull request it runs the PR's own code, so it must hold no
+token that can push or sign. Only the `publish` job, which never runs for a pull request, gets `packages: write` and
+`id-token: write`; it takes the image the first job tested (`docker save` -> artifact -> `docker load`), not a rebuild.
 
 No third-party setup actions: Docker is on the runner; Trivy and cosign come from `ci/install_tools.py` with their
 SHA-256 checked (`ci/tools.lock.toml`).
@@ -67,9 +72,12 @@ Verify a published image before you pin it:
 
 ```bash
 cosign verify ghcr.io/<owner>/change-intel@sha256:<digest> \
-  --certificate-identity-regexp 'https://github.com/<owner>/change-intel/.github/workflows/engine-image.yml@.*' \
+  --certificate-identity-regexp '^https://github.com/<owner>/change-intel/.github/workflows/engine-image.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+Anchor the identity to this repository and to `main` or a version tag. A looser pattern (`.*/engine-image.yml@.*`)
+also accepts a signature made by a workflow of that name in any other repository, or from a pull request's ref.
 
 ## Use it elsewhere
 
