@@ -211,6 +211,32 @@ the method (misses become dev cases from other projects), the fix is designed on
 | 13.3 | **Engine:** designed on dev only (the old dev plus 13.2's dev half): the prompt states the 13.1 rule; measured with the default pair, 3 passes, against the step 12.3 reference | dev: detection and test recall not down, false alarms not up more than 1 point, the new availability dev cases mostly `medium` | 13.2 | Ahmed Tamer |
 | 13.4 | Score `holdout4` once, rules only and the default pair, 3 passes, with the 13.3 code | the plan's targets | 13.3 | Ahmed Ibrahim |
 
+## Step 14: Selecting the client's own security jobs (proposed 2 Dec by plan change, for the team to agree; about $2)
+
+**Status:** proposed, not agreed. Nothing in this step starts before the team agrees to this PR.
+
+Why. After the 24 Nov demo, management approved the agent but not how it plugs into a pipeline. The proposed answer
+([decision-maker-integration.md](decision-maker-integration.md), PR #50): the agent decides which of the **client's own**
+security jobs run on a PR (Fortify, Snyk, SonarQube, ...) and ships no scanners. Choosing among the client's tools instead
+of `policy/tests.toml` changes how tests are selected, so it needs a step here (rule 7). The packaging around it (the
+`decide` / `gate` scripts, the client catalogue file format, the CI adapters, the engine image of PR #49) is
+`Plan step: none (packaging / CI)` and may be built before this step is agreed. Until 14.2 is met it runs in **advisory
+mode only: every client job runs**, and the decision is shown, never enforced.
+
+The selection rule does not change: baseline ∪ tests triggered by change facts ∪ tests whose categories meet the assessed
+risk ∪ model picks that exist in the catalogue. What is new is that each client job needs `categories`, `min_risk` and
+`triggers`, and those come from a tool knowledge base, not from us tuning each client by hand.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 14.1 | **Tool knowledge base:** a profile per well-known tool (categories, `min_risk`, triggers, result format, and which of our catalogue tests it stands in for), each mapping with a one-line reason from the tool's own documentation. Written from the documentation, never fitted to a score | at least 15 tools (SAST, SCA, secrets, IaC, container, DAST); every mapping has a reason; reviewed by the benchmark lead | - | Ahmed Ibrahim |
+| 14.2 | **Selection over a client catalogue, measured on dev:** a fixed sample client catalogue built only from 14.1 profiles (decided before any run). Required client jobs per dev case are derived from the existing `required_tests` labels through 14.1's "stands in for" mapping, never relabelled. Replayed on saved dev runs of the default pair (no model call) and rules only | client test-selection recall not more than 1 point below our own catalogue's on the same runs; unneeded client jobs per case not more than our own + 0.2; guard 100% | 14.1 | Abdelrahman Eladwy |
+| 14.3 | **Advisory replay on real history:** `decide` in advisory mode on the last 50 merged PRs of 3 public projects that run their own security jobs in CI (projects in no benchmark split); report which jobs it would have skipped and whether any skipped job found something on that PR. A measurement only: nothing is tuned on it; a miss becomes new dev cases from other projects first | report only; every skipped job that found something is listed with its reason | 14.2 | Ahmed Tamer |
+| 14.4 | **Enforcement:** the `decide` script may leave out client jobs (enforce mode) only after 14.2's targets are met and the team agrees on 14.3's report | team decision recorded in the progress log | 14.2, 14.3 | team |
+
+Budget: 14.1 $0, 14.2 $0 (replay of saved runs; one fresh pair run of about $1.5 only if the saved runs lack a field the
+replay needs), 14.3 about $0.5 (rules and the pair on 150 PRs). About $2 in all.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
