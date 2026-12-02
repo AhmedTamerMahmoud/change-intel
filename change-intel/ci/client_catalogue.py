@@ -1,0 +1,186 @@
+"""The client catalogue: the client's OWN security jobs, which the agent decides on (docs/decision-maker-integration.md).
+
+    python ci/client_catalogue.py --catalogue .change-intel/catalogue.toml      # validate, exit 1 on problems
+
+Standard library only, like every script in ci/. Format (.change-intel/catalogue.toml in the client's repository,
+always read from the base branch, never from the pull request):
+
+    schema = 1
+
+    [settings]
+    baseline         = ["gitleaks", "semgrep"]   # always run; nothing the agent says can remove them
+    fail_on_findings = true                      # findings in a chosen job fail the gate
+    review_risk      = "high"                    # at or above this risk a human must approve
+
+    [jobs.snyk]
+    job        = "snyk"            # the job id in the client's workflow (default: the table name)
+    results    = "snyk.sarif"      # the file the job hands to the gate (artifact change-intel-result-<id>)
+    format     = "sarif"           # sarif | junit | exit (exit: only the job's own result counts)
+    categories = ["dependencies"]  # used for selection only (plan step 14); validated now
+    min_risk   = "low"
+    triggers   = ["deps.changed"]
+
+Selection over these jobs needs accuracy-plan step 14. Until 14.4 the decision is advisory: every job runs
+(ci/decide.py). The fields `categories`, `min_risk` and `triggers` are validated so a catalogue written today keeps
+working when selection is switched on.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_common import CATEGORIES, RISKS, risk_rank, safe_console  # noqa: E402
+
+SCHEMA = 1
+FORMATS = ("sarif", "junit", "exit")
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+JOB_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")     # a GitHub Actions job id
+RESULT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")         # one file name, no folders
+RESERVED_JOBS = {"decide", "human-review", "gate"}
+
+
+@dataclass
+class ClientJob:
+    id: str
+    job: str
+    results: str = ""
+    format: str = "exit"
+    categories: list[str] = field(default_factory=list)
+    min_risk: str = "none"
+    triggers: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ClientCatalogue:
+    baseline: list[str]
+    jobs: dict[str, ClientJob]
+    fail_on_findings: bool = True
+    review_risk: str = "high"
+    path: str = ""
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def optional(self) -> list[str]:
+        return [j for j in self.jobs if j not in self.baseline]
+
+
+def _str_list(v, where: str, errors: list[str]) -> list[str]:
+    if v is None:
+        return []
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        errors.append(f"{where} must be a list of strings")
+        return []
+    return list(v)
+
+
+def parse(data: dict, path: str = "") -> ClientCatalogue:
+    errors: list[str] = []
+    if data.get("schema") != SCHEMA:
+        errors.append(f"schema must be {SCHEMA}, got {data.get('schema')!r}")
+    settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    if not isinstance(data.get("settings"), dict):
+        errors.append("[settings] is missing")
+
+    jobs: dict[str, ClientJob] = {}
+    raw_jobs = data.get("jobs")
+    if not isinstance(raw_jobs, dict) or not raw_jobs:
+        errors.append("[jobs.<id>] tables are missing")
+        raw_jobs = {}
+    seen_job_names: dict[str, str] = {}
+    for jid, spec in raw_jobs.items():
+        where = f"jobs.{jid}"
+        if not ID_RE.match(jid):
+            errors.append(f"{where}: id must be lower-case letters, digits, '_' or '-'")
+            continue
+        if not isinstance(spec, dict):
+            errors.append(f"{where}: not a table")
+            continue
+        unknown = set(spec) - {"job", "results", "format", "categories", "min_risk", "triggers", "profile",
+                               "description"}
+        if unknown:
+            errors.append(f"{where}: unknown field(s) {sorted(unknown)}")
+        job = spec.get("job", jid)
+        if not isinstance(job, str) or not JOB_RE.match(job):
+            errors.append(f"{where}: job must be a workflow job id, got {job!r}")
+            job = jid
+        if job in RESERVED_JOBS:
+            errors.append(f"{where}: job {job!r} is reserved for change-intel")
+        if job in seen_job_names:
+            errors.append(f"{where}: job {job!r} is also used by jobs.{seen_job_names[job]}")
+        seen_job_names[job] = jid
+        fmt = spec.get("format", "sarif" if spec.get("results") else "exit")
+        if fmt not in FORMATS:
+            errors.append(f"{where}: format must be one of {list(FORMATS)}, got {fmt!r}")
+            fmt = "exit"
+        results = spec.get("results", "")
+        if not isinstance(results, str) or (results and (not RESULT_RE.match(results) or results in (".", ".."))):
+            errors.append(f"{where}: results must be one file name (no folders), got {results!r}")
+            results = ""
+        if fmt != "exit" and not results:
+            errors.append(f"{where}: format {fmt!r} needs a results file")
+        cats = _str_list(spec.get("categories"), f"{where}.categories", errors)
+        for c in cats:
+            if c not in CATEGORIES:
+                errors.append(f"{where}: unknown category {c!r}")
+        mr = spec.get("min_risk", "none")
+        if risk_rank(mr) < 0:
+            errors.append(f"{where}: unknown min_risk {mr!r}")
+            mr = "none"
+        trig = _str_list(spec.get("triggers"), f"{where}.triggers", errors)
+        jobs[jid] = ClientJob(jid, job, results, fmt, [c for c in cats if c in CATEGORIES], mr, trig)
+
+    baseline = _str_list(settings.get("baseline"), "settings.baseline", errors)
+    if not baseline:
+        errors.append("settings.baseline must name at least one job (the client's minimum)")
+    for b in baseline:
+        if b not in jobs:
+            errors.append(f"settings.baseline: {b!r} has no [jobs.{b}] table")
+    fof = settings.get("fail_on_findings", True)
+    if not isinstance(fof, bool):
+        errors.append("settings.fail_on_findings must be true or false")
+        fof = True
+    rr = settings.get("review_risk", "high")
+    if rr not in RISKS or rr == "none":
+        errors.append(f"settings.review_risk must be one of {RISKS[1:]}, got {rr!r}")
+        rr = "high"
+    return ClientCatalogue(baseline, jobs, fof, rr, path, errors)
+
+
+def load(path: str | Path) -> ClientCatalogue:
+    """Load and validate. An unreadable file is a catalogue with one error (callers fail closed on errors)."""
+    p = Path(path)
+    try:
+        data = tomllib.loads(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return ClientCatalogue([], {}, path=str(p), errors=[f"cannot read {p}: {exc}"[:300]])
+    return parse(data, str(p))
+
+
+def result_path(results_dir: str | Path, job: ClientJob) -> Path:
+    """Where the gate looks for a job's result: <dir>/change-intel-result-<id>/<results>. Only this exact path
+    counts, so one job's upload cannot stand in for another's."""
+    return Path(results_dir) / f"change-intel-result-{job.id}" / PurePosixPath(job.results).name
+
+
+def main(argv: list[str] | None = None) -> int:
+    safe_console()
+    ap = argparse.ArgumentParser(description="Validate a client catalogue")
+    ap.add_argument("--catalogue", required=True)
+    args = ap.parse_args(argv)
+    cat = load(args.catalogue)
+    for e in cat.errors:
+        print(f"error: {e}")
+    if cat.errors:
+        return 1
+    print(f"ok: {len(cat.jobs)} jobs, baseline {cat.baseline}, review at {cat.review_risk} or above")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
