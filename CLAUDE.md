@@ -646,7 +646,25 @@ is published and signed in its own job; `ci/client_catalogue.py` (the client's `
 base branch), `ci/decide.py`, `ci/client_gate.py` (reads SARIF / JUnit / job results, fails closed) and the GitHub adapter
 `ci/github/client-pipeline-example.yml`. **Plan step 14** (choosing among the client's jobs: 14.1 tool knowledge base, 14.2 dev
 replay, 14.3 advisory replay on real history, 14.4 enforcement) was added by PR #51 and **agreed by the team on 2 Dec**. Until
-14.4, `decide` runs in advisory mode: every client job runs. Not yet run on GitHub (needs a demo repo with the published image).
+14.4, `decide` runs in advisory mode: every client job runs.
+**Engine image published, release v0.1.0 (2 Dec, `Plan step: none (packaging / CI)`):** the first publish runs on `main` failed:
+`install_tools.py` read `policy/tests.toml`, which the publish job's sparse checkout lacks (fixed, PR #55), then cosign signed the
+local name `change-intel@sha256:...` from `docker load` and looked for it on Docker Hub (now signs the pushed ghcr.io digest,
+PR #56). The package `ghcr.io/ahmedtamermahmoud/change-intel` was made public (new ghcr.io packages start private). Tag
+`v0.1.0` (`main` b56915b): `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0929bcaa33e5d3519318ddcf40b8574ba506d074d1e3f428da4fdcbd607383b7`,
+cosign signature (identity `refs/tags/v0.1.0`) and CycloneDX SBOM attestation attached; pinned in
+`ci/github/client-pipeline-example.yml` and listed under "Releases" in `docs/engine-image.md` (PR #58). Pin releases, not
+`main` (new digest on every merge). An unsigned image from the failed run (`sha-d665a677f9e5`) is still in the registry: do not use it.
+**Client demo on GitHub (2 Dec, `Plan step: none (demo)`):** public repo `abdelrahman-eladwy/change-intel-client-demo`, built by
+`setup_demo_repo.py --client --engine-image <digest>` (PR #57; `demo/client/`): the Notes app with the client's own jobs (the
+app's tests, Gitleaks 8.30.1, Bandit 1.9.4, OSV-Scanner 2.7.0, pinned) and change-intel's `decide` / `human-review` / `gate`,
+`security-review` environment, branch protection on `change-intel gate`. `main` starts on Flask 3.1.3 / Werkzeug 3.1.9 /
+MarkupSafe 3.0.4 (OSV now lists advisories for 3.1.2 / 3.1.8, which would fail every PR). First end-to-end run of the client
+integration, default pair (rules only gave the same except 06: medium, no review): 01 benign none and 05 new route low, gates
+pass; 03 authz removal high (decorator removed `app.py:162`, owner check `app.py:165`), review required, the app's own tests
+fail; 06 YAML import **critical** (models: `yaml.load` with `FullLoader` on the request body `app.py:182`, PyYAML 5.3.1
+advisories), review required, Bandit B506 + 2 OSV findings fail the gate. 03 / 06 wait for a reviewer other than the PRs'
+author (only one account in the repo so far). Moved to v0.1.0 the same day; 01 re-run on it: every job passed. Cost about $0.01.
 
 ## 7. Milestones
 
@@ -683,7 +701,7 @@ done or recorded in section 6.
    pair, mostly `high` -> `medium`; a guard rule replays to 14.7%), a borderline second question in place of majority
    voting, an optional access-test net at medium, and a fresh sealed `holdout3` scored once at the end. Details in the plan.
 5. **Final report and setup guide: done 22 Nov** (`docs/final-report.md`, `docs/setup-guide.md`); still to do: the live demo on unseen PRs.
-6. **Client integration: the agent as a decision maker (proposed 1 Dec, team to agree):**
+6. **Client integration: the agent as a decision maker (proposed 1 Dec; built in advisory mode and step 14 agreed 2 Dec):**
    [docs/decision-maker-integration.md](docs/decision-maker-integration.md). Our container decides which of the
    **client's own** security jobs run on a PR and judges their results; it ships no scanners. At onboarding we build a
    client catalogue (each tool, its description, categories and job; known tools from a tool knowledge base) and the
@@ -693,6 +711,10 @@ done or recorded in section 6.
    questions are in the doc's section 10 (first client's CI platform, review outside GitHub, DAST app start, PR #49).
    The client catalogue, knowledge base and selection over client tools need a plan step first (CLAUDE.md section 1);
    the commands, adapters and image are packaging.
+   **State 2 Dec:** `decide`, `client_gate`, the client catalogue and the GitHub adapter are on `main`, image v0.1.0 released,
+   public demo `abdelrahman-eladwy/change-intel-client-demo` (section 6). Next: (a) a second reviewer in the demo repo, to show
+   an approval; (b) plan step 14.1, the tool knowledge base (Ahmed Ibrahim; 14.2-14.4 wait on it, enforcement only at 14.4);
+   (c) GitLab / Azure adapters if a client needs them (packaging); (d) `change-intel init` (setup PR) not built yet.
 
 ## 9. How we work
 
