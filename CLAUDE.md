@@ -619,6 +619,10 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 path), #3 high with the two-user test failing 4 of 11 checks (IDOR), #6 critical with pyyaml reachable at `app.py:182`, #8
 blocked by the merge check next to #7 (plus an unplanted finding: #6's import route vs #7). Model cost $0.012 for 8
 assessments. Nightly workflows disabled until demo day. Guide: `docs/management-demo.md`.
+**Management decision (after the 24 Nov demo):** green light for the agent's idea and how it works; refinements to come
+later. Management did not like how the agent plugs into a pipeline today (672-line workflow copied into each repository,
+our own scanners, GitHub only). Proposed answer, for the team to agree (1 Dec, `Plan step: none (design)`):
+[docs/decision-maker-integration.md](docs/decision-maker-integration.md), section 8 item 6.
 
 **Engine container image (25 Nov, `Plan step: none (packaging / CI)`; team to review):** `change-intel/Dockerfile` builds
 the engine (about 250 MB, non-root, base images pinned by digest; `--target full` adds the pinned scanners, about 1.3 GB).
@@ -670,6 +674,16 @@ done or recorded in section 6.
    pair, mostly `high` -> `medium`; a guard rule replays to 14.7%), a borderline second question in place of majority
    voting, an optional access-test net at medium, and a fresh sealed `holdout3` scored once at the end. Details in the plan.
 5. **Final report and setup guide: done 22 Nov** (`docs/final-report.md`, `docs/setup-guide.md`); still to do: the live demo on unseen PRs.
+6. **Client integration: the agent as a decision maker (proposed 1 Dec, team to agree):**
+   [docs/decision-maker-integration.md](docs/decision-maker-integration.md). Our container decides which of the
+   **client's own** security jobs run on a PR and judges their results; it ships no scanners. At onboarding we build a
+   client catalogue (each tool, its description, categories and job; known tools from a tool knowledge base) and the
+   client sets the minimum baseline. Per PR: `decide` (our image) -> the client's pipeline runs the chosen jobs (runtime
+   conditions; GitLab: a generated child pipeline) -> platform approval when required -> `gate` (our image, the one
+   required check). Rollout: advisory mode first, `change-intel init` opens the setup PR, then enforcement. Open
+   questions are in the doc's section 10 (first client's CI platform, review outside GitHub, DAST app start, PR #49).
+   The client catalogue, knowledge base and selection over client tools need a plan step first (CLAUDE.md section 1);
+   the commands, adapters and image are packaging.
 
 ## 9. How we work
 
