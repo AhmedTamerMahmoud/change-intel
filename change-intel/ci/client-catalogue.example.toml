@@ -1,0 +1,30 @@
+# Example client catalogue: copy to .change-intel/catalogue.toml in the client's repository (format: ci/client_catalogue.py).
+# Matches ci/github/client-pipeline-example.yml. Check it with:
+#   python ci/client_catalogue.py --catalogue .change-intel/catalogue.toml
+#
+# `categories`, `min_risk` and `triggers` are for choosing among the jobs (accuracy-plan step 14). Until that step's
+# enforcement is agreed, every job here runs on every pull request (advisory mode).
+
+schema = 1
+
+[settings]
+baseline = ["gitleaks"]     # the client's minimum: always runs
+fail_on_findings = true
+review_risk = "high"
+
+[jobs.gitleaks]
+results = "gitleaks.sarif"
+format = "sarif"
+
+[jobs.snyk]
+results = "snyk.sarif"
+format = "sarif"
+categories = ["dependencies"]
+min_risk = "low"
+triggers = ["deps.changed"]
+
+[jobs.zap]
+format = "exit"
+categories = ["authentication", "authorization", "input_handling", "security_config", "data_access"]
+min_risk = "medium"
+triggers = ["routes", "templates"]

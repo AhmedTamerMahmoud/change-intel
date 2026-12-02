@@ -1,0 +1,360 @@
+"""Client integration (decision maker, advisory mode): ci/client_catalogue.py, ci/client_results.py, ci/decide.py,
+ci/client_gate.py and the GitHub adapter example ci/github/client-pipeline-example.yml."""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from conftest import CI_DIR, FIXTURES, load_fixture
+
+import client_catalogue
+import client_gate
+import decide
+from client_results import count_findings
+
+EXAMPLE = CI_DIR / "client-catalogue.example.toml"
+WORKFLOW = CI_DIR / "github" / "client-pipeline-example.yml"
+
+
+def cat_from(text: str):
+    return client_catalogue.parse(tomllib.loads(text))
+
+
+GOOD = """
+schema = 1
+[settings]
+baseline = ["gitleaks"]
+[jobs.gitleaks]
+results = "gitleaks.sarif"
+[jobs.snyk]
+results = "snyk.sarif"
+categories = ["dependencies"]
+min_risk = "low"
+[jobs.zap]
+format = "exit"
+"""
+
+
+def sarif(n: int) -> dict:
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "x"}},
+                                          "results": [{"ruleId": f"r{i}", "message": {"text": "m"}}
+                                                      for i in range(n)]}]}
+
+
+def put(results: Path, jid: str, name: str, data) -> None:
+    d = results / f"change-intel-result-{jid}"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+
+def ok_needs(**over) -> dict:
+    needs = {j: {"result": "success"} for j in ("decide", "gitleaks", "snyk", "zap")}
+    for k, v in over.items():
+        needs[k.replace("_", "-")] = {"result": v}
+    return needs
+
+
+# ------------------------------------------------------------------------------------------------- catalogue
+
+def test_example_catalogue_is_valid():
+    cat = client_catalogue.load(EXAMPLE)
+    assert cat.errors == []
+    assert cat.baseline == ["gitleaks"] and set(cat.jobs) == {"gitleaks", "snyk", "zap"}
+
+
+def test_good_catalogue_defaults():
+    cat = cat_from(GOOD)
+    assert cat.errors == []
+    assert cat.jobs["gitleaks"].format == "sarif" and cat.jobs["gitleaks"].job == "gitleaks"
+    assert cat.jobs["zap"].format == "exit"
+    assert cat.fail_on_findings is True and cat.review_risk == "high"
+
+
+@pytest.mark.parametrize("text, needle", [
+    ('schema = 1\n[settings]\nbaseline = []\n[jobs.a]\n', "at least one job"),
+    ('schema = 1\n[settings]\nbaseline = ["x"]\n[jobs.a]\n', "has no [jobs.x]"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\nresults = "../a.sarif"\n', "one file name"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\nresults = "sub/a.sarif"\n', "one file name"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\nformat = "junit"\n', "needs a results file"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\nformat = "html"\n', "format must be"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\ncategories = ["magic"]\n', "unknown category"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\nmin_risk = "huge"\n', "unknown min_risk"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\njob = "gate"\n', "reserved"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\njob = "x"\n[jobs.b]\njob = "x"\n', "also used"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\nreview_risk = "none"\n[jobs.a]\n', "review_risk"),
+    ('schema = 1\n[settings]\nbaseline = ["a"]\n[jobs.a]\nrun_always = true\n', "unknown field"),
+    ('schema = 2\n[settings]\nbaseline = ["a"]\n[jobs.a]\n', "schema must be"),
+    ('schema = 1\n[settings]\nbaseline = ["A"]\n[jobs.A]\n', "id must be"),
+])
+def test_bad_catalogues_are_reported(text, needle):
+    errors = cat_from(text).errors
+    assert any(needle in e for e in errors), errors
+
+
+def test_unreadable_catalogue_is_an_error(tmp_path):
+    assert client_catalogue.load(tmp_path / "missing.toml").errors
+    p = tmp_path / "bad.toml"
+    p.write_text("schema = [", encoding="utf-8")
+    assert client_catalogue.load(p).errors
+
+
+def test_cli_validates(tmp_path, capsys):
+    assert client_catalogue.main(["--catalogue", str(EXAMPLE)]) == 0
+    p = tmp_path / "c.toml"
+    p.write_text('schema = 1\n[settings]\nbaseline = ["x"]\n[jobs.a]\n', encoding="utf-8")
+    assert client_catalogue.main(["--catalogue", str(p)]) == 1
+
+
+# ------------------------------------------------------------------------------------------------- results
+
+def test_sarif_counts_only_real_findings(tmp_path):
+    data = sarif(2)
+    data["runs"][0]["results"] += [
+        {"ruleId": "p", "kind": "pass"},
+        {"ruleId": "s", "suppressions": [{"kind": "inSource"}]},
+        {"ruleId": "r", "suppressions": [{"kind": "external", "status": "rejected"}]},   # rejected: still counts
+        {"ruleId": "a", "baselineState": "absent"},
+    ]
+    p = tmp_path / "r.sarif"
+    p.write_text(json.dumps(data), encoding="utf-8")
+    assert count_findings(p, "sarif") == (3, None)
+
+
+@pytest.mark.parametrize("content", ["not json", "{}", '{"runs": 5}', ""])
+def test_bad_sarif_is_a_problem(tmp_path, content):
+    p = tmp_path / "r.sarif"
+    p.write_text(content, encoding="utf-8")
+    n, problem = count_findings(p, "sarif")
+    assert n is None and problem
+
+
+def test_missing_result_is_a_problem(tmp_path):
+    n, problem = count_findings(tmp_path / "nope.sarif", "sarif")
+    assert n is None and "no result file" in problem
+
+
+def test_junit(tmp_path):
+    p = tmp_path / "r.xml"
+    p.write_text('<testsuites><testsuite><testcase name="a"/><testcase name="b"><failure/></testcase>'
+                 '<testcase name="c"><error/></testcase></testsuite></testsuites>', encoding="utf-8")
+    assert count_findings(p, "junit") == (2, None)
+    p.write_text('<testsuite><testcase name="a"/></testsuite>', encoding="utf-8")
+    assert count_findings(p, "junit") == (0, None)
+
+
+@pytest.mark.parametrize("content", [
+    "<html/>",
+    "<testsuite><unclosed></testsuite>",
+    '<?xml version="1.0"?><!DOCTYPE t [<!ENTITY a "x">]><testsuite>&a;</testsuite>',
+])
+def test_bad_junit_is_a_problem(tmp_path, content):
+    p = tmp_path / "r.xml"
+    p.write_text(content, encoding="utf-8")
+    n, problem = count_findings(p, "junit")
+    assert n is None and problem
+
+
+# ------------------------------------------------------------------------------------------------- decide
+
+def test_advisory_runs_every_job_baseline_first():
+    cat = cat_from(GOOD)
+    d = decide.decide(cat, load_fixture("none.json"), [])
+    assert d.mode == "advisory"
+    assert d.run == ["gitleaks", "snyk", "zap"]
+
+
+@pytest.mark.parametrize("fixture, review", [("none.json", False), ("low.json", False), ("high.json", True)])
+def test_review_follows_risk(fixture, review):
+    d = decide.decide(cat_from(GOOD), load_fixture(fixture), [])
+    assert d.review_required is review, d
+
+
+def test_review_risk_is_the_clients_choice():
+    cat = cat_from(GOOD.replace('baseline = ["gitleaks"]', 'baseline = ["gitleaks"]\nreview_risk = "medium"'))
+    assert decide.decide(cat, load_fixture("medium.json"), []).review_required
+
+
+def test_missing_assessment_fails_safe():
+    d = decide.decide(cat_from(GOOD), None, ["cannot read assessment.json"])
+    assert d.review_required and d.problems and d.risk == "critical"
+    assert d.run == ["gitleaks", "snyk", "zap"]
+
+
+def test_broken_catalogue_still_runs_what_it_can():
+    cat = cat_from('schema = 1\n[settings]\nbaseline = ["gone", "a"]\n[jobs.a]\n[jobs.b]\n')
+    d = decide.decide(cat, load_fixture("none.json"), [])
+    assert d.run == ["a", "b"] and d.problems and d.review_required
+
+
+def test_decide_cli_writes_outputs(tmp_path, write_json):
+    a = write_json(load_fixture("high.json"))
+    out, gh = tmp_path / "decision.json", tmp_path / "gh.txt"
+    rc = decide.main(["--catalogue", str(EXAMPLE), "--assessment", str(a), "--out", str(out),
+                      "--github-output", str(gh)])
+    assert rc == 0
+    lines = dict(line.split("=", 1) for line in gh.read_text(encoding="utf-8").splitlines())
+    assert json.loads(lines["run"]) == ["gitleaks", "snyk", "zap"] and lines["review"] == "true"
+    # the workflow conditions test the quoted id, so `snyk` never matches `snyk-iac`
+    assert '"snyk"' in lines["run"]
+    assert json.loads(out.read_text(encoding="utf-8"))["mode"] == "advisory"
+
+
+def test_decide_cli_fails_on_bad_assessment(tmp_path):
+    bad = tmp_path / "a.json"
+    bad.write_text("nope", encoding="utf-8")
+    gh = tmp_path / "gh.txt"
+    assert decide.main(["--catalogue", str(EXAMPLE), "--assessment", str(bad), "--github-output", str(gh)]) == 1
+    assert "review=true" in gh.read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------------------------------------- gate
+
+def run_gate(tmp_path, needs, fixture="none.json", catalogue=GOOD):
+    cat = cat_from(catalogue)
+    return client_gate.evaluate(cat, load_fixture(fixture), [], tmp_path / "results", needs)
+
+
+def clean_results(tmp_path):
+    put(tmp_path / "results", "gitleaks", "gitleaks.sarif", sarif(0))
+    put(tmp_path / "results", "snyk", "snyk.sarif", sarif(0))
+
+
+def test_gate_passes_when_everything_ran_clean(tmp_path):
+    clean_results(tmp_path)
+    problems, rows = run_gate(tmp_path, ok_needs())
+    assert problems == []
+    assert [r[3] for r in rows] == ["passed", "passed", "passed"]
+
+
+@pytest.mark.parametrize("job, state", [("gitleaks", "skipped"), ("snyk", "cancelled"), ("zap", "failure"),
+                                        ("decide", "failure")])
+def test_gate_fails_on_job_state(tmp_path, job, state):
+    clean_results(tmp_path)
+    problems, _ = run_gate(tmp_path, ok_needs(**{job: state}))
+    assert any(job in p for p in problems), problems
+
+
+def test_gate_fails_when_a_job_is_not_wired_in(tmp_path):
+    clean_results(tmp_path)
+    needs = ok_needs()
+    del needs["snyk"]
+    problems, _ = run_gate(tmp_path, needs)
+    assert any("snyk" in p and "missing" in p for p in problems)
+
+
+def test_gate_fails_without_result_file(tmp_path):
+    put(tmp_path / "results", "gitleaks", "gitleaks.sarif", sarif(0))
+    problems, rows = run_gate(tmp_path, ok_needs())
+    assert any("snyk" in p and "no result file" in p for p in problems)
+
+
+def test_gate_reads_only_the_jobs_own_artifact(tmp_path):
+    put(tmp_path / "results", "gitleaks", "gitleaks.sarif", sarif(0))
+    put(tmp_path / "results", "gitleaks", "snyk.sarif", sarif(0))     # snyk's file in gitleaks' artifact
+    (tmp_path / "results" / "snyk.sarif").write_text(json.dumps(sarif(0)), encoding="utf-8")
+    problems, _ = run_gate(tmp_path, ok_needs())
+    assert any("snyk" in p for p in problems)
+
+
+def test_findings_fail_unless_the_client_allows_them(tmp_path):
+    clean_results(tmp_path)
+    put(tmp_path / "results", "snyk", "snyk.sarif", sarif(3))
+    problems, rows = run_gate(tmp_path, ok_needs(snyk="failure"))
+    assert any("3 finding" in p for p in problems)
+    relaxed = GOOD.replace('baseline = ["gitleaks"]', 'baseline = ["gitleaks"]\nfail_on_findings = false')
+    problems, rows = run_gate(tmp_path, ok_needs(snyk="failure"), catalogue=relaxed)
+    assert problems == [] and rows[1][3] == "findings"
+
+
+def test_failed_job_with_clean_report_is_an_error(tmp_path):
+    clean_results(tmp_path)
+    problems, rows = run_gate(tmp_path, ok_needs(snyk="failure"))
+    assert rows[1][3] == "error" and problems
+
+
+def test_review_required_needs_the_review_job(tmp_path):
+    clean_results(tmp_path)
+    problems, _ = run_gate(tmp_path, ok_needs(), fixture="high.json")
+    assert any("human review required" in p for p in problems)
+    problems, _ = run_gate(tmp_path, ok_needs(human_review="skipped"), fixture="high.json")
+    assert any("human review required" in p for p in problems)
+    problems, _ = run_gate(tmp_path, ok_needs(human_review="success"), fixture="high.json")
+    assert problems == []
+
+
+def test_gate_cli_fails_closed_without_assessment(tmp_path):
+    clean_results(tmp_path)
+    needs = ok_needs(human_review="success")
+    rc = client_gate.main(["--catalogue", str(EXAMPLE), "--assessment", str(tmp_path / "none.json"),
+                           "--results", str(tmp_path / "results"), "--needs-json", json.dumps(needs)])
+    assert rc == 1
+
+
+def test_gate_cli_passes(tmp_path, write_json):
+    clean_results(tmp_path)
+    a = write_json(load_fixture("none.json"))
+    rc = client_gate.main(["--catalogue", str(EXAMPLE), "--assessment", str(a),
+                           "--results", str(tmp_path / "results"), "--needs-json", json.dumps(ok_needs())])
+    assert rc == 0
+
+
+# ------------------------------------------------------------------------------------------------- workflow
+
+yaml = pytest.importorskip("yaml")
+
+
+def load_wf() -> dict:
+    data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    if True in data:
+        data["on"] = data.pop(True)
+    return data
+
+
+def test_example_workflow_matches_example_catalogue():
+    wf, cat = load_wf(), client_catalogue.load(EXAMPLE)
+    jobs = wf["jobs"]
+    assert wf["permissions"] == {}
+    for jid, job in cat.jobs.items():
+        spec = jobs[job.job]
+        assert spec["needs"] == "decide", jid
+        if jid in cat.baseline:
+            assert spec["if"] == "${{ !cancelled() }}", jid
+        else:
+            assert f"contains(needs.decide.outputs.run, '\"{jid}\"')" in spec["if"], jid
+            assert "needs.decide.result != 'success'" in spec["if"], jid     # fail safe: runs when decide failed
+        if job.results:
+            up = [s for s in spec["steps"] if "upload-artifact" in str(s.get("uses", ""))]
+            assert up and up[0]["with"]["name"] == f"change-intel-result-{jid}"
+            assert up[0]["with"]["path"] == job.results and up[0]["if"] == "${{ !cancelled() }}"
+    gate = jobs["gate"]
+    assert gate["if"] == "always()"
+    assert set(gate["needs"]) == {"decide", "human-review"} | {j.job for j in cat.jobs.values()}
+
+
+def test_example_workflow_reads_the_catalogue_from_the_base_branch():
+    jobs = load_wf()["jobs"]
+    decide_run = "\n".join(s.get("run", "") for s in jobs["decide"]["steps"])
+    assert 'git show "origin/$BASE_REF:.change-intel/catalogue.toml"' in decide_run
+    co = jobs["gate"]["steps"][0]
+    assert co["with"]["ref"] == "${{ github.base_ref }}"
+
+
+def test_example_workflow_hardening():
+    wf = load_wf()
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for name, job in wf["jobs"].items():
+        assert "permissions" in job, name
+        for s in job.get("steps", []):
+            if "uses" in s:
+                assert "@" in s["uses"] and len(s["uses"].split("@")[1].split()[0]) == 40, s["uses"]
+            if "actions/checkout" in s.get("uses", ""):
+                assert s["with"]["persist-credentials"] is False, name
+            assert "${{" not in s.get("run", ""), (name, s.get("name"))
+    review = wf["jobs"]["human-review"]
+    assert "select(. != env.AUTHOR)" in review["steps"][0]["run"]
+    assert "@sha256:" in wf["env"]["CHANGE_INTEL_IMAGE"]
+    assert "secrets.CHANGE_INTEL_MODEL_KEY" in text
