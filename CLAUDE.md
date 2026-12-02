@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 21 Nov 2026.
+Last updated: 2 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -191,7 +191,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 21 Nov 2026)
+## 6. Status (history, newest at the end; last entry 2 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -638,6 +638,15 @@ same members invited): #1 / #3 / #5 / #7 identical to the original demo, determi
 #8 differ by model run-to-run variation; #2 / #4 / #6 image scan finds the new CVE-2026-124851 (libzstd1). Fixed on the
 way: `README.md` was not copied out of the image (`uv run --project` test helpers failed). Default unchanged (checkout).
 Guide: `docs/engine-image.md`.
+
+**Client integration and plan step 14 (2 Dec):** after the 24 Nov demo, management approved the agent but not how it plugs
+into a pipeline. Answer (`docs/decision-maker-integration.md`, PR #50): the agent decides which of the **client's own** security
+jobs run on a PR and ships no scanners. Packaging (`Plan step: none (packaging / CI)`, PRs #49, #52 / #53): the engine image
+is published and signed in its own job; `ci/client_catalogue.py` (the client's `.change-intel/catalogue.toml`, read from the
+base branch), `ci/decide.py`, `ci/client_gate.py` (reads SARIF / JUnit / job results, fails closed) and the GitHub adapter
+`ci/github/client-pipeline-example.yml`. **Plan step 14** (choosing among the client's jobs: 14.1 tool knowledge base, 14.2 dev
+replay, 14.3 advisory replay on real history, 14.4 enforcement) was added by PR #51 and **agreed by the team on 2 Dec**. Until
+14.4, `decide` runs in advisory mode: every client job runs. Not yet run on GitHub (needs a demo repo with the published image).
 
 ## 7. Milestones
 
