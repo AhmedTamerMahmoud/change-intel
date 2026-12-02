@@ -121,7 +121,7 @@ CLIENT_HEADER = """# The client's own security workflow, with change-intel as th
 """
 _JOBS_MARK = "  # ---------------------------------------------------------------------------------------------- the client's jobs"
 _GATE_MARK = "  # ---------------------------------------------------------------------------------------------- review + gate"
-_PLACEHOLDER_IMAGE = "ghcr.io/OWNER/change-intel@sha256:" + "0" * 64
+_IMAGE_LINE = re.compile(r"(?m)^(  CHANGE_INTEL_IMAGE: )\S+$")
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -273,13 +273,9 @@ def client_workflow_yaml(image: str) -> str:
         body = text[text.index("name: security"):a] + jobs.rstrip("\n") + "\n\n" + text[b:]
     except ValueError:
         raise SystemExit("error: ci/github/client-pipeline-example.yml lost its section markers") from None
-    for old, new in ((_PLACEHOLDER_IMAGE, image),
-                     ("# The engine image, pinned by digest (docs/engine-image.md). Replace with the published digest.",
-                      "# The engine image, pinned by digest (signed with cosign by change-intel's engine-image "
-                      "workflow on main).")):
-        if old not in body:
-            raise SystemExit(f"error: ci/github/client-pipeline-example.yml has no line {old[:40]!r}...")
-        body = body.replace(old, new)
+    body, n = _IMAGE_LINE.subn(lambda m: m.group(1) + image, body)
+    if n != 1:
+        raise SystemExit("error: ci/github/client-pipeline-example.yml has no `CHANGE_INTEL_IMAGE:` line")
     body, n = re.subn(r"(?m)^(    needs: )\[decide, [^\]]*\]", lambda m: m.group(1) + "[" + ", ".join(
         ["decide", *ids, "human-review"]) + "]", body)
     if n != 1:
