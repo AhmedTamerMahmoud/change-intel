@@ -522,3 +522,55 @@ def test_gate_cli_with_diff(tmp_path, capsys):
     assert "0 new of 1" in capsys.readouterr().out
     assert client_gate.main(base) == 1
     assert "every finding counts" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------------------------- selection rule (14.2)
+
+SEL = """
+schema = 1
+[settings]
+baseline = ["gitleaks"]
+[jobs.gitleaks]
+profile = "gitleaks"
+results = "g.sarif"
+[jobs.snyk]
+profile = "snyk-open-source"
+results = "s.sarif"
+[jobs.fortify]
+profile = "fortify-sast"
+[jobs.zap]
+profile = "zap-baseline"
+"""
+
+
+def _assessment(risk="none", cats=(), unconfirmed=(), flags=(), added=()):
+    return {"risk_level": risk, "deterministic_floor": "none", "signals": [],
+            "categories": [{"name": c} for c in cats], "unconfirmed_areas": [{"name": c} for c in unconfirmed],
+            "facts": {"flags": list(flags)}, "tests": {"baseline": [], "added": list(added)}}
+
+
+def test_choose_follows_our_selection_rule():
+    cat = cat_from(SEL)
+    sif = decide.stands_in_for(cat)
+    assert decide.choose(cat, _assessment(), sif) == {"gitleaks": "baseline"}
+    got = decide.choose(cat, _assessment(flags=["deps.changed"]), sif)
+    assert got["snyk"].startswith("trigger: deps.changed") and "fortify" not in got
+    got = decide.choose(cat, _assessment("low", cats=["input_handling"]), sif)
+    assert "zap" in got and "fortify" not in got                  # fortify needs medium
+    got = decide.choose(cat, _assessment("medium", unconfirmed=["input_handling"]), sif)
+    assert got["fortify"].startswith("precaution") and got["zap"].startswith("precaution")
+    # categories at risk none choose nothing (as ci_common.policy_matches)
+    assert "zap" not in decide.choose(cat, _assessment("none", cats=["input_handling"]), sif)
+    # a test the model picked selects the jobs standing in for it; a rule match in our selection does not
+    picked = _assessment(added=[{"id": "sast_semgrep_deep", "reason": "model: injection"},
+                                {"id": "sca_osv_scanner", "reason": "policy: dependencies at risk low"}])
+    got = decide.choose(cat, picked, sif)
+    assert got["fortify"] == "engine pick: sast_semgrep_deep" and "snyk" not in got
+    assert decide.choose(cat, None, sif).keys() == cat.jobs.keys()  # no assessment: every job
+
+
+def test_decision_reports_would_run_but_runs_everything(tmp_path):
+    cat = cat_from(SEL)
+    d = decide.decide(cat, _assessment(), [])
+    assert d.run == ["gitleaks", "snyk", "fortify", "zap"] and d.would_run == {"gitleaks": "baseline"}
+    assert "no (runs anyway: advisory mode)" in decide.render(d, cat)
