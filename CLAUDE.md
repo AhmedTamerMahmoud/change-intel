@@ -697,6 +697,14 @@ something** (both models): zizmor on osv-scanner #3276, a Go refactor; the failu
 already on the base branch. Weak signal: CodeQL found nothing new on any of the 150 PRs. File
 `benchmark/results/20261203-step14.3_advisory-replay.json`. Next: 14.4, enforcement, a team decision on this report.
 
+**Day summary, 3 Dec 2026 (PRs #60-#65, about $0.33 of model cost):** the client gate counts only the findings a PR
+introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
+(#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,
+merged before Ahmed Ibrahim's review); **14.2** dev replay, targets met (client recall 99.2% vs ours 98.0%, #64); **14.3** advisory
+replay on 150 real PRs of 3 public projects, the pair would skip 384 of 450 optional job runs and 1 skipped job found something,
+a finding already on the base branch (#65; weak signal: CodeQL and OSV-Scanner found nothing new on any of the 150 PRs). Advisory
+mode unchanged: `decide` still runs every client job until the team takes 14.4.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -707,7 +715,12 @@ already on the base branch. Weak signal: CodeQL found nothing new on any of the 
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
 | 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
 
-## 8. Next steps (in order, 21 Nov 2026)
+## 8. Next steps (in order, 21 Nov 2026; top of the list updated 3 Dec)
+
+**Now (3 Dec):** (1) Ahmed Ibrahim reviews the 14.1 tool profiles (if a profile changes, rerun the 14.2 replay);
+(2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access test has
+no client stand-in (a client job for it needs a plan change); (3) outside the plan: a second reviewer in the client demo repo,
+`change-intel init`, the live demo on unseen PRs (31 Dec), deleting the unsigned image `sha-d665a677f9e5`.
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is
