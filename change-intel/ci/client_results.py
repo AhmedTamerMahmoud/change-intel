@@ -41,7 +41,7 @@ def _read(path: Path) -> tuple[bytes | None, str | None]:
 
 Changed = dict[str, "set[int] | None"]     # path -> changed lines of the new file (None: the whole file)
 
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def _diff_path(text: str) -> str:
@@ -58,10 +58,32 @@ def _diff_path(text: str) -> str:
 
 def parse_changed_lines(diff: str) -> Changed:
     """Changed lines per file of the new side of a unified diff (best with -U0). A pure deletion marks the lines on
-    both sides of the gap; a binary file the diff changed counts as changed everywhere."""
+    both sides of the gap; a binary file the diff changed counts as changed everywhere.
+
+    The body of each hunk is consumed by the line counts in its header, so an added or removed line can never be
+    read as a file header ("+++ b/x", "@@ ..."): the pull request writes those lines. Lines end at LF only (a CR,
+    form feed or Unicode line separator inside a line is part of it)."""
     changed: Changed = {}
     path = None
-    for line in diff.splitlines():
+    old_left = new_left = 0
+    for line in diff.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
+        if old_left > 0 or new_left > 0:              # inside a hunk body
+            tag = line[:1]
+            if tag == "+" and new_left > 0:
+                new_left -= 1
+                continue
+            if tag == "-" and old_left > 0:
+                old_left -= 1
+                continue
+            if tag == " " and old_left > 0 and new_left > 0:
+                old_left -= 1
+                new_left -= 1
+                continue
+            if tag == "\\":                           # "\ No newline at end of file"
+                continue
+            old_left = new_left = 0                   # a hunk shorter than its header: read the line as a header
         if line.startswith("diff --git "):
             path = None
         elif line.startswith("+++ "):
@@ -73,12 +95,14 @@ def parse_changed_lines(diff: str) -> Changed:
             target = line[line.rindex(" and ") + 5:line.rstrip().rindex(" differ")]
             if not target.endswith("/dev/null"):
                 changed[_diff_path(target)] = None
-        elif path is not None and line.startswith("@@"):
+        elif line.startswith("@@"):
             m = _HUNK.match(line)
             if not m:
                 continue
-            start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
-            lines = changed.get(path)
+            old_left = int(m.group(1) if m.group(1) is not None else 1)
+            start, count = int(m.group(2)), int(m.group(3) if m.group(3) is not None else 1)
+            new_left = count
+            lines = changed.get(path) if path is not None else None
             if lines is None:
                 continue
             if count == 0:

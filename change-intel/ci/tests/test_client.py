@@ -411,6 +411,27 @@ def test_changed_lines_from_a_zero_context_diff():
     assert ch["café.py"] == {1}
 
 
+@pytest.mark.parametrize("planted", [
+    "+++ b/elsewhere.py",                      # an added line "++ b/elsewhere.py" looks like a file header
+    "+x +++ b/elsewhere.py",              # a Unicode line separator inside an added line
+    "+x\x0c+++ b/elsewhere.py",                # a form feed
+    "+x\r+++ b/elsewhere.py",                  # a lone CR
+    "+x\x85@@ -1 +900,50 @@",                  # a NEL followed by a fake hunk header
+    "+@@ -1 +900,50 @@",                       # an added line that starts with "@@"
+])
+def test_lines_the_pr_wrote_are_never_diff_headers(planted):
+    # The PR writes these lines: none may move its later changes to another file or add fake lines.
+    diff = ("diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+            f"@@ -1,0 +2 @@\n{planted}\n@@ -50,0 +60,3 @@\n+bad\n+bad\n+bad\n")
+    assert parse_changed_lines(diff) == {"app.py": {2, 60, 61, 62}}
+
+
+def test_hunk_body_with_context_lines_and_no_newline_marker():
+    diff = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n a\n--- b\n+++ c\n"
+            " d\n\\ No newline at end of file\ndiff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -5 +5 @@\n-x\n+y\n")
+    assert parse_changed_lines(diff) == {"a.py": {1, 2, 3}, "b.py": {5}}
+
+
 def finding(uri=None, start=None, end=None, **extra) -> dict:
     loc: dict = {}
     if uri is not None:
