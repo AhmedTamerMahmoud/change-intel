@@ -677,6 +677,12 @@ SBOM attached; pinned in the example and the docs. Client demo moved to v0.2.0 w
 01 and 05 gates pass ("0 new of 0" for each SARIF job); 03 and 06 wait for a reviewer as before; 06's real artifacts through
 the gate: Bandit B506 "1 new of 1", OSV "2 new of 2", so it fails even after approval. No demo PR shows "old findings only"
 yet: the demo's `main` has no findings.
+**Plan step 14.1, tool knowledge base (3 Dec; Ahmed Ibrahim's step, done at Abdelrahman's request; benchmark lead to review):**
+`policy/tool_profiles.toml`, 27 profiles (SAST 8, SCA 5, secrets 2, IaC 4, container 4, DAST 3, CI 1): result format,
+categories, `min_risk`, triggers and the `policy/tests.toml` tests each tool stands in for, every mapping with a reason from
+the tool's docs; written from documentation, nothing scored, $0. Not coverable by any profile: the two-user harness tests,
+`sca_new_packages`, `sast_semgrep_logging`. `ci/tool_profiles.py` validates it; client catalogue jobs can use
+`profile = "<id>"`. Advisory mode unchanged; 14.2 (dev replay) follows the review.
 
 ## 7. Milestones
 
@@ -725,7 +731,7 @@ done or recorded in section 6.
    the commands, adapters and image are packaging.
    **State 3 Dec:** the gate can count only new findings (image v0.2.0). **State 2 Dec:** `decide`, `client_gate`, the client catalogue and the GitHub adapter are on `main`, image v0.1.0 released,
    public demo `abdelrahman-eladwy/change-intel-client-demo` (section 6). Next: (a) a second reviewer in the demo repo, to show
-   an approval; (b) plan step 14.1, the tool knowledge base (Ahmed Ibrahim; 14.2-14.4 wait on it, enforcement only at 14.4);
+   an approval; (b) plan step 14.1, the tool knowledge base: built 3 Dec, Ahmed Ibrahim to review; then 14.2 (dev replay, Abdelrahman);
    (c) GitLab / Azure adapters if a client needs them (packaging); (d) `change-intel init` (setup PR) not built yet.
 
 ## 9. How we work

@@ -1,0 +1,503 @@
+# Tool knowledge base (accuracy-plan step 14.1): one profile per well-known security tool, so a client's catalogue
+# (.change-intel/catalogue.toml, ci/client_catalogue.py) can say `profile = "snyk-open-source"` instead of us tuning
+# categories, risk and triggers by hand for every client.
+#
+# Written from each tool's own documentation (`docs`), never fitted to a benchmark score. Every mapping carries a
+# one-line reason. Check it with:  python ci/tool_profiles.py
+#
+# Fields of one profile ([profiles.<id>]):
+#   tool           the product, as its vendor names it
+#   kind           sast | sca | secrets | iac | container | dast | ci
+#   docs           the tool's documentation the reasons come from
+#   format         how the gate reads the job's result: sarif | junit | exit (ci/client_results.py)
+#   categories     SPEC categories whose changes this tool examines (selection: category match and risk >= min_risk)
+#   min_risk       lowest assessed risk at which a category match selects it
+#   triggers       change facts (src/change_intel/facts.py) that select it whatever the risk; "lang:<language>" for
+#                  the languages it analyses
+#   stands_in_for  { <our policy/tests.toml id> = "reason" }: the tests of our own catalogue whose question this tool
+#                  answers. Step 14.2 derives a case's required client jobs from its `required_tests` labels through
+#                  this map, so a mapping is listed only when the tool covers that test's question, not a neighbour's
+#   baseline       true when the vendor's documentation presents it as a check for every change (a suggestion to the
+#                  client, who sets the baseline)
+#   why_format, why_categories, why_min_risk, why_triggers, why_baseline: the reasons
+#
+# min_risk follows one rule, the same as our own catalogue: cheap analysers of the code or files a change touches run
+# from "low"; a scan that rebuilds an image, crawls a running app or attacks it runs from "medium" / "high", because
+# its cost (minutes, an app to start) only pays off on riskier changes. Triggers add it whatever the risk.
+
+schema = 1
+
+# ------------------------------------------------------------------------------------------------------------- SAST
+
+[profiles.semgrep]
+tool = "Semgrep (Community Edition / Semgrep Code)"
+kind = "sast"
+docs = "https://semgrep.dev/docs/"
+format = "sarif"
+why_format = "`semgrep scan --sarif` writes SARIF (CLI reference)"
+categories = ["input_handling", "data_access", "crypto_secrets", "authentication", "security_config"]
+why_categories = "its security rulesets cover injection, XSS, insecure crypto, auth and framework misconfiguration (Semgrep Registry, p/owasp-top-ten)"
+min_risk = "low"
+why_min_risk = "scans source files in seconds and supports diff-aware scans of the changed code (docs: diff-aware scanning)"
+triggers = ["lang:python", "lang:javascript", "lang:typescript", "lang:java", "lang:kotlin", "lang:go", "lang:php", "lang:ruby", "lang:csharp", "lang:scala", "lang:rust", "lang:swift", "lang:c", "lang:cpp"]
+why_triggers = "the languages Semgrep lists as supported for security rules"
+
+[profiles.semgrep.stands_in_for]
+sast_semgrep = "the same tool's default rules on the change"
+sast_semgrep_deep = "Semgrep taint and injection rulesets (p/owasp-top-ten, p/sql-injection, p/command-injection, p/xss)"
+sast_semgrep_crypto = "Semgrep's p/secrets, p/jwt and crypto rules"
+sast_semgrep_framework = "Semgrep's framework rulesets (p/flask, p/django) for debug mode, CSRF, CORS and cookie flags"
+sast_lang_python = "Semgrep's Python rulesets (p/python)"
+sast_lang_javascript = "Semgrep's JavaScript / TypeScript rulesets (p/javascript, p/typescript)"
+sast_lang_java = "Semgrep's Java rulesets (p/java, p/findsecbugs)"
+sast_lang_go = "Semgrep's Go rulesets (p/golang, p/gosec)"
+sast_lang_php = "Semgrep's PHP rulesets (p/php)"
+
+[profiles.codeql]
+tool = "GitHub CodeQL"
+kind = "sast"
+docs = "https://docs.github.com/en/code-security/code-scanning/introduction-to-code-scanning/about-code-scanning-with-codeql"
+format = "sarif"
+why_format = "`codeql database analyze --format=sarif-latest` writes SARIF; code scanning uploads SARIF"
+categories = ["input_handling", "data_access", "crypto_secrets", "authentication", "authorization", "security_config"]
+why_categories = "the security-extended query suite covers injection, path traversal, weak crypto, missing authorization and insecure configuration (CodeQL query help, CWE coverage)"
+min_risk = "low"
+why_min_risk = "runs on every pull request in GitHub's default setup (docs: 'Configuring default setup for code scanning')"
+triggers = ["lang:c", "lang:cpp", "lang:csharp", "lang:go", "lang:java", "lang:kotlin", "lang:javascript", "lang:typescript", "lang:python", "lang:ruby", "lang:swift"]
+why_triggers = "the languages CodeQL lists as supported"
+
+[profiles.codeql.stands_in_for]
+sast_semgrep_deep = "CodeQL's taint-tracking queries find SQL, command and code injection and XSS"
+sast_lang_python = "CodeQL analyses Python"
+sast_lang_javascript = "CodeQL analyses JavaScript and TypeScript"
+sast_lang_java = "CodeQL analyses Java and Kotlin"
+sast_lang_go = "CodeQL analyses Go"
+
+[profiles.sonarqube]
+tool = "SonarQube (Server / Cloud) security rules and hotspots"
+kind = "sast"
+docs = "https://docs.sonarsource.com/sonarqube-server/latest/"
+format = "exit"
+why_format = "SonarQube has no SARIF export; with sonar.qualitygate.wait=true the scanner step fails when the quality gate fails (docs: 'Quality gates')"
+categories = ["input_handling", "data_access", "crypto_secrets", "authentication", "security_config", "logging_errors"]
+why_categories = "its security rules and hotspots cover injection, weak cryptography, authentication, insecure configuration and logging (docs: 'Security-related rules')"
+min_risk = "low"
+why_min_risk = "built for pull request analysis of new code (docs: 'Pull request analysis')"
+triggers = ["lang:java", "lang:kotlin", "lang:csharp", "lang:javascript", "lang:typescript", "lang:python", "lang:go", "lang:php", "lang:ruby", "lang:scala", "lang:c", "lang:cpp", "lang:swift"]
+why_triggers = "the languages SonarQube lists with security rules"
+
+[profiles.sonarqube.stands_in_for]
+sast_semgrep_deep = "its taint-analysis rules find injection and XSS"
+sast_lang_python = "SonarQube's Python security rules"
+sast_lang_javascript = "SonarQube's JavaScript / TypeScript security rules"
+sast_lang_java = "SonarQube's Java / Kotlin security rules"
+sast_lang_php = "SonarQube's PHP security rules"
+
+[profiles.fortify-sast]
+tool = "OpenText Fortify Static Code Analyzer"
+kind = "sast"
+docs = "https://www.microfocus.com/documentation/fortify-static-code-analyzer-and-tools/"
+format = "exit"
+why_format = "results are an .fpr file the gate cannot read yet; the client's job fails on its own issue threshold (FPRUtility / fortify CI tools)"
+categories = ["input_handling", "data_access", "crypto_secrets", "authentication", "authorization", "security_config", "logging_errors"]
+why_categories = "its Security Coding Rulepacks cover input validation, API abuse, security features (auth, access control, crypto), errors and logging (Fortify Taxonomy, 'Kingdoms')"
+min_risk = "medium"
+why_min_risk = "a full translate-and-scan of the project, often tens of minutes (docs: performance guide), so it pays off from medium risk"
+triggers = []
+why_triggers = "none: a whole-project scan, chosen by risk, not by a file type"
+
+[profiles.fortify-sast.stands_in_for]
+sast_semgrep_deep = "Fortify's dataflow analyzer finds injection and XSS across the project"
+
+[profiles.checkmarx-sast]
+tool = "Checkmarx One SAST (ast-cli)"
+kind = "sast"
+docs = "https://github.com/Checkmarx/ast-cli"
+format = "sarif"
+why_format = "the CLI writes SARIF reports (`cx scan create ... --report-format sarif`; ast-cli results-sarif)"
+categories = ["input_handling", "data_access", "crypto_secrets", "authentication", "authorization", "security_config"]
+why_categories = "its SAST presets cover OWASP Top 10 classes: injection, broken access control, cryptographic failures, misconfiguration"
+min_risk = "medium"
+why_min_risk = "a server-side scan of the whole project that takes minutes, so it pays off from medium risk"
+triggers = []
+why_triggers = "none: a whole-project scan, chosen by risk"
+
+[profiles.checkmarx-sast.stands_in_for]
+sast_semgrep_deep = "Checkmarx dataflow queries find injection and XSS"
+
+[profiles.bandit]
+tool = "Bandit"
+kind = "sast"
+docs = "https://bandit.readthedocs.io/"
+format = "sarif"
+why_format = "`bandit -f sarif` writes SARIF (formatters: sarif)"
+categories = ["input_handling", "crypto_secrets", "security_config"]
+why_categories = "its plugins flag injection (B6xx), weak crypto and random (B3xx), and insecure settings such as debug=True (B201) (Bandit test plugins)"
+min_risk = "low"
+why_min_risk = "a fast linter over Python files"
+triggers = ["lang:python"]
+why_triggers = "Python only"
+
+[profiles.bandit.stands_in_for]
+sast_bandit = "the same tool"
+sast_lang_python = "a Python security linter on the changed Python code"
+
+[profiles.gosec]
+tool = "gosec (Go Security Checker)"
+kind = "sast"
+docs = "https://github.com/securego/gosec"
+format = "sarif"
+why_format = "`gosec -fmt sarif` writes SARIF (README: output formats)"
+categories = ["input_handling", "crypto_secrets", "security_config"]
+why_categories = "its rules cover SQL / command injection (G2xx), weak crypto (G4xx, G5xx) and file / TLS misconfiguration (README: available rules)"
+min_risk = "low"
+why_min_risk = "a fast analyser of Go packages"
+triggers = ["lang:go"]
+why_triggers = "Go only"
+
+[profiles.gosec.stands_in_for]
+sast_lang_go = "our Go test runs the gosec rules (p/gosec)"
+
+[profiles.spotbugs-findsecbugs]
+tool = "SpotBugs with Find Security Bugs"
+kind = "sast"
+docs = "https://find-sec-bugs.github.io/"
+format = "sarif"
+why_format = "SpotBugs writes SARIF with -sarif (SpotBugs manual: running SpotBugs)"
+categories = ["input_handling", "crypto_secrets", "security_config", "authentication"]
+why_categories = "Find Security Bugs detects injection, weak crypto, predictable random, cookie and trust-manager issues (bug patterns list)"
+min_risk = "low"
+why_min_risk = "runs on compiled classes as part of the build"
+triggers = ["lang:java", "lang:kotlin", "lang:scala", "lang:groovy"]
+why_triggers = "JVM bytecode languages"
+
+[profiles.spotbugs-findsecbugs.stands_in_for]
+sast_lang_java = "our Java test runs Find Security Bugs rules (p/findsecbugs)"
+
+# -------------------------------------------------------------------------------------------------------------- SCA
+
+[profiles.snyk-open-source]
+tool = "Snyk Open Source"
+kind = "sca"
+docs = "https://docs.snyk.io/snyk-cli/commands/test"
+format = "sarif"
+why_format = "`snyk test --sarif-file-output=<file>` writes SARIF (CLI 'test' reference)"
+categories = ["dependencies"]
+why_categories = "tests open-source dependencies for known vulnerabilities and licence issues"
+min_risk = "low"
+why_min_risk = "reads manifests and lock files; quick"
+triggers = ["deps.changed"]
+why_triggers = "a changed manifest or lock file is exactly what it tests"
+
+[profiles.snyk-open-source.stands_in_for]
+sca_trivy = "known vulnerabilities in the dependencies"
+sca_osv_scanner = "a second vulnerability database over every manifest"
+sca_trivy_all = "reports every severity and licences of what an upgrade brings in"
+
+[profiles.osv-scanner]
+tool = "OSV-Scanner"
+kind = "sca"
+docs = "https://google.github.io/osv-scanner/"
+format = "sarif"
+why_format = "`osv-scanner scan source --format sarif` writes SARIF (output formats)"
+categories = ["dependencies"]
+why_categories = "matches lock files and manifests against the OSV vulnerability database"
+min_risk = "low"
+why_min_risk = "reads lock files; seconds"
+triggers = ["deps.changed"]
+why_triggers = "a changed manifest or lock file is what it reads"
+
+[profiles.osv-scanner.stands_in_for]
+sca_osv_scanner = "the same tool"
+sca_trivy = "known vulnerabilities in the dependencies"
+
+[profiles.owasp-dependency-check]
+tool = "OWASP Dependency-Check"
+kind = "sca"
+docs = "https://jeremylong.github.io/DependencyCheck/"
+format = "sarif"
+why_format = "`dependency-check --format SARIF` writes SARIF (CLI arguments)"
+categories = ["dependencies"]
+why_categories = "identifies project dependencies and checks them against the NVD for known CVEs"
+min_risk = "low"
+why_min_risk = "reads the project's dependencies; minutes once its NVD cache is warm"
+triggers = ["deps.changed"]
+why_triggers = "a changed manifest or lock file is what it reads"
+
+[profiles.owasp-dependency-check.stands_in_for]
+sca_trivy = "known vulnerabilities in the dependencies"
+sca_osv_scanner = "a second vulnerability database (NVD) over the dependencies"
+
+[profiles.trivy-fs]
+tool = "Trivy filesystem scan (vulnerabilities)"
+kind = "sca"
+docs = "https://trivy.dev/latest/docs/target/filesystem/"
+format = "sarif"
+why_format = "`trivy fs --format sarif` writes SARIF (reporting formats)"
+categories = ["dependencies"]
+why_categories = "the vuln scanner finds known-vulnerable language packages from lock files"
+min_risk = "low"
+why_min_risk = "reads lock files; seconds"
+triggers = ["deps.changed"]
+why_triggers = "a changed manifest or lock file is what it reads"
+
+[profiles.trivy-fs.stands_in_for]
+sca_trivy = "the same scan"
+sca_trivy_all = "the same scan, when the client's job reports every severity (--severity not narrowed)"
+
+[profiles.github-dependency-review]
+tool = "GitHub dependency review action"
+kind = "sca"
+docs = "https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/about-dependency-review"
+format = "exit"
+why_format = "the action fails the job when a pull request adds a vulnerable (or disallowed-licence) dependency (fail-on-severity)"
+categories = ["dependencies"]
+why_categories = "reviews the dependency changes of a pull request"
+min_risk = "low"
+why_min_risk = "compares two dependency graphs; seconds"
+triggers = ["deps.added", "deps.upgraded", "deps.downgraded"]
+why_triggers = "it looks only at dependencies the pull request adds or changes"
+
+[profiles.github-dependency-review.stands_in_for]
+sca_trivy_all = "shows the known vulnerabilities and licences each changed dependency brings in"
+
+# ---------------------------------------------------------------------------------------------------------- secrets
+
+[profiles.gitleaks]
+tool = "Gitleaks"
+kind = "secrets"
+docs = "https://github.com/gitleaks/gitleaks"
+format = "sarif"
+why_format = "`gitleaks git|dir --report-format sarif` writes SARIF (README: reports)"
+categories = ["crypto_secrets"]
+why_categories = "detects hardcoded secrets: passwords, API keys, tokens"
+min_risk = "low"
+why_min_risk = "seconds over the change"
+triggers = []
+why_triggers = "none needed: suggested as a baseline"
+baseline = true
+why_baseline = "the README sets it up as a pre-commit hook and as a GitHub Action on every push (Gitleaks-Action)"
+
+[profiles.gitleaks.stands_in_for]
+secrets_gitleaks = "the same tool"
+secrets_gitleaks_history = "the same tool, when the client's job scans the full history (`gitleaks git` without a log range)"
+
+[profiles.trufflehog]
+tool = "TruffleHog"
+kind = "secrets"
+docs = "https://github.com/trufflesecurity/trufflehog"
+format = "exit"
+why_format = "no SARIF output; `--fail` exits 183 when results are found (README)"
+categories = ["crypto_secrets"]
+why_categories = "finds and verifies leaked credentials"
+min_risk = "low"
+why_min_risk = "seconds over the commits of the change"
+triggers = []
+why_triggers = "none needed: suggested as a baseline"
+baseline = true
+why_baseline = "the README shows it in CI on every push / pull request (GitHub Action, --since-commit)"
+
+[profiles.trufflehog.stands_in_for]
+secrets_gitleaks = "secrets in the commits of this change"
+
+# -------------------------------------------------------------------------------------------------------------- IaC
+
+[profiles.checkov]
+tool = "Checkov"
+kind = "iac"
+docs = "https://www.checkov.io/"
+format = "sarif"
+why_format = "`checkov -o sarif` writes SARIF (CLI reference)"
+categories = ["infrastructure_iac", "containers"]
+why_categories = "policies for Terraform, CloudFormation, Kubernetes, Helm, ARM and Dockerfiles"
+min_risk = "low"
+why_min_risk = "static policy checks over configuration files; seconds"
+triggers = ["iac", "dockerfile"]
+why_triggers = "the file types it scans"
+
+[profiles.checkov.stands_in_for]
+iac_checkov = "the same tool"
+iac_trivy_config = "misconfiguration checks of Terraform, Kubernetes, Helm and Dockerfiles"
+
+[profiles.trivy-config]
+tool = "Trivy misconfiguration scan"
+kind = "iac"
+docs = "https://trivy.dev/latest/docs/scanner/misconfiguration/"
+format = "sarif"
+why_format = "`trivy config --format sarif` writes SARIF"
+categories = ["infrastructure_iac", "containers"]
+why_categories = "checks Terraform, CloudFormation, Kubernetes, Helm and Dockerfiles"
+min_risk = "low"
+why_min_risk = "static checks; seconds"
+triggers = ["iac", "dockerfile"]
+why_triggers = "the file types it scans"
+
+[profiles.trivy-config.stands_in_for]
+iac_trivy_config = "the same scan"
+
+[profiles.kics]
+tool = "KICS (Keeping Infrastructure as Code Secure)"
+kind = "iac"
+docs = "https://docs.kics.io/"
+format = "sarif"
+why_format = "`kics scan --report-formats sarif` writes SARIF (results formats)"
+categories = ["infrastructure_iac", "containers", "ci_cd_pipeline"]
+why_categories = "queries for Terraform, CloudFormation, Kubernetes, Helm, Ansible, Dockerfile and GitHub workflows (supported platforms)"
+min_risk = "low"
+why_min_risk = "static queries; seconds to a minute"
+triggers = ["iac", "dockerfile"]
+why_triggers = "the file types it scans"
+
+[profiles.kics.stands_in_for]
+iac_checkov = "policy checks of Terraform, Kubernetes, Helm and CloudFormation"
+iac_trivy_config = "misconfiguration checks of IaC and Dockerfiles"
+
+[profiles.kube-linter]
+tool = "KubeLinter"
+kind = "iac"
+docs = "https://docs.kubelinter.io/"
+format = "sarif"
+why_format = "`kube-linter lint --format sarif` writes SARIF"
+categories = ["infrastructure_iac"]
+why_categories = "checks Kubernetes YAML and Helm charts for security misconfiguration"
+min_risk = "low"
+why_min_risk = "static checks; seconds"
+triggers = ["iac.kubernetes", "iac.helm"]
+why_triggers = "Kubernetes manifests and Helm charts only"
+
+[profiles.kube-linter.stands_in_for]
+iac_kube_linter = "the same tool"
+
+# -------------------------------------------------------------------------------------------------------- container
+
+[profiles.hadolint]
+tool = "Hadolint"
+kind = "container"
+docs = "https://github.com/hadolint/hadolint"
+format = "sarif"
+why_format = "`hadolint -f sarif` writes SARIF (README: output formats)"
+categories = ["containers"]
+why_categories = "lints Dockerfiles against best-practice rules (root user, unpinned versions, ADD from URLs)"
+min_risk = "low"
+why_min_risk = "lints one file; seconds"
+triggers = ["dockerfile"]
+why_triggers = "Dockerfiles only"
+
+[profiles.hadolint.stands_in_for]
+container_trivy_hadolint = "the same tool"
+
+[profiles.trivy-image]
+tool = "Trivy image scan"
+kind = "container"
+docs = "https://trivy.dev/latest/docs/target/container_image/"
+format = "sarif"
+why_format = "`trivy image --format sarif` writes SARIF"
+categories = ["containers", "dependencies"]
+why_categories = "scans the built image's OS packages, language packages and secrets"
+min_risk = "medium"
+why_min_risk = "needs the image built first (minutes), so it pays off from medium risk"
+triggers = ["dockerfile", "deps.changed"]
+why_triggers = "a changed Dockerfile or dependency changes what is in the image"
+
+[profiles.trivy-image.stands_in_for]
+container_trivy_image = "the same scan"
+
+[profiles.grype]
+tool = "Grype"
+kind = "container"
+docs = "https://github.com/anchore/grype"
+format = "sarif"
+why_format = "`grype <image> -o sarif` writes SARIF (README: output formats)"
+categories = ["containers", "dependencies"]
+why_categories = "finds known vulnerabilities in container images and filesystems"
+min_risk = "medium"
+why_min_risk = "an image scan needs the image built first, so it pays off from medium risk"
+triggers = ["dockerfile", "deps.changed"]
+why_triggers = "a changed Dockerfile or dependency changes what is in the image"
+
+[profiles.grype.stands_in_for]
+container_trivy_image = "known vulnerabilities in the built image"
+
+[profiles.snyk-container]
+tool = "Snyk Container"
+kind = "container"
+docs = "https://docs.snyk.io/snyk-cli/commands/container-test"
+format = "sarif"
+why_format = "`snyk container test --sarif-file-output=<file>` writes SARIF"
+categories = ["containers"]
+why_categories = "tests container images for vulnerabilities in OS and application packages, with base-image advice"
+min_risk = "medium"
+why_min_risk = "an image scan needs the image built first, so it pays off from medium risk"
+triggers = ["dockerfile"]
+why_triggers = "a changed Dockerfile changes the image"
+
+[profiles.snyk-container.stands_in_for]
+container_trivy_image = "known vulnerabilities in the built image"
+
+# ------------------------------------------------------------------------------------------------------------- DAST
+
+[profiles.zap-baseline]
+tool = "ZAP baseline scan"
+kind = "dast"
+docs = "https://www.zaproxy.org/docs/docker/baseline-scan/"
+format = "exit"
+why_format = "zap-baseline.py exits 1 on FAIL and 2 on WARN results (docs: exit codes)"
+categories = ["security_config", "input_handling", "logging_errors", "data_access"]
+why_categories = "spider plus passive scan: missing headers, cookie flags, CORS, error and information disclosure"
+min_risk = "low"
+why_min_risk = "passive only, a minute or two, but it needs the app running"
+triggers = ["routes", "templates", "openapi"]
+why_triggers = "what users can reach changed"
+
+[profiles.zap-baseline.stands_in_for]
+dast_zap_baseline = "the same scan"
+
+[profiles.zap-full-scan]
+tool = "ZAP full scan"
+kind = "dast"
+docs = "https://www.zaproxy.org/docs/docker/full-scan/"
+format = "exit"
+why_format = "zap-full-scan.py exits 1 on FAIL and 2 on WARN results"
+categories = ["input_handling"]
+why_categories = "active attacks: injection, XSS, path traversal"
+min_risk = "high"
+why_min_risk = "actively attacks the app and 'may take a long time' (docs); only for high-risk changes, never against a shared environment"
+triggers = []
+why_triggers = "none: chosen by risk only"
+
+[profiles.zap-full-scan.stands_in_for]
+dast_zap_full = "the same scan"
+
+[profiles.zap-api-scan]
+tool = "ZAP API scan"
+kind = "dast"
+docs = "https://www.zaproxy.org/docs/docker/api-scan/"
+format = "exit"
+why_format = "zap-api-scan.py exits 1 on FAIL and 2 on WARN results"
+categories = []
+why_categories = "none: chosen by its triggers (an API definition and routes)"
+min_risk = "low"
+why_min_risk = "only relevant through its triggers"
+triggers = ["openapi", "routes"]
+why_triggers = "scans the endpoints of an OpenAPI / SOAP / GraphQL definition"
+
+[profiles.zap-api-scan.stands_in_for]
+dast_zap_api = "the same scan"
+
+# ------------------------------------------------------------------------------------------------------------ CI/CD
+
+[profiles.zizmor]
+tool = "zizmor"
+kind = "ci"
+docs = "https://docs.zizmor.sh/"
+format = "sarif"
+why_format = "`zizmor --format sarif` writes SARIF"
+categories = ["ci_cd_pipeline"]
+why_categories = "audits GitHub Actions workflows: template injection, excessive permissions, unpinned actions, dangerous triggers"
+min_risk = "low"
+why_min_risk = "static audit; seconds"
+triggers = ["ci.github_actions"]
+why_triggers = "GitHub Actions workflows only"
+
+[profiles.zizmor.stands_in_for]
+ci_actionlint_zizmor = "the same audit (zizmor half)"
