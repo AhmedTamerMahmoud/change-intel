@@ -138,7 +138,7 @@ already does this for our own catalogue.
 |---|---|---|
 | not chosen | skipped | pass (not checked) |
 | chosen | ran, no findings | pass |
-| chosen | ran, findings | fail if `fail_on_findings` |
+| chosen | ran, findings | fail if `fail_on_findings`; with `findings = "new"` only findings the PR introduced count |
 | chosen | skipped, failed, cancelled | fail |
 | chosen | ran but left no result file | fail ("no result" never means "nothing found") |
 | baseline | anything but ran-and-passed | fail |
@@ -147,6 +147,15 @@ already does this for our own catalogue.
 
 Results are read as SARIF by default (most tools export it), JUnit or exit code as a fallback, and a per-tool adapter
 only where needed (for example Fortify `.fpr`).
+
+**New findings only (`settings.findings = "new"`, or per job).** A client's default branch usually has findings
+already; counting them would fail every pull request. With `"new"` the gate counts a SARIF finding only when one of its
+locations (its location, a related location or a step of its code flow) is in a file the PR changed, on a changed line
+or with no line. `decide` writes the diff of the merge commit the jobs scan (`git diff -U0 github.sha^1 github.sha`)
+next to the assessment; without it every finding counts. Anything that cannot be placed counts (no file, a file-level
+dependency finding in a changed manifest, a changed binary file). What it gives up: a finding the PR causes on a line
+it did not touch, with no related location on a changed line, is treated as old. Old findings belong to a full scan of
+the default branch (nightly or on push), not to the PR. JUnit and exit-code jobs always count everything.
 
 ## 7. Security notes
 

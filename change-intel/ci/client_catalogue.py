@@ -10,6 +10,7 @@ always read from the base branch, never from the pull request):
     [settings]
     baseline         = ["gitleaks", "semgrep"]   # always run; nothing the agent says can remove them
     fail_on_findings = true                      # findings in a chosen job fail the gate
+    findings         = "new"                     # "all" (default) | "new": count only findings the PR introduced
     review_risk      = "high"                    # at or above this risk a human must approve
 
     [jobs.snyk]
@@ -19,6 +20,11 @@ always read from the base branch, never from the pull request):
     categories = ["dependencies"]  # used for selection only (plan step 14); validated now
     min_risk   = "low"
     triggers   = ["deps.changed"]
+    findings   = "all"             # optional: this job's own setting (SARIF jobs only)
+
+`findings = "new"` counts a SARIF finding only when it is on a line or in a file the pull request changed
+(ci/client_results.py: anything that cannot be placed counts). Findings that were already there are left to a full
+scan of the default branch. JUnit and exit jobs always count everything.
 
 Selection over these jobs needs accuracy-plan step 14. Until 14.4 the decision is advisory: every job runs
 (ci/decide.py). The fields `categories`, `min_risk` and `triggers` are validated so a catalogue written today keeps
@@ -39,6 +45,7 @@ from ci_common import CATEGORIES, RISKS, risk_rank, safe_console  # noqa: E402
 
 SCHEMA = 1
 FORMATS = ("sarif", "junit", "exit")
+FINDINGS = ("all", "new")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 JOB_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")     # a GitHub Actions job id
 RESULT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")         # one file name, no folders
@@ -54,6 +61,7 @@ class ClientJob:
     categories: list[str] = field(default_factory=list)
     min_risk: str = "none"
     triggers: list[str] = field(default_factory=list)
+    findings: str = ""            # "" = settings.findings
 
 
 @dataclass
@@ -62,12 +70,16 @@ class ClientCatalogue:
     jobs: dict[str, ClientJob]
     fail_on_findings: bool = True
     review_risk: str = "high"
+    findings: str = "all"
     path: str = ""
     errors: list[str] = field(default_factory=list)
 
     @property
     def optional(self) -> list[str]:
         return [j for j in self.jobs if j not in self.baseline]
+
+    def counts_new_only(self, job: ClientJob) -> bool:
+        return job.format == "sarif" and (job.findings or self.findings) == "new"
 
 
 def _str_list(v, where: str, errors: list[str]) -> list[str]:
@@ -102,7 +114,7 @@ def parse(data: dict, path: str = "") -> ClientCatalogue:
             errors.append(f"{where}: not a table")
             continue
         unknown = set(spec) - {"job", "results", "format", "categories", "min_risk", "triggers", "profile",
-                               "description"}
+                               "description", "findings"}
         if unknown:
             errors.append(f"{where}: unknown field(s) {sorted(unknown)}")
         job = spec.get("job", jid)
@@ -133,7 +145,14 @@ def parse(data: dict, path: str = "") -> ClientCatalogue:
             errors.append(f"{where}: unknown min_risk {mr!r}")
             mr = "none"
         trig = _str_list(spec.get("triggers"), f"{where}.triggers", errors)
-        jobs[jid] = ClientJob(jid, job, results, fmt, [c for c in cats if c in CATEGORIES], mr, trig)
+        jf = spec.get("findings", "")
+        if jf != "" and jf not in FINDINGS:
+            errors.append(f"{where}: findings must be one of {list(FINDINGS)}, got {jf!r}")
+            jf = "all"
+        if jf == "new" and fmt != "sarif":
+            errors.append(f"{where}: findings = \"new\" needs format \"sarif\" (a {fmt} result has no locations)")
+            jf = "all"
+        jobs[jid] = ClientJob(jid, job, results, fmt, [c for c in cats if c in CATEGORIES], mr, trig, jf)
 
     baseline = _str_list(settings.get("baseline"), "settings.baseline", errors)
     if not baseline:
@@ -149,7 +168,11 @@ def parse(data: dict, path: str = "") -> ClientCatalogue:
     if rr not in RISKS or rr == "none":
         errors.append(f"settings.review_risk must be one of {RISKS[1:]}, got {rr!r}")
         rr = "high"
-    return ClientCatalogue(baseline, jobs, fof, rr, path, errors)
+    fnd = settings.get("findings", "all")
+    if fnd not in FINDINGS:
+        errors.append(f"settings.findings must be one of {list(FINDINGS)}, got {fnd!r}")
+        fnd = "all"
+    return ClientCatalogue(baseline, jobs, fof, rr, fnd, path, errors)
 
 
 def load(path: str | Path) -> ClientCatalogue:
@@ -178,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}")
     if cat.errors:
         return 1
-    print(f"ok: {len(cat.jobs)} jobs, baseline {cat.baseline}, review at {cat.review_risk} or above")
+    print(f"ok: {len(cat.jobs)} jobs, baseline {cat.baseline}, review at {cat.review_risk} or above, "
+          f"{cat.findings} findings count")
     return 0
 
 

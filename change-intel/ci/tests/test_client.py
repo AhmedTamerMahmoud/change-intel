@@ -358,3 +358,167 @@ def test_example_workflow_hardening():
     assert "select(. != env.AUTHOR)" in review["steps"][0]["run"]
     assert "@sha256:" in wf["env"]["CHANGE_INTEL_IMAGE"]
     assert "secrets.CHANGE_INTEL_MODEL_KEY" in text
+
+
+# ------------------------------------------------------------------------------------------------- new findings only
+
+from client_results import is_new_finding, load_changed_lines, parse_changed_lines  # noqa: E402
+
+DIFF = """\
+diff --git a/app.py b/app.py
+index 1111111..2222222 100644
+--- a/app.py
++++ b/app.py
+@@ -12,0 +13,2 @@ def a():
++    x = 1
++    y = 2
+@@ -40 +42 @@ def b():
+-    old
++    new
+@@ -90,3 +91,0 @@ def c():
+-    gone
+-    gone
+-    gone
+diff --git a/requirements.txt b/requirements.txt
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -3,0 +4 @@ flask==3.1.3
++pyyaml==5.3.1
+diff --git a/old.py b/old.py
+deleted file mode 100644
+--- a/old.py
++++ /dev/null
+@@ -1,2 +0,0 @@
+-a
+-b
+diff --git a/logo.png b/logo.png
+Binary files a/logo.png and b/logo.png differ
+diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"
+--- "a/caf\\303\\251.py"
++++ "b/caf\\303\\251.py"
+@@ -1 +1 @@
+-a
++b
+"""
+
+
+def test_changed_lines_from_a_zero_context_diff():
+    ch = parse_changed_lines(DIFF)
+    assert ch["app.py"] == {13, 14, 42, 91, 92}            # added, replaced, both sides of a deletion
+    assert ch["requirements.txt"] == {4}
+    assert "old.py" not in ch                              # deleted: nothing of it can be scanned
+    assert ch["logo.png"] is None                          # binary: the whole file
+    assert ch["café.py"] == {1}
+
+
+def finding(uri=None, start=None, end=None, **extra) -> dict:
+    loc: dict = {}
+    if uri is not None:
+        loc["artifactLocation"] = {"uri": uri}
+    if start is not None:
+        loc["region"] = {"startLine": start, **({"endLine": end} if end else {})}
+    r = {"ruleId": "r", "message": {"text": "m"}, **extra}
+    if loc:
+        r["locations"] = [{"physicalLocation": loc}]
+    return r
+
+
+CH = {"app.py": {13, 14, 42}, "requirements.txt": {4}, "src/api/views.py": {7}, "logo.png": None}
+
+
+@pytest.mark.parametrize("r, new", [
+    (finding("app.py", 13), True),                                   # on an added line
+    (finding("app.py", 10, 14), True),                               # a region that overlaps one
+    (finding("app.py", 100), False),                                 # changed file, unchanged line
+    (finding("other.py", 13), False),                                # unchanged file
+    (finding("app.py"), True),                                       # changed file, no line
+    (finding("file:///home/runner/work/r/r/requirements.txt"), True),  # OSV: absolute, file level
+    (finding("file:///home/runner/work/r/r/app.py", 42), True),
+    (finding("file:///C:/w/r/app.py", 99), False),
+    (finding("api/views.py", 7), True),                              # scanner run in a subfolder
+    (finding("./app.py", 14), True),
+    (finding("app%2Epy", 14), True),                                 # percent-encoded
+    (finding("logo.png", 1), True),                                  # binary: every line
+    (finding(), True),                                               # nothing to place it by
+    (finding("other.py", 1, relatedLocations=[{"physicalLocation": {"artifactLocation": {"uri": "app.py"},
+                                                                       "region": {"startLine": 42}}}]), True),
+    (finding("other.py", 1, codeFlows=[{"threadFlows": [{"locations": [
+        {"location": {"physicalLocation": {"artifactLocation": {"uri": "app.py"}, "region": {"startLine": 13}}}}]}]}]),
+     True),                                                          # the source of a taint flow changed
+])
+def test_which_findings_are_new(r, new):
+    assert is_new_finding(r, {}, CH) is new
+
+
+def test_location_by_artifact_index():
+    run = {"artifacts": [{"location": {"uri": "other.py"}}, {"location": {"uri": "app.py"}}]}
+    r = {"locations": [{"physicalLocation": {"artifactLocation": {"index": 1}, "region": {"startLine": 13}}}]}
+    assert is_new_finding(r, run, CH) is True
+    r["locations"][0]["physicalLocation"]["artifactLocation"]["index"] = 0
+    assert is_new_finding(r, run, CH) is False
+    r["locations"][0]["physicalLocation"]["artifactLocation"]["index"] = -1     # OSV writes -1: unplaced
+    assert is_new_finding(r, run, CH) is True
+
+
+def test_counts_all_and_new(tmp_path):
+    log = {"runs": [{"results": [finding("app.py", 13), finding("app.py", 100), finding("other.py", 1),
+                                 finding("app.py", 14, kind="pass")]}]}
+    f = tmp_path / "x.sarif"
+    f.write_text(json.dumps(log), encoding="utf-8")
+    assert count_findings(f, "sarif") == (3, None)
+    assert count_findings(f, "sarif", CH) == ((3, 1), None)
+
+
+def test_unreadable_diff(tmp_path):
+    assert load_changed_lines(tmp_path / "none.diff")[0] is None
+
+
+NEW_ONLY = GOOD.replace('baseline = ["gitleaks"]', 'baseline = ["gitleaks"]\nfindings = "new"')
+
+
+def test_catalogue_findings_setting():
+    cat = cat_from(NEW_ONLY)
+    assert cat.errors == [] and cat.findings == "new"
+    assert cat.counts_new_only(cat.jobs["snyk"]) and not cat.counts_new_only(cat.jobs["zap"])
+    assert cat_from(GOOD).findings == "all"
+    per_job = cat_from(NEW_ONLY.replace('[jobs.snyk]\n', '[jobs.snyk]\nfindings = "all"\n'))
+    assert not per_job.counts_new_only(per_job.jobs["snyk"])
+    assert any("settings.findings" in e for e in cat_from(NEW_ONLY.replace('"new"', '"some"')).errors)
+    bad = cat_from(GOOD.replace('[jobs.zap]\n', '[jobs.zap]\nfindings = "new"\n'))
+    assert any("needs format" in e for e in bad.errors)
+
+
+def test_gate_with_new_findings_only(tmp_path):
+    clean_results(tmp_path)
+    old = {"runs": [{"results": [finding("app.py", 100), finding("other.py", 3)]}]}
+    put(tmp_path / "results", "snyk", "snyk.sarif", old)
+    cat = cat_from(NEW_ONLY)
+    # the scanner exits 1 on any finding: old findings alone still pass
+    problems, rows = client_gate.evaluate(cat, load_fixture("none.json"), [], tmp_path / "results",
+                                          ok_needs(snyk="failure"), changed=CH)
+    assert problems == [] and rows[1][3] == "old findings only" and rows[1][6] == "0 new of 2"
+    # one new finding fails
+    old["runs"][0]["results"].append(finding("app.py", 42))
+    put(tmp_path / "results", "snyk", "snyk.sarif", old)
+    problems, rows = client_gate.evaluate(cat, load_fixture("none.json"), [], tmp_path / "results",
+                                          ok_needs(snyk="failure"), changed=CH)
+    assert any("1 new finding" in p for p in problems) and rows[1][6] == "1 new of 3"
+    # no diff: every finding counts (fail safe)
+    problems, rows = client_gate.evaluate(cat, load_fixture("none.json"), [], tmp_path / "results",
+                                          ok_needs(snyk="failure"))
+    assert any("3 finding" in p for p in problems)
+
+
+def test_gate_cli_with_diff(tmp_path, capsys):
+    clean_results(tmp_path)
+    put(tmp_path / "results", "snyk", "snyk.sarif", {"runs": [{"results": [finding("app.py", 100)]}]})
+    cat = tmp_path / "catalogue.toml"
+    cat.write_text(NEW_ONLY, encoding="utf-8")
+    diff = tmp_path / "changes.diff"
+    diff.write_text(DIFF, encoding="utf-8")
+    base = ["--catalogue", str(cat), "--assessment", str(FIXTURES / "none.json"), "--results",
+            str(tmp_path / "results"), "--needs-json", json.dumps(ok_needs(snyk="failure"))]
+    assert client_gate.main(base + ["--diff", str(diff)]) == 0
+    assert "0 new of 1" in capsys.readouterr().out
+    assert client_gate.main(base) == 1
+    assert "every finding counts" in capsys.readouterr().out
