@@ -86,11 +86,16 @@ workflow from its `vX.Y.Z` tag (verify as above) and carries its CycloneDX SBOM.
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.0 | 3 Dec 2026 | 2987bd0 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:85ea06b0775b829a4cc491761148411c7af31a1b9749318533b9b616236326f4` |
 | v0.1.0 | 2 Dec 2026 | b56915b | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0929bcaa33e5d3519318ddcf40b8574ba506d074d1e3f428da4fdcbd607383b7` |
 
 v0.1.0: the engine with the client integration in advisory mode (`ci/decide.py`, `ci/client_gate.py`,
-`ci/client_catalogue.py`; docs/decision-maker-integration.md). `ci/github/client-pipeline-example.yml` pins it;
+`ci/client_catalogue.py`; docs/decision-maker-integration.md); the example pinned it until v0.2.0;
 for the PR pipeline, put it in the caller's `engine-image` input.
+
+v0.2.0: the client gate can count only the findings a pull request introduced (`settings.findings = "new"`,
+`client_gate.py --diff`; PR #60). `ci/github/client-pipeline-example.yml` pins it and passes `--diff`, which v0.1.0
+does not accept.
 
 ## Use it elsewhere
 
