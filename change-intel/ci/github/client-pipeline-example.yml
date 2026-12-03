@@ -2,7 +2,9 @@
 # docs/decision-maker-integration.md; ci/decide.py; ci/client_gate.py; ci/client_catalogue.py.
 #
 # What the client adds to the workflow it already has:
-#   * the `decide`, `human-review` and `gate` jobs below (copy them as they are);
+#   * the `decide`, `human-review` and `gate` jobs below (copy them as they are), and, if wanted, change-intel's own
+#     checks: `change-intel-merge` (logic bugs that appear only when this PR is merged with the base branch or another
+#     open PR) and `change-intel-deps` (dependencies with known advisories that the code reaches);
 #   * on every security job: `needs: decide`, an `if:` (optional jobs only), and, when it writes a result file, two
 #     steps that hand it to the gate (its SHA-256 as the job output `result-sha256`, the file as artifact
 #     `change-intel-result-<catalogue id>`);
@@ -127,6 +129,122 @@ jobs:
           path: ${{ runner.temp }}/ci
           if-no-files-found: error
 
+  # change-intel's own checks (optional: delete a job, its `needs` entries and its `--check` line in the gate to leave
+  # it out). Rules only, inside the engine image; neither runs the PR's code. Their review rules are the old
+  # pipeline's (ci/run_merge.py, ci/run_deps.py): a review they ask for goes to human-review, and the gate reads their
+  # fingerprinted reports. ADVISORY MODE: both run on every pull request.
+  change-intel-merge:
+    name: change-intel merge-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read # list the other open pull requests into the same branch
+    outputs:
+      review: ${{ steps.merge.outputs.review_required }}
+      result-sha256: ${{ steps.fingerprint.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the other open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MAX_PRS: "10" # 0: check against the base branch only
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/others.txt"
+          [[ "$MAX_PRS" =~ ^[0-9]+$ && "$MAX_PRS" -gt 0 ]] || exit 0
+          # the token goes to this one git call only (never into .git/config)
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          gh api -X GET "repos/$REPO/pulls" -f state=open -f base="$BASE_REF" -f per_page=50 --jq '.[].number' \
+            | grep -E '^[0-9]+$' | grep -vx "$PR_NUMBER" | head -n "$MAX_PRS" | while read -r n; do
+              if git -c "http.https://github.com/.extraheader=$auth" fetch -q --no-tags origin \
+                  "+refs/pull/$n/head:refs/remotes/pr/$n"; then
+                echo "pr-$n=refs/remotes/pr/$n" >> "$RUNNER_TEMP/others.txt"
+              fi
+            done
+          echo "other open pull requests: $(wc -l < "$RUNNER_TEMP/others.txt")"
+      - name: Merge check
+        id: merge
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r o; do args+=(--other "$o"); done < "$RUNNER_TEMP/others.txt"
+          base_tip=$(git rev-parse "origin/$BASE_REF")
+          docker pull -q "$CHANGE_INTEL_IMAGE"
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
+            --entrypoint python "$CHANGE_INTEL_IMAGE" /opt/change-intel/ci/run_merge.py --engine-cmd change-intel \
+            --repo . --head "$HEAD_SHA" --base-tip "$base_tip" --out-dir "$RUNNER_TEMP/merge" "${args[@]}" \
+            --github-output "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/merge/section.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Fingerprint the report for the gate
+        id: fingerprint
+        if: ${{ !cancelled() }}
+        run: |
+          f="$RUNNER_TEMP/merge/merge.json"
+          if [ -f "$f" ]; then echo "sha256=$(sha256sum "$f" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"; fi
+      - name: Hand the report to the gate
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-merge
+          path: ${{ runner.temp }}/merge
+          if-no-files-found: ignore
+
+  change-intel-deps:
+    name: change-intel dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      review: ${{ steps.deps.outputs.review_required }}
+      result-sha256: ${{ steps.fingerprint.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Dependency check (known advisories, and whether the code reaches them)
+        id: deps
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          base=$(git merge-base "origin/$BASE_REF" HEAD)
+          docker pull -q "$CHANGE_INTEL_IMAGE"
+          # reads OSV, GitHub and the package registries (a lookup that fails asks for review when a manifest changed)
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
+            --entrypoint python "$CHANGE_INTEL_IMAGE" /opt/change-intel/ci/run_deps.py --engine-cmd change-intel \
+            --repo . --base "$base" --head "$HEAD_SHA" --out-dir "$RUNNER_TEMP/deps" --github-output "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/deps/section.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Fingerprint the report for the gate
+        id: fingerprint
+        if: ${{ !cancelled() }}
+        run: |
+          f="$RUNNER_TEMP/deps/dependencies.json"
+          if [ -f "$f" ]; then echo "sha256=$(sha256sum "$f" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"; fi
+      - name: Hand the report to the gate
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-deps
+          path: ${{ runner.temp }}/deps
+          if-no-files-found: ignore
+
   # ---------------------------------------------------------------------------------------------- the client's jobs
   # Baseline jobs (settings.baseline): always run, even when decide failed.
   gitleaks:
@@ -195,8 +313,10 @@ jobs:
   # ---------------------------------------------------------------------------------------------- review + gate
   human-review:
     name: human-review
-    needs: decide
-    if: ${{ !cancelled() && (needs.decide.result != 'success' || needs.decide.outputs.review == 'true') }}
+    needs: [decide, change-intel-merge, change-intel-deps]
+    if: >-
+      ${{ !cancelled() && (needs.decide.result != 'success' || needs.decide.outputs.review == 'true'
+      || needs.change-intel-merge.outputs.review == 'true' || needs.change-intel-deps.outputs.review == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -225,7 +345,7 @@ jobs:
 
   gate:
     name: change-intel gate
-    needs: [decide, gitleaks, snyk, zap, human-review] # every security job in the catalogue
+    needs: [decide, change-intel-merge, change-intel-deps, gitleaks, snyk, zap, human-review] # and every job in the catalogue
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -257,4 +377,6 @@ jobs:
             --assessment "$RUNNER_TEMP/results/change-intel-decision/assessment.json" \
             --results "$RUNNER_TEMP/results" \
             --diff "$RUNNER_TEMP/results/change-intel-decision/changes.diff" \
+            --check "change-intel-merge=$RUNNER_TEMP/results/change-intel-merge/merge.json" \
+            --check "change-intel-deps=$RUNNER_TEMP/results/change-intel-deps/dependencies.json" \
             --require-fingerprints

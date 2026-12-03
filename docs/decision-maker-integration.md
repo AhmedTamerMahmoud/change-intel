@@ -146,9 +146,20 @@ already does this for our own catalogue.
 | any job with a result file | file differs from the SHA-256 the job output (`result-sha256`), or none given | fail |
 | `decide`'s assessment / diff | differs from its `handover` output | fail (a diff it did not list is ignored) |
 | review required | not approved, or approved by the PR author | fail |
+| change-intel's merge / dependency check (`--check`) | job not success, report missing or not the file it wrote | fail |
+| change-intel's merge / dependency check (`--check`) | report asks for review | review required (row above) |
 
 Results are read as SARIF by default (most tools export it), JUnit or exit code as a fallback, and a per-tool adapter
 only where needed (for example Fortify `.fpr`).
+
+**change-intel's own checks (optional, `Plan step: none (packaging)`).** Next to the client's jobs the example runs
+two jobs of ours from the engine image, rules only, on every pull request: `change-intel-merge` (`ci/run_merge.py`:
+logic bugs that appear only when this PR is merged with the base branch as it is now or with another open PR into the
+same branch; needs `pull-requests: read`) and `change-intel-deps` (`ci/run_deps.py`: dependencies with known
+advisories that the code reaches; reads OSV, GitHub and the package registries). Their review rules are the ones of
+our own pipeline, unchanged. Each outputs `review` (to the `human-review` condition) and the SHA-256 of its report
+(`result-sha256`); the gate reads the report with `--check JOB=PATH`. Choosing when they run is selection (plan step
+14): until then they always run. A client leaves one out by deleting its job, its `needs` entries and its `--check`.
 
 **New findings only (`settings.findings = "new"`, or per job).** A client's default branch usually has findings
 already; counting them would fail every pull request. With `"new"` the gate counts a SARIF finding only when one of its
