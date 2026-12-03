@@ -697,6 +697,13 @@ something** (both models): zizmor on osv-scanner #3276, a Go refactor; the failu
 already on the base branch. Weak signal: CodeQL found nothing new on any of the 150 PRs. File
 `benchmark/results/20261203-step14.3_advisory-replay.json`. Next: 14.4, enforcement, a team decision on this report.
 
+**Gate diff reader fix, release v0.2.1 (3 Dec, `Plan step: none (CI security fix)`, PR #67):** found in a review of the
+day's code: with `findings = "new"`, an added line such as `++ b/x` (or one with a form feed / U+2028 before `+++ b/x`) was read
+as a diff header, so the PR's later changed lines moved to a fake file and their findings counted as old (gate fail open).
+Hunk bodies are now consumed by their header's counts, lines end at LF only; 7 regression tests. Release v0.2.1 (`main` 9b35f6e):
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:439511e42029ea7b282585778e8da8d13ee68808636bc390e7cbc8d90b54356e`, signed; pinned in the example and docs.
+Do not use v0.2.0 with `findings = "new"`. The client demo still runs v0.2.0 (move it with `setup_demo_repo.py --client`).
+
 **Day summary, 3 Dec 2026 (PRs #60-#65, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
 (#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,

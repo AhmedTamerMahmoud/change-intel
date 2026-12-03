@@ -86,6 +86,7 @@ workflow from its `vX.Y.Z` tag (verify as above) and carries its CycloneDX SBOM.
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.1 | 3 Dec 2026 | 9b35f6e | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:439511e42029ea7b282585778e8da8d13ee68808636bc390e7cbc8d90b54356e` |
 | v0.2.0 | 3 Dec 2026 | 2987bd0 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:85ea06b0775b829a4cc491761148411c7af31a1b9749318533b9b616236326f4` |
 | v0.1.0 | 2 Dec 2026 | b56915b | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0929bcaa33e5d3519318ddcf40b8574ba506d074d1e3f428da4fdcbd607383b7` |
 
@@ -94,8 +95,11 @@ v0.1.0: the engine with the client integration in advisory mode (`ci/decide.py`,
 for the PR pipeline, put it in the caller's `engine-image` input.
 
 v0.2.0: the client gate can count only the findings a pull request introduced (`settings.findings = "new"`,
-`client_gate.py --diff`; PR #60). `ci/github/client-pipeline-example.yml` pins it and passes `--diff`, which v0.1.0
-does not accept.
+`client_gate.py --diff`; PR #60). It passes `--diff`, which v0.1.0 does not accept. **Do not use it with `findings = "new"`:**
+its diff reader can be fooled by lines the pull request writes into counting new findings as old (fixed in v0.2.1).
+
+v0.2.1: the gate's diff reader consumes each hunk by its line counts and ends lines at LF only, so no line a pull
+request wrote can pose as a diff header (PR #67). `ci/github/client-pipeline-example.yml` pins it.
 
 ## Use it elsewhere
 
