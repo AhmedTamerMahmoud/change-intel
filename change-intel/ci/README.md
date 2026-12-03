@@ -109,9 +109,9 @@ engine runs from the image of [docs/engine-image.md](../../docs/engine-image.md)
 
 | Piece | What |
 |---|---|
-| `.change-intel/catalogue.toml` (example: `client-catalogue.example.toml`) | the client's jobs: workflow job id, result file and format (`sarif`, `junit`, `exit`), and for selection `categories` / `min_risk` / `triggers`. `settings.baseline` is the client's minimum. Validate with `python ci/client_catalogue.py --catalogue ...`. Read from the **base branch**, never from the PR |
+| `.change-intel/catalogue.toml` (example: `client-catalogue.example.toml`) | the client's jobs: workflow job id, result file and format (`sarif`, `junit`, `exit`), and for selection `categories` / `min_risk` / `triggers`. `settings.baseline` is the client's minimum; `settings.findings = "new"` makes the gate count only the findings a PR introduced (SARIF jobs; per job too). Validate with `python ci/client_catalogue.py --catalogue ...`. Read from the **base branch**, never from the PR |
 | `decide.py` | assessment + catalogue -> `run` (JSON list of ids), `review`, `risk`. **Advisory mode: every job runs.** Choosing among the client's jobs is accuracy-plan step 14 and is not switched on before 14.4 |
-| `client_gate.py` | the one required check. Re-derives the decision; a chosen job that was skipped, cancelled, not wired into `needs`, left no readable result file, or reported findings (when `fail_on_findings`) fails; so does a failed `decide` or a missing approval when review is required. Results only from `change-intel-result-<id>/<file>` |
+| `client_gate.py` | the one required check. Re-derives the decision; a chosen job that was skipped, cancelled, not wired into `needs`, left no readable result file, or reported findings (when `fail_on_findings`; with `findings = "new"` only those on the PR's changed lines / files, from `--diff`) fails; so does a failed `decide` or a missing approval when review is required. Results only from `change-intel-result-<id>/<file>` |
 | `github/client-pipeline-example.yml` | GitHub adapter: the `decide`, `human-review` (approval by someone other than the PR author) and `gate` jobs, and the `needs` / `if` / upload lines each security job gets |
 
 Every security job `needs: decide`, so decide's artifact exists before any job that runs the PR's code starts; a job

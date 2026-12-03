@@ -1,16 +1,27 @@
-"""Read a client job's result file: how many findings it reports.
+"""Read a client job's result file: how many findings it reports, and how many of them the pull request introduced.
 
     findings, problem = count_findings(path, "sarif" | "junit")
+    changed, problem  = load_changed_lines("changes.diff")      # git diff -U0 of the scanned tree
+    (total, new), problem = count_findings(path, "sarif", changed=changed)
 
 `problem` is a string when the file cannot be read or is not the format it claims; the gate then fails (a result it
-cannot read never means "nothing found"). Standard library only.
+cannot read never means "nothing found").
+
+New findings (SARIF only): a finding is new when one of its locations (`locations`, `relatedLocations` or a code flow
+step) is in a file the pull request changed, on a changed line or with no line given. Whatever cannot be placed counts
+as new: a finding with no file, a file-level location in a changed file, a binary file the PR changed. Only a finding
+whose every location is in an unchanged file, or on unchanged lines, is treated as one that was there before. Standard
+library only.
 """
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import unquote
 
 MAX_BYTES = 50 * 1024 * 1024
 
@@ -28,17 +39,142 @@ def _read(path: Path) -> tuple[bytes | None, str | None]:
         return None, f"cannot read result file: {exc}"[:200]
 
 
-def sarif_findings(data: object) -> tuple[int | None, str | None]:
-    """Results that are real findings: kind fail (the default), not suppressed, not marked absent from the baseline."""
+Changed = dict[str, "set[int] | None"]     # path -> changed lines of the new file (None: the whole file)
+
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def _diff_path(text: str) -> str:
+    text = text.rstrip("\r\n")
+    if text.endswith("\t"):
+        text = text[:-1]
+    if text.startswith('"') and text.endswith('"'):          # git C-quotes unusual names
+        try:
+            text = ast.literal_eval("b" + text).decode("utf-8", "replace")
+        except (ValueError, SyntaxError):
+            text = text[1:-1]
+    return text[2:] if text.startswith("b/") else text
+
+
+def parse_changed_lines(diff: str) -> Changed:
+    """Changed lines per file of the new side of a unified diff (best with -U0). A pure deletion marks the lines on
+    both sides of the gap; a binary file the diff changed counts as changed everywhere."""
+    changed: Changed = {}
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("+++ "):
+            target = line[4:]
+            path = None if target.rstrip().endswith("/dev/null") else _diff_path(target)
+            if path is not None:
+                changed.setdefault(path, set())
+        elif line.startswith("Binary files ") and line.rstrip().endswith(" differ") and " and " in line:
+            target = line[line.rindex(" and ") + 5:line.rstrip().rindex(" differ")]
+            if not target.endswith("/dev/null"):
+                changed[_diff_path(target)] = None
+        elif path is not None and line.startswith("@@"):
+            m = _HUNK.match(line)
+            if not m:
+                continue
+            start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            lines = changed.get(path)
+            if lines is None:
+                continue
+            if count == 0:
+                lines.update(n for n in (start, start + 1) if n > 0)
+            else:
+                lines.update(range(start, start + count))
+    return changed
+
+
+def load_changed_lines(path: str | Path) -> tuple[Changed | None, str | None]:
+    raw, problem = _read(Path(path))
+    if problem:
+        return None, problem
+    try:
+        return parse_changed_lines(raw.decode("utf-8", "replace")), None
+    except (ValueError, OverflowError) as exc:        # a malformed hunk header
+        return None, f"cannot read the diff: {exc}"[:200]
+
+
+def _norm_uri(uri: str) -> str:
+    u = unquote(uri.strip()).replace("\\", "/")
+    if u.lower().startswith("file://"):
+        u = u[7:]
+    while u.startswith("./"):
+        u = u[2:]
+    return u
+
+
+def _changed_files_for(uri: str, changed: Changed) -> list[str]:
+    """The changed files a location's URI may name: equal, or one a suffix of the other (absolute paths, scanners run
+    in a subfolder). More than one match only makes a finding more likely to count."""
+    u = _norm_uri(uri)
+    if not u:
+        return []
+    return [p for p in changed if u == p or u.endswith("/" + p) or p.endswith("/" + u)]
+
+
+def _physical_locations(r: dict, run: dict):
+    """(uri or None, startLine or None, endLine or None) for every physical location of a result."""
+    artifacts = run.get("artifacts") if isinstance(run.get("artifacts"), list) else []
+    pls = []
+    for key in ("locations", "relatedLocations"):
+        for loc in r.get(key) or []:
+            if isinstance(loc, dict):
+                pls.append(loc.get("physicalLocation"))
+    for flow in r.get("codeFlows") or []:
+        for tf in (flow.get("threadFlows") or []) if isinstance(flow, dict) else []:
+            for step in (tf.get("locations") or []) if isinstance(tf, dict) else []:
+                loc = step.get("location") if isinstance(step, dict) else None
+                if isinstance(loc, dict):
+                    pls.append(loc.get("physicalLocation"))
+    for pl in pls:
+        if not isinstance(pl, dict):
+            continue
+        al = pl.get("artifactLocation") if isinstance(pl.get("artifactLocation"), dict) else {}
+        uri = al.get("uri") if isinstance(al.get("uri"), str) else None
+        idx = al.get("index")
+        if not uri and isinstance(idx, int) and 0 <= idx < len(artifacts):
+            a = artifacts[idx]
+            loc = a.get("location") if isinstance(a, dict) else None
+            if isinstance(loc, dict) and isinstance(loc.get("uri"), str):
+                uri = loc["uri"]
+        region = pl.get("region") if isinstance(pl.get("region"), dict) else {}
+        start = region.get("startLine")
+        start = start if isinstance(start, int) and not isinstance(start, bool) and start > 0 else None
+        end = region.get("endLine")
+        end = end if isinstance(end, int) and not isinstance(end, bool) and start and end >= start else start
+        yield uri or None, start, end
+
+
+def is_new_finding(r: dict, run: dict, changed: Changed) -> bool:
+    placed = False
+    for uri, start, end in _physical_locations(r, run):
+        if not uri:
+            continue
+        placed = True
+        for p in _changed_files_for(uri, changed):
+            lines = changed[p]
+            if lines is None or start is None:
+                return True
+            if any(start <= n <= end for n in lines):
+                return True
+    return not placed          # nothing to place it by: it counts
+
+
+def _real_results(data: object):
+    """(result, run) for results that are real findings: kind fail (the default), not suppressed, not marked absent
+    from the baseline. Raises ValueError on a log that is not SARIF."""
     if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
-        return None, "not a SARIF log (no runs)"
-    n = 0
+        raise ValueError("not a SARIF log (no runs)")
     for run in data["runs"]:
         if not isinstance(run, dict):
-            return None, "not a SARIF log (bad run)"
+            raise ValueError("not a SARIF log (bad run)")
         results = run.get("results") or []
         if not isinstance(results, list):
-            return None, "not a SARIF log (bad results)"
+            raise ValueError("not a SARIF log (bad results)")
         for r in results:
             if not isinstance(r, dict):
                 continue
@@ -50,8 +186,23 @@ def sarif_findings(data: object) -> tuple[int | None, str | None]:
             if isinstance(sup, list) and any(isinstance(s, dict) and s.get("status", "accepted") == "accepted"
                                              for s in sup):
                 continue
-            n += 1
-    return n, None
+            yield r, run
+
+
+def sarif_findings(data: object) -> tuple[int | None, str | None]:
+    try:
+        return sum(1 for _ in _real_results(data)), None
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def sarif_new_findings(data: object, changed: Changed) -> tuple[tuple[int, int] | None, str | None]:
+    """(all findings, findings the change introduced)."""
+    try:
+        found = list(_real_results(data))
+    except ValueError as exc:
+        return None, str(exc)
+    return (len(found), sum(1 for r, run in found if is_new_finding(r, run, changed))), None
 
 
 def junit_findings(root: ET.Element) -> tuple[int | None, str | None]:
@@ -60,15 +211,17 @@ def junit_findings(root: ET.Element) -> tuple[int | None, str | None]:
     return sum(1 for el in root.iter() if el.tag in ("failure", "error")), None
 
 
-def count_findings(path: str | Path, fmt: str) -> tuple[int | None, str | None]:
+def count_findings(path: str | Path, fmt: str, changed: Changed | None = None):
+    """Findings in a result file. With `changed` (SARIF only): (all findings, new findings)."""
     raw, problem = _read(Path(path))
     if problem:
         return None, problem
     if fmt == "sarif":
         try:
-            return sarif_findings(json.loads(raw.decode("utf-8-sig")))
+            data = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             return None, f"SARIF is not valid JSON: {exc}"[:200]
+        return sarif_findings(data) if changed is None else sarif_new_findings(data, changed)
     if fmt == "junit":
         if b"<!DOCTYPE" in raw[:4096] or b"<!ENTITY" in raw:
             return None, "JUnit report with a DTD or entities is refused"

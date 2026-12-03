@@ -11,7 +11,8 @@ pull request
   │                           from the base branch, output: jobs to run, risk, review yes / no
   ├─ the client's jobs        tests (pytest), gitleaks, bandit, osv (OSV-Scanner); each hands its result to the gate
   ├─ human-review             only when decide asks for it: someone other than the PR's author approves
-  └─ change-intel gate        re-derives the decision, reads every job's result (SARIF / job state), fails closed
+  └─ change-intel gate        re-derives the decision, reads every job's result (SARIF / job state), fails closed;
+                              counts only findings the PR introduced (`findings = "new"`)
 ```
 
 **Advisory mode:** choosing among the client's jobs is not switched on yet (change-intel accuracy-plan step 14), so
