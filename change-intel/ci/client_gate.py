@@ -2,7 +2,7 @@
 
     python ci/client_gate.py --catalogue CLIENT_CATALOGUE --assessment assessment.json --results DIR
                              --needs-json "$NEEDS" [--diff changes.diff] [--require-fingerprints]
-                             [--decide-job decide] [--review-job human-review]
+                             [--decide-job decide] [--review-job human-review] [--check JOB=PATH ...]
 
 Re-derives the decision (ci/decide.py) from the catalogue and the assessment, never from job outputs, then checks
 every chosen job (docs/decision-maker-integration.md section 6):
@@ -16,6 +16,13 @@ every chosen job (docs/decision-maker-integration.md section 6):
     chosen job with format "exit":  anything but success     fail
     decide not success                                       fail
     review required, review job not success                  fail
+
+change-intel's own checks (`--check JOB=PATH`, optional: the merge check of ci/run_merge.py and the dependency check
+of ci/run_deps.py, each run by its own job in the client's workflow) are not catalogue jobs. Their review rules stay
+in those scripts; the gate reads each report's `review_required`:
+
+    check job not success, report missing / unreadable / not the file the job wrote   fail
+    report says review_required                              the review job must be success, as above
 
 Results are read only from DIR/change-intel-result-<id>/<results> (one artifact per job, named by id), so one job's
 upload cannot stand in for another's. Without a readable --diff every finding counts (noted in the summary).
@@ -84,29 +91,73 @@ def parse_handover(text) -> dict[str, str]:
     return out
 
 
-def result_untrusted(job, needs: dict, path: Path, require: bool) -> str | None:
-    """Why a job's result file cannot be trusted, or None. A missing file is left to count_findings."""
+def file_untrusted(job: str, name: str, needs: dict, path: Path, require: bool) -> str | None:
+    """Why the file `name` of job `job` cannot be trusted, or None. A missing file is left to the caller."""
     if not path.is_file():
         return None
-    want = str(job_outputs(needs, job.job).get(RESULT_OUTPUT) or "").strip().lower()
+    want = str(job_outputs(needs, job).get(RESULT_OUTPUT) or "").strip().lower()
     if not want:
         if not require:
             return None
-        return (f"{job.results} has no fingerprint (the job's `outputs.{RESULT_OUTPUT}` is empty): another job of "
+        return (f"{name} has no fingerprint (the job's `outputs.{RESULT_OUTPUT}` is empty): another job of "
                 "the run may have uploaded it")
     if not _SHA256.match(want):
         return f"`outputs.{RESULT_OUTPUT}` is not a SHA-256"
     if sha256_file(path) != want:
-        return f"{job.results} is not the file the job wrote (SHA-256 differs from its `outputs.{RESULT_OUTPUT}`)"
+        return f"{name} is not the file the job wrote (SHA-256 differs from its `outputs.{RESULT_OUTPUT}`)"
     return None
+
+
+def result_untrusted(job, needs: dict, path: Path, require: bool) -> str | None:
+    """Why a catalogue job's result file cannot be trusted, or None. A missing file is left to count_findings."""
+    return file_untrusted(job.job, job.results, needs, path, require)
+
+
+def read_checks(items: list[str], needs: dict, require: bool) -> tuple[list[str], list[str], list[tuple]]:
+    """change-intel's own checks (`--check JOB=PATH`: the merge check, ci/run_merge.py, and the dependency check,
+    ci/run_deps.py) -> (review reasons, problems, table rows). Their review rules are the scripts' own; the gate
+    only reads `review_required` and `reasons`. Fail closed: the job did not succeed, its report is missing,
+    unreadable or not the file the job wrote."""
+    reasons: list[str] = []
+    problems: list[str] = []
+    rows: list[tuple] = []
+    for item in items:
+        job, _, path_s = item.partition("=")
+        job = job.strip()
+        if not job or not path_s:
+            problems.append(f"bad --check {item!r} (expected JOB=PATH)")
+            continue
+        path = Path(path_s)
+        state = (needs.get(job) or {}).get("result", "missing") if isinstance(needs.get(job), dict) else "missing"
+        status, why = "passed", ""
+        if state != "success":
+            status, why = state, f"job {job} is {state!r}"
+        elif untrusted := file_untrusted(job, path.name, needs, path, require):
+            status, why = "untrusted result", f"job {job}: {untrusted}"
+        else:
+            try:
+                r = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                r = None
+            if not isinstance(r, dict) or not isinstance(r.get("review_required"), bool):
+                status, why = "no result", f"job {job}: no readable report ({path.name})"
+            elif r["review_required"]:
+                status = "review required"
+                got = [str(x)[:200] for x in (r.get("reasons") or ["review required"])][:10]
+                reasons += [f"{job}: {x}" for x in got]
+        rows.append((job, job, "change-intel check", status, None, not why, "—"))
+        if why:
+            problems.append(why)
+    return reasons, problems, rows
 
 
 def evaluate(cat: ClientCatalogue, assessment, a_problems, results_dir, needs: dict, *, changed=None,
              decide_job: str = "decide", review_job: str = "human-review",
-             require_fingerprints: bool = False) -> tuple[list[str], list[tuple]]:
+             require_fingerprints: bool = False, checks: list[str] | tuple = ()) -> tuple[list[str], list[tuple]]:
     """Rows: (id, job, kind, status, findings that count, ok, findings as shown). `changed` (ci/client_results.py
     load_changed_lines) is needed for jobs that count new findings only; without it they count every finding.
-    Result files are checked against their jobs' `result-sha256` outputs in `needs` (module docstring)."""
+    Result files are checked against their jobs' `result-sha256` outputs in `needs` (module docstring).
+    `checks`: change-intel's own check reports, `JOB=PATH` (read_checks); a review they ask for needs the review job."""
     d = decide(cat, assessment, a_problems)
     problems = list(d.problems)
     rows: list[tuple] = []
@@ -153,11 +204,15 @@ def evaluate(cat: ClientCatalogue, assessment, a_problems, results_dir, needs: d
         else "missing"
     if ds != "success":
         problems.append(f"job {decide_job} is {ds!r}")
-    if d.review_required:
+    check_reasons, check_problems, check_rows = read_checks(list(checks), needs, require_fingerprints)
+    rows += check_rows
+    problems += check_problems
+    review_reasons = (list(d.review_reasons) if d.review_required else []) + check_reasons
+    if d.review_required or check_reasons:
         rs = (needs.get(review_job) or {}).get("result", "missing") if isinstance(needs.get(review_job), dict) \
             else "missing"
         if rs != "success":
-            problems.append(f"human review required ({'; '.join(d.review_reasons[:3])}) but job {review_job} "
+            problems.append(f"human review required ({'; '.join(review_reasons[:3])}) but job {review_job} "
                             f"is {rs!r}")
     return problems, rows
 
@@ -174,6 +229,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="fail unless decide's hand-over and every result file match their jobs' SHA-256 outputs")
     ap.add_argument("--decide-job", default="decide")
     ap.add_argument("--review-job", default="human-review")
+    ap.add_argument("--check", action="append", default=[], metavar="JOB=PATH",
+                    help="report of change-intel's merge check (ci/run_merge.py) or dependency check "
+                         "(ci/run_deps.py) written by job JOB; repeatable")
     args = ap.parse_args(argv)
 
     cat = load(args.catalogue)
@@ -208,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
                                 f"`outputs.{HANDOVER_OUTPUT}`)")
     problems, rows = evaluate(cat, assessment, a_problems, args.results, needs, changed=changed,
                               decide_job=args.decide_job, review_job=args.review_job,
-                              require_fingerprints=args.require_fingerprints)
+                              require_fingerprints=args.require_fingerprints, checks=args.check)
     problems = tampered + problems
 
     lines = ["## Change-intel gate", "", "| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]

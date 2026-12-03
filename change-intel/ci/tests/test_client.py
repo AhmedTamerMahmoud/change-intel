@@ -286,6 +286,112 @@ def test_review_required_needs_the_review_job(tmp_path):
     assert problems == []
 
 
+# change-intel's own checks (--check JOB=PATH): the merge check and the dependency check
+
+CHECKS = {"change-intel-merge": "merge.json", "change-intel-deps": "dependencies.json"}
+
+
+def write_checks(tmp_path, needs: dict, reports: dict | None = None, fingerprint: bool = True) -> list[str]:
+    """Each check's report in its artifact folder, its job in `needs` (with its fingerprint); returns the --check
+    items. `reports`: job -> report (default: no review)."""
+    items = []
+    for job, name in CHECKS.items():
+        d = tmp_path / "results" / job
+        d.mkdir(parents=True, exist_ok=True)
+        r = (reports or {}).get(job, {"review_required": False, "reasons": []})
+        if r is not None:
+            (d / name).write_text(r if isinstance(r, str) else json.dumps(r), encoding="utf-8")
+        needs[job] = {"result": "success",
+                      "outputs": {"result-sha256": sha(d / name)} if fingerprint and r is not None else {}}
+        items.append(f"{job}={d / name}")
+    return items
+
+
+def gate_checks(tmp_path, needs, items, fixture="none.json", require=True):
+    return client_gate.evaluate(cat_from(GOOD), load_fixture(fixture), [], tmp_path / "results",
+                                with_fingerprints(tmp_path, needs), require_fingerprints=require, checks=items)
+
+
+def test_checks_without_review_pass(tmp_path):
+    clean_results(tmp_path)
+    needs = ok_needs()
+    items = write_checks(tmp_path, needs)
+    problems, rows = gate_checks(tmp_path, needs, items)
+    assert problems == []
+    assert [(r[1], r[2], r[3]) for r in rows[3:]] == [("change-intel-merge", "change-intel check", "passed"),
+                                                      ("change-intel-deps", "change-intel check", "passed")]
+
+
+def test_a_check_that_asks_for_review_needs_the_review_job(tmp_path):
+    clean_results(tmp_path)
+    needs = ok_needs()
+    review = {"review_required": True, "reasons": ["pr-7: [high] control_gap: new route without the CSRF check"]}
+    items = write_checks(tmp_path, needs, {"change-intel-merge": review})
+    problems, rows = gate_checks(tmp_path, needs, items)            # risk none: only the merge check asks
+    assert rows[3][3] == "review required"
+    assert any("human review required" in p and "change-intel-merge: pr-7" in p for p in problems), problems
+    needs["human-review"] = {"result": "success"}
+    assert gate_checks(tmp_path, needs, items)[0] == []
+
+
+@pytest.mark.parametrize("state", ["failure", "skipped", "cancelled", None])
+def test_a_check_job_that_did_not_succeed_fails(tmp_path, state):
+    clean_results(tmp_path)
+    needs = ok_needs(human_review="success")
+    items = write_checks(tmp_path, needs)
+    if state is None:
+        del needs["change-intel-deps"]                              # not wired into the gate's `needs`
+    else:
+        needs["change-intel-deps"]["result"] = state
+    problems, rows = gate_checks(tmp_path, needs, items)
+    assert any("change-intel-deps" in p and repr(state or "missing") in p for p in problems), problems
+
+
+@pytest.mark.parametrize("report", [None, "not json", {"reasons": []}, {"review_required": "no"}, []])
+def test_a_missing_or_invalid_check_report_fails(tmp_path, report):
+    clean_results(tmp_path)
+    needs = ok_needs(human_review="success")
+    items = write_checks(tmp_path, needs, {"change-intel-merge": report})
+    problems, rows = gate_checks(tmp_path, needs, items)
+    assert rows[3][3] == "no result" and any("no readable report" in p for p in problems), problems
+
+
+def test_a_replaced_check_report_is_not_trusted(tmp_path):
+    clean_results(tmp_path)
+    needs = ok_needs()
+    review = {"review_required": True, "reasons": ["pyyaml 5.3.1: reachable at app.py:182"]}
+    items = write_checks(tmp_path, needs, {"change-intel-deps": review})
+    path = tmp_path / "results" / "change-intel-deps" / "dependencies.json"
+    path.write_text(json.dumps({"review_required": False, "reasons": []}), encoding="utf-8")   # forged: no review
+    problems, rows = gate_checks(tmp_path, needs, items)
+    assert rows[4][3] == "untrusted result" and any("not the file the job wrote" in p for p in problems)
+    # without a fingerprint the report is trusted only when fingerprints are not required
+    items = write_checks(tmp_path, needs, fingerprint=False)
+    assert gate_checks(tmp_path, needs, items, require=False)[0] == []
+    problems, _ = gate_checks(tmp_path, needs, items, require=True)
+    assert sum("has no fingerprint" in p for p in problems) == 2
+
+
+def test_bad_check_argument_fails(tmp_path):
+    clean_results(tmp_path)
+    problems, _ = gate_checks(tmp_path, ok_needs(), ["change-intel-merge"])
+    assert any("bad --check" in p for p in problems)
+
+
+def test_gate_cli_reads_checks(tmp_path, write_json, capsys):
+    clean_results(tmp_path)
+    a = write_json(load_fixture("none.json"))
+    needs = ok_needs()
+    items = write_checks(tmp_path, needs, {"change-intel-merge": {"review_required": True, "reasons": ["x"]}})
+    args = ["--catalogue", str(EXAMPLE), "--assessment", str(a), "--results", str(tmp_path / "results")]
+    for i in items:
+        args += ["--check", i]
+    assert client_gate.main(args + ["--needs-json", json.dumps(needs)]) == 1
+    assert "change-intel check" in capsys.readouterr().out
+    needs["human-review"] = {"result": "success"}
+    assert client_gate.main(args + ["--needs-json", json.dumps(needs)]) == 0
+
+
 def test_gate_cli_fails_closed_without_assessment(tmp_path):
     clean_results(tmp_path)
     needs = ok_needs(human_review="success")
