@@ -4,6 +4,7 @@
                         [--out assessment.json] [--summary summary.md] [--meta meta.json]
     change-intel assess --diff change.patch [--repo PATH] ...
     change-intel check --model qwen3:8b       # is the model reachable?
+    change-intel advisory-pack build --out pack/ | verify --pack pack/   # offline OSV data (advisory_pack.py)
 """
 
 from __future__ import annotations
@@ -348,6 +349,11 @@ def main(argv: list[str] | None = None) -> int:
     mt.add_argument("--json", action="store_true")
     mt.add_argument("--config")
     mt.set_defaults(fn=cmd_mitigate)
+
+    ap_ = sub.add_parser("advisory-pack", add_help=False,
+                         help="offline advisory pack for clients without internet access: build / verify")
+    ap_.add_argument("rest", nargs=argparse.REMAINDER)
+    ap_.set_defaults(fn=lambda a: __import__("change_intel.advisory_pack", fromlist=["main"]).main(a.rest))
 
     c = sub.add_parser("check", help="check that a model answers")
     c.add_argument("--model", required=True)

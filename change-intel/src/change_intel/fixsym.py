@@ -28,7 +28,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import merge_js
+from . import merge_js, sources
 
 COMMIT_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/commit/([0-9a-f]{40})\b")
 TEST_PATH = re.compile(r"(^|/)(tests?|testing|__tests__|spec|specs|e2e|benchmarks?|docs?|examples?|fixtures?)/"
@@ -99,7 +99,7 @@ def fetch(owner_repo: str, shas: list[str], root: Path | None = None) -> tuple[P
     err = None
     if need:
         try:
-            r = _git(d, "fetch", "-q", "--depth=2", "--no-tags", f"https://github.com/{owner_repo}", *need,
+            r = _git(d, "fetch", "-q", "--depth=2", "--no-tags", sources.github_repo(owner_repo), *need,
                      timeout=FETCH_TIMEOUT)
             if r.returncode:
                 err = r.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["fetch failed"]
@@ -975,10 +975,10 @@ def registry_source(package: str, ecosystem: str, version: str, modules: list[st
     store = cache_dir().parent / "packages"
     store.mkdir(parents=True, exist_ok=True)
     if ecosystem == "npm":
-        meta = httpx.get(f"https://registry.npmjs.org/{package}/{version}", timeout=30).raise_for_status().json()
+        meta = httpx.get(sources.npm_meta(package, version), timeout=30).raise_for_status().json()
         url = meta["dist"]["tarball"]
     else:
-        meta = httpx.get(f"https://pypi.org/pypi/{package}/{version}/json", timeout=30).raise_for_status().json()
+        meta = httpx.get(sources.pypi_json(package, version), timeout=30).raise_for_status().json()
         files = meta.get("urls", [])
         wheels = [f for f in files if f["filename"].endswith(".whl")]
         pure3 = [f for f in wheels if re.search(r"-py3[^-]*-none-any\.whl$|-py2\.py3-none-any\.whl$", f["filename"])]

@@ -164,6 +164,42 @@ requires review. Past `--max-packages`, packages are still listed (as `unknown`,
 touched analysed first, so the review rule never loses one. The nightly depfix skips transitive packages (it upgrades
 what a manifest lists).
 
+**Mirrors and offline mode (3 Dec 2026, roadmap item D3, `Plan step: none (packaging)`).** A client whose pipeline
+cannot reach the public services points the dependency check (`reach`, and depfix / mitigate) elsewhere with
+environment variables (`src/change_intel/sources.py`; pass them into the engine container with `docker run -e`):
+
+| Variable | What | Default |
+|---|---|---|
+| `CHANGE_INTEL_OSV_URL` | an OSV-compatible API (`/v1/query`, `/v1/querybatch`) | `https://api.osv.dev` |
+| `CHANGE_INTEL_PYPI_URL` | a mirror serving PyPI's JSON API (`/pypi/<name>/<version>/json`), e.g. an Artifactory / Nexus PyPI proxy | `https://pypi.org` |
+| `CHANGE_INTEL_NPM_REGISTRY` | an npm registry (`/<name>/<version>`) | `https://registry.npmjs.org` |
+| `CHANGE_INTEL_GITHUB_URL` | where advisories' fix commits are fetched with git | `https://github.com` |
+| `CHANGE_INTEL_ADVISORY_PACK` | an offline advisory pack (folder): OSV questions are answered from it, nothing is sent | none |
+
+The **offline advisory pack** (`src/change_intel/advisory_pack.py`) is OSV's own per-ecosystem export (`all.zip`) with
+an index written at build time and a `manifest.json` holding the build time and every file's SHA-256:
+
+```bash
+uv run change-intel advisory-pack build --out pack/                  # on a connected machine; PyPI + npm, about 270 MB
+uv run change-intel advisory-pack verify --pack pack/                # hashes + age
+```
+
+Loading checks every hash; a damaged pack, or a question for an ecosystem it does not hold, is an error, so `reach`
+reports `lookup_failed` exactly as when the API cannot be reached (a manifest change then requires review). To ship a
+pack, sign `manifest.json` (`cosign sign-blob`) and verify it before copying the folder in; the hashes cover the rest.
+Each answer reuses `depfix.is_affected` (listed versions, ECOSYSTEM / SEMVER ranges), which counts a version it cannot
+order as affected; withdrawn advisories are left out, as the API does. Checked on 3 Dec against the live API with a
+fresh pack: 56 of 57 package versions (34 PyPI, 23 npm) gave the same advisory ids; the other was a pre-release pin
+(`django 5.0rc1`), where the pack listed every Django advisory and the API none (the pack errs towards review). Lookups
+took 0.19 s for all 57 (API 53.5 s). Fully offline (pack, and GitHub / PyPI / OSV addresses that do not answer), a PR
+adding `PyYAML==5.3.1` with `yaml.load(..., Loader=yaml.FullLoader)` on request data: `reachable` at `app.py:7`,
+review required, same as online (4 s). Without fix commits or package sources the walk relies on OSV's symbols and the
+advisory text, which can prove `reachable`, never "not affected", so offline answers lean to `unknown`.
+
+`reach --all` notes every source that is not the default (user name and password of a mirror address hidden) and the
+pack's build time and age; these reach the PR comment through `ci/run_deps.py`. How old a pack may be before its
+answers stop counting is **not** decided: it would change the review rule, so it needs an accuracy-plan step.
+
 ## 4. Call-site mitigation (19 Nov 2026)
 
 ```bash

@@ -70,6 +70,7 @@ change-intel/
     fixsym.py                 vulnerable functions from advisories' fix commits, for `reach` (plan step 3.3)
     lockfiles.py              dependencies of dependencies from npm / yarn / pnpm / poetry / uv / Pipfile lockfiles (3.4)
     depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
+    sources.py, advisory_pack.py  mirrors and the offline advisory pack for the dependency check (roadmap D3)
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
                               semgrep/ (48 rules), check.py (rule runner, also a CLI)
@@ -756,7 +757,16 @@ pinned in the example and docs. Checked locally (no Docker: the engine from the 
 removed `check_owner` and the PR still calls it: merge check `[critical] removed_symbol_used`; the gate with the example's
 fingerprint steps fails without review, passes with it, and rejects a clean `merge.json` swapped in. Not yet run on GitHub.
 
-**Day summary, 3 Dec 2026 (PRs #60-#76, about $0.33 of model cost):** the client gate counts only the findings a PR
+**Mirrors and offline mode for the dependency check (3 Dec, `Plan step: none (packaging)`, roadmap item D3, PR #77):** environment
+variables point OSV, PyPI, npm and GitHub at a client's mirrors (`sources.py`), and `CHANGE_INTEL_ADVISORY_PACK` answers
+OSV's questions from an offline pack (`change-intel advisory-pack build | verify`: OSV's per-ecosystem exports, an index,
+a manifest with SHA-256s; a damaged pack is `lookup_failed`). The verdict rules are unchanged; the pack's age and the
+non-default sources (credentials hidden) are in `reach`'s notes and the PR comment. A real pack (PyPI + npm, 270 MB,
+built in 21 s) matched the live API on 56 of 57 package versions (the other a pre-release pin, where the pack errs
+towards advisories), 0.19 s vs 53.5 s; a fully offline run gave the online answer (PyYAML `reachable`, review). An age
+limit needs a plan step. Docs: `docs/m3-merge-check-and-depfix.md` section 3.
+
+**Day summary, 3 Dec 2026 (PRs #60-#77, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
 (#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,
 merged before Ahmed Ibrahim's review); **14.2** dev replay, targets met (client recall 99.2% vs ours 98.0%, #64); **14.3** advisory
@@ -766,7 +776,8 @@ mode unchanged: `decide` still runs every client job until the team takes 14.4. 
 the gate's diff reader fixed and release **v0.2.1** (#67, #68), the client demo moved to it (#69), `change-intel init`
 for GitHub (#70), gate fingerprints against replaced artifacts (#71) and release **v0.2.2** (#72); the client demo moved
 to it and an admin-merged authz removal reverted there; the gate must bind administrators too (#73); change-intel's merge
-and dependency checks became client-pipeline jobs the gate reads, release **v0.2.3** (#75, #76).
+and dependency checks became client-pipeline jobs the gate reads, release **v0.2.3** (#75, #76); the
+dependency check can use a client's mirrors or an offline advisory pack (#77).
 
 ## 7. Milestones
 
