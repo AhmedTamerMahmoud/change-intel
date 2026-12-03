@@ -140,7 +140,13 @@ def test_patched_workflow_is_valid_and_wired(repo):
     assert "outputs" not in jobs["codeql"] and "outputs" not in jobs["zap"]
     assert jobs["decide"]["outputs"]["handover"] == "${{ steps.fingerprint.outputs.files }}"
     assert "--require-fingerprints" in jobs["gate"]["steps"][-1]["run"]
-    assert jobs["gate"]["needs"] == ["decide", "gitleaks", "bandit", "codeql", "osv", "zap", "human-review"]
+    assert jobs["gate"]["needs"] == ["decide", "change-intel-merge", "change-intel-deps", "gitleaks", "bandit",
+                                     "codeql", "osv", "zap", "human-review"]
+    # change-intel's own checks: their jobs with the pinned image, their review to human-review, reports to the gate
+    for job in ("change-intel-merge", "change-intel-deps"):
+        assert jobs[job]["env"] == jobs["decide"]["env"], job
+        assert job in jobs["human-review"]["needs"] and f"needs.{job}.outputs.review" in jobs["human-review"]["if"]
+        assert f'--check "{job}=' in jobs["gate"]["steps"][-1]["run"], job
     assert jobs["decide"]["env"]["CHANGE_INTEL_IMAGE"].startswith("ghcr.io/") and "@sha256:" in \
         jobs["decide"]["env"]["CHANGE_INTEL_IMAGE"]
     assert jobs["gate"]["env"] == jobs["decide"]["env"]

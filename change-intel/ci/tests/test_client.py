@@ -443,7 +443,7 @@ def test_example_workflow_matches_example_catalogue():
             assert spec["outputs"] == {"result-sha256": "${{ steps.change-intel-fingerprint.outputs.sha256 }}"}, jid
     gate = jobs["gate"]
     assert gate["if"] == "always()"
-    assert set(gate["needs"]) == {"decide", "human-review"} | {j.job for j in cat.jobs.values()}
+    assert set(gate["needs"]) == {"decide", "human-review", *CHECKS} | {j.job for j in cat.jobs.values()}
     assert "--require-fingerprints" in gate["steps"][-1]["run"]
     # decide fingerprints what it hands over, after the last file is written and before the upload
     steps = jobs["decide"]["steps"]
@@ -452,6 +452,33 @@ def test_example_workflow_matches_example_catalogue():
     assert names.index("Changed lines (for findings = \"new\")") < fp < names.index("Hand the assessment to the gate")
     assert "for f in assessment.json changes.diff" in steps[fp]["run"]
     assert jobs["decide"]["outputs"]["handover"] == "${{ steps.fingerprint.outputs.files }}"
+
+
+def test_example_wires_change_intel_checks():
+    """change-intel-merge / change-intel-deps: rules only in the image, fingerprinted report, review -> human-review,
+    report -> the gate's --check."""
+    jobs = load_wf()["jobs"]
+    gate_run = jobs["gate"]["steps"][-1]["run"]
+    review = jobs["human-review"]
+    for job, name in CHECKS.items():
+        spec = jobs[job]
+        assert "needs" not in spec, job                    # does not wait for decide; runs on every pull request
+        step = "merge" if "merge" in job else "deps"
+        assert spec["outputs"] == {"review": f"${{{{ steps.{step}.outputs.review_required }}}}",
+                                   "result-sha256": "${{ steps.fingerprint.outputs.sha256 }}"}, job
+        runs = "\n".join(s.get("run", "") for s in spec["steps"])
+        script = "run_merge.py" if "merge" in job else "run_deps.py"
+        assert f"/opt/change-intel/ci/{script} --engine-cmd change-intel" in runs and "--model" not in runs, job
+        up = next(s for s in spec["steps"] if "upload-artifact" in str(s.get("uses", "")))
+        fp = next(s for s in spec["steps"] if s.get("id") == "fingerprint")
+        folder = up["with"]["path"].replace("${{ runner.temp }}", "$RUNNER_TEMP")
+        assert up["with"]["name"] == job and f'f="{folder}/{name}"' in fp["run"], job
+        assert spec["steps"].index(fp) < spec["steps"].index(up) and fp["if"] == up["if"] == "${{ !cancelled() }}"
+        assert f'--check "{job}=$RUNNER_TEMP/results/{job}/{name}"' in gate_run, job
+        assert job in jobs["gate"]["needs"] and job in review["needs"], job
+        assert f"needs.{job}.outputs.review == 'true'" in review["if"], job
+    assert jobs["change-intel-merge"]["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert jobs["change-intel-deps"]["permissions"] == {"contents": "read"}
 
 
 def test_example_fingerprint_step_writes_the_handover_format(tmp_path):
