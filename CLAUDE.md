@@ -682,7 +682,14 @@ yet: the demo's `main` has no findings.
 categories, `min_risk`, triggers and the `policy/tests.toml` tests each tool stands in for, every mapping with a reason from
 the tool's docs; written from documentation, nothing scored, $0. Not coverable by any profile: the two-user harness tests,
 `sca_new_packages`, `sast_semgrep_logging`. `ci/tool_profiles.py` validates it; client catalogue jobs can use
-`profile = "<id>"`. Advisory mode unchanged; 14.2 (dev replay) follows the review.
+`profile = "<id>"`. Advisory mode unchanged.
+**Plan step 14.2, client selection replayed on dev (3 Dec, started before the 14.1 review at Abdelrahman's request; $0):** sample
+client catalogue fixed first (`benchmark/client_sample_catalogue.toml`: Gitleaks + Semgrep baseline, Fortify, Snyk, Trivy image, ZAP,
+Checkov, zizmor, all from profiles); rule `ci/decide.py` `choose` (decide reports it as `would_run`, still advisory); replay
+`benchmark/replay_step14.py` on the saved dev 263 runs. Default pair: client recall 99.2% vs ours 98.0% on the same 636 coverable
+required tests, unneeded jobs per case 0.13 (ours 0.72 tests), guard 100%; rules only 80.7 vs 57.5%. **Targets met.** The rule chose
+what ours chose on every coverable test; the lead is Semgrep in this client's baseline. Gap: the two-user access test (required in 174
+of 789 runs) has no off-the-shelf stand-in. File `benchmark/results/20261203-step14.2_client-replay.json`. Next: 14.3 (Ahmed Tamer).
 
 ## 7. Milestones
 
@@ -731,7 +738,7 @@ done or recorded in section 6.
    the commands, adapters and image are packaging.
    **State 3 Dec:** the gate can count only new findings (image v0.2.0). **State 2 Dec:** `decide`, `client_gate`, the client catalogue and the GitHub adapter are on `main`, image v0.1.0 released,
    public demo `abdelrahman-eladwy/change-intel-client-demo` (section 6). Next: (a) a second reviewer in the demo repo, to show
-   an approval; (b) plan step 14.1, the tool knowledge base: built 3 Dec, Ahmed Ibrahim to review; then 14.2 (dev replay, Abdelrahman);
+   an approval; (b) plan steps 14.1 (knowledge base, Ahmed Ibrahim to review) and 14.2 (dev replay, targets met) done 3 Dec; next 14.3, the advisory replay on 3 public projects' history (Ahmed Tamer); the two-user harness has no client stand-in;
    (c) GitLab / Azure adapters if a client needs them (packaging); (d) `change-intel init` (setup PR) not built yet.
 
 ## 9. How we work
