@@ -130,6 +130,16 @@ def test_patched_workflow_is_valid_and_wired(repo):
                                            "if-no-files-found": "ignore"}
     assert upload("gitleaks")[0]["with"]["name"] == "change-intel-result-gitleaks"
     assert upload("codeql") == [] and upload("zap") == []
+    # the fingerprint the gate checks: a step before the upload, and the job output that carries it
+    for job, path in (("bandit", "reports/bandit.sarif"), ("gitleaks", "gitleaks.sarif"), ("osv", "osv.sarif")):
+        steps = jobs[job]["steps"]
+        fp = [s for s in steps if s.get("id") == "change-intel-fingerprint"]
+        assert fp and f'sha256sum "{path}"' in fp[0]["run"], job
+        assert steps.index(fp[0]) == steps.index(upload(job)[0]) - 1, job
+        assert jobs[job]["outputs"] == {"result-sha256": "${{ steps.change-intel-fingerprint.outputs.sha256 }}"}
+    assert "outputs" not in jobs["codeql"] and "outputs" not in jobs["zap"]
+    assert jobs["decide"]["outputs"]["handover"] == "${{ steps.fingerprint.outputs.files }}"
+    assert "--require-fingerprints" in jobs["gate"]["steps"][-1]["run"]
     assert jobs["gate"]["needs"] == ["decide", "gitleaks", "bandit", "codeql", "osv", "zap", "human-review"]
     assert jobs["decide"]["env"]["CHANGE_INTEL_IMAGE"].startswith("ghcr.io/") and "@sha256:" in \
         jobs["decide"]["env"]["CHANGE_INTEL_IMAGE"]
@@ -220,6 +230,21 @@ def test_semgrep_ci_detection(tmp_path, text, profile):
     wf = client_init.read_workflow(p)
     client_init.detect(wf, wf.jobs[0])
     assert wf.jobs[0].profile == profile
+
+
+def test_existing_job_outputs_are_kept(tmp_path):
+    p = tmp_path / "w.yml"
+    p.write_text("on: pull_request\njobs:\n  secrets:\n    runs-on: x\n    outputs:\n        leaks: ${{ steps.g.outputs.n }}\n"
+                 "    steps:\n      - id: g\n        run: gitleaks dir --report-format sarif --report-path g.sarif .\n"
+                 "  inline:\n    runs-on: x\n    outputs: {count: '1'}\n    steps:\n"
+                 "      - run: bandit -r . -f sarif -o b.sarif\n", encoding="utf-8")
+    profiles, _ = client_init.tool_profiles.load()
+    plan = client_init.make_plan(client_init.read_workflow(p), profiles)
+    jobs = yaml.safe_load(client_init.patch_workflow(plan))["jobs"]
+    assert jobs["secrets"]["outputs"] == {"result-sha256": "${{ steps.change-intel-fingerprint.outputs.sha256 }}",
+                                          "leaks": "${{ steps.g.outputs.n }}"}
+    assert jobs["inline"]["outputs"] == {"count": "1"}                       # inline: left to the client
+    assert any("inline" in m and "result-sha256" in m for m in plan.manual)
 
 
 def test_job_ids_that_are_not_catalogue_ids(tmp_path):

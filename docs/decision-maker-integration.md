@@ -143,6 +143,8 @@ already does this for our own catalogue.
 | chosen | ran but left no result file | fail ("no result" never means "nothing found") |
 | baseline | anything but ran-and-passed | fail |
 | `decide` itself | not success | fail |
+| any job with a result file | file differs from the SHA-256 the job output (`result-sha256`), or none given | fail |
+| `decide`'s assessment / diff | differs from its `handover` output | fail (a diff it did not list is ignored) |
 | review required | not approved, or approved by the PR author | fail |
 
 Results are read as SARIF by default (most tools export it), JUnit or exit code as a fallback, and a per-tool adapter
@@ -163,6 +165,13 @@ the default branch (nightly or on push), not to the PR. JUnit and exit-code jobs
   away. Mitigations, set at onboarding: org-level required workflows through rulesets (strongest: the workflow lives in
   a central repo; needs an Enterprise plan), CODEOWNERS on `.github/workflows/` and `.change-intel/`, and requiring
   only the `gate` check (a deleted gate never reports, so the PR stays blocked).
+- Artifacts are not a trust boundary inside a run: a job that runs the PR's code (the app's tests, a build) can read
+  the run's artifact token from the runner (the runner user has sudo) and delete and re-upload any artifact of the
+  run: a forged assessment (risk none, no review), an empty diff (every finding old), a clean SARIF. It cannot change
+  another job's outputs. So `decide` outputs the SHA-256 of what it hands over (`handover`) and every job with a
+  result file outputs that file's SHA-256 (`result-sha256`); the gate, with `--require-fingerprints`, trusts a
+  downloaded file only when it matches (3 Dec, `ci/client_gate.py`). A job that runs the PR's code before its own
+  scan can still tamper with its own result: keep scans and the PR's code in separate jobs.
 - The image is pinned by digest and signed (cosign, SBOM: PR #49).
 - Client code and scans stay on the client's infrastructure; only the diff goes to the model, or nothing (rules only,
   or the client's own model endpoint).

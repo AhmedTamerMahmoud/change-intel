@@ -7,8 +7,9 @@ base, policy/tool_profiles.toml), and drafts:
 
   * .change-intel/catalogue.toml: one catalogue job per tool job, `profile = "<id>"`, `findings = "new"`, the result
     file the job already writes (SARIF), a suggested baseline;
-  * the workflow, wired in: `needs: decide` and the run condition on each tool job, one step that hands its SARIF file
-    to the gate, and the `decide`, `human-review` and `gate` jobs of ci/github/client-pipeline-example.yml.
+  * the workflow, wired in: `needs: decide` and the run condition on each tool job, the steps that hand its SARIF file
+    to the gate (its SHA-256 as the job output `result-sha256`, the file as an artifact), and the `decide`,
+    `human-review` and `gate` jobs of ci/github/client-pipeline-example.yml.
 
 Without --write it changes nothing and prints what it would do. It never removes or rewrites a scan step, and it leaves
 a job alone (and says so) where an automatic edit could change what the job does: a job-level `if:`, a matrix job's
@@ -368,6 +369,26 @@ def _steps_end(wf: Workflow, job: Job, keys: dict[str, int]) -> tuple[int, int] 
     return (end, item_indent) if item_indent is not None else None
 
 
+FP_STEP = "change-intel-fingerprint"     # the step that outputs the result file's SHA-256
+FP_OUTPUT = "result-sha256"              # the job output the gate checks (ci/client_gate.py RESULT_OUTPUT)
+
+
+def _outputs_edit(wf: Workflow, job: Job, keys: dict[str, int]) -> tuple[int, list[str], int] | None:
+    """The edit that adds `result-sha256` to the job's outputs (a new `outputs:` mapping when it has none). None when
+    the job's `outputs:` is written inline (`outputs: {...}`): left to the client."""
+    pad = " " * job.indent
+    line = f"{FP_OUTPUT}: ${{{{ steps.{FP_STEP}.outputs.sha256 }}}}"
+    if "outputs" not in keys:
+        return (job.start + 1, [f"{pad}outputs:", f"{pad}  {line}"], 0)
+    i = keys["outputs"]
+    if wf.lines[i].split(":", 1)[1].split("#", 1)[0].strip():
+        return None
+    child = next((_indent(wf.lines[j]) for j in range(i + 1, job.end) if _content(wf.lines[j])), None)
+    if child is None or child <= job.indent:
+        child = job.indent + 2
+    return (i + 1, [" " * child + line], 0)
+
+
 def patch_workflow(plan: Plan) -> str:
     wf = plan.workflow
     decide_t, gate_t, image = _template()
@@ -391,7 +412,20 @@ def patch_workflow(plan: Plan) -> str:
                 continue
             end, ii = se
             ip = " " * ii
+            out_edit = _outputs_edit(wf, job, keys)
+            if out_edit is None:
+                e["notes"].append("`outputs:` is written inline: add `result-sha256` by hand")
+                plan.manual.append(f"`{job.id}`: add the job output `{FP_OUTPUT}: ${{{{ steps.{FP_STEP}.outputs.sha256 "
+                                   "}}` (its `outputs:` is written inline)")
+            else:
+                edits.append(out_edit)
+            q = e["sarif_path"]
             edits.append((end, [
+                f"{ip}- name: Fingerprint the result for the change-intel gate",
+                f"{ip}  id: {FP_STEP}",
+                f"{ip}  if: ${{{{ !cancelled() }}}}",
+                f'{ip}  run: if [ -f "{q}" ]; then echo "sha256=$(sha256sum "{q}" | cut -d\' \' -f1)" >> '
+                '"$GITHUB_OUTPUT"; fi',
                 f"{ip}- name: Hand the result to the change-intel gate",
                 f"{ip}  if: ${{{{ !cancelled() }}}}",
                 f"{ip}  uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",

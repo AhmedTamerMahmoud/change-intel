@@ -715,6 +715,15 @@ output with PyYAML. On the real workflows of pypi/warehouse, google/osv-scanner 
 valid and wired; the first version took a job for OSV-Scanner when its `if:` named the repository (now only what a job runs
 counts). Limits: one workflow per run, `needs` cannot cross workflows; matrix / reusable / no-SARIF jobs count by job result.
 
+**Gate fingerprints (3 Dec, `Plan step: none (CI security)`):** found while hardening the client integration: a client
+job that runs the PR's code (the app's tests) can take the run's artifact token from the runner and delete and re-upload
+any artifact of the run, so a forged `change-intel-decision` (risk none, an empty diff) or a clean SARIF passed the
+gate. Job outputs cannot be changed by another job: `decide` now outputs `handover` (SHA-256 of `assessment.json` and
+`changes.diff`), each job with a result file outputs `result-sha256`, and the gate (`--require-fingerprints`) trusts a
+file only when it matches. Example workflow, demo jobs and `change-intel init` emit them; 14 new tests (one runs the
+real bash step). Needs a release with the new gate before clients pin the new example (the v0.2.1 gate does not know
+the flag).
+
 **Day summary, 3 Dec 2026 (PRs #60-#65, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
 (#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,

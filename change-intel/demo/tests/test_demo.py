@@ -239,6 +239,13 @@ def test_setup_demo_repo_client(tmp_path, capsys):
         if job.format != "exit":
             upload = steps[-1]["with"]
             assert upload["name"] == f"change-intel-result-{jid}" and upload["path"] == job.results
+            # the gate (--require-fingerprints) trusts the file only through the job's own output
+            assert steps[-2]["id"] == "change-intel-fingerprint" and f"sha256sum {job.results}" in steps[-2]["run"]
+            assert j["outputs"] == {"result-sha256": "${{ steps.change-intel-fingerprint.outputs.sha256 }}"}
+        else:
+            assert "outputs" not in j
+    assert "--require-fingerprints" in jobs["gate"]["steps"][-1]["run"]
+    assert jobs["decide"]["outputs"]["handover"] == "${{ steps.fingerprint.outputs.files }}"
 
     req = (dest / "requirements.txt").read_text(encoding="utf-8")
     for name, version in setup_demo_repo.CLIENT_REQUIREMENTS.items():
