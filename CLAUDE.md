@@ -689,7 +689,13 @@ Checkov, zizmor, all from profiles); rule `ci/decide.py` `choose` (decide report
 `benchmark/replay_step14.py` on the saved dev 263 runs. Default pair: client recall 99.2% vs ours 98.0% on the same 636 coverable
 required tests, unneeded jobs per case 0.13 (ours 0.72 tests), guard 100%; rules only 80.7 vs 57.5%. **Targets met.** The rule chose
 what ours chose on every coverable test; the lead is Semgrep in this client's baseline. Gap: the two-user access test (required in 174
-of 789 runs) has no off-the-shelf stand-in. File `benchmark/results/20261203-step14.2_client-replay.json`. Next: 14.3 (Ahmed Tamer).
+of 789 runs) has no off-the-shelf stand-in. File `benchmark/results/20261203-step14.2_client-replay.json`.
+**Plan step 14.3, advisory replay on real history (3 Dec, $0.33):** last 50 merged PRs of pypi/warehouse, google/osv-scanner and
+anchore/syft, client catalogues from 14.1 profiles (CodeQL per language, zizmor, OSV-Scanner), rules fixed before any run
+(`benchmark/step14_3/README.md`). The default pair would skip 384 of 450 optional job runs (rules only 400). **1 skipped job found
+something** (both models): zizmor on osv-scanner #3276, a Go refactor; the failure is on a workflow the PR did not change, so it was
+already on the base branch. Weak signal: CodeQL found nothing new on any of the 150 PRs. File
+`benchmark/results/20261203-step14.3_advisory-replay.json`. Next: 14.4, enforcement, a team decision on this report.
 
 ## 7. Milestones
 
@@ -738,7 +744,7 @@ done or recorded in section 6.
    the commands, adapters and image are packaging.
    **State 3 Dec:** the gate can count only new findings (image v0.2.0). **State 2 Dec:** `decide`, `client_gate`, the client catalogue and the GitHub adapter are on `main`, image v0.1.0 released,
    public demo `abdelrahman-eladwy/change-intel-client-demo` (section 6). Next: (a) a second reviewer in the demo repo, to show
-   an approval; (b) plan steps 14.1 (knowledge base, Ahmed Ibrahim to review) and 14.2 (dev replay, targets met) done 3 Dec; next 14.3, the advisory replay on 3 public projects' history (Ahmed Tamer); the two-user harness has no client stand-in;
+   an approval; (b) plan steps 14.1 (knowledge base, Ahmed Ibrahim to review) and 14.2 (dev replay, targets met) done 3 Dec; 14.3 (advisory replay on 150 real PRs, 1 skipped job found a pre-existing finding) done 3 Dec; next 14.4, the team's enforcement decision; the two-user harness has no client stand-in;
    (c) GitLab / Azure adapters if a client needs them (packaging); (d) `change-intel init` (setup PR) not built yet.
 
 ## 9. How we work
