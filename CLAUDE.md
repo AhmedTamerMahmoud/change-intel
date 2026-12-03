@@ -702,7 +702,9 @@ day's code: with `findings = "new"`, an added line such as `++ b/x` (or one with
 as a diff header, so the PR's later changed lines moved to a fake file and their findings counted as old (gate fail open).
 Hunk bodies are now consumed by their header's counts, lines end at LF only; 7 regression tests. Release v0.2.1 (`main` 9b35f6e):
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:439511e42029ea7b282585778e8da8d13ee68808636bc390e7cbc8d90b54356e`, signed; pinned in the example and docs.
-Do not use v0.2.0 with `findings = "new"`. The client demo still runs v0.2.0 (move it with `setup_demo_repo.py --client`).
+Do not use v0.2.0 with `findings = "new"`. Client demo moved to v0.2.1 the same day, its 4 PRs re-run with the same results
+as on v0.2.0: 01 and 05 gates pass ("0 new of 0" for each SARIF job); 03 (own tests fail) and 06 (Bandit "1 new of 1", OSV
+"2 new of 2", checked locally with its artifacts) wait for a reviewer other than the PRs' author.
 
 **Day summary, 3 Dec 2026 (PRs #60-#65, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
