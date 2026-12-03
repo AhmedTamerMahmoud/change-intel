@@ -14,6 +14,8 @@ always read from the base branch, never from the pull request):
     review_risk      = "high"                    # at or above this risk a human must approve
 
     [jobs.snyk]
+    profile    = "snyk-open-source" # optional: defaults for format, categories, min_risk and triggers from the tool
+                                    # knowledge base (policy/tool_profiles.toml, plan step 14.1); fields below win
     job        = "snyk"            # the job id in the client's workflow (default: the table name)
     results    = "snyk.sarif"      # the file the job hands to the gate (artifact change-intel-result-<id>)
     format     = "sarif"           # sarif | junit | exit (exit: only the job's own result counts)
@@ -42,6 +44,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import CATEGORIES, RISKS, risk_rank, safe_console  # noqa: E402
+import tool_profiles  # noqa: E402
 
 SCHEMA = 1
 FORMATS = ("sarif", "junit", "exit")
@@ -62,6 +65,7 @@ class ClientJob:
     min_risk: str = "none"
     triggers: list[str] = field(default_factory=list)
     findings: str = ""            # "" = settings.findings
+    profile: str = ""             # tool knowledge base profile the defaults came from
 
 
 @dataclass
@@ -91,7 +95,8 @@ def _str_list(v, where: str, errors: list[str]) -> list[str]:
     return list(v)
 
 
-def parse(data: dict, path: str = "") -> ClientCatalogue:
+def parse(data: dict, path: str = "", profiles: dict | None = None) -> ClientCatalogue:
+    """`profiles`: the tool knowledge base (default: policy/tool_profiles.toml, loaded only when a job names one)."""
     errors: list[str] = []
     if data.get("schema") != SCHEMA:
         errors.append(f"schema must be {SCHEMA}, got {data.get('schema')!r}")
@@ -113,6 +118,17 @@ def parse(data: dict, path: str = "") -> ClientCatalogue:
         if not isinstance(spec, dict):
             errors.append(f"{where}: not a table")
             continue
+        prof_id = spec.get("profile", "")
+        if prof_id:
+            if profiles is None:
+                profiles, perr = tool_profiles.load()
+                errors += [f"tool knowledge base: {e}" for e in perr]
+            prof = profiles.get(prof_id) if isinstance(prof_id, str) else None
+            if prof is None:
+                errors.append(f"{where}: unknown profile {prof_id!r} (policy/tool_profiles.toml)")
+            else:
+                spec = {"format": prof.format, "categories": prof.categories, "min_risk": prof.min_risk,
+                        "triggers": prof.triggers, **spec}
         unknown = set(spec) - {"job", "results", "format", "categories", "min_risk", "triggers", "profile",
                                "description", "findings"}
         if unknown:
@@ -152,7 +168,8 @@ def parse(data: dict, path: str = "") -> ClientCatalogue:
         if jf == "new" and fmt != "sarif":
             errors.append(f"{where}: findings = \"new\" needs format \"sarif\" (a {fmt} result has no locations)")
             jf = "all"
-        jobs[jid] = ClientJob(jid, job, results, fmt, [c for c in cats if c in CATEGORIES], mr, trig, jf)
+        jobs[jid] = ClientJob(jid, job, results, fmt, [c for c in cats if c in CATEGORIES], mr, trig, jf,
+                              prof_id if isinstance(prof_id, str) else "")
 
     baseline = _str_list(settings.get("baseline"), "settings.baseline", errors)
     if not baseline:
@@ -175,14 +192,14 @@ def parse(data: dict, path: str = "") -> ClientCatalogue:
     return ClientCatalogue(baseline, jobs, fof, rr, fnd, path, errors)
 
 
-def load(path: str | Path) -> ClientCatalogue:
+def load(path: str | Path, profiles: dict | None = None) -> ClientCatalogue:
     """Load and validate. An unreadable file is a catalogue with one error (callers fail closed on errors)."""
     p = Path(path)
     try:
         data = tomllib.loads(p.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return ClientCatalogue([], {}, path=str(p), errors=[f"cannot read {p}: {exc}"[:300]])
-    return parse(data, str(p))
+    return parse(data, str(p), profiles)
 
 
 def result_path(results_dir: str | Path, job: ClientJob) -> Path:
