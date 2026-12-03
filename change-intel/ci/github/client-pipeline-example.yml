@@ -3,8 +3,9 @@
 #
 # What the client adds to the workflow it already has:
 #   * the `decide`, `human-review` and `gate` jobs below (copy them as they are);
-#   * on every security job: `needs: decide`, an `if:` (optional jobs only), and one step that hands its result
-#     file to the gate (artifact `change-intel-result-<catalogue id>`);
+#   * on every security job: `needs: decide`, an `if:` (optional jobs only), and, when it writes a result file, two
+#     steps that hand it to the gate (its SHA-256 as the job output `result-sha256`, the file as artifact
+#     `change-intel-result-<catalogue id>`);
 #   * .change-intel/catalogue.toml (read from the base branch, never from the pull request);
 #   * branch protection: require only the `change-intel gate` check.
 # The scan steps themselves do not change: the client's tools, licences and runners.
@@ -14,6 +15,11 @@
 #
 # Every security job `needs: decide`, so decide has uploaded its artifact before any job that runs the PR's code
 # starts (an artifact name can be uploaded once per run: a later upload under the same name fails).
+#
+# Fingerprints: a job that runs the PR's code (the app's tests, a build) can take the run's artifact token from the
+# runner and delete and re-upload another job's artifact, but it cannot change another job's outputs. So decide and
+# every job with a result file output the SHA-256 of what they hand over, and the gate (--require-fingerprints)
+# trusts a downloaded file only when it matches.
 
 name: security
 
@@ -43,6 +49,7 @@ jobs:
       run: ${{ steps.decide.outputs.run }}
       review: ${{ steps.decide.outputs.review }}
       risk: ${{ steps.decide.outputs.risk }}
+      handover: ${{ steps.fingerprint.outputs.files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,6 +106,17 @@ jobs:
           else
             echo "::warning::merge commit $GITHUB_SHA not found: the gate will count every finding"
           fi
+      - name: Fingerprint the hand-over (the gate trusts only these files)
+        id: fingerprint
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ci"
+          files=""
+          for f in assessment.json changes.diff; do
+            if [ -f "$f" ]; then files="$files $f=$(sha256sum "$f" | cut -d' ' -f1)"; fi
+          done
+          echo "files=${files# }" >> "$GITHUB_OUTPUT"
       - name: Hand the assessment to the gate
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -115,12 +133,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      result-sha256: ${{ steps.change-intel-fingerprint.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Your existing Gitleaks step (writes gitleaks.sarif)
         run: echo "replace with the client's own scan step" && exit 1
+      - name: Fingerprint the result for the change-intel gate
+        id: change-intel-fingerprint
+        if: ${{ !cancelled() }}
+        run: if [ -f gitleaks.sarif ]; then echo "sha256=$(sha256sum gitleaks.sarif | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"; fi
       - name: Hand the result to the change-intel gate
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -136,12 +160,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      result-sha256: ${{ steps.change-intel-fingerprint.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Your existing Snyk step (writes snyk.sarif)
         run: echo "replace with the client's own scan step" && exit 1
+      - name: Fingerprint the result for the change-intel gate
+        id: change-intel-fingerprint
+        if: ${{ !cancelled() }}
+        run: if [ -f snyk.sarif ]; then echo "sha256=$(sha256sum snyk.sarif | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"; fi
       - name: Hand the result to the change-intel gate
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -224,4 +254,5 @@ jobs:
             --catalogue "$GITHUB_WORKSPACE/base/.change-intel/catalogue.toml" \
             --assessment "$RUNNER_TEMP/results/change-intel-decision/assessment.json" \
             --results "$RUNNER_TEMP/results" \
-            --diff "$RUNNER_TEMP/results/change-intel-decision/changes.diff"
+            --diff "$RUNNER_TEMP/results/change-intel-decision/changes.diff" \
+            --require-fingerprints

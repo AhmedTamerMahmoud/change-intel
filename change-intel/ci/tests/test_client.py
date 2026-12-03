@@ -330,9 +330,46 @@ def test_example_workflow_matches_example_catalogue():
             up = [s for s in spec["steps"] if "upload-artifact" in str(s.get("uses", ""))]
             assert up and up[0]["with"]["name"] == f"change-intel-result-{jid}"
             assert up[0]["with"]["path"] == job.results and up[0]["if"] == "${{ !cancelled() }}"
+            # the fingerprint of the same file, as the job output the gate checks
+            fp = [s for s in spec["steps"] if s.get("id") == "change-intel-fingerprint"]
+            assert fp and f"sha256sum {job.results}" in fp[0]["run"] and fp[0]["if"] == "${{ !cancelled() }}", jid
+            assert spec["steps"].index(fp[0]) < spec["steps"].index(up[0]), jid
+            assert spec["outputs"] == {"result-sha256": "${{ steps.change-intel-fingerprint.outputs.sha256 }}"}, jid
     gate = jobs["gate"]
     assert gate["if"] == "always()"
     assert set(gate["needs"]) == {"decide", "human-review"} | {j.job for j in cat.jobs.values()}
+    assert "--require-fingerprints" in gate["steps"][-1]["run"]
+    # decide fingerprints what it hands over, after the last file is written and before the upload
+    steps = jobs["decide"]["steps"]
+    names = [s.get("id") or s.get("name") for s in steps]
+    fp = names.index("fingerprint")
+    assert names.index("Changed lines (for findings = \"new\")") < fp < names.index("Hand the assessment to the gate")
+    assert "for f in assessment.json changes.diff" in steps[fp]["run"]
+    assert jobs["decide"]["outputs"]["handover"] == "${{ steps.fingerprint.outputs.files }}"
+
+
+def test_example_fingerprint_step_writes_the_handover_format(tmp_path):
+    """Run decide's fingerprint step (bash) and parse its output the way the gate does."""
+    import os
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    step = next(s for s in load_wf()["jobs"]["decide"]["steps"] if s.get("id") == "fingerprint")
+    ci = tmp_path / "ci"
+    ci.mkdir()
+    (ci / "assessment.json").write_text('{"risk_level": "none"}', encoding="utf-8")
+    (ci / "decision.json").write_text("{}", encoding="utf-8")         # not handed over: not listed
+    out = tmp_path / "out"
+    env = {**os.environ, "RUNNER_TEMP": str(tmp_path).replace("\\", "/"),
+           "GITHUB_OUTPUT": str(out).replace("\\", "/")}
+    if subprocess.run([bash, "-c", step["run"]], env=env, capture_output=True).returncode != 0:
+        pytest.skip("bash here cannot run the step")
+    line = out.read_text(encoding="utf-8").strip()
+    assert line.startswith("files=")
+    got = client_gate.parse_handover(line[len("files="):])
+    assert got == {"assessment.json": sha(ci / "assessment.json")}
 
 
 def test_example_workflow_reads_the_catalogue_from_the_base_branch():
@@ -543,6 +580,149 @@ def test_gate_cli_with_diff(tmp_path, capsys):
     assert "0 new of 1" in capsys.readouterr().out
     assert client_gate.main(base) == 1
     assert "every finding counts" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------------------------- fingerprints
+# A job that runs the PR's code can take the run's artifact token and replace another job's artifact; it cannot
+# change another job's outputs. The gate trusts a file only when it matches its job's SHA-256 output.
+
+import hashlib  # noqa: E402
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def with_fingerprints(tmp_path, needs: dict, jobs=("gitleaks", "snyk")) -> dict:
+    for jid in jobs:
+        f = tmp_path / "results" / f"change-intel-result-{jid}" / f"{jid}.sarif"
+        needs[jid]["outputs"] = {"result-sha256": sha(f)}
+    return needs
+
+
+def gate_rows(tmp_path, needs, require):
+    return client_gate.evaluate(cat_from(GOOD), load_fixture("none.json"), [], tmp_path / "results", needs,
+                                require_fingerprints=require)
+
+
+def test_results_that_match_their_fingerprints_pass(tmp_path):
+    clean_results(tmp_path)
+    problems, rows = gate_rows(tmp_path, with_fingerprints(tmp_path, ok_needs()), require=True)
+    assert problems == [] and [r[3] for r in rows] == ["passed", "passed", "passed"]
+
+
+def test_a_replaced_result_fails(tmp_path):
+    put(tmp_path / "results", "gitleaks", "gitleaks.sarif", sarif(0))
+    put(tmp_path / "results", "snyk", "snyk.sarif", sarif(2))           # what snyk wrote: 2 findings
+    needs = with_fingerprints(tmp_path, ok_needs())
+    put(tmp_path / "results", "snyk", "snyk.sarif", sarif(0))           # replaced by another job: clean
+    assert gate_rows(tmp_path, ok_needs(), require=False)[0] == []      # without fingerprints it would pass
+    for require in (False, True):                                       # a fingerprint is checked whenever given
+        problems, rows = gate_rows(tmp_path, needs, require)
+        assert rows[1][3] == "untrusted result" and any("not the file the job wrote" in p for p in problems)
+
+
+def test_missing_fingerprints_fail_only_when_required(tmp_path):
+    clean_results(tmp_path)
+    assert gate_rows(tmp_path, ok_needs(), require=False)[0] == []
+    problems, rows = gate_rows(tmp_path, ok_needs(), require=True)
+    assert [r[3] for r in rows] == ["untrusted result", "untrusted result", "passed"]   # zap: exit, no file
+    assert all("has no fingerprint" in p for p in problems) and len(problems) == 2
+
+
+@pytest.mark.parametrize("bad", ["", "not-a-sha", "0" * 64])
+def test_a_result_the_job_did_not_write_is_not_trusted(tmp_path, bad):
+    # empty: the job wrote no file (its fingerprint step found none), yet a file is there: someone else uploaded it
+    clean_results(tmp_path)
+    needs = with_fingerprints(tmp_path, ok_needs())
+    needs["snyk"]["outputs"]["result-sha256"] = bad
+    problems, rows = gate_rows(tmp_path, needs, require=True)
+    assert rows[1][3] == "untrusted result" and problems
+
+
+def test_a_missing_result_is_reported_as_missing_not_untrusted(tmp_path):
+    put(tmp_path / "results", "gitleaks", "gitleaks.sarif", sarif(0))
+    needs = with_fingerprints(tmp_path, ok_needs(), jobs=("gitleaks",))
+    problems, rows = gate_rows(tmp_path, needs, require=True)
+    assert rows[1][3] == "no result" and any("no result file" in p for p in problems)
+
+
+def handover_setup(tmp_path, assessment="none.json", diff: str | None = DIFF):
+    """decide's artifact (assessment.json, changes.diff) and its honest `handover` output."""
+    d = tmp_path / "results" / "change-intel-decision"
+    d.mkdir(parents=True)
+    (d / "assessment.json").write_bytes((FIXTURES / assessment).read_bytes())
+    parts = [f"assessment.json={sha(d / 'assessment.json')}"]
+    if diff is not None:
+        (d / "changes.diff").write_text(diff, encoding="utf-8")
+        parts.append(f"changes.diff={sha(d / 'changes.diff')}")
+    cat = tmp_path / "catalogue.toml"
+    cat.write_text(NEW_ONLY, encoding="utf-8")
+    return d, cat, " ".join(parts)
+
+
+def gate_cli(tmp_path, d, cat, needs, *extra):
+    return client_gate.main(["--catalogue", str(cat), "--assessment", str(d / "assessment.json"), "--results",
+                             str(tmp_path / "results"), "--needs-json", json.dumps(needs),
+                             "--diff", str(d / "changes.diff"), *extra])
+
+
+def test_cli_trusts_an_honest_handover(tmp_path, capsys):
+    d, cat, handover = handover_setup(tmp_path)
+    clean_results(tmp_path)
+    put(tmp_path / "results", "snyk", "snyk.sarif", {"runs": [{"results": [finding("app.py", 100)]}]})  # old
+    needs = with_fingerprints(tmp_path, ok_needs(snyk="failure"))
+    needs["decide"]["outputs"] = {"handover": handover}
+    assert gate_cli(tmp_path, d, cat, needs, "--require-fingerprints") == 0
+    out = capsys.readouterr().out
+    assert "0 new of 1" in out and "not fingerprinted" not in out
+
+
+def test_cli_fails_on_a_replaced_diff(tmp_path, capsys):
+    # the PR's finding is on a line it changed (app.py:13); a forged empty diff would make it "old"
+    d, cat, handover = handover_setup(tmp_path)
+    clean_results(tmp_path)
+    put(tmp_path / "results", "snyk", "snyk.sarif", {"runs": [{"results": [finding("app.py", 13)]}]})
+    needs = with_fingerprints(tmp_path, ok_needs(snyk="failure"))
+    (d / "changes.diff").write_text("", encoding="utf-8")                  # replaced
+    assert gate_cli(tmp_path, d, cat, needs) == 0                          # what the forgery buys without fingerprints
+    assert "not fingerprinted" in capsys.readouterr().out
+    needs["decide"]["outputs"] = {"handover": handover}
+    assert gate_cli(tmp_path, d, cat, needs) == 1
+    out = capsys.readouterr().out
+    assert "changes.diff is not the file decide wrote" in out and "1 finding" in out   # and every finding counts
+
+
+def test_cli_ignores_a_diff_decide_did_not_write(tmp_path, capsys):
+    d, cat, handover = handover_setup(tmp_path, diff=None)                # decide could not fetch the merge commit
+    (d / "changes.diff").write_text("", encoding="utf-8")                  # someone uploaded one anyway
+    clean_results(tmp_path)
+    put(tmp_path / "results", "snyk", "snyk.sarif", {"runs": [{"results": [finding("app.py", 100)]}]})
+    needs = with_fingerprints(tmp_path, ok_needs(snyk="failure"))
+    needs["decide"]["outputs"] = {"handover": handover}
+    assert gate_cli(tmp_path, d, cat, needs) == 1                          # every finding counts
+    assert "decide handed over no diff" in capsys.readouterr().out
+
+
+def test_cli_fails_on_a_replaced_assessment(tmp_path, capsys):
+    d, cat, handover = handover_setup(tmp_path, assessment="high.json")    # decide: high risk, review required
+    (d / "assessment.json").write_bytes((FIXTURES / "none.json").read_bytes())   # forged: risk none
+    clean_results(tmp_path)
+    needs = with_fingerprints(tmp_path, ok_needs())                        # no human-review: it was rejected
+    assert gate_cli(tmp_path, d, cat, needs) == 0                          # what the forgery buys without fingerprints
+    capsys.readouterr()
+    needs["decide"]["outputs"] = {"handover": handover}
+    assert gate_cli(tmp_path, d, cat, needs) == 1
+    out = capsys.readouterr().out
+    assert "assessment.json is not the file decide wrote" in out and "human review required" in out
+
+
+def test_cli_requires_a_handover_when_asked(tmp_path, capsys):
+    d, cat, _ = handover_setup(tmp_path)
+    clean_results(tmp_path)
+    needs = with_fingerprints(tmp_path, ok_needs())
+    assert gate_cli(tmp_path, d, cat, needs, "--require-fingerprints") == 1
+    assert "assessment.json has no fingerprint" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------------------------------------- selection rule (14.2)
