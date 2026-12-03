@@ -124,7 +124,7 @@ For a typical pipeline with 6 scan jobs (Gitleaks, Semgrep, Fortify, Snyk, Trivy
 |---|---|
 | `.github/workflows/security.yml` | + `decide` job, + `review` job, + `gate` job (about 35 lines); + 2 lines (`needs`, `if`) per optional job; + 4 lines per job to hand its result to the gate (not needed where the gate can read GitHub code scanning) |
 | `.change-intel/catalogue.toml` | new, about 40 lines, written at onboarding |
-| Settings | secret `CHANGE_INTEL_MODEL_KEY` (none for rules only or the client's own model endpoint); environment `security-review` with required reviewers; branch protection requires only `gate` |
+| Settings | secret `CHANGE_INTEL_MODEL_KEY` (none for rules only or the client's own model endpoint); environment `security-review` with required reviewers; branch protection requires only `gate`, for administrators too |
 
 No scanner step changes.
 
@@ -165,6 +165,11 @@ the default branch (nightly or on push), not to the PR. JUnit and exit-code jobs
   away. Mitigations, set at onboarding: org-level required workflows through rulesets (strongest: the workflow lives in
   a central repo; needs an Enterprise plan), CODEOWNERS on `.github/workflows/` and `.change-intel/`, and requiring
   only the `gate` check (a deleted gate never reports, so the PR stays blocked).
+- The gate holds only if the branch rule binds administrators too. By default GitHub lets an admin merge past a
+  required check: in branch protection tick "Do not allow bypassing the above settings", in a ruleset leave the
+  bypass list empty. The client demo showed the gap on 3 Dec: its owner merged the authorization-removal PR while
+  its gate still waited for a reviewer (reverted the same day). Add the second reviewer first: once administrators
+  are bound, a PR that needs review waits for someone other than its author.
 - Artifacts are not a trust boundary inside a run: a job that runs the PR's code (the app's tests, a build) can read
   the run's artifact token from the runner (the runner user has sudo) and delete and re-upload any artifact of the
   run: a forged assessment (risk none, no review), an empty diff (every finding old), a clean SARIF. It cannot change
