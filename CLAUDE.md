@@ -728,9 +728,23 @@ real bash step). Released in v0.2.2 (below); the v0.2.1 gate does not know the f
 signed; pinned in the example and docs. From the merge of #71 until this pin, `main`'s example passed
 `--require-fingerprints` to the v0.2.1 gate, which rejects it: a copy taken then fails every gate run. A release's tag
 and the `ci/` inside its image still pin the release before it, so take the example and run `change-intel init` from
-`main` (docs/engine-image.md, "Releases"). The client demo is still on v0.2.1 with its old workflow (no fingerprints).
+`main` (docs/engine-image.md, "Releases"). The client demo moved to it the same day (below).
 
-**Day summary, 3 Dec 2026 (PRs #60-#72, about $0.33 of model cost):** the client gate counts only the findings a PR
+**Client demo moved to v0.2.2, #2 reverted (3 Dec, `Plan step: none (demo)`, PR #73):** the demo's workflow regenerated
+with `setup_demo_repo.py --client` (fingerprint steps in `decide`, Gitleaks, Bandit and OSV-Scanner; `--require-fingerprints`
+on the gate) and the generator's README, demo `main` d50b8f1. #1, #3 and #2 (03, the authz removal) had been merged from the
+owner's account at 11:31-11:33 UTC, #2 by an admin override while its gate still waited for a reviewer (its own tests failing):
+branch protection allows that (`enforce_admins` off). With 03 on `main` the app's own test failed on every PR (another user's
+DELETE of a note gave 204, not 404), so no PR could pass the gate. #2 reverted on `main` (fc619f8, pushed directly: a revert PR
+would also wait for a second reviewer), its waiting run cancelled, #4 (06) re-run (run 47109483820): critical, tests pass,
+every fingerprint step passes, Bandit and OSV-Scanner fail on their findings, human-review waits. The v0.2.2 gate on that run's
+files (fingerprints recomputed from them, standing in for the job outputs): Bandit "1 new of 1", OSV "2 new of 2", review
+required; a clean `bandit.sarif` swapped in -> "untrusted result"; `assessment.json` rewritten to `risk_level` none -> not
+trusted, fails closed. On GitHub the gate runs once #4's review is resolved. Docs: the gate must bind administrators too
+(docs/decision-maker-integration.md section 7, the example's header, `change-intel init`'s report); in the demo, turn that
+on together with the second reviewer.
+
+**Day summary, 3 Dec 2026 (PRs #60-#73, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
 (#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,
 merged before Ahmed Ibrahim's review); **14.2** dev replay, targets met (client recall 99.2% vs ours 98.0%, #64); **14.3** advisory
@@ -738,7 +752,8 @@ replay on 150 real PRs of 3 public projects, the pair would skip 384 of 450 opti
 a finding already on the base branch (#65; weak signal: CodeQL and OSV-Scanner found nothing new on any of the 150 PRs). Advisory
 mode unchanged: `decide` still runs every client job until the team takes 14.4. Later the same day: a fail-open bug in
 the gate's diff reader fixed and release **v0.2.1** (#67, #68), the client demo moved to it (#69), `change-intel init`
-for GitHub (#70), gate fingerprints against replaced artifacts (#71) and release **v0.2.2** (#72).
+for GitHub (#70), gate fingerprints against replaced artifacts (#71) and release **v0.2.2** (#72); the client demo moved
+to it and an admin-merged authz removal reverted there; the gate must bind administrators too (#73).
 
 ## 7. Milestones
 
@@ -754,9 +769,9 @@ for GitHub (#70), gate fingerprints against replaced artifacts (#71) and release
 
 **Now (3 Dec):** (1) Ahmed Ibrahim reviews the 14.1 tool profiles (if a profile changes, rerun the 14.2 replay);
 (2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access test has
-no client stand-in (a client job for it needs a plan change); (3) outside the plan: a second reviewer in the client demo repo,
-the live demo on unseen PRs (31 Dec), deleting the unsigned image `sha-d665a677f9e5`, moving the client demo to v0.2.2
-(its workflow regenerated, so the gate checks fingerprints).
+no client stand-in (a client job for it needs a plan change); (3) outside the plan: a second reviewer in the client demo repo
+(then bind administrators to its gate: `enforce_admins`), the live demo on unseen PRs (31 Dec), deleting the unsigned image
+`sha-d665a677f9e5`.
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is

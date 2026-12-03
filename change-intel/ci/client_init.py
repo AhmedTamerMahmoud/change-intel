@@ -478,7 +478,8 @@ def report(plan: Plan, catalogue_path: Path, wrote: bool) -> str:
             "- `on:` must include `pull_request`; the catalogue is read from the base branch, so merge it first or "
             "in the same pull request.",
             "- Environment `security-review` with required reviewers (Settings -> Environments).",
-            "- Branch protection: require only the `change-intel gate` check.",
+            "- Branch protection: require only the `change-intel gate` check, and for administrators too (\"Do not "
+            "allow bypassing the above settings\"; rulesets: no bypass list), or an admin merges past the gate.",
             "- Optional secret `CHANGE_INTEL_MODEL_KEY` (OpenRouter) for the model pair; without it, rules only.",
             "- CODEOWNERS on `.github/workflows/` and `.change-intel/` (docs/decision-maker-integration.md section 7)."]
     out += ["", f"{'Wrote' if wrote else 'Would write'} `{catalogue_path.as_posix()}` and "
