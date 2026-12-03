@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 2 Dec 2026.
+Last updated: 3 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -191,7 +191,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 2 Dec 2026)
+## 6. Status (history, newest at the end; last entry 3 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -665,6 +665,18 @@ pass; 03 authz removal high (decorator removed `app.py:162`, owner check `app.py
 fail; 06 YAML import **critical** (models: `yaml.load` with `FullLoader` on the request body `app.py:182`, PyYAML 5.3.1
 advisories), review required, Bandit B506 + 2 OSV findings fail the gate. 03 / 06 wait for a reviewer other than the PRs'
 author (only one account in the repo so far). Moved to v0.1.0 the same day; 01 re-run on it: every job passed. Cost about $0.01.
+**Client gate counts only new findings, release v0.2.0 (3 Dec, `Plan step: none (CI)`, PRs #60, #61):** the gate failed a PR on
+every finding in a result file, including those already on the default branch. New `settings.findings = "new"` (or per job;
+SARIF only; default `"all"`): a finding counts when one of its locations (location, related location, code-flow step) is in a
+file the PR changed, on a changed line or with no line; whatever cannot be placed counts, and with no diff every finding
+counts. `decide` saves the merge commit's diff (`github.sha^1..github.sha`, the tree the jobs scan) and the gate reads it
+(`client_gate.py --diff`); a job that failed on old findings only passes. Limit: a finding the PR causes on a line it did not
+touch is treated as old (a full scan of the default branch must catch those). Release v0.2.0 (`main` 2987bd0):
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:85ea06b0775b829a4cc491761148411c7af31a1b9749318533b9b616236326f4`, signed,
+SBOM attached; pinned in the example and the docs. Client demo moved to v0.2.0 with `findings = "new"` and its 4 PRs re-run:
+01 and 05 gates pass ("0 new of 0" for each SARIF job); 03 and 06 wait for a reviewer as before; 06's real artifacts through
+the gate: Bandit B506 "1 new of 1", OSV "2 new of 2", so it fails even after approval. No demo PR shows "old findings only"
+yet: the demo's `main` has no findings.
 
 ## 7. Milestones
 
@@ -711,7 +723,7 @@ done or recorded in section 6.
    questions are in the doc's section 10 (first client's CI platform, review outside GitHub, DAST app start, PR #49).
    The client catalogue, knowledge base and selection over client tools need a plan step first (CLAUDE.md section 1);
    the commands, adapters and image are packaging.
-   **State 2 Dec:** `decide`, `client_gate`, the client catalogue and the GitHub adapter are on `main`, image v0.1.0 released,
+   **State 3 Dec:** the gate can count only new findings (image v0.2.0). **State 2 Dec:** `decide`, `client_gate`, the client catalogue and the GitHub adapter are on `main`, image v0.1.0 released,
    public demo `abdelrahman-eladwy/change-intel-client-demo` (section 6). Next: (a) a second reviewer in the demo repo, to show
    an approval; (b) plan step 14.1, the tool knowledge base (Ahmed Ibrahim; 14.2-14.4 wait on it, enforcement only at 14.4);
    (c) GitLab / Azure adapters if a client needs them (packaging); (d) `change-intel init` (setup PR) not built yet.
