@@ -36,6 +36,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 from urllib.parse import quote
 
+from . import sources
 from .change import Change, split_diff
 from .proc import BOT_IDENTITY, git, run_cmd, split_cmd
 
@@ -196,6 +197,11 @@ Fetch = Callable[..., dict]
 
 
 def _http(url: str, payload: dict | None = None) -> dict:
+    """GET (or POST `payload`) and read JSON. With an offline advisory pack (sources.py), OSV queries are answered
+    from the pack and never leave the machine."""
+    if sources.advisory_pack_dir() and url.startswith(sources.osv("/")):
+        from .advisory_pack import load
+        return load(sources.advisory_pack_dir()).answer(url[len(sources.osv("")):], payload)
     import httpx
     r = httpx.post(url, json=payload, timeout=20) if payload is not None else httpx.get(url, timeout=20)
     r.raise_for_status()
@@ -205,7 +211,7 @@ def _http(url: str, payload: dict | None = None) -> dict:
 def osv_advisories(ecosystem: str, package: str, current: str, fetch: Fetch = _http) -> list[dict]:
     """Advisories that cover `current`, each reduced to {id, ranges, versions} for this package.
     Only the package name and version are sent (public data)."""
-    data = fetch("https://api.osv.dev/v1/query",
+    data = fetch(sources.osv("/v1/query"),
                  {"version": current, "package": {"name": package, "ecosystem": REGISTRY[ecosystem][0]}})
     out = []
     for v in data.get("vulns", []):
@@ -259,7 +265,8 @@ def candidate_versions(ecosystem: str, package: str, current: str, fixed_in: str
                        advisories: list[dict] | None = None, fetch: Fetch = _http, limit: int = 3) -> list[str]:
     """Release versions above `current`, >= fixed_in, not covered by any advisory; smallest upgrade first
     (same major as today, then the next majors)."""
-    data = fetch(REGISTRY[ecosystem][1].format(name=quote(package, safe="@")))
+    name = quote(package, safe="@")
+    data = fetch(sources.pypi_json(name) if ecosystem == "pypi" else sources.npm_meta(name))
     cur, fix = vkey(current), vkey(fixed_in) if fixed_in else None
     if cur is None:
         return []
