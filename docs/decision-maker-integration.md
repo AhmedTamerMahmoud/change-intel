@@ -176,6 +176,11 @@ the default branch (nightly or on push), not to the PR. JUnit and exit-code jobs
    test set left).
 2. **`change-intel init`**: reads the client's workflow files, drafts the catalogue from the knowledge base and opens one
    pull request with the `decide` / `gate` jobs and the conditions. The client reviews a PR instead of writing YAML.
+   **Built (3 Dec, GitHub):** `ci/client_init.py --repo PATH [--write]` drafts the catalogue and wires one workflow
+   (ci/README.md); opening the pull request is left to the client's own `git` / `gh`. Tried on the workflows of
+   pypi/warehouse, google/osv-scanner and anchore/syft: every patched workflow is valid YAML with every tool job wired.
+   Limits: jobs in other workflows are listed, not moved; matrix, reusable-workflow and no-SARIF jobs count by job
+   result only; a job's own `if:` is left for the client to merge.
 3. **Enforcement**: merge the conditions, make `gate` the required check.
 4. Enterprise clients: one central org workflow and catalogue (rulesets), zero edits per repository.
 
@@ -187,7 +192,7 @@ the default branch (nightly or on push), not to the PR. JUnit and exit-code jobs
 | catalogue format and baseline rule (`policy/tests.toml`, `guard_check.py`) | client catalogue: loader, layering on our defaults, `job` / `results` fields, validation |
 | gate logic (`ci/gate.py`), PR comment (`ci/render_comment.py`) | `change-intel decide` and `change-intel gate` commands; result adapters (SARIF, JUnit, `.fpr`) |
 | merge check, dependency reachability | CI output adapters (GitHub, Azure DevOps, GitLab child pipeline, Jenkins) |
-| engine image, signed, pinned (PR #49, open) | comment and approval checks for GitLab / Azure Repos / Bitbucket; `change-intel init`; replay of past PRs |
+| engine image, signed, pinned (PR #49, open) | comment and approval checks for GitLab / Azure Repos / Bitbucket; `change-intel init` (GitHub built 3 Dec); replay of past PRs |
 
 **Plan step needed:** the client catalogue, the knowledge base and test selection over client tools change the
 catalogue and how tests are chosen, so they need an agreed step in [accuracy-plan.md](accuracy-plan.md) first

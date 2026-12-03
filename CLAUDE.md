@@ -706,6 +706,15 @@ Do not use v0.2.0 with `findings = "new"`. Client demo moved to v0.2.1 the same 
 as on v0.2.0: 01 and 05 gates pass ("0 new of 0" for each SARIF job); 03 (own tests fail) and 06 (Bandit "1 new of 1", OSV
 "2 new of 2", checked locally with its artifacts) wait for a reviewer other than the PRs' author.
 
+**`change-intel init` for GitHub (3 Dec, `Plan step: none (packaging)`):** `ci/client_init.py` drafts the client catalogue
+from a repository's workflows (tools found by their `uses:` actions, `run:` commands and images, matched to knowledge-base
+profiles; the SARIF file each job already writes; `findings = "new"`; a suggested baseline) and wires one workflow: `needs:
+decide` and the run condition per tool job, the upload step for SARIF jobs, the `decide` / `human-review` / `gate` jobs with the
+pinned image. Dry run by default, `--write` to write. Read as text (the image has no YAML library); 20 tests re-parse the
+output with PyYAML. On the real workflows of pypi/warehouse, google/osv-scanner and anchore/syft: all 11 patched workflows
+valid and wired; the first version took a job for OSV-Scanner when its `if:` named the repository (now only what a job runs
+counts). Limits: one workflow per run, `needs` cannot cross workflows; matrix / reusable / no-SARIF jobs count by job result.
+
 **Day summary, 3 Dec 2026 (PRs #60-#65, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
 (#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,
@@ -729,7 +738,7 @@ mode unchanged: `decide` still runs every client job until the team takes 14.4.
 **Now (3 Dec):** (1) Ahmed Ibrahim reviews the 14.1 tool profiles (if a profile changes, rerun the 14.2 replay);
 (2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access test has
 no client stand-in (a client job for it needs a plan change); (3) outside the plan: a second reviewer in the client demo repo,
-`change-intel init`, the live demo on unseen PRs (31 Dec), deleting the unsigned image `sha-d665a677f9e5`.
+the live demo on unseen PRs (31 Dec), deleting the unsigned image `sha-d665a677f9e5`.
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is
@@ -767,7 +776,7 @@ done or recorded in section 6.
    **State 3 Dec:** the gate can count only new findings (image v0.2.0). **State 2 Dec:** `decide`, `client_gate`, the client catalogue and the GitHub adapter are on `main`, image v0.1.0 released,
    public demo `abdelrahman-eladwy/change-intel-client-demo` (section 6). Next: (a) a second reviewer in the demo repo, to show
    an approval; (b) plan steps 14.1 (knowledge base, Ahmed Ibrahim to review) and 14.2 (dev replay, targets met) done 3 Dec; 14.3 (advisory replay on 150 real PRs, 1 skipped job found a pre-existing finding) done 3 Dec; next 14.4, the team's enforcement decision; the two-user harness has no client stand-in;
-   (c) GitLab / Azure adapters if a client needs them (packaging); (d) `change-intel init` (setup PR) not built yet.
+   (c) GitLab / Azure adapters if a client needs them (packaging); (d) `change-intel init` built for GitHub 3 Dec (`ci/client_init.py`; it drafts, the client opens the PR).
 
 ## 9. How we work
 
