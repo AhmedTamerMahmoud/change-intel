@@ -908,3 +908,38 @@ def test_decision_reports_would_run_but_runs_everything(tmp_path):
     d = decide.decide(cat, _assessment(), [])
     assert d.run == ["gitleaks", "snyk", "fortify", "zap"] and d.would_run == {"gitleaks": "baseline"}
     assert "no (runs anyway: advisory mode)" in decide.render(d, cat)
+
+
+@pytest.mark.parametrize("workflow", ["client-pipeline-example.yml", "change-intel.yml"])
+@pytest.mark.parametrize("open_prs, expect", [
+    ("", []),                                   # no open pull request at all
+    ("5\n", []),                                # only this one (the demo's PR #5 failed here)
+    ("5\n7\n9\n", ["7", "9"]),
+    ("".join(f"{n}\n" for n in range(1, 15)), [str(n) for n in range(1, 15) if n != 5][:10]),
+    ("5\nnot-a-number\n8\n", ["8"]),
+])
+def test_merge_job_fetch_step_tolerates_no_other_prs(tmp_path, workflow, open_prs, expect):
+    """Run the real fetch step with a fake gh / git: no other open PR is not an error."""
+    import os
+    import shutil
+    import subprocess
+    import yaml
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    wf = yaml.safe_load((CI_DIR / "github" / workflow).read_text(encoding="utf-8"))
+    step = next(s for job in wf["jobs"].values() for s in job.get("steps", [])
+                if "other open pull requests" in s.get("run", ""))
+    (tmp_path / "prs").write_text(open_prs, encoding="utf-8", newline="\n")
+    posix = lambda p: str(p).replace("\\", "/")
+    # shell functions win over PATH: the real gh / git are never called
+    script = 'gh() { cat "$FAKE_PRS"; }\ngit() { return 0; }\n' + step["run"]
+    env = {**os.environ, "RUNNER_TEMP": posix(tmp_path), "FAKE_PRS": posix(tmp_path / "prs"),
+           "GH_TOKEN": "t", "REPO": "o/r", "BASE_REF": "main", "PR_NUMBER": "5", "MAX_PRS": "10"}
+    if subprocess.run([bash, "-c", 'awk "BEGIN{}" && base64 --version'], env=env,
+                      capture_output=True).returncode != 0:
+        pytest.skip("bash here cannot run the step")
+    run = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    got = (tmp_path / "others.txt").read_text(encoding="utf-8").split()
+    assert got == [f"pr-{n}=refs/remotes/pr/{n}" for n in expect]

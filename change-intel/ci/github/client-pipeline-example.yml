@@ -163,7 +163,7 @@ jobs:
           # the token goes to this one git call only (never into .git/config)
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           gh api -X GET "repos/$REPO/pulls" -f state=open -f base="$BASE_REF" -f per_page=50 --jq '.[].number' \
-            | grep -E '^[0-9]+$' | grep -vx "$PR_NUMBER" | head -n "$MAX_PRS" | while read -r n; do
+            | awk -v me="$PR_NUMBER" -v max="$MAX_PRS" '/^[0-9]+$/ && $0 != me && n++ < max' | while read -r n; do
               if git -c "http.https://github.com/.extraheader=$auth" fetch -q --no-tags origin \
                   "+refs/pull/$n/head:refs/remotes/pr/$n"; then
                 echo "pr-$n=refs/remotes/pr/$n" >> "$RUNNER_TEMP/others.txt"
