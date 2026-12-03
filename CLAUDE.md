@@ -721,16 +721,24 @@ any artifact of the run, so a forged `change-intel-decision` (risk none, an empt
 gate. Job outputs cannot be changed by another job: `decide` now outputs `handover` (SHA-256 of `assessment.json` and
 `changes.diff`), each job with a result file outputs `result-sha256`, and the gate (`--require-fingerprints`) trusts a
 file only when it matches. Example workflow, demo jobs and `change-intel init` emit them; 14 new tests (one runs the
-real bash step). Needs a release with the new gate before clients pin the new example (the v0.2.1 gate does not know
-the flag).
+real bash step). Released in v0.2.2 (below); the v0.2.1 gate does not know the flag.
 
-**Day summary, 3 Dec 2026 (PRs #60-#65, about $0.33 of model cost):** the client gate counts only the findings a PR
+**Release v0.2.2 (3 Dec, `Plan step: none (packaging / CI)`, PR #72):** `main` b344a28 (gate fingerprints and
+`change-intel init`): `ghcr.io/ahmedtamermahmoud/change-intel@sha256:02cfd668e62e73b44391da53a69f148883a97ae4910a0eef16fbd08a62e818b1`,
+signed; pinned in the example and docs. From the merge of #71 until this pin, `main`'s example passed
+`--require-fingerprints` to the v0.2.1 gate, which rejects it: a copy taken then fails every gate run. A release's tag
+and the `ci/` inside its image still pin the release before it, so take the example and run `change-intel init` from
+`main` (docs/engine-image.md, "Releases"). The client demo is still on v0.2.1 with its old workflow (no fingerprints).
+
+**Day summary, 3 Dec 2026 (PRs #60-#72, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
 (#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,
 merged before Ahmed Ibrahim's review); **14.2** dev replay, targets met (client recall 99.2% vs ours 98.0%, #64); **14.3** advisory
 replay on 150 real PRs of 3 public projects, the pair would skip 384 of 450 optional job runs and 1 skipped job found something,
 a finding already on the base branch (#65; weak signal: CodeQL and OSV-Scanner found nothing new on any of the 150 PRs). Advisory
-mode unchanged: `decide` still runs every client job until the team takes 14.4.
+mode unchanged: `decide` still runs every client job until the team takes 14.4. Later the same day: a fail-open bug in
+the gate's diff reader fixed and release **v0.2.1** (#67, #68), the client demo moved to it (#69), `change-intel init`
+for GitHub (#70), gate fingerprints against replaced artifacts (#71) and release **v0.2.2** (#72).
 
 ## 7. Milestones
 
@@ -747,7 +755,8 @@ mode unchanged: `decide` still runs every client job until the team takes 14.4.
 **Now (3 Dec):** (1) Ahmed Ibrahim reviews the 14.1 tool profiles (if a profile changes, rerun the 14.2 replay);
 (2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access test has
 no client stand-in (a client job for it needs a plan change); (3) outside the plan: a second reviewer in the client demo repo,
-the live demo on unseen PRs (31 Dec), deleting the unsigned image `sha-d665a677f9e5`.
+the live demo on unseen PRs (31 Dec), deleting the unsigned image `sha-d665a677f9e5`, moving the client demo to v0.2.2
+(its workflow regenerated, so the gate checks fingerprints).
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is

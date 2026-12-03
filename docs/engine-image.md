@@ -82,10 +82,13 @@ also accepts a signature made by a workflow of that name in any other repository
 ## Releases
 
 Pin a release's digest, not `main`'s: `main` gets a new digest on every merge. Each release is signed by this repository's
-workflow from its `vX.Y.Z` tag (verify as above) and carries its CycloneDX SBOM.
+workflow from its `vX.Y.Z` tag (verify as above) and carries its CycloneDX SBOM. A digest exists only after the build, so a
+release's tag, and the `ci/` folder inside its image, still pin the release before it: take
+`ci/github/client-pipeline-example.yml` from `main`, and run `ci/client_init.py` from `main`.
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.2 | 3 Dec 2026 | b344a28 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:02cfd668e62e73b44391da53a69f148883a97ae4910a0eef16fbd08a62e818b1` |
 | v0.2.1 | 3 Dec 2026 | 9b35f6e | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:439511e42029ea7b282585778e8da8d13ee68808636bc390e7cbc8d90b54356e` |
 | v0.2.0 | 3 Dec 2026 | 2987bd0 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:85ea06b0775b829a4cc491761148411c7af31a1b9749318533b9b616236326f4` |
 | v0.1.0 | 2 Dec 2026 | b56915b | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0929bcaa33e5d3519318ddcf40b8574ba506d074d1e3f428da4fdcbd607383b7` |
@@ -99,7 +102,12 @@ v0.2.0: the client gate can count only the findings a pull request introduced (`
 its diff reader can be fooled by lines the pull request writes into counting new findings as old (fixed in v0.2.1).
 
 v0.2.1: the gate's diff reader consumes each hunk by its line counts and ends lines at LF only, so no line a pull
-request wrote can pose as a diff header (PR #67). `ci/github/client-pipeline-example.yml` pins it.
+request wrote can pose as a diff header (PR #67); the example pinned it until v0.2.2.
+
+v0.2.2: the gate trusts the hand-over (`assessment.json`, `changes.diff`) and each job's result file only when its
+SHA-256 matches the fingerprint in the jobs' outputs (`client_gate.py --require-fingerprints`, PR #71): a job that runs
+the pull request's code can replace the run's artifacts, not another job's outputs. The example passes the flag, which
+v0.2.1 does not accept. `ci/github/client-pipeline-example.yml` pins it.
 
 ## Use it elsewhere
 
