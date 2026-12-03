@@ -88,6 +88,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.3 | 3 Dec 2026 | bd5c51f | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:42e96bfe68eee716b87adb91649e42412381612cae8dd0f8a784b3d7782655a4` |
 | v0.2.2 | 3 Dec 2026 | b344a28 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:02cfd668e62e73b44391da53a69f148883a97ae4910a0eef16fbd08a62e818b1` |
 | v0.2.1 | 3 Dec 2026 | 9b35f6e | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:439511e42029ea7b282585778e8da8d13ee68808636bc390e7cbc8d90b54356e` |
 | v0.2.0 | 3 Dec 2026 | 2987bd0 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:85ea06b0775b829a4cc491761148411c7af31a1b9749318533b9b616236326f4` |
@@ -107,7 +108,12 @@ request wrote can pose as a diff header (PR #67); the example pinned it until v0
 v0.2.2: the gate trusts the hand-over (`assessment.json`, `changes.diff`) and each job's result file only when its
 SHA-256 matches the fingerprint in the jobs' outputs (`client_gate.py --require-fingerprints`, PR #71): a job that runs
 the pull request's code can replace the run's artifacts, not another job's outputs. The example passes the flag, which
-v0.2.1 does not accept. `ci/github/client-pipeline-example.yml` pins it.
+v0.2.1 does not accept. The example pinned it until v0.2.3.
+
+v0.2.3: the gate reads change-intel's own merge check and dependency check reports (`client_gate.py --check
+JOB=PATH`, PR #75), fingerprinted like result files; a report that asks for review makes the review job required.
+The example's `change-intel-merge` and `change-intel-deps` jobs pass it, which v0.2.2 does not accept.
+`ci/github/client-pipeline-example.yml` pins it.
 
 ## Use it elsewhere
 

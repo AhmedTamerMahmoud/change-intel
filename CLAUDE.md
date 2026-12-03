@@ -744,7 +744,19 @@ trusted, fails closed. On GitHub the gate runs once #4's review is resolved. Doc
 (docs/decision-maker-integration.md section 7, the example's header, `change-intel init`'s report); in the demo, turn that
 on together with the second reviewer.
 
-**Day summary, 3 Dec 2026 (PRs #60-#73, about $0.33 of model cost):** the client gate counts only the findings a PR
+**Merge check and dependency check in the client pipeline, release v0.2.3 (3 Dec, `Plan step: none (packaging / CI)`,
+roadmap items M6 / D4, PRs #75 and #76):** the gate reads change-intel's own check reports (`client_gate.py --check
+JOB=PATH`): the check job must succeed and its report match the job's `result-sha256`, else fail; a report with
+`review_required` makes human-review required. The example workflow, `change-intel init` and the client demo generator
+add two jobs from the engine image, rules only, on every PR (advisory mode, no selection): `change-intel-merge`
+(`ci/run_merge.py` against the base branch now and up to 10 other open PRs; `pull-requests: read`) and `change-intel-deps`
+(`ci/run_deps.py`, `reach --all`); their review rules are the old pipeline's, unchanged. Release v0.2.3 (`main` bd5c51f):
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:42e96bfe68eee716b87adb91649e42412381612cae8dd0f8a784b3d7782655a4`, signed;
+pinned in the example and docs. Checked locally (no Docker: the engine from the venv) on a throw-away repo where `main`
+removed `check_owner` and the PR still calls it: merge check `[critical] removed_symbol_used`; the gate with the example's
+fingerprint steps fails without review, passes with it, and rejects a clean `merge.json` swapped in. Not yet run on GitHub.
+
+**Day summary, 3 Dec 2026 (PRs #60-#76, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
 (#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,
 merged before Ahmed Ibrahim's review); **14.2** dev replay, targets met (client recall 99.2% vs ours 98.0%, #64); **14.3** advisory
@@ -753,7 +765,8 @@ a finding already on the base branch (#65; weak signal: CodeQL and OSV-Scanner f
 mode unchanged: `decide` still runs every client job until the team takes 14.4. Later the same day: a fail-open bug in
 the gate's diff reader fixed and release **v0.2.1** (#67, #68), the client demo moved to it (#69), `change-intel init`
 for GitHub (#70), gate fingerprints against replaced artifacts (#71) and release **v0.2.2** (#72); the client demo moved
-to it and an admin-merged authz removal reverted there; the gate must bind administrators too (#73).
+to it and an admin-merged authz removal reverted there; the gate must bind administrators too (#73); change-intel's merge
+and dependency checks became client-pipeline jobs the gate reads, release **v0.2.3** (#75, #76).
 
 ## 7. Milestones
 
