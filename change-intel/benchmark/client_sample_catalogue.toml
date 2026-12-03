@@ -1,0 +1,56 @@
+# Plan step 14.2: the fixed sample client catalogue, decided 3 Dec 2026 before any replay (this file's first commit
+# holds no result). Built only from step 14.1 profiles (policy/tool_profiles.toml); format: ci/client_catalogue.py.
+#
+# Which tools, by a rule set before any run:
+#   * the six-job "typical pipeline" of docs/decision-maker-integration.md section 5.1 (written 1 Dec, before step 14):
+#     Gitleaks, Semgrep, Fortify, Snyk, Trivy image, ZAP;
+#   * its baseline as in that doc's section 4 example: gitleaks + semgrep;
+#   * plus the first profile (file order) of each knowledge-base kind those six lack: iac -> checkov, ci -> zizmor.
+# Every field comes from the profile; nothing is set by hand.
+#
+# Definitions fixed with it (benchmark/replay_step14.py):
+#   selection    baseline ∪ jobs whose triggers match the change facts ∪ jobs whose categories meet the assessed
+#                categories / unconfirmed areas at risk >= min_risk ∪ jobs standing in for a test the model picked
+#                (same rule as our own catalogue, guard.py)
+#   required     a required test (label `required_tests`) is coverable when a job of this catalogue stands in for it;
+#                it is met when such a job is selected. Recall = met / coverable, compared with our own selection's
+#                recall on the same coverable tests of the same runs (target: not more than 1 point below)
+#   unneeded     an optional selected job whose stand-in tests, leaving out our baseline tests, are all in the case's
+#                `not_needed_tests`; per case, compared with our own unneeded tests per case (target: at most +0.2)
+#   guard        the client baseline and every triggered job are selected on every run (target 100%)
+
+schema = 1
+
+[settings]
+baseline = ["gitleaks", "semgrep"]
+review_risk = "high"
+
+[jobs.gitleaks]
+profile = "gitleaks"
+results = "gitleaks.sarif"
+
+[jobs.semgrep]
+profile = "semgrep"
+results = "semgrep.sarif"
+
+[jobs.fortify]
+profile = "fortify-sast"
+
+[jobs.snyk]
+profile = "snyk-open-source"
+results = "snyk.sarif"
+
+[jobs.trivy-image]
+profile = "trivy-image"
+results = "trivy-image.sarif"
+
+[jobs.zap]
+profile = "zap-baseline"
+
+[jobs.checkov]
+profile = "checkov"
+results = "checkov.sarif"
+
+[jobs.zizmor]
+profile = "zizmor"
+results = "zizmor.sarif"
