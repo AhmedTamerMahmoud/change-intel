@@ -771,7 +771,11 @@ to it and an admin-merged authz removal reverted there; the gate must bind admin
 (2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access test has
 no client stand-in (a client job for it needs a plan change); (3) outside the plan: a second reviewer in the client demo repo
 (then bind administrators to its gate: `enforce_admins`), the live demo on unseen PRs (31 Dec), deleting the unsigned image
-`sha-d665a677f9e5`.
+`sha-d665a677f9e5`; (4) **merge check and dependency check roadmap** (proposed 3 Dec by Ahmed Tamer, team to agree):
+[docs/merge-and-dependency-roadmap.md](docs/merge-and-dependency-roadmap.md). Neither check runs in the client pipeline yet
+(M6, D4: packaging, can start); the merge check gets an adds-only AI reviewer (M1), an offline / mirror mode for air-gapped
+clients (D3), and the nightly auto-fix splits into "our image proposes, the client's CI proves" (F1). The logic items
+(M1-M5, D1, D2, F1, F3) each need an agreed plan step first.
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is
