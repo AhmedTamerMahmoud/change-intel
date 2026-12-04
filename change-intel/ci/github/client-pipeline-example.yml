@@ -36,10 +36,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The engine image, pinned by digest: release v0.2.3, signed with cosign (docs/engine-image.md, "Releases";
+  # The engine image, pinned by digest: release v0.2.4, signed with cosign (docs/engine-image.md, "Releases";
   # verify it before you pin it, and pin a newer release's digest to upgrade). The gate's --require-fingerprints
-  # needs v0.2.2 or later, the merge / dependency checks' `--check` v0.2.3 or later.
-  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:42e96bfe68eee716b87adb91649e42412381612cae8dd0f8a784b3d7782655a4
+  # needs v0.2.2 or later, the merge / dependency checks' `--check` v0.2.3 or later,
+  # the dependency job's mirrors and offline pack v0.2.4 or later (older images ignore them).
+  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed
 
 jobs:
   # ---------------------------------------------------------------------------------------------- change-intel
@@ -221,12 +222,30 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Mirrors and offline mode (docs/m3-merge-check-and-depfix.md section 3). Unset = the public services.
+          # A mirror address with a user name or token goes in a secret of the same name; the report hides it.
+          CHANGE_INTEL_OSV_URL: ${{ secrets.CHANGE_INTEL_OSV_URL || vars.CHANGE_INTEL_OSV_URL }}
+          CHANGE_INTEL_PYPI_URL: ${{ secrets.CHANGE_INTEL_PYPI_URL || vars.CHANGE_INTEL_PYPI_URL }}
+          CHANGE_INTEL_NPM_REGISTRY: ${{ secrets.CHANGE_INTEL_NPM_REGISTRY || vars.CHANGE_INTEL_NPM_REGISTRY }}
+          CHANGE_INTEL_GITHUB_URL: ${{ secrets.CHANGE_INTEL_GITHUB_URL || vars.CHANGE_INTEL_GITHUB_URL }}
+          # an offline advisory pack on the runner (self-hosted): `change-intel advisory-pack build`, then `verify`
+          CHANGE_INTEL_ADVISORY_PACK: ${{ vars.CHANGE_INTEL_ADVISORY_PACK }}
         run: |
           set -euo pipefail
           base=$(git merge-base "origin/$BASE_REF" HEAD)
+          pack=()
+          if [ -n "$CHANGE_INTEL_ADVISORY_PACK" ]; then
+            # a pack that is set but missing fails the job (and so the gate): never a silent fall back to the internet
+            case "$CHANGE_INTEL_ADVISORY_PACK" in /*) ;; *) echo "CHANGE_INTEL_ADVISORY_PACK must be an absolute path" >&2; exit 1;; esac
+            [ -f "$CHANGE_INTEL_ADVISORY_PACK/manifest.json" ] || { echo "no advisory pack at $CHANGE_INTEL_ADVISORY_PACK" >&2; exit 1; }
+            pack=(-v "$CHANGE_INTEL_ADVISORY_PACK:$CHANGE_INTEL_ADVISORY_PACK:ro")
+          fi
           docker pull -q "$CHANGE_INTEL_IMAGE"
-          # reads OSV, GitHub and the package registries (a lookup that fails asks for review when a manifest changed)
+          # reads OSV (or the pack), GitHub and the package registries, or their mirrors (a lookup that fails asks for
+          # review when a manifest changed); -e NAME passes the value from the environment, never on the command line
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e CHANGE_INTEL_OSV_URL -e CHANGE_INTEL_PYPI_URL -e CHANGE_INTEL_NPM_REGISTRY -e CHANGE_INTEL_GITHUB_URL \
+            -e CHANGE_INTEL_ADVISORY_PACK "${pack[@]}" \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
             --entrypoint python "$CHANGE_INTEL_IMAGE" /opt/change-intel/ci/run_deps.py --engine-cmd change-intel \
             --repo . --base "$base" --head "$HEAD_SHA" --out-dir "$RUNNER_TEMP/deps" --github-output "$GITHUB_OUTPUT"

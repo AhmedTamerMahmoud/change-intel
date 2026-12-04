@@ -88,6 +88,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.4 | 4 Dec 2026 | 228c261 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed` |
 | v0.2.3 | 3 Dec 2026 | bd5c51f | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:42e96bfe68eee716b87adb91649e42412381612cae8dd0f8a784b3d7782655a4` |
 | v0.2.2 | 3 Dec 2026 | b344a28 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:02cfd668e62e73b44391da53a69f148883a97ae4910a0eef16fbd08a62e818b1` |
 | v0.2.1 | 3 Dec 2026 | 9b35f6e | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:439511e42029ea7b282585778e8da8d13ee68808636bc390e7cbc8d90b54356e` |
@@ -113,7 +114,12 @@ v0.2.1 does not accept. The example pinned it until v0.2.3.
 v0.2.3: the gate reads change-intel's own merge check and dependency check reports (`client_gate.py --check
 JOB=PATH`, PR #75), fingerprinted like result files; a report that asks for review makes the review job required.
 The example's `change-intel-merge` and `change-intel-deps` jobs pass it, which v0.2.2 does not accept.
-`ci/github/client-pipeline-example.yml` pins it.
+
+v0.2.4: the dependency check can use a client's mirrors (`CHANGE_INTEL_OSV_URL`, `_PYPI_URL`, `_NPM_REGISTRY`,
+`_GITHUB_URL`) and an offline advisory pack (`CHANGE_INTEL_ADVISORY_PACK`, `change-intel advisory-pack`; PR #77); the
+example's dependency job passes them (PR #80). On v0.2.3 they are ignored and the public services are used. The
+`change-intel init` inside it still writes the merge-check fetch step that fails with no other open PR (fixed in
+PR #79): run `init` from `main`. `ci/github/client-pipeline-example.yml` pins it.
 
 ## Use it elsewhere
 

@@ -943,3 +943,73 @@ def test_merge_job_fetch_step_tolerates_no_other_prs(tmp_path, workflow, open_pr
     assert run.returncode == 0, run.stderr
     got = (tmp_path / "others.txt").read_text(encoding="utf-8").split()
     assert got == [f"pr-{n}=refs/remotes/pr/{n}" for n in expect]
+
+
+SOURCES = ("CHANGE_INTEL_OSV_URL", "CHANGE_INTEL_PYPI_URL", "CHANGE_INTEL_NPM_REGISTRY", "CHANGE_INTEL_GITHUB_URL")
+
+
+def deps_step() -> dict:
+    return next(s for s in load_wf()["jobs"]["change-intel-deps"]["steps"] if s.get("id") == "deps")
+
+
+def test_example_deps_job_passes_mirrors_and_pack_by_name():
+    """D3: mirrors from secrets or variables, the pack from a variable; values reach docker through -e NAME only."""
+    step = deps_step()
+    for name in SOURCES:
+        assert step["env"][name] == f"${{{{ secrets.{name} || vars.{name} }}}}"
+        assert f"-e {name} " in step["run"] or f"-e {name}\n" in step["run"]
+    assert step["env"]["CHANGE_INTEL_ADVISORY_PACK"] == "${{ vars.CHANGE_INTEL_ADVISORY_PACK }}"
+    assert "-e CHANGE_INTEL_ADVISORY_PACK " in step["run"]
+    assert "${{" not in step["run"]
+    assert '"$CHANGE_INTEL_ADVISORY_PACK:$CHANGE_INTEL_ADVISORY_PACK:ro"' in step["run"]
+    # only the dependency job sees them: the merge check and the model's job need no package sources
+    for name, job in load_wf()["jobs"].items():
+        if name != "change-intel-deps":
+            assert "CHANGE_INTEL_OSV_URL" not in str(job), name
+
+
+@pytest.mark.parametrize("pack, ok, mounted", [
+    (None, True, False),
+    ("relative/pack", False, False),
+    ("missing", False, False),
+    ("good", True, True),
+])
+def test_example_deps_step_checks_the_pack(tmp_path, pack, ok, mounted):
+    """Run the real step with git / docker as shell functions: a pack that is set but absent fails the job."""
+    import os
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    posix = lambda p: str(p).replace("\\", "/")
+    calls = tmp_path / "docker.txt"
+    good = tmp_path / "good"
+    good.mkdir()
+    (good / "manifest.json").write_text("{}", encoding="utf-8")
+    value = {None: "", "relative/pack": "relative/pack", "missing": posix(tmp_path / "nope"),
+             "good": posix(good)}[pack]
+    if pack in ("missing", "good") and not value.startswith("/"):
+        # a Windows path (C:/...) is not absolute to the step's check; Git Bash knows it as /c/...
+        value = "/" + value[0].lower() + value[2:]
+        if subprocess.run([bash, "-c", f'[ -d "{value}" ] || [ "{pack}" = missing ]'],
+                          capture_output=True).returncode != 0:
+            pytest.skip("bash here does not map drive paths")
+    script = ('git() { echo base; }\ndocker() { printf "%s\n" "$@" >> "$CALLS"; }\n' + deps_step()["run"])
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "section.md").write_text("x", encoding="utf-8")
+    env = {**os.environ, "RUNNER_TEMP": posix(tmp_path), "GITHUB_WORKSPACE": posix(tmp_path),
+           "GITHUB_OUTPUT": posix(tmp_path / "o"), "GITHUB_STEP_SUMMARY": posix(tmp_path / "s"),
+           "CALLS": posix(calls), "CHANGE_INTEL_IMAGE": "img", "BASE_REF": "main", "HEAD_SHA": "h",
+           "CHANGE_INTEL_ADVISORY_PACK": value}
+    script = script.replace('"$RUNNER_TEMP/deps/section.md"', f'"{posix(out)}/section.md"')
+    run = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True)
+    assert (run.returncode == 0) == ok, run.stderr
+    args = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    if not ok:
+        assert "run" not in args                       # never ran the check without the pack
+        return
+    assert ("-v" in args and f"{value}:{value}:ro" in args) == mounted
+    for name in SOURCES + ("CHANGE_INTEL_ADVISORY_PACK",):
+        assert args[args.index(name) - 1] == "-e"      # by name: the value is not on the command line

@@ -788,6 +788,18 @@ had other open PRs. One `awk` now filters and limits (no `head`, so no SIGPIPE r
 workflows with a fake `gh` / `git` (fails on the old step in the 4 no-other-PR cases). Workflow text only: no new image; the
 `change-intel init` inside v0.2.3 still emits the old step, so take it from `main`.
 
+**Mirrors and offline pack in the client pipeline (4 Dec, `Plan step: none (packaging)`, roadmap D3):** the example's
+`change-intel-deps` job (and `change-intel init`, which copies it) reads `CHANGE_INTEL_OSV_URL` / `_PYPI_URL` /
+`_NPM_REGISTRY` / `_GITHUB_URL` from a secret or else a variable of that name, and `CHANGE_INTEL_ADVISORY_PACK` from a
+variable; they reach the container with `docker run -e NAME` (never on the command line), only this job sees them. The
+pack folder (self-hosted runner) is mounted read-only; a relative path, a missing folder or one without `manifest.json`
+fails the job and so the gate (no silent fall back to the internet). Needs an image with #77's engine: on v0.2.3 the
+variables would be ignored, so this wiring ships with the v0.2.4 pin (PR #80). Tests run the real step with fake
+`git` / `docker`. Not yet run on GitHub or on a self-hosted runner.
+**Release v0.2.4 (4 Dec, `Plan step: none (packaging)`):** `main` 228c261 (#77 mirrors and offline pack, #79 fetch-step
+fix): `ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed`,
+signed; pinned in the example and docs (PR #80). Its `ci/` still has the old fetch step: run `change-intel init` from `main`.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
