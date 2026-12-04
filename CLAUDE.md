@@ -52,7 +52,7 @@ agreement.
 ```
 CLAUDE.md                     this file
 .github/workflows/            CI: engine tests + rules-only benchmark, CI-scripts tests (Linux + Windows), plan check,
-                              `measure tests` (test runtimes, 5.1), nightly full-scan trial
+                              `measure tests` (test runtimes, 5.1), nightly full-scan trial, weekly advisory pack (D3)
 change-intel/
   SPEC.md                     contract between the parts (read it before changing interfaces)
   README.md                   engine usage, models, config
@@ -799,6 +799,14 @@ variables would be ignored, so this wiring ships with the v0.2.4 pin (PR #80). T
 **Release v0.2.4 (4 Dec, `Plan step: none (packaging)`):** `main` 228c261 (#77 mirrors and offline pack, #79 fetch-step
 fix): `ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed`,
 signed; pinned in the example and docs (PR #80). Its `ci/` still has the old fetch step: run `change-intel init` from `main`.
+**Weekly offline advisory pack (4 Dec, `Plan step: none (packaging)`, roadmap D3 challenge "we must refresh the pack"):**
+`.github/workflows/advisory-pack.yml` builds the pack every Monday with the engine of that commit, checks hashes and known
+answers, and publishes `ghcr.io/ahmedtamermahmoud/change-intel-advisory-pack:<YYYYMMDD>` / `:latest` (`FROM scratch`, only
+`/pack`), cosign-signed by that workflow on `main`; PRs build and check without publishing. Client side:
+`ci/pull_advisory_pack.py` verifies the signature on the digest, copies `/pack` out, checks it with the pinned engine,
+refuses an older pack and swaps the folder in (docs/m3-merge-check-and-depfix.md section 3). 13 tests with a fake
+docker / cosign; known-answer check run on the 3 Dec pack. Not yet run on GitHub: the first publish creates a new ghcr.io
+package, private until made public (as the image was on 2 Dec).
 
 ## 7. Milestones
 
