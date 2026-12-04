@@ -221,12 +221,30 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Mirrors and offline mode (docs/m3-merge-check-and-depfix.md section 3). Unset = the public services.
+          # A mirror address with a user name or token goes in a secret of the same name; the report hides it.
+          CHANGE_INTEL_OSV_URL: ${{ secrets.CHANGE_INTEL_OSV_URL || vars.CHANGE_INTEL_OSV_URL }}
+          CHANGE_INTEL_PYPI_URL: ${{ secrets.CHANGE_INTEL_PYPI_URL || vars.CHANGE_INTEL_PYPI_URL }}
+          CHANGE_INTEL_NPM_REGISTRY: ${{ secrets.CHANGE_INTEL_NPM_REGISTRY || vars.CHANGE_INTEL_NPM_REGISTRY }}
+          CHANGE_INTEL_GITHUB_URL: ${{ secrets.CHANGE_INTEL_GITHUB_URL || vars.CHANGE_INTEL_GITHUB_URL }}
+          # an offline advisory pack on the runner (self-hosted): `change-intel advisory-pack build`, then `verify`
+          CHANGE_INTEL_ADVISORY_PACK: ${{ vars.CHANGE_INTEL_ADVISORY_PACK }}
         run: |
           set -euo pipefail
           base=$(git merge-base "origin/$BASE_REF" HEAD)
+          pack=()
+          if [ -n "$CHANGE_INTEL_ADVISORY_PACK" ]; then
+            # a pack that is set but missing fails the job (and so the gate): never a silent fall back to the internet
+            case "$CHANGE_INTEL_ADVISORY_PACK" in /*) ;; *) echo "CHANGE_INTEL_ADVISORY_PACK must be an absolute path" >&2; exit 1;; esac
+            [ -f "$CHANGE_INTEL_ADVISORY_PACK/manifest.json" ] || { echo "no advisory pack at $CHANGE_INTEL_ADVISORY_PACK" >&2; exit 1; }
+            pack=(-v "$CHANGE_INTEL_ADVISORY_PACK:$CHANGE_INTEL_ADVISORY_PACK:ro")
+          fi
           docker pull -q "$CHANGE_INTEL_IMAGE"
-          # reads OSV, GitHub and the package registries (a lookup that fails asks for review when a manifest changed)
+          # reads OSV (or the pack), GitHub and the package registries, or their mirrors (a lookup that fails asks for
+          # review when a manifest changed); -e NAME passes the value from the environment, never on the command line
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e CHANGE_INTEL_OSV_URL -e CHANGE_INTEL_PYPI_URL -e CHANGE_INTEL_NPM_REGISTRY -e CHANGE_INTEL_GITHUB_URL \
+            -e CHANGE_INTEL_ADVISORY_PACK "${pack[@]}" \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
             --entrypoint python "$CHANGE_INTEL_IMAGE" /opt/change-intel/ci/run_deps.py --engine-cmd change-intel \
             --repo . --base "$base" --head "$HEAD_SHA" --out-dir "$RUNNER_TEMP/deps" --github-output "$GITHUB_OUTPUT"

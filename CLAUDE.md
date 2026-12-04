@@ -788,6 +788,15 @@ had other open PRs. One `awk` now filters and limits (no `head`, so no SIGPIPE r
 workflows with a fake `gh` / `git` (fails on the old step in the 4 no-other-PR cases). Workflow text only: no new image; the
 `change-intel init` inside v0.2.3 still emits the old step, so take it from `main`.
 
+**Mirrors and offline pack in the client pipeline (4 Dec, `Plan step: none (packaging)`, roadmap D3):** the example's
+`change-intel-deps` job (and `change-intel init`, which copies it) reads `CHANGE_INTEL_OSV_URL` / `_PYPI_URL` /
+`_NPM_REGISTRY` / `_GITHUB_URL` from a secret or else a variable of that name, and `CHANGE_INTEL_ADVISORY_PACK` from a
+variable; they reach the container with `docker run -e NAME` (never on the command line), only this job sees them. The
+pack folder (self-hosted runner) is mounted read-only; a relative path, a missing folder or one without `manifest.json`
+fails the job and so the gate (no silent fall back to the internet). Needs an image with #77's engine (v0.2.4): on
+v0.2.3 the variables would be ignored, so this wiring ships with the v0.2.4 pin. Tests run the real step with fake
+`git` / `docker`. Not yet run on GitHub or on a self-hosted runner.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |

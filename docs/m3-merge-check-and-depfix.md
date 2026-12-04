@@ -200,6 +200,15 @@ advisory text, which can prove `reachable`, never "not affected", so offline ans
 pack's build time and age; these reach the PR comment through `ci/run_deps.py`. How old a pack may be before its
 answers stop counting is **not** decided: it would change the review rule, so it needs an accuracy-plan step.
 
+**In the client pipeline** (`ci/github/client-pipeline-example.yml`, job `change-intel-deps`; `change-intel init` writes
+the same job). Set repository variables with the names above, or secrets when a mirror address carries a user name or
+token (a secret wins over a variable of the same name); unset means the public service. They reach the engine
+container by name (`docker run -e NAME`), never on the command line, and only this job sees them.
+`CHANGE_INTEL_ADVISORY_PACK` is an absolute folder on a self-hosted runner, mounted read-only at the same path; a
+pack that is set but missing or has no `manifest.json` fails the job, and so the gate, rather than falling back to
+the internet. Refresh it on a connected machine with `advisory-pack build`, check it with `advisory-pack verify`, then
+copy it in. The image must be one whose engine has the pack (v0.2.4 or later).
+
 ## 4. Call-site mitigation (19 Nov 2026)
 
 ```bash

@@ -487,6 +487,10 @@ def report(plan: Plan, catalogue_path: Path, wrote: bool) -> str:
             "- change-intel's own checks run on every pull request, rules only: `change-intel-merge` (lists the "
             "open pull requests: `pull-requests: read`) and `change-intel-deps` (reads OSV, GitHub and the package "
             "registries). To leave one out, delete its job, its `needs` entries and its `--check` line in the gate.",
+            "- No internet for the dependency check? Set variables (or secrets, when the address carries a token) "
+            "`CHANGE_INTEL_OSV_URL`, `CHANGE_INTEL_PYPI_URL`, `CHANGE_INTEL_NPM_REGISTRY`, `CHANGE_INTEL_GITHUB_URL` to "
+            "your mirrors, or `CHANGE_INTEL_ADVISORY_PACK` to an offline advisory pack on a self-hosted runner "
+            "(docs/m3-merge-check-and-depfix.md section 3).",
             "- CODEOWNERS on `.github/workflows/` and `.change-intel/` (docs/decision-maker-integration.md section 7)."]
     out += ["", f"{'Wrote' if wrote else 'Would write'} `{catalogue_path.as_posix()}` and "
             f"`{wf.name or wf.path.as_posix()}`." + ("" if wrote else " Run again with --write.")]

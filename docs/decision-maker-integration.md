@@ -160,6 +160,10 @@ advisories that the code reaches; reads OSV, GitHub and the package registries).
 our own pipeline, unchanged. Each outputs `review` (to the `human-review` condition) and the SHA-256 of its report
 (`result-sha256`); the gate reads the report with `--check JOB=PATH`. Choosing when they run is selection (plan step
 14): until then they always run. A client leaves one out by deleting its job, its `needs` entries and its `--check`.
+Without internet, the dependency job reads the client's mirrors and an offline advisory pack from repository variables
+(or secrets, for an address that carries a token): `CHANGE_INTEL_OSV_URL`, `CHANGE_INTEL_PYPI_URL`,
+`CHANGE_INTEL_NPM_REGISTRY`, `CHANGE_INTEL_GITHUB_URL`, `CHANGE_INTEL_ADVISORY_PACK` (docs/m3-merge-check-and-depfix.md
+section 3).
 
 **New findings only (`settings.findings = "new"`, or per job).** A client's default branch usually has findings
 already; counting them would fail every pull request. With `"new"` the gate counts a SARIF finding only when one of its
