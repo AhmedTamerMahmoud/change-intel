@@ -1,0 +1,147 @@
+# Offline advisory pack (roadmap D3; docs/m3-merge-check-and-depfix.md section 3): once a week, build the pack OSV's
+# exports make, with the engine built from this commit, check it, and publish it as a signed image that holds only the
+# pack (`/pack`), next to the engine image:
+#
+#   ghcr.io/<owner>/change-intel-advisory-pack:<YYYYMMDD>  and  :latest
+#
+# A client without internet pulls it on a connected machine (or through their registry mirror), verifies the signature
+# and copies `/pack` to the self-hosted runner's folder named in `CHANGE_INTEL_ADVISORY_PACK`.
+# Pull requests that touch the pack code build and check it without publishing.
+
+name: advisory pack
+
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths: ["change-intel/src/change_intel/advisory_pack.py", ".github/workflows/advisory-pack.yml"]
+
+permissions: {}
+
+concurrency:
+  group: advisory-pack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build and check the pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the engine from this commit
+        run: docker build --platform linux/amd64 --target engine -t change-intel:pack change-intel
+
+      - name: Build the pack (downloads OSV's exports)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$RUNNER_TEMP/out:/out" \
+            change-intel:pack advisory-pack build --out /out/pack
+
+      - name: Check the pack
+        run: |
+          set -euo pipefail
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$RUNNER_TEMP/out/pack:/pack:ro" \
+            change-intel:pack advisory-pack verify --pack /pack | tee "$RUNNER_TEMP/verify.txt"
+          # known answers: a version with published advisories, and one without
+          docker run --rm -i -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$RUNNER_TEMP/out/pack:/pack:ro" \
+            --entrypoint python change-intel:pack - <<'EOF'
+          from change_intel.advisory_pack import load
+          pack = load("/pack")
+          def ids(eco, name, version):
+              return {v["id"] for v in pack.answer("/v1/query", {"package": {"ecosystem": eco, "name": name},
+                                                                  "version": version})["vulns"]}
+          old = ids("PyPI", "pyyaml", "5.3.1") | ids("npm", "lodash", "4.17.15")
+          assert len(old) >= 2, old
+          assert not ids("PyPI", "change-intel-no-such-package", "1.0"), "a package OSV does not know has advisories"
+          print("known answers ok:", sorted(old)[:6])
+          EOF
+          python3 - "$RUNNER_TEMP/out/pack/manifest.json" "$RUNNER_TEMP/built.txt" <<'EOF'
+          import json, re, sys
+          built = json.load(open(sys.argv[1]))["built"]
+          assert re.match(r"^\d{4}-\d{2}-\d{2}T", built), built
+          open(sys.argv[2], "w").write(built[:10].replace("-", ""))
+          EOF
+          { echo '### Advisory pack'; echo '```'; cat "$RUNNER_TEMP/verify.txt"; echo '```'; du -sh "$RUNNER_TEMP/out/pack"; } >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/built.txt" "$RUNNER_TEMP/out/pack-date.txt"
+
+      - name: Hand the checked pack to the publish job
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: advisory-pack
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0 # the exports are zip files already
+
+  publish:
+    name: publish and sign
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless cosign signature
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: change-intel/ci
+
+      - name: Pinned tools (cosign)
+        run: python3 change-intel/ci/install_tools.py --dest "$RUNNER_TEMP/tools" --github-path "$GITHUB_PATH" cosign
+
+      - name: Download the checked pack
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: advisory-pack
+          path: ${{ runner.temp }}/out
+
+      - name: Publish the pack as an image and sign it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out"
+          date=$(cat pack-date.txt)
+          [[ "$date" =~ ^[0-9]{8}$ ]] || { echo "::error::bad pack date"; exit 1; }
+          [ -f pack/manifest.json ] || { echo "::error::no pack"; exit 1; }
+          # the image holds the pack and nothing else: no shell, no code
+          printf 'FROM scratch\nCOPY pack /pack\n' > Dockerfile
+          image="ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')/change-intel-advisory-pack"
+          docker build --platform linux/amd64 -t "$image:$date" \
+            --label "org.opencontainers.image.source=https://github.com/$REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            --label "org.opencontainers.image.created=$date" \
+            --label "org.opencontainers.image.description=change-intel offline advisory pack (OSV exports, PyPI and npm)" .
+          docker tag "$image:$date" "$image:latest"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker push -q "$image:$date"
+          docker push -q "$image:latest"
+          ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image:$date" \
+            | grep -m1 -F "$image@sha256:" || true)
+          [ -n "$ref" ] || { echo "::error::no pushed digest for $image"; exit 1; }
+          cosign sign --yes "$ref"
+          docker logout ghcr.io
+          {
+            echo '### Advisory pack published'
+            echo "tags: $date latest"
+            echo
+            echo "\`$ref\`"
+            echo
+            echo "Verify: \`cosign verify $ref --certificate-identity 'https://github.com/$REPOSITORY/.github/workflows/advisory-pack.yml@refs/heads/main' --certificate-oidc-issuer https://token.actions.githubusercontent.com\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -209,6 +209,24 @@ pack that is set but missing or has no `manifest.json` fails the job, and so the
 the internet. Refresh it on a connected machine with `advisory-pack build`, check it with `advisory-pack verify`, then
 copy it in. The image must be one whose engine has the pack (v0.2.4 or later).
 
+**A ready-made pack, refreshed weekly** (`.github/workflows/advisory-pack.yml`, 4 Dec 2026, `Plan step: none
+(packaging)`). Every Monday the workflow builds the pack with the engine of that commit, checks it (hashes, and known
+answers: PyYAML 5.3.1 and lodash 4.17.15 have advisories, an unknown package has none) and publishes it as an image
+that holds only `/pack` (`FROM scratch`: no shell, no code), signed with cosign (keyless) by that workflow on `main`:
+`ghcr.io/ahmedtamermahmoud/change-intel-advisory-pack:<YYYYMMDD>` and `:latest`. Pull requests that touch the pack
+code build and check it without publishing. On the client's side, `ci/pull_advisory_pack.py` (standard library;
+docker and cosign on the machine, or a registry mirror of the image) refreshes the runner's folder:
+
+```bash
+python3 ci/pull_advisory_pack.py --dest /srv/change-intel/advisory-pack \n  --engine-image ghcr.io/ahmedtamermahmoud/change-intel@sha256:...    # the image the pipeline pins
+```
+
+It verifies the signature on the pulled digest before copying anything out, checks every file with the pinned engine
+(`advisory-pack verify`), refuses a pack built before the one in place (a stale or replayed `latest`;
+`--allow-older` overrides) and swaps the folder in with two renames, so the dependency job never reads a half-written
+pack. Run it on a schedule (cron, or a scheduled workflow on the same self-hosted runner). An air-gapped site runs it
+on a connected machine and copies the folder in, or mirrors the image into its own registry (`--image`).
+
 ## 4. Call-site mitigation (19 Nov 2026)
 
 ```bash
