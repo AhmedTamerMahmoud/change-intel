@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 3 Dec 2026.
+Last updated: 4 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -192,7 +192,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 3 Dec 2026)
+## 6. Status (history, newest at the end; last entry 4 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -778,6 +778,15 @@ for GitHub (#70), gate fingerprints against replaced artifacts (#71) and release
 to it and an admin-merged authz removal reverted there; the gate must bind administrators too (#73); change-intel's merge
 and dependency checks became client-pipeline jobs the gate reads, release **v0.2.3** (#75, #76); the
 dependency check can use a client's mirrors or an offline advisory pack (#77).
+
+**Merge-check job fails with no other open PR (4 Dec, `Plan step: none (CI fix)`):** first GitHub run of the v0.2.3 checks,
+client demo PR #5 (the YAML import reopened after #4, merged before review, was reverted on the demo's `main`): the
+`change-intel-merge` job failed in its "fetch the other open pull requests" step, because with no other open PR
+`grep -vx "$PR_NUMBER"` selects nothing, exits 1 and `pipefail` ends the step (no open PR at all: the same in `grep -E`). The
+gate failed closed on it (no report). The old PR pipeline (`ci/github/change-intel.yml`) had the same step; the first demo always
+had other open PRs. One `awk` now filters and limits (no `head`, so no SIGPIPE race); a test runs the real step of both
+workflows with a fake `gh` / `git` (fails on the old step in the 4 no-other-PR cases). Workflow text only: no new image; the
+`change-intel init` inside v0.2.3 still emits the old step, so take it from `main`.
 
 ## 7. Milestones
 
