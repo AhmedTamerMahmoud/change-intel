@@ -810,7 +810,10 @@ package, private until made public (as the image was on 2 Dec).
 **First advisory pack published (4-5 Dec, `Plan step: none (packaging)`):** manual run on `main` (run 47305229810):
 `ghcr.io/ahmedtamermahmoud/change-intel-advisory-pack:20261204` / `:latest` =
 `@sha256:f462cdea66d3b0f8bc80f85fd2be8981d5533e3c082c92e8e9716e319d969d3f` (PyPI 27,168 + npm 233,645 advisories, one
-207 MB layer), cosign signature tag present; made public by Ahmed Tamer on 5 Dec (anonymous pulls work). The publish job
+207 MB layer), cosign signature tag present; made public by Ahmed Tamer on 5 Dec (anonymous pulls work). Checked here from
+the registry, logged out: the layer matches its digest, holds only `pack/` (5 files), `advisory-pack verify` passes every
+hash, known answers right (PyYAML 5.3.1: 2 advisories, lodash 4.17.15: 5, an unknown package: 0); the signature itself is
+checked by the next workflow run (no Windows cosign here). The publish job
 now also pulls its own image back, logged out, with `ci/pull_advisory_pack.py` and the engine the client example pins
 (signature, every file's hash, the swap), so each weekly run proves what a client gets; a package left private fails it.
 
