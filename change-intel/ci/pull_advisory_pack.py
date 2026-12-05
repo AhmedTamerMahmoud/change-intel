@@ -78,6 +78,7 @@ def pull(dest: Path, *, image: str, engine_image: str, identity: str, allow_olde
         capture=True)
 
     shutil.rmtree(new, ignore_errors=True)
+    new.parent.mkdir(parents=True, exist_ok=True)     # docker cp wants the parent folder to exist
     box = f"change-intel-pack-{uuid.uuid4().hex[:12]}"
     run(["docker", "create", "--name", box, ref, "none"], capture=True)
     try:
