@@ -159,6 +159,11 @@ def test_pack_workflow_publishes_only_from_main_and_signs():
     run = "\n".join(s.get("run", "") for s in publish["steps"])
     assert "FROM scratch" in run and "COPY pack /pack" in run     # the published image holds data only
     assert 'cosign sign --yes "$ref"' in run
+    # then it pulls its own image back, logged out, with the client script and the engine the client example pins
+    back = publish["steps"][-1]["run"]
+    assert "python3 change-intel/ci/pull_advisory_pack.py" in back and '--image "$REF"' in back
+    assert "client-pipeline-example.yml" in back and "docker image rm" in back
+    assert run.index("docker logout") < run.index('echo "ref=$ref"')
     # the identity clients verify is the one this workflow signs with
     assert pap.IDENTITY.endswith("/.github/workflows/advisory-pack.yml@refs/heads/main")
     for job in wf["jobs"].values():

@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 4 Dec 2026.
+Last updated: 5 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -192,7 +192,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 4 Dec 2026)
+## 6. Status (history, newest at the end; last entry 5 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -807,6 +807,15 @@ answers, and publishes `ghcr.io/ahmedtamermahmoud/change-intel-advisory-pack:<YY
 refuses an older pack and swaps the folder in (docs/m3-merge-check-and-depfix.md section 3). 13 tests with a fake
 docker / cosign; known-answer check run on the 3 Dec pack. Not yet run on GitHub: the first publish creates a new ghcr.io
 package, private until made public (as the image was on 2 Dec).
+**First advisory pack published (4-5 Dec, `Plan step: none (packaging)`):** manual run on `main` (run 47305229810):
+`ghcr.io/ahmedtamermahmoud/change-intel-advisory-pack:20261204` / `:latest` =
+`@sha256:f462cdea66d3b0f8bc80f85fd2be8981d5533e3c082c92e8e9716e319d969d3f` (PyPI 27,168 + npm 233,645 advisories, one
+207 MB layer), cosign signature tag present; made public by Ahmed Tamer on 5 Dec (anonymous pulls work). Checked here from
+the registry, logged out: the layer matches its digest, holds only `pack/` (5 files), `advisory-pack verify` passes every
+hash, known answers right (PyYAML 5.3.1: 2 advisories, lodash 4.17.15: 5, an unknown package: 0); the signature itself is
+checked by the next workflow run (no Windows cosign here). The publish job
+now also pulls its own image back, logged out, with `ci/pull_advisory_pack.py` and the engine the client example pins
+(signature, every file's hash, the swap), so each weekly run proves what a client gets; a package left private fails it.
 
 ## 7. Milestones
 

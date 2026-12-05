@@ -108,6 +108,7 @@ jobs:
           path: ${{ runner.temp }}/out
 
       - name: Publish the pack as an image and sign it
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
@@ -137,6 +138,7 @@ jobs:
           [ -n "$ref" ] || { echo "::error::no pushed digest for $image"; exit 1; }
           cosign sign --yes "$ref"
           docker logout ghcr.io
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
           {
             echo '### Advisory pack published'
             echo "tags: $date latest"
@@ -145,3 +147,19 @@ jobs:
             echo
             echo "Verify: \`cosign verify $ref --certificate-identity 'https://github.com/$REPOSITORY/.github/workflows/advisory-pack.yml@refs/heads/main' --certificate-oidc-issuer https://token.actions.githubusercontent.com\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pull it back as a client would (anonymous; signature, files, swap)
+        env:
+          REF: ${{ steps.publish.outputs.ref }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # the engine release the client example pins: its `advisory-pack verify` checks every file
+          engine=$(sed -n 's/^  CHANGE_INTEL_IMAGE: *//p' change-intel/ci/github/client-pipeline-example.yml | head -n1)
+          [ -n "$engine" ] || { echo "::error::no engine image in the client example"; exit 1; }
+          # logged out, local copy removed: this pull fails while the package is still private (new packages start private)
+          docker images -q "${REF%@*}" | sort -u | xargs -r docker image rm -f > /dev/null
+          python3 change-intel/ci/pull_advisory_pack.py --dest "$RUNNER_TEMP/client/advisory-pack" \
+            --engine-image "$engine" --image "$REF" \
+            --identity "https://github.com/$REPOSITORY/.github/workflows/advisory-pack.yml@refs/heads/main" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
