@@ -38,6 +38,8 @@ class Fake:
             return self.digests
         if step == "docker cp":
             dest = Path(cmd[3])
+            if not dest.parent.is_dir():                         # what docker cp does
+                raise pap.PullError(f'invalid output path: directory "{dest.parent}" does not exist')
             if self.has_manifest:
                 manifest(dest, self.built)
             else:
@@ -76,6 +78,14 @@ def test_first_pull_verifies_then_swaps_in(tmp_path, fake):
     assert ENGINE in run and run[run.index(ENGINE) + 1:] == ["advisory-pack", "verify", "--pack", "/pack"]
     assert any(a.endswith("pack.new:/pack:ro") for a in run)
     assert DIGEST in msg
+
+
+def test_dest_in_a_folder_that_does_not_exist_yet(tmp_path, fake):
+    """A fresh runner: neither the pack folder nor its parent exists (the 5 Dec publish run failed here)."""
+    fake()
+    dest = tmp_path / "client" / "advisory-pack"
+    pull(dest)
+    assert (dest / "manifest.json").is_file()
 
 
 def test_newer_pack_replaces_the_old_one(tmp_path, fake):

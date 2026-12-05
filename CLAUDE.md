@@ -816,6 +816,9 @@ hash, known answers right (PyYAML 5.3.1: 2 advisories, lodash 4.17.15: 5, an unk
 checked by the next workflow run (no Windows cosign here). The publish job
 now also pulls its own image back, logged out, with `ci/pull_advisory_pack.py` and the engine the client example pins
 (signature, every file's hash, the swap), so each weekly run proves what a client gets; a package left private fails it.
+First run of that check (5 Dec, run 47508539920, pack `20261205` = `@sha256:7d03a320...` published and signed): the
+anonymous pull and `cosign verify` passed, then `docker cp` failed because the destination's parent folder did not exist on
+a fresh runner; `ci/pull_advisory_pack.py` now creates it (regression test).
 
 ## 7. Milestones
 
