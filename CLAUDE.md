@@ -819,6 +819,16 @@ now also pulls its own image back, logged out, with `ci/pull_advisory_pack.py` a
 First run of that check (5 Dec, run 47508539920, pack `20261205` = `@sha256:7d03a320...` published and signed): the
 anonymous pull and `cosign verify` passed, then `docker cp` failed because the destination's parent folder did not exist on
 a fresh runner; `ci/pull_advisory_pack.py` now creates it (regression test).
+After the fix (PR #83), run 47509681120 on `main` ac9a1c6 passed end to end: pack built 5 Dec 10:30 UTC
+(`@sha256:5bfca441d9bde264d8532216ee652a86ed7a357a33b94a5a6f639e7bf79f294b`), pulled back logged out, signature verified,
+every file checked by the pinned v0.2.4 engine, folder swapped. Roadmap D3 done.
+
+**Days summary, 4-5 Dec 2026 (PRs #79-#83, $0 of model cost):** the first GitHub run of the v0.2.3 checks (client demo PR #5,
+the YAML import reopened) found the merge-check job failing when no other PR is open (#79); with it fixed, the dependency check
+asked for review (pyyaml 5.3.1 reachable) and the merge check found no conflict. The example's dependency job takes the
+client's mirrors and an offline pack (#80), release **v0.2.4**; the pack is built, checked, signed and published every week
+and the publish job proves it by pulling it back as a client (#81-#83). Handover for whoever continues:
+[docs/handover-2026-12-05.md](docs/handover-2026-12-05.md).
 
 ## 7. Milestones
 
@@ -832,11 +842,13 @@ a fresh runner; `ci/pull_advisory_pack.py` now creates it (regression test).
 
 ## 8. Next steps (in order, 21 Nov 2026; top of the list updated 3 Dec)
 
-**Now (3 Dec):** (1) Ahmed Ibrahim reviews the 14.1 tool profiles (if a profile changes, rerun the 14.2 replay);
-(2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access test has
-no client stand-in (a client job for it needs a plan change); (3) outside the plan: a second reviewer in the client demo repo
-(then bind administrators to its gate: `enforce_admins`), the live demo on unseen PRs (31 Dec), deleting the unsigned image
-`sha-d665a677f9e5`.
+**Now (5 Dec; handover: [docs/handover-2026-12-05.md](docs/handover-2026-12-05.md)):** roadmap (PR #74) items 1-2 (M6, D4,
+D3) are done; items 3-7 need plan steps. (1) The team agrees or changes **step 15** (PR #78, F1 + F2) and reviews the roadmap
+PR #74; (2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access
+test has no client stand-in (a client job for it needs a plan change); (3) Ahmed Ibrahim reviews the 14.1 tool profiles (if a
+profile changes, rerun the 14.2 replay); (4) outside the plan: a second reviewer in the client demo repo (then
+`enforce_admins`; close demo PR #5 after the demo, never merge it), the live demo on unseen PRs (31 Dec), deleting the unsigned
+image `sha-d665a677f9e5`. `main` has no required checks: never use `gh pr merge --auto`; merge only after reading every check green.
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is
