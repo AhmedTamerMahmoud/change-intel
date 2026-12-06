@@ -4,6 +4,10 @@ Proposed 3 Dec 2026 by Ahmed Tamer, `Plan step: none (design)`. **Status: approv
 The logic items below (M1-M5, D1, D2, F1, F3) need their own step in [accuracy-plan.md](accuracy-plan.md), agreed by the team,
 before any code (CLAUDE.md section 1). M6, D3 and D4 are packaging and can start now.
 
+**Progress (5 Dec):** order items 1-2 are done on `main`: M6 + D4 (PRs #75, #76, #79, release v0.2.3) and D3 (PRs #77,
+#80-#83: mirrors, a weekly signed offline advisory pack, release v0.2.4). Item 3 (F1 + F2) is proposed as plan step 15 in
+PR #78, waiting for the team. Details: [handover-2026-12-05.md](handover-2026-12-05.md).
+
 An illustrated version with drawn diagrams exists as a Claude doc ("Change-Intel: How the Approved Changes Shape the Final
 Product"); ask Ahmed Tamer to share it. This file is the copy in the repository and is the one to review.
 

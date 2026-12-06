@@ -28,6 +28,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
+from . import sources
 from .depfix import REGISTRY, Fetch, _http, find_entries, is_affected, norm, vkey
 from .proc import git
 
@@ -207,7 +208,7 @@ def project_uses(root: Path, files: list[str], package: str, ecosystem: str) -> 
 
 def osv_full(ecosystem: str, package: str, version: str, fetch: Fetch = _http) -> list[dict]:
     """Advisories covering `version`, with the text and any structured symbol data. Only name + version are sent."""
-    data = fetch("https://api.osv.dev/v1/query",
+    data = fetch(sources.osv("/v1/query"),
                  {"version": version, "package": {"name": package, "ecosystem": REGISTRY[ecosystem][0]}})
     out = []
     for v in data.get("vulns", []):
@@ -437,7 +438,7 @@ def analyze(repo: str | Path, package: str, *, ecosystem: str | None = None, ver
             advisories = [a for a in osv_full(eco, package, version, fetch) if is_affected(version, a)]
         except Exception as exc:
             rep["status"] = "lookup_failed"
-            rep["notes"].append(f"could not reach the advisory database ({type(exc).__name__})")
+            rep["notes"].append(lookup_note(exc))
             return rep
     mods = import_names(package, eco)
     fixes = _fix_results(advisories, package, eco, mods, fix_cache, version) if fix_commits and uses else {}
@@ -651,7 +652,7 @@ def osv_vulnerable(deps: list[dict], fetch: Fetch = _http) -> dict[int, int]:
                for d in deps]
     out: dict[int, int] = {}
     for start in range(0, len(queries), 1000):          # the API takes up to 1000 queries per call
-        data = fetch("https://api.osv.dev/v1/querybatch", {"queries": queries[start:start + 1000]})
+        data = fetch(sources.osv("/v1/querybatch"), {"queries": queries[start:start + 1000]})
         for i, res in enumerate(data.get("results", [])):
             n = len((res or {}).get("vulns") or [])
             if n:
@@ -660,6 +661,32 @@ def osv_vulnerable(deps: list[dict], fetch: Fetch = _http) -> dict[int, int]:
 
 
 SAFE_VERDICTS = ("imported_not_affected", "not_imported", "test_only")
+
+
+def lookup_note(exc: Exception) -> str:
+    from .advisory_pack import PackError
+    if isinstance(exc, PackError):
+        return f"could not read the offline advisory pack ({str(exc)[:200]})"
+    return f"could not reach the advisory database ({type(exc).__name__})"
+
+
+def source_notes() -> list[str]:
+    """Where the advisory data and package sources came from, when not the public services (sources.py), and the
+    offline pack's age. Information only: no verdict depends on it."""
+    out = []
+    try:
+        extra = sources.describe()
+    except ValueError as exc:
+        return [str(exc)]
+    if extra:
+        out.append("data sources: " + "; ".join(extra))
+    if sources.advisory_pack_dir():
+        from .advisory_pack import PackError, load
+        try:
+            out.append(load(sources.advisory_pack_dir()).describe())
+        except PackError:
+            pass                              # the lookup itself reports it
+    return out
 
 
 def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=None, fetch: Fetch = _http,
@@ -677,7 +704,7 @@ def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=
     deps, lock_notes = list_all_dependencies(root, files)
     n_direct = sum(1 for d in deps if not d["transitive"])
     rep: dict = {"status": "ok", "checked": n_direct, "checked_transitive": len(deps) - n_direct, "packages": [],
-                 "notes": list(lock_notes)}
+                 "notes": source_notes() + list(lock_notes)}
     before: set[tuple] = set()
     if changed_since:
         base_files = [f for f in git(root, "ls-tree", "-r", "-z", "--name-only", changed_since,
@@ -688,7 +715,7 @@ def analyze_all(repo: str | Path, *, changed_since: str | None = None, provider=
         vulnerable = osv_vulnerable(deps, fetch)
     except Exception as exc:
         rep["status"] = "lookup_failed"
-        rep["notes"].append(f"could not reach the advisory database ({type(exc).__name__})")
+        rep["notes"].append(lookup_note(exc))
         return rep
     seen: set[tuple] = set()
     def is_changed(d: dict) -> bool:

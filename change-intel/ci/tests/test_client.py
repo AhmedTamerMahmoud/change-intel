@@ -286,6 +286,112 @@ def test_review_required_needs_the_review_job(tmp_path):
     assert problems == []
 
 
+# change-intel's own checks (--check JOB=PATH): the merge check and the dependency check
+
+CHECKS = {"change-intel-merge": "merge.json", "change-intel-deps": "dependencies.json"}
+
+
+def write_checks(tmp_path, needs: dict, reports: dict | None = None, fingerprint: bool = True) -> list[str]:
+    """Each check's report in its artifact folder, its job in `needs` (with its fingerprint); returns the --check
+    items. `reports`: job -> report (default: no review)."""
+    items = []
+    for job, name in CHECKS.items():
+        d = tmp_path / "results" / job
+        d.mkdir(parents=True, exist_ok=True)
+        r = (reports or {}).get(job, {"review_required": False, "reasons": []})
+        if r is not None:
+            (d / name).write_text(r if isinstance(r, str) else json.dumps(r), encoding="utf-8")
+        needs[job] = {"result": "success",
+                      "outputs": {"result-sha256": sha(d / name)} if fingerprint and r is not None else {}}
+        items.append(f"{job}={d / name}")
+    return items
+
+
+def gate_checks(tmp_path, needs, items, fixture="none.json", require=True):
+    return client_gate.evaluate(cat_from(GOOD), load_fixture(fixture), [], tmp_path / "results",
+                                with_fingerprints(tmp_path, needs), require_fingerprints=require, checks=items)
+
+
+def test_checks_without_review_pass(tmp_path):
+    clean_results(tmp_path)
+    needs = ok_needs()
+    items = write_checks(tmp_path, needs)
+    problems, rows = gate_checks(tmp_path, needs, items)
+    assert problems == []
+    assert [(r[1], r[2], r[3]) for r in rows[3:]] == [("change-intel-merge", "change-intel check", "passed"),
+                                                      ("change-intel-deps", "change-intel check", "passed")]
+
+
+def test_a_check_that_asks_for_review_needs_the_review_job(tmp_path):
+    clean_results(tmp_path)
+    needs = ok_needs()
+    review = {"review_required": True, "reasons": ["pr-7: [high] control_gap: new route without the CSRF check"]}
+    items = write_checks(tmp_path, needs, {"change-intel-merge": review})
+    problems, rows = gate_checks(tmp_path, needs, items)            # risk none: only the merge check asks
+    assert rows[3][3] == "review required"
+    assert any("human review required" in p and "change-intel-merge: pr-7" in p for p in problems), problems
+    needs["human-review"] = {"result": "success"}
+    assert gate_checks(tmp_path, needs, items)[0] == []
+
+
+@pytest.mark.parametrize("state", ["failure", "skipped", "cancelled", None])
+def test_a_check_job_that_did_not_succeed_fails(tmp_path, state):
+    clean_results(tmp_path)
+    needs = ok_needs(human_review="success")
+    items = write_checks(tmp_path, needs)
+    if state is None:
+        del needs["change-intel-deps"]                              # not wired into the gate's `needs`
+    else:
+        needs["change-intel-deps"]["result"] = state
+    problems, rows = gate_checks(tmp_path, needs, items)
+    assert any("change-intel-deps" in p and repr(state or "missing") in p for p in problems), problems
+
+
+@pytest.mark.parametrize("report", [None, "not json", {"reasons": []}, {"review_required": "no"}, []])
+def test_a_missing_or_invalid_check_report_fails(tmp_path, report):
+    clean_results(tmp_path)
+    needs = ok_needs(human_review="success")
+    items = write_checks(tmp_path, needs, {"change-intel-merge": report})
+    problems, rows = gate_checks(tmp_path, needs, items)
+    assert rows[3][3] == "no result" and any("no readable report" in p for p in problems), problems
+
+
+def test_a_replaced_check_report_is_not_trusted(tmp_path):
+    clean_results(tmp_path)
+    needs = ok_needs()
+    review = {"review_required": True, "reasons": ["pyyaml 5.3.1: reachable at app.py:182"]}
+    items = write_checks(tmp_path, needs, {"change-intel-deps": review})
+    path = tmp_path / "results" / "change-intel-deps" / "dependencies.json"
+    path.write_text(json.dumps({"review_required": False, "reasons": []}), encoding="utf-8")   # forged: no review
+    problems, rows = gate_checks(tmp_path, needs, items)
+    assert rows[4][3] == "untrusted result" and any("not the file the job wrote" in p for p in problems)
+    # without a fingerprint the report is trusted only when fingerprints are not required
+    items = write_checks(tmp_path, needs, fingerprint=False)
+    assert gate_checks(tmp_path, needs, items, require=False)[0] == []
+    problems, _ = gate_checks(tmp_path, needs, items, require=True)
+    assert sum("has no fingerprint" in p for p in problems) == 2
+
+
+def test_bad_check_argument_fails(tmp_path):
+    clean_results(tmp_path)
+    problems, _ = gate_checks(tmp_path, ok_needs(), ["change-intel-merge"])
+    assert any("bad --check" in p for p in problems)
+
+
+def test_gate_cli_reads_checks(tmp_path, write_json, capsys):
+    clean_results(tmp_path)
+    a = write_json(load_fixture("none.json"))
+    needs = ok_needs()
+    items = write_checks(tmp_path, needs, {"change-intel-merge": {"review_required": True, "reasons": ["x"]}})
+    args = ["--catalogue", str(EXAMPLE), "--assessment", str(a), "--results", str(tmp_path / "results")]
+    for i in items:
+        args += ["--check", i]
+    assert client_gate.main(args + ["--needs-json", json.dumps(needs)]) == 1
+    assert "change-intel check" in capsys.readouterr().out
+    needs["human-review"] = {"result": "success"}
+    assert client_gate.main(args + ["--needs-json", json.dumps(needs)]) == 0
+
+
 def test_gate_cli_fails_closed_without_assessment(tmp_path):
     clean_results(tmp_path)
     needs = ok_needs(human_review="success")
@@ -337,7 +443,7 @@ def test_example_workflow_matches_example_catalogue():
             assert spec["outputs"] == {"result-sha256": "${{ steps.change-intel-fingerprint.outputs.sha256 }}"}, jid
     gate = jobs["gate"]
     assert gate["if"] == "always()"
-    assert set(gate["needs"]) == {"decide", "human-review"} | {j.job for j in cat.jobs.values()}
+    assert set(gate["needs"]) == {"decide", "human-review", *CHECKS} | {j.job for j in cat.jobs.values()}
     assert "--require-fingerprints" in gate["steps"][-1]["run"]
     # decide fingerprints what it hands over, after the last file is written and before the upload
     steps = jobs["decide"]["steps"]
@@ -346,6 +452,33 @@ def test_example_workflow_matches_example_catalogue():
     assert names.index("Changed lines (for findings = \"new\")") < fp < names.index("Hand the assessment to the gate")
     assert "for f in assessment.json changes.diff" in steps[fp]["run"]
     assert jobs["decide"]["outputs"]["handover"] == "${{ steps.fingerprint.outputs.files }}"
+
+
+def test_example_wires_change_intel_checks():
+    """change-intel-merge / change-intel-deps: rules only in the image, fingerprinted report, review -> human-review,
+    report -> the gate's --check."""
+    jobs = load_wf()["jobs"]
+    gate_run = jobs["gate"]["steps"][-1]["run"]
+    review = jobs["human-review"]
+    for job, name in CHECKS.items():
+        spec = jobs[job]
+        assert "needs" not in spec, job                    # does not wait for decide; runs on every pull request
+        step = "merge" if "merge" in job else "deps"
+        assert spec["outputs"] == {"review": f"${{{{ steps.{step}.outputs.review_required }}}}",
+                                   "result-sha256": "${{ steps.fingerprint.outputs.sha256 }}"}, job
+        runs = "\n".join(s.get("run", "") for s in spec["steps"])
+        script = "run_merge.py" if "merge" in job else "run_deps.py"
+        assert f"/opt/change-intel/ci/{script} --engine-cmd change-intel" in runs and "--model" not in runs, job
+        up = next(s for s in spec["steps"] if "upload-artifact" in str(s.get("uses", "")))
+        fp = next(s for s in spec["steps"] if s.get("id") == "fingerprint")
+        folder = up["with"]["path"].replace("${{ runner.temp }}", "$RUNNER_TEMP")
+        assert up["with"]["name"] == job and f'f="{folder}/{name}"' in fp["run"], job
+        assert spec["steps"].index(fp) < spec["steps"].index(up) and fp["if"] == up["if"] == "${{ !cancelled() }}"
+        assert f'--check "{job}=$RUNNER_TEMP/results/{job}/{name}"' in gate_run, job
+        assert job in jobs["gate"]["needs"] and job in review["needs"], job
+        assert f"needs.{job}.outputs.review == 'true'" in review["if"], job
+    assert jobs["change-intel-merge"]["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert jobs["change-intel-deps"]["permissions"] == {"contents": "read"}
 
 
 def test_example_fingerprint_step_writes_the_handover_format(tmp_path):
@@ -775,3 +908,108 @@ def test_decision_reports_would_run_but_runs_everything(tmp_path):
     d = decide.decide(cat, _assessment(), [])
     assert d.run == ["gitleaks", "snyk", "fortify", "zap"] and d.would_run == {"gitleaks": "baseline"}
     assert "no (runs anyway: advisory mode)" in decide.render(d, cat)
+
+
+@pytest.mark.parametrize("workflow", ["client-pipeline-example.yml", "change-intel.yml"])
+@pytest.mark.parametrize("open_prs, expect", [
+    ("", []),                                   # no open pull request at all
+    ("5\n", []),                                # only this one (the demo's PR #5 failed here)
+    ("5\n7\n9\n", ["7", "9"]),
+    ("".join(f"{n}\n" for n in range(1, 15)), [str(n) for n in range(1, 15) if n != 5][:10]),
+    ("5\nnot-a-number\n8\n", ["8"]),
+])
+def test_merge_job_fetch_step_tolerates_no_other_prs(tmp_path, workflow, open_prs, expect):
+    """Run the real fetch step with a fake gh / git: no other open PR is not an error."""
+    import os
+    import shutil
+    import subprocess
+    import yaml
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    wf = yaml.safe_load((CI_DIR / "github" / workflow).read_text(encoding="utf-8"))
+    step = next(s for job in wf["jobs"].values() for s in job.get("steps", [])
+                if "other open pull requests" in s.get("run", ""))
+    (tmp_path / "prs").write_text(open_prs, encoding="utf-8", newline="\n")
+    posix = lambda p: str(p).replace("\\", "/")
+    # shell functions win over PATH: the real gh / git are never called
+    script = 'gh() { cat "$FAKE_PRS"; }\ngit() { return 0; }\n' + step["run"]
+    env = {**os.environ, "RUNNER_TEMP": posix(tmp_path), "FAKE_PRS": posix(tmp_path / "prs"),
+           "GH_TOKEN": "t", "REPO": "o/r", "BASE_REF": "main", "PR_NUMBER": "5", "MAX_PRS": "10"}
+    if subprocess.run([bash, "-c", 'awk "BEGIN{}" && base64 --version'], env=env,
+                      capture_output=True).returncode != 0:
+        pytest.skip("bash here cannot run the step")
+    run = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    got = (tmp_path / "others.txt").read_text(encoding="utf-8").split()
+    assert got == [f"pr-{n}=refs/remotes/pr/{n}" for n in expect]
+
+
+SOURCES = ("CHANGE_INTEL_OSV_URL", "CHANGE_INTEL_PYPI_URL", "CHANGE_INTEL_NPM_REGISTRY", "CHANGE_INTEL_GITHUB_URL")
+
+
+def deps_step() -> dict:
+    return next(s for s in load_wf()["jobs"]["change-intel-deps"]["steps"] if s.get("id") == "deps")
+
+
+def test_example_deps_job_passes_mirrors_and_pack_by_name():
+    """D3: mirrors from secrets or variables, the pack from a variable; values reach docker through -e NAME only."""
+    step = deps_step()
+    for name in SOURCES:
+        assert step["env"][name] == f"${{{{ secrets.{name} || vars.{name} }}}}"
+        assert f"-e {name} " in step["run"] or f"-e {name}\n" in step["run"]
+    assert step["env"]["CHANGE_INTEL_ADVISORY_PACK"] == "${{ vars.CHANGE_INTEL_ADVISORY_PACK }}"
+    assert "-e CHANGE_INTEL_ADVISORY_PACK " in step["run"]
+    assert "${{" not in step["run"]
+    assert '"$CHANGE_INTEL_ADVISORY_PACK:$CHANGE_INTEL_ADVISORY_PACK:ro"' in step["run"]
+    # only the dependency job sees them: the merge check and the model's job need no package sources
+    for name, job in load_wf()["jobs"].items():
+        if name != "change-intel-deps":
+            assert "CHANGE_INTEL_OSV_URL" not in str(job), name
+
+
+@pytest.mark.parametrize("pack, ok, mounted", [
+    (None, True, False),
+    ("relative/pack", False, False),
+    ("missing", False, False),
+    ("good", True, True),
+])
+def test_example_deps_step_checks_the_pack(tmp_path, pack, ok, mounted):
+    """Run the real step with git / docker as shell functions: a pack that is set but absent fails the job."""
+    import os
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    posix = lambda p: str(p).replace("\\", "/")
+    calls = tmp_path / "docker.txt"
+    good = tmp_path / "good"
+    good.mkdir()
+    (good / "manifest.json").write_text("{}", encoding="utf-8")
+    value = {None: "", "relative/pack": "relative/pack", "missing": posix(tmp_path / "nope"),
+             "good": posix(good)}[pack]
+    if pack in ("missing", "good") and not value.startswith("/"):
+        # a Windows path (C:/...) is not absolute to the step's check; Git Bash knows it as /c/...
+        value = "/" + value[0].lower() + value[2:]
+        if subprocess.run([bash, "-c", f'[ -d "{value}" ] || [ "{pack}" = missing ]'],
+                          capture_output=True).returncode != 0:
+            pytest.skip("bash here does not map drive paths")
+    script = ('git() { echo base; }\ndocker() { printf "%s\n" "$@" >> "$CALLS"; }\n' + deps_step()["run"])
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "section.md").write_text("x", encoding="utf-8")
+    env = {**os.environ, "RUNNER_TEMP": posix(tmp_path), "GITHUB_WORKSPACE": posix(tmp_path),
+           "GITHUB_OUTPUT": posix(tmp_path / "o"), "GITHUB_STEP_SUMMARY": posix(tmp_path / "s"),
+           "CALLS": posix(calls), "CHANGE_INTEL_IMAGE": "img", "BASE_REF": "main", "HEAD_SHA": "h",
+           "CHANGE_INTEL_ADVISORY_PACK": value}
+    script = script.replace('"$RUNNER_TEMP/deps/section.md"', f'"{posix(out)}/section.md"')
+    run = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True)
+    assert (run.returncode == 0) == ok, run.stderr
+    args = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    if not ok:
+        assert "run" not in args                       # never ran the check without the pack
+        return
+    assert ("-v" in args and f"{value}:{value}:ro" in args) == mounted
+    for name in SOURCES + ("CHANGE_INTEL_ADVISORY_PACK",):
+        assert args[args.index(name) - 1] == "-e"      # by name: the value is not on the command line

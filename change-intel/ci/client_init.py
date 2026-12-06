@@ -9,7 +9,8 @@ base, policy/tool_profiles.toml), and drafts:
     file the job already writes (SARIF), a suggested baseline;
   * the workflow, wired in: `needs: decide` and the run condition on each tool job, the steps that hand its SARIF file
     to the gate (its SHA-256 as the job output `result-sha256`, the file as an artifact), and the `decide`,
-    `human-review` and `gate` jobs of ci/github/client-pipeline-example.yml.
+    `human-review` and `gate` jobs of ci/github/client-pipeline-example.yml, with change-intel's own merge check and
+    dependency check (`change-intel-merge`, `change-intel-deps`).
 
 Without --write it changes nothing and prints what it would do. It never removes or rewrites a scan step, and it leaves
 a job alone (and says so) where an automatic edit could change what the job does: a job-level `if:`, a matrix job's
@@ -32,7 +33,8 @@ import client_catalogue  # noqa: E402
 import tool_profiles  # noqa: E402
 
 EXAMPLE = Path(__file__).resolve().parent / "github" / "client-pipeline-example.yml"
-OUR_JOBS = ("decide", "human-review", "gate")
+CHECK_JOBS = ("change-intel-merge", "change-intel-deps")    # change-intel's own checks (ci/client_gate.py --check)
+OUR_JOBS = ("decide", *CHECK_JOBS, "human-review", "gate")
 KEY_RE = re.compile(r"^( *)([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$")
 SARIF_RE = re.compile(r"""(?<![\w$./-])((?:[\w.-]+/)*[\w.-]+\.sarif)(?![\w-])""")
 
@@ -319,7 +321,7 @@ def _with_image(block: list[str], image: str) -> list[str]:
     out = []
     for ln in block:
         out.append(ln)
-        if re.match(r"^  [A-Za-z_][\w-]*:\s*$", ln) and ln.strip()[:-1] in ("decide", "gate"):
+        if re.match(r"^  [A-Za-z_][\w-]*:\s*$", ln) and ln.strip()[:-1] in ("decide", *CHECK_JOBS, "gate"):
             out += ["    env:", f"      CHANGE_INTEL_IMAGE: {image}"]
     return out
 
@@ -437,10 +439,11 @@ def patch_workflow(plan: Plan) -> str:
     lines = list(wf.lines)
     for idx, new, replaced in sorted(edits, key=lambda x: x[0], reverse=True):
         lines[idx:idx + replaced] = new
-    gate_needs = ["decide"] + [e["job"] for e in plan.entries] + ["human-review"]
+    gate_needs = ["decide", *CHECK_JOBS] + [e["job"] for e in plan.entries] + ["human-review"]
+    # the gate's `needs` is the one that ends with human-review (human-review's own starts with decide too)
     gate_t = [re.sub(r"^(\s*)needs: \[.*$", lambda m: f"{m.group(1)}needs: [{', '.join(gate_needs)}]"
-                     "  # every security job in the catalogue", ln) if ln.strip().startswith("needs: [decide,")
-              else ln for ln in gate_t]
+                     "  # and every job in the catalogue", ln)
+              if ln.strip().startswith("needs: [decide,") and "human-review]" in ln else ln for ln in gate_t]
     ours = (["  # --------------------------------------------- change-intel (added by change-intel init)"]
             + decide_t + [""] + ["  # --------------------------------------------- review + gate (added by change-intel init)"]
             + gate_t)
@@ -481,6 +484,13 @@ def report(plan: Plan, catalogue_path: Path, wrote: bool) -> str:
             "- Branch protection: require only the `change-intel gate` check, and for administrators too (\"Do not "
             "allow bypassing the above settings\"; rulesets: no bypass list), or an admin merges past the gate.",
             "- Optional secret `CHANGE_INTEL_MODEL_KEY` (OpenRouter) for the model pair; without it, rules only.",
+            "- change-intel's own checks run on every pull request, rules only: `change-intel-merge` (lists the "
+            "open pull requests: `pull-requests: read`) and `change-intel-deps` (reads OSV, GitHub and the package "
+            "registries). To leave one out, delete its job, its `needs` entries and its `--check` line in the gate.",
+            "- No internet for the dependency check? Set variables (or secrets, when the address carries a token) "
+            "`CHANGE_INTEL_OSV_URL`, `CHANGE_INTEL_PYPI_URL`, `CHANGE_INTEL_NPM_REGISTRY`, `CHANGE_INTEL_GITHUB_URL` to "
+            "your mirrors, or `CHANGE_INTEL_ADVISORY_PACK` to an offline advisory pack on a self-hosted runner "
+            "(docs/m3-merge-check-and-depfix.md section 3).",
             "- CODEOWNERS on `.github/workflows/` and `.change-intel/` (docs/decision-maker-integration.md section 7)."]
     out += ["", f"{'Wrote' if wrote else 'Would write'} `{catalogue_path.as_posix()}` and "
             f"`{wf.name or wf.path.as_posix()}`." + ("" if wrote else " Run again with --write.")]

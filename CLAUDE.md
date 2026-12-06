@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 3 Dec 2026.
+Last updated: 5 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -52,7 +52,7 @@ agreement.
 ```
 CLAUDE.md                     this file
 .github/workflows/            CI: engine tests + rules-only benchmark, CI-scripts tests (Linux + Windows), plan check,
-                              `measure tests` (test runtimes, 5.1), nightly full-scan trial
+                              `measure tests` (test runtimes, 5.1), nightly full-scan trial, weekly advisory pack (D3)
 change-intel/
   SPEC.md                     contract between the parts (read it before changing interfaces)
   README.md                   engine usage, models, config
@@ -70,6 +70,7 @@ change-intel/
     fixsym.py                 vulnerable functions from advisories' fix commits, for `reach` (plan step 3.3)
     lockfiles.py              dependencies of dependencies from npm / yarn / pnpm / poetry / uv / Pipfile lockfiles (3.4)
     depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
+    sources.py, advisory_pack.py  mirrors and the offline advisory pack for the dependency check (roadmap D3)
     config.py                 all settings (override with change-intel/config.toml)
   rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
                               semgrep/ (48 rules), check.py (rule runner, also a CLI)
@@ -191,7 +192,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 3 Dec 2026)
+## 6. Status (history, newest at the end; last entry 5 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -744,7 +745,28 @@ trusted, fails closed. On GitHub the gate runs once #4's review is resolved. Doc
 (docs/decision-maker-integration.md section 7, the example's header, `change-intel init`'s report); in the demo, turn that
 on together with the second reviewer.
 
-**Day summary, 3 Dec 2026 (PRs #60-#73, about $0.33 of model cost):** the client gate counts only the findings a PR
+**Merge check and dependency check in the client pipeline, release v0.2.3 (3 Dec, `Plan step: none (packaging / CI)`,
+roadmap items M6 / D4, PRs #75 and #76):** the gate reads change-intel's own check reports (`client_gate.py --check
+JOB=PATH`): the check job must succeed and its report match the job's `result-sha256`, else fail; a report with
+`review_required` makes human-review required. The example workflow, `change-intel init` and the client demo generator
+add two jobs from the engine image, rules only, on every PR (advisory mode, no selection): `change-intel-merge`
+(`ci/run_merge.py` against the base branch now and up to 10 other open PRs; `pull-requests: read`) and `change-intel-deps`
+(`ci/run_deps.py`, `reach --all`); their review rules are the old pipeline's, unchanged. Release v0.2.3 (`main` bd5c51f):
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:42e96bfe68eee716b87adb91649e42412381612cae8dd0f8a784b3d7782655a4`, signed;
+pinned in the example and docs. Checked locally (no Docker: the engine from the venv) on a throw-away repo where `main`
+removed `check_owner` and the PR still calls it: merge check `[critical] removed_symbol_used`; the gate with the example's
+fingerprint steps fails without review, passes with it, and rejects a clean `merge.json` swapped in. Not yet run on GitHub.
+
+**Mirrors and offline mode for the dependency check (3 Dec, `Plan step: none (packaging)`, roadmap item D3, PR #77):** environment
+variables point OSV, PyPI, npm and GitHub at a client's mirrors (`sources.py`), and `CHANGE_INTEL_ADVISORY_PACK` answers
+OSV's questions from an offline pack (`change-intel advisory-pack build | verify`: OSV's per-ecosystem exports, an index,
+a manifest with SHA-256s; a damaged pack is `lookup_failed`). The verdict rules are unchanged; the pack's age and the
+non-default sources (credentials hidden) are in `reach`'s notes and the PR comment. A real pack (PyPI + npm, 270 MB,
+built in 21 s) matched the live API on 56 of 57 package versions (the other a pre-release pin, where the pack errs
+towards advisories), 0.19 s vs 53.5 s; a fully offline run gave the online answer (PyYAML `reachable`, review). An age
+limit needs a plan step. Docs: `docs/m3-merge-check-and-depfix.md` section 3.
+
+**Day summary, 3 Dec 2026 (PRs #60-#77, about $0.33 of model cost):** the client gate counts only the findings a PR
 introduced (`findings = "new"`, #60) and release **v0.2.0** of the engine image is signed and pinned (#61); CLAUDE.md caught up
 (#62). Plan step 14 went from agreed to ready for the team's decision in one day: **14.1** tool knowledge base, 27 profiles (#63,
 merged before Ahmed Ibrahim's review); **14.2** dev replay, targets met (client recall 99.2% vs ours 98.0%, #64); **14.3** advisory
@@ -753,7 +775,60 @@ a finding already on the base branch (#65; weak signal: CodeQL and OSV-Scanner f
 mode unchanged: `decide` still runs every client job until the team takes 14.4. Later the same day: a fail-open bug in
 the gate's diff reader fixed and release **v0.2.1** (#67, #68), the client demo moved to it (#69), `change-intel init`
 for GitHub (#70), gate fingerprints against replaced artifacts (#71) and release **v0.2.2** (#72); the client demo moved
-to it and an admin-merged authz removal reverted there; the gate must bind administrators too (#73).
+to it and an admin-merged authz removal reverted there; the gate must bind administrators too (#73); change-intel's merge
+and dependency checks became client-pipeline jobs the gate reads, release **v0.2.3** (#75, #76); the
+dependency check can use a client's mirrors or an offline advisory pack (#77).
+
+**Merge-check job fails with no other open PR (4 Dec, `Plan step: none (CI fix)`):** first GitHub run of the v0.2.3 checks,
+client demo PR #5 (the YAML import reopened after #4, merged before review, was reverted on the demo's `main`): the
+`change-intel-merge` job failed in its "fetch the other open pull requests" step, because with no other open PR
+`grep -vx "$PR_NUMBER"` selects nothing, exits 1 and `pipefail` ends the step (no open PR at all: the same in `grep -E`). The
+gate failed closed on it (no report). The old PR pipeline (`ci/github/change-intel.yml`) had the same step; the first demo always
+had other open PRs. One `awk` now filters and limits (no `head`, so no SIGPIPE race); a test runs the real step of both
+workflows with a fake `gh` / `git` (fails on the old step in the 4 no-other-PR cases). Workflow text only: no new image; the
+`change-intel init` inside v0.2.3 still emits the old step, so take it from `main`.
+
+**Mirrors and offline pack in the client pipeline (4 Dec, `Plan step: none (packaging)`, roadmap D3):** the example's
+`change-intel-deps` job (and `change-intel init`, which copies it) reads `CHANGE_INTEL_OSV_URL` / `_PYPI_URL` /
+`_NPM_REGISTRY` / `_GITHUB_URL` from a secret or else a variable of that name, and `CHANGE_INTEL_ADVISORY_PACK` from a
+variable; they reach the container with `docker run -e NAME` (never on the command line), only this job sees them. The
+pack folder (self-hosted runner) is mounted read-only; a relative path, a missing folder or one without `manifest.json`
+fails the job and so the gate (no silent fall back to the internet). Needs an image with #77's engine: on v0.2.3 the
+variables would be ignored, so this wiring ships with the v0.2.4 pin (PR #80). Tests run the real step with fake
+`git` / `docker`. Not yet run on GitHub or on a self-hosted runner.
+**Release v0.2.4 (4 Dec, `Plan step: none (packaging)`):** `main` 228c261 (#77 mirrors and offline pack, #79 fetch-step
+fix): `ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed`,
+signed; pinned in the example and docs (PR #80). Its `ci/` still has the old fetch step: run `change-intel init` from `main`.
+**Weekly offline advisory pack (4 Dec, `Plan step: none (packaging)`, roadmap D3 challenge "we must refresh the pack"):**
+`.github/workflows/advisory-pack.yml` builds the pack every Monday with the engine of that commit, checks hashes and known
+answers, and publishes `ghcr.io/ahmedtamermahmoud/change-intel-advisory-pack:<YYYYMMDD>` / `:latest` (`FROM scratch`, only
+`/pack`), cosign-signed by that workflow on `main`; PRs build and check without publishing. Client side:
+`ci/pull_advisory_pack.py` verifies the signature on the digest, copies `/pack` out, checks it with the pinned engine,
+refuses an older pack and swaps the folder in (docs/m3-merge-check-and-depfix.md section 3). 13 tests with a fake
+docker / cosign; known-answer check run on the 3 Dec pack. Not yet run on GitHub: the first publish creates a new ghcr.io
+package, private until made public (as the image was on 2 Dec).
+**First advisory pack published (4-5 Dec, `Plan step: none (packaging)`):** manual run on `main` (run 47305229810):
+`ghcr.io/ahmedtamermahmoud/change-intel-advisory-pack:20261204` / `:latest` =
+`@sha256:f462cdea66d3b0f8bc80f85fd2be8981d5533e3c082c92e8e9716e319d969d3f` (PyPI 27,168 + npm 233,645 advisories, one
+207 MB layer), cosign signature tag present; made public by Ahmed Tamer on 5 Dec (anonymous pulls work). Checked here from
+the registry, logged out: the layer matches its digest, holds only `pack/` (5 files), `advisory-pack verify` passes every
+hash, known answers right (PyYAML 5.3.1: 2 advisories, lodash 4.17.15: 5, an unknown package: 0); the signature itself is
+checked by the next workflow run (no Windows cosign here). The publish job
+now also pulls its own image back, logged out, with `ci/pull_advisory_pack.py` and the engine the client example pins
+(signature, every file's hash, the swap), so each weekly run proves what a client gets; a package left private fails it.
+First run of that check (5 Dec, run 47508539920, pack `20261205` = `@sha256:7d03a320...` published and signed): the
+anonymous pull and `cosign verify` passed, then `docker cp` failed because the destination's parent folder did not exist on
+a fresh runner; `ci/pull_advisory_pack.py` now creates it (regression test).
+After the fix (PR #83), run 47509681120 on `main` ac9a1c6 passed end to end: pack built 5 Dec 10:30 UTC
+(`@sha256:5bfca441d9bde264d8532216ee652a86ed7a357a33b94a5a6f639e7bf79f294b`), pulled back logged out, signature verified,
+every file checked by the pinned v0.2.4 engine, folder swapped. Roadmap D3 done.
+
+**Days summary, 4-5 Dec 2026 (PRs #79-#83, $0 of model cost):** the first GitHub run of the v0.2.3 checks (client demo PR #5,
+the YAML import reopened) found the merge-check job failing when no other PR is open (#79); with it fixed, the dependency check
+asked for review (pyyaml 5.3.1 reachable) and the merge check found no conflict. The example's dependency job takes the
+client's mirrors and an offline pack (#80), release **v0.2.4**; the pack is built, checked, signed and published every week
+and the publish job proves it by pulling it back as a client (#81-#83). Handover for whoever continues:
+[docs/handover-2026-12-05.md](docs/handover-2026-12-05.md).
 
 ## 7. Milestones
 
@@ -767,15 +842,13 @@ to it and an admin-merged authz removal reverted there; the gate must bind admin
 
 ## 8. Next steps (in order, 21 Nov 2026; top of the list updated 3 Dec)
 
-**Now (3 Dec):** (1) Ahmed Ibrahim reviews the 14.1 tool profiles (if a profile changes, rerun the 14.2 replay);
-(2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access test has
-no client stand-in (a client job for it needs a plan change); (3) outside the plan: a second reviewer in the client demo repo
-(then bind administrators to its gate: `enforce_admins`), the live demo on unseen PRs (31 Dec), deleting the unsigned image
-`sha-d665a677f9e5`; (4) **merge check and dependency check roadmap** (proposed 3 Dec by Ahmed Tamer, team to agree):
-[docs/merge-and-dependency-roadmap.md](docs/merge-and-dependency-roadmap.md). Neither check runs in the client pipeline yet
-(M6, D4: packaging, can start); the merge check gets an adds-only AI reviewer (M1), an offline / mirror mode for air-gapped
-clients (D3), and the nightly auto-fix splits into "our image proposes, the client's CI proves" (F1). The logic items
-(M1-M5, D1, D2, F1, F3) each need an agreed plan step first.
+**Now (5 Dec; handover: [docs/handover-2026-12-05.md](docs/handover-2026-12-05.md)):** roadmap ([docs/merge-and-dependency-roadmap.md](docs/merge-and-dependency-roadmap.md), PR #74) items 1-2 (M6, D4,
+D3) are done; items 3-7 need plan steps. (1) The team agrees or changes **step 15** (PR #78, F1 + F2) and reviews the roadmap
+PR #74; (2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access
+test has no client stand-in (a client job for it needs a plan change); (3) Ahmed Ibrahim reviews the 14.1 tool profiles (if a
+profile changes, rerun the 14.2 replay); (4) outside the plan: a second reviewer in the client demo repo (then
+`enforce_admins`; close demo PR #5 after the demo, never merge it), the live demo on unseen PRs (31 Dec), deleting the unsigned
+image `sha-d665a677f9e5`. `main` has no required checks: never use `gh pr merge --auto`; merge only after reading every check green.
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is

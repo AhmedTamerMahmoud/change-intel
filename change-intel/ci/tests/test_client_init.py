@@ -140,11 +140,21 @@ def test_patched_workflow_is_valid_and_wired(repo):
     assert "outputs" not in jobs["codeql"] and "outputs" not in jobs["zap"]
     assert jobs["decide"]["outputs"]["handover"] == "${{ steps.fingerprint.outputs.files }}"
     assert "--require-fingerprints" in jobs["gate"]["steps"][-1]["run"]
-    assert jobs["gate"]["needs"] == ["decide", "gitleaks", "bandit", "codeql", "osv", "zap", "human-review"]
+    assert jobs["gate"]["needs"] == ["decide", "change-intel-merge", "change-intel-deps", "gitleaks", "bandit",
+                                     "codeql", "osv", "zap", "human-review"]
+    # change-intel's own checks: their jobs with the pinned image, their review to human-review, reports to the gate
+    for job in ("change-intel-merge", "change-intel-deps"):
+        assert jobs[job]["env"] == jobs["decide"]["env"], job
+        assert job in jobs["human-review"]["needs"] and f"needs.{job}.outputs.review" in jobs["human-review"]["if"]
+        assert f'--check "{job}=' in jobs["gate"]["steps"][-1]["run"], job
     assert jobs["decide"]["env"]["CHANGE_INTEL_IMAGE"].startswith("ghcr.io/") and "@sha256:" in \
         jobs["decide"]["env"]["CHANGE_INTEL_IMAGE"]
     assert jobs["gate"]["env"] == jobs["decide"]["env"]
     assert jobs["human-review"]["environment"] == "security-review"
+    # D3: the dependency job takes mirrors / an offline pack from the client's variables or secrets
+    deps_env = next(s for s in jobs["change-intel-deps"]["steps"] if s.get("id") == "deps")["env"]
+    assert deps_env["CHANGE_INTEL_OSV_URL"] == "${{ secrets.CHANGE_INTEL_OSV_URL || vars.CHANGE_INTEL_OSV_URL }}"
+    assert deps_env["CHANGE_INTEL_ADVISORY_PACK"] == "${{ vars.CHANGE_INTEL_ADVISORY_PACK }}"
 
 
 def test_four_space_indent_and_crlf(repo):
@@ -169,6 +179,7 @@ def test_cli_dry_run_writes_nothing(repo, capsys):
     assert client_init.main(["--repo", str(repo)]) == 0
     out = capsys.readouterr().out
     assert "Would write" in out and "[jobs.bandit]" in out
+    assert "`CHANGE_INTEL_ADVISORY_PACK`" in out                  # how to run without internet
     assert (repo / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8") == before
     assert not (repo / ".change-intel").exists()
 

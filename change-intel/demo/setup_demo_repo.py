@@ -276,8 +276,8 @@ def client_workflow_yaml(image: str) -> str:
     body, n = _IMAGE_LINE.subn(lambda m: m.group(1) + image, body)
     if n != 1:
         raise SystemExit("error: ci/github/client-pipeline-example.yml has no `CHANGE_INTEL_IMAGE:` line")
-    body, n = re.subn(r"(?m)^(    needs: )\[decide, [^\]]*\]", lambda m: m.group(1) + "[" + ", ".join(
-        ["decide", *ids, "human-review"]) + "]", body)
+    body, n = re.subn(r"(?m)^(    needs: )\[decide, [^\]]*human-review\]", lambda m: m.group(1) + "[" + ", ".join(
+        ["decide", "change-intel-merge", "change-intel-deps", *ids, "human-review"]) + "]", body)
     if n != 1:
         raise SystemExit("error: ci/github/client-pipeline-example.yml: no gate `needs: [decide, ...]` line")
     missing = [j for j in ids if not re.search(rf"(?m)^  {re.escape(j)}:$", body)]
