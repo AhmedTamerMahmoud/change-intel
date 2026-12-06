@@ -1,0 +1,125 @@
+# Example: the nightly full scan for a client pipeline (ci/client_nightly.py). Copy next to the client's PR workflow
+# (ci/github/client-pipeline-example.yml) as .github/workflows/security-nightly.yml.
+#
+# Pull requests run the jobs change-intel's decide chooses and count only the findings they introduce. Once choosing
+# is switched on (accuracy-plan step 14.4) some jobs will not run on a pull request at all, so this runs EVERY job of
+# the catalogue on the whole default branch once a night, and every finding counts: whatever a pull request skipped,
+# and every old finding, is seen within a day. It is the safety net that makes enforcement safe; until then it shows
+# the old findings that `findings = "new"` leaves out of pull requests.
+#
+# What the client puts here: the same security jobs as in the PR workflow (the scan steps unchanged), each with the two
+# steps that hand its result to the summary, and the `summary` job's `needs` listing every catalogue job. No `decide`:
+# nothing is chosen at night. A red run means "someone look"; GitHub e-mails the workflow's last editor by default.
+#
+# Security design: schedule / manual trigger only, so it scans the default branch, never a pull request; read-only
+# token; the catalogue is the default branch's own; the engine image pinned by digest; actions pinned to commit SHAs.
+
+name: security nightly
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # 02:17 UTC, off the hour (scheduled runs at :00 are delayed most)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-nightly
+  cancel-in-progress: false
+
+env:
+  # The engine image, pinned by digest (docs/engine-image.md, "Releases"); the same as the PR workflow's.
+  # ci/client_nightly.py needs the release after v0.2.4.
+  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed
+
+jobs:
+  # ---------------------------------------------------------------------------------------------- the client's jobs
+  # The same jobs as in the PR workflow, without `needs: decide` and without `if:` (every job runs).
+  gitleaks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      result-sha256: ${{ steps.change-intel-fingerprint.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the whole history, for a secrets scan
+          persist-credentials: false
+      - name: Your existing Gitleaks step (writes gitleaks.sarif)
+        run: echo "replace with the client's own scan step" && exit 1
+      - name: Fingerprint the result for the change-intel summary
+        id: change-intel-fingerprint
+        if: ${{ !cancelled() }}
+        run: if [ -f gitleaks.sarif ]; then echo "sha256=$(sha256sum gitleaks.sarif | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"; fi
+      - name: Hand the result to the change-intel summary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-result-gitleaks
+          path: gitleaks.sarif
+          if-no-files-found: ignore
+
+  snyk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      result-sha256: ${{ steps.change-intel-fingerprint.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Your existing Snyk step (writes snyk.sarif)
+        run: echo "replace with the client's own scan step" && exit 1
+      - name: Fingerprint the result for the change-intel summary
+        id: change-intel-fingerprint
+        if: ${{ !cancelled() }}
+        run: if [ -f snyk.sarif ]; then echo "sha256=$(sha256sum snyk.sarif | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"; fi
+      - name: Hand the result to the change-intel summary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-intel-result-snyk
+          path: snyk.sarif
+          if-no-files-found: ignore
+
+  zap:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Your existing ZAP step (format exit, only the job result counts)
+        run: echo "replace with the client's own scan step" && exit 1
+
+  # ---------------------------------------------------------------------------------------------- summary
+  summary:
+    name: change-intel nightly summary
+    needs: [gitleaks, snyk, zap] # every job in the catalogue
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Catalogue (default branch)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .change-intel
+          persist-credentials: false
+      - name: Results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: change-intel-result-*
+          path: ${{ runner.temp }}/results
+      - name: Summary
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          docker pull -q "$CHANGE_INTEL_IMAGE"
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e NEEDS -e GITHUB_STEP_SUMMARY \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            --entrypoint sh "$CHANGE_INTEL_IMAGE" -c 'exec python /opt/change-intel/ci/client_nightly.py "$@" --needs-json "$NEEDS"' nightly \
+            --catalogue "$GITHUB_WORKSPACE/.change-intel/catalogue.toml" --results "$RUNNER_TEMP/results" \
+            --require-fingerprints --summary "$GITHUB_STEP_SUMMARY"
