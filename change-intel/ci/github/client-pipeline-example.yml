@@ -77,13 +77,40 @@ jobs:
       - name: Assess the change
         env:
           OPENROUTER_API_KEY: ${{ secrets.CHANGE_INTEL_MODEL_KEY }}
+          # The client's own model server (optional), so the code never leaves their network: variable
+          # CHANGE_INTEL_MODEL, e.g. "ollama:qwen3:8b" (Ollama) or "openrouter:<model>" (any OpenAI-compatible server:
+          # vLLM, LM Studio, a gateway), and CHANGE_INTEL_MODEL_URL, its address as the runner's container sees it
+          # (a self-hosted runner, or http://host.docker.internal:11434 for one on the runner itself; a secret when it
+          # holds a user name or token). Unset: the measured pair on OpenRouter when the key is set, else rules only.
+          # Another model is not measured: our accuracy numbers are for the pair. The rules' floor and the guard
+          # stay the same whatever the model.
+          CHANGE_INTEL_MODEL: ${{ vars.CHANGE_INTEL_MODEL }}
+          CHANGE_INTEL_MODEL_URL: ${{ secrets.CHANGE_INTEL_MODEL_URL || vars.CHANGE_INTEL_MODEL_URL }}
         run: |
           set -euo pipefail
           model=none
           if [ -n "$OPENROUTER_API_KEY" ]; then model="openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"; fi
+          if [ -n "$CHANGE_INTEL_MODEL" ]; then
+            [[ "$CHANGE_INTEL_MODEL" =~ ^[A-Za-z0-9:._/+-]+$ ]] || { echo "::error::CHANGE_INTEL_MODEL is not a model name"; exit 1; }
+            model="$CHANGE_INTEL_MODEL"
+          fi
+          config=()
+          if [ -n "$CHANGE_INTEL_MODEL_URL" ]; then
+            [[ "$CHANGE_INTEL_MODEL_URL" =~ ^https?://[^[:space:]\"\\]+$ ]] || { echo "::error::CHANGE_INTEL_MODEL_URL must be an http(s) address"; exit 1; }
+            section="${model%%:*}"
+            IFS=+ read -ra parts <<< "$model"
+            for p in "${parts[@]}"; do
+              case "$section" in ollama|openrouter) ;; *) section=bad ;; esac
+              [[ "$p" == "$section:"* ]] || { echo "::error::with CHANGE_INTEL_MODEL_URL, CHANGE_INTEL_MODEL must be ollama:<name> or openrouter:<name> (pairs: the same kind twice)"; exit 1; }
+            done
+            # outside $RUNNER_TEMP/ci, which is uploaded: the address may hold a token
+            printf '[%s]\nurl = "%s"\n' "$section" "$CHANGE_INTEL_MODEL_URL" > "$RUNNER_TEMP/model.toml"
+            config=(--config "$RUNNER_TEMP/model.toml")
+          fi
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e OPENROUTER_API_KEY \
+            --add-host=host.docker.internal:host-gateway \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
-            "$CHANGE_INTEL_IMAGE" assess --repo . --base "$BASE" --head HEAD --model "$model" \
+            "$CHANGE_INTEL_IMAGE" assess --repo . --base "$BASE" --head HEAD --model "$model" "${config[@]}" \
             --out "$RUNNER_TEMP/ci/assessment.json" --summary "$RUNNER_TEMP/ci/summary.md"
       - name: Decide
         id: decide
