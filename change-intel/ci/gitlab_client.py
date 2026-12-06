@@ -1,0 +1,324 @@
+"""GitLab CI adapter for the client pipeline: the gate's inputs read from GitLab, and one merge request note.
+
+    python ci/gitlab_client.py gate --catalogue CATALOGUE --work DIR
+                                    [--decide-job change-intel-decide] [--check JOB=FILE ...]
+                                    [--reviewers alice,bob] [--note]
+
+Runs in the gate job of ci/gitlab/client-pipeline-example.yml (stage `.post`, so every other job of the pipeline has
+finished). The decision and the checks are ci/decide.py and ci/client_gate.py, unchanged; this script only does what
+GitHub Actions does for them through `needs`:
+
+    job results      the pipeline's jobs from the API (latest attempt of each name): success -> success,
+                     failed -> failure, canceled -> cancelled, skipped -> skipped, anything else (manual,
+                     running, ...) as it is, which the gate treats as not run (fail)
+    result files     each catalogue job's `results` file, taken from **that job's own** artifacts archive by the API
+                     and put where the gate looks (DIR/results/change-intel-result-<id>/<file>). Another job's
+                     archive is never read for it, and a job cannot change another job's artifacts, so GitLab needs
+                     no fingerprints (on GitHub any job can re-upload another's artifact: client_gate.py docstring)
+    the assessment   change-intel-decision/assessment.json and changes.diff from the decide job's archive
+    check reports    `--check JOB=FILE`: FILE from job JOB's archive (the dependency check: ci/run_deps.py)
+    human review     the merge request's approvals: approved by someone who is not its author (and, with
+                     --reviewers or CHANGE_INTEL_REVIEWERS, one of those usernames) -> the review "job" succeeded.
+                     The gate runs before anyone approves: after approving, retry the gate job
+
+Needs a project access token in the CI/CD variable CHANGE_INTEL_GITLAB_TOKEN (masked; role Reporter; scope
+`read_api`, or `api` for --note). Without it the gate cannot read anything and fails. The token is sent only to
+CI_API_V4_URL's host: a redirect elsewhere (artifacts in object storage) is followed without it.
+
+--note writes the decision and the gate's table as one merge request note, updated in place (marker below); it never
+changes the gate's result. Exit: the gate's (0 pass, 1 fail); 2 when GitLab cannot be read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ci_common import load_assessment, safe_console  # noqa: E402
+from client_catalogue import ClientCatalogue, load, result_path  # noqa: E402
+
+MARKER = "<!-- change-intel:client-mr-note -->"
+DECISION_DIR = "change-intel-decision"
+REVIEW_JOB = "human-review"
+MAX_ARCHIVE = 200 * 1024 * 1024
+MAX_MEMBER = 50 * 1024 * 1024
+STATES = {"success": "success", "failed": "failure", "canceled": "cancelled", "skipped": "skipped"}
+
+
+class GitLabError(Exception):
+    pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):          # handled by Api.request, so the token is never forwarded
+        return None
+
+
+class Api:
+    """The GitLab REST API v4 with a token. `opener` is replaceable for tests (it gets a urllib Request)."""
+
+    def __init__(self, base: str, token: str, opener=None):
+        self.base = base.rstrip("/")
+        self.host = urllib.parse.urlsplit(self.base).netloc
+        self.token = token
+        self.open = opener or urllib.request.build_opener(_NoRedirect).open
+
+    def request(self, method: str, path: str, data: dict | None = None, limit: int = MAX_ARCHIVE) -> bytes:
+        url = path if path.startswith(("http://", "https://")) else f"{self.base}/{path.lstrip('/')}"
+        body = json.dumps(data).encode() if data is not None else None
+        for _ in range(5):
+            headers = {"Accept": "application/json"}
+            if urllib.parse.urlsplit(url).netloc == self.host:
+                headers["PRIVATE-TOKEN"] = self.token
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            req = urllib.request.Request(url, data=body, headers=headers, method=method)
+            try:
+                with self.open(req, timeout=60) as resp:
+                    out = resp.read(limit + 1)
+            except urllib.error.HTTPError as exc:
+                loc = exc.headers.get("Location") if exc.code in (301, 302, 303, 307, 308) else None
+                if loc and method == "GET":
+                    url = urllib.parse.urljoin(url, loc)
+                    continue
+                raise GitLabError(f"{method} {path}: HTTP {exc.code}") from None
+            except (urllib.error.URLError, OSError) as exc:
+                raise GitLabError(f"{method} {path}: {exc}"[:300]) from None
+            if len(out) > limit:
+                raise GitLabError(f"{method} {path}: response larger than {limit} bytes")
+            return out
+        raise GitLabError(f"{method} {path}: too many redirects")
+
+    def json(self, method: str, path: str, data: dict | None = None):
+        raw = self.request(method, path, data, limit=MAX_MEMBER)
+        try:
+            return json.loads(raw.decode("utf-8")) if raw else None
+        except (UnicodeDecodeError, ValueError):
+            raise GitLabError(f"{method} {path}: not JSON") from None
+
+    def pages(self, path: str, max_pages: int = 50) -> list:
+        out: list = []
+        sep = "&" if "?" in path else "?"
+        for page in range(1, max_pages + 1):
+            got = self.json("GET", f"{path}{sep}per_page=100&page={page}")
+            if not isinstance(got, list):
+                raise GitLabError(f"GET {path}: not a list")
+            out += got
+            if len(got) < 100:
+                return out
+        raise GitLabError(f"GET {path}: more than {max_pages} pages")
+
+
+def latest_jobs(jobs: list) -> dict[str, dict]:
+    """Job name -> the newest attempt (highest id) of that name."""
+    out: dict[str, dict] = {}
+    for j in jobs:
+        if isinstance(j, dict) and isinstance(j.get("name"), str) and isinstance(j.get("id"), int):
+            if j["name"] not in out or j["id"] > out[j["name"]]["id"]:
+                out[j["name"]] = j
+    return out
+
+
+def needs_from_jobs(jobs: dict[str, dict], skip: str = "") -> dict:
+    """The gate's `needs` (GitHub's shape): {name: {"result": state, "outputs": {}}}."""
+    return {name: {"result": STATES.get(str(j.get("status")), str(j.get("status") or "missing")), "outputs": {}}
+            for name, j in jobs.items() if name != skip}
+
+
+def member(archive: bytes | None, name: str) -> bytes | None:
+    """One file of an artifacts archive, by its exact path; never extracts anything else."""
+    if not archive:
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            for info in z.infolist():
+                if info.filename == name and not info.is_dir():
+                    if info.file_size > MAX_MEMBER:
+                        return None
+                    return z.read(info)[: MAX_MEMBER + 1]
+    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def review_state(mr: dict | None, approvals: dict | None, reviewers: set[str]) -> tuple[str, str]:
+    """(state for the review job, why). Approved by someone other than the author, and in `reviewers` if given."""
+    if not isinstance(mr, dict):
+        return "missing", "not a merge request pipeline"
+    author = ((mr.get("author") or {}).get("username") or "") if isinstance(mr.get("author"), dict) else ""
+    names = []
+    for a in (approvals or {}).get("approved_by") or [] if isinstance(approvals, dict) else []:
+        u = a.get("user") if isinstance(a, dict) else None
+        if isinstance(u, dict) and isinstance(u.get("username"), str):
+            names.append(u["username"])
+    ok = [n for n in names if n != author and (not reviewers or n in reviewers)]
+    if ok:
+        return "success", "approved by " + ", ".join(ok)
+    if names:
+        return "waiting for approval", "approvals so far do not count (the author, or not a listed reviewer)"
+    return "waiting for approval", "no approval yet (approve the merge request, then retry the gate job)"
+
+
+def collect(api: Api, env: dict, cat: ClientCatalogue, work: Path, decide_job: str, checks: list[str],
+            reviewers: set[str]) -> tuple[dict, list[str], list[str]]:
+    """Read the pipeline into `work` -> (needs, gate --check args, notes)."""
+    pid = urllib.parse.quote(str(env["CI_PROJECT_ID"]), safe="")
+    jobs = latest_jobs(api.pages(f"projects/{pid}/pipelines/{int(env['CI_PIPELINE_ID'])}/jobs"))
+    needs = needs_from_jobs(jobs, skip=env.get("CI_JOB_NAME", ""))
+    notes: list[str] = []
+    cache: dict[str, bytes | None] = {}
+
+    def archive(name: str) -> bytes | None:
+        if name not in cache:
+            j = jobs.get(name)
+            cache[name] = None
+            if j and j.get("artifacts_file"):
+                try:
+                    cache[name] = api.request("GET", f"projects/{pid}/jobs/{int(j['id'])}/artifacts")
+                except GitLabError as exc:
+                    notes.append(f"artifacts of job {name}: {exc}")
+        return cache[name]
+
+    for old in ("results", "checks", DECISION_DIR):       # a file left from an earlier run is never this run's
+        shutil.rmtree(work / old, ignore_errors=True)
+    dec = work / DECISION_DIR
+    dec.mkdir(parents=True, exist_ok=True)
+    for f in ("assessment.json", "changes.diff"):
+        data = member(archive(decide_job), f"{DECISION_DIR}/{f}")
+        if data is not None:
+            (dec / f).write_bytes(data)
+    for job in cat.jobs.values():
+        if job.format == "exit" or not job.results:
+            continue
+        data = member(archive(job.job), job.results)
+        if data is not None:
+            dest = result_path(work / "results", job)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+    check_args = []
+    for item in checks:
+        name, _, path = item.partition("=")
+        name, path = name.strip(), path.strip()
+        dest = work / "checks" / re.sub(r"[^A-Za-z0-9._-]", "_", name) / PurePosixPath(path or "report.json").name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        data = member(archive(name), path) if name and path else None
+        if data is not None:
+            dest.write_bytes(data)
+        check_args.append(f"{name}={dest}")
+
+    iid = env.get("CI_MERGE_REQUEST_IID", "")
+    mr = approvals = None
+    if iid.isdigit():
+        mr = api.json("GET", f"projects/{pid}/merge_requests/{iid}")
+        approvals = api.json("GET", f"projects/{pid}/merge_requests/{iid}/approvals")
+    state, why = review_state(mr, approvals, reviewers)
+    needs[REVIEW_JOB] = {"result": state, "outputs": {}}
+    notes.append(f"human review: {why}")
+    return needs, check_args, notes
+
+
+def fence(text: str) -> str:
+    """Untrusted text as a code block whose fence no line of it can close."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    f = "`" * max(3, longest + 1)
+    return f"{f}text\n{text.rstrip()}\n{f}"
+
+
+def note_body(decision_md: str, gate_text: str, passed: bool) -> str:
+    return "\n".join([MARKER, decision_md.rstrip(), "",
+                      f"### Gate: {'✅ passed' if passed else '❌ failed'}", "",
+                      "Job names, states and reasons as the gate printed them:", "", fence(gate_text), ""])
+
+
+def post_note(api: Api, env: dict, body: str) -> str:
+    pid = urllib.parse.quote(str(env["CI_PROJECT_ID"]), safe="")
+    iid = env.get("CI_MERGE_REQUEST_IID", "")
+    if not iid.isdigit():
+        return "not a merge request pipeline: no note"
+    me = api.json("GET", "user")
+    my_id = me.get("id") if isinstance(me, dict) else None
+    for n in api.pages(f"projects/{pid}/merge_requests/{iid}/notes?sort=asc"):
+        if (isinstance(n, dict) and str(n.get("body", "")).startswith(MARKER)
+                and isinstance(n.get("author"), dict) and n["author"].get("id") == my_id):
+            api.json("PUT", f"projects/{pid}/merge_requests/{iid}/notes/{int(n['id'])}", {"body": body})
+            return "note updated"
+    api.json("POST", f"projects/{pid}/merge_requests/{iid}/notes", {"body": body})
+    return "note posted"
+
+
+def run_gate(args, env: dict, api: Api) -> int:
+    import client_gate
+    from decide import decide, render
+    cat = load(args.catalogue)
+    work = Path(args.work)
+    reviewers = {r.strip() for r in (args.reviewers or env.get("CHANGE_INTEL_REVIEWERS", "")).split(",") if r.strip()}
+    try:
+        needs, check_args, notes = collect(api, env, cat, work, args.decide_job, args.check, reviewers)
+    except (GitLabError, KeyError, ValueError) as exc:
+        print(f"❌ cannot read the pipeline from GitLab: {exc}")
+        return 2
+    for n in notes:
+        print(f"- {n}")
+    a_path, d_path = work / DECISION_DIR / "assessment.json", work / DECISION_DIR / "changes.diff"
+    argv = ["--catalogue", args.catalogue, "--assessment", str(a_path), "--results", str(work / "results"),
+            "--needs-json", json.dumps(needs), "--decide-job", args.decide_job, "--review-job", REVIEW_JOB]
+    if d_path.is_file():
+        argv += ["--diff", str(d_path)]
+    for c in check_args:
+        argv += ["--check", c]
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = client_gate.main(argv)
+    gate_text = buf.getvalue()
+    # the GitHub-only hint about fingerprints does not apply: GitLab jobs cannot replace each other's artifacts
+    gate_text = "\n".join(ln for ln in gate_text.splitlines() if "is not fingerprinted" not in ln) + "\n"
+    print(gate_text)
+    assessment, a_problems = load_assessment(a_path)
+    decision_md = render(decide(cat, assessment, a_problems), cat)
+    (work / "gate.md").write_text(note_body(decision_md, gate_text, code == 0), encoding="utf-8")
+    if args.note:
+        try:
+            print(post_note(api, env, note_body(decision_md, gate_text, code == 0)))
+        except GitLabError as exc:
+            print(f"⚠️ merge request note not written: {exc}")
+    return code
+
+
+def main(argv: list[str] | None = None, env: dict | None = None, opener=None) -> int:
+    safe_console()
+    ap = argparse.ArgumentParser(description="change-intel client pipeline on GitLab CI")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    g = sub.add_parser("gate", help="read the pipeline from GitLab and run the gate")
+    g.add_argument("--catalogue", required=True)
+    g.add_argument("--work", required=True, help="folder for the downloaded files and gate.md")
+    g.add_argument("--decide-job", default="change-intel-decide")
+    g.add_argument("--check", action="append", default=[], metavar="JOB=FILE",
+                   help="report FILE (path inside job JOB's artifacts) of a change-intel check; repeatable")
+    g.add_argument("--reviewers", default="", help="comma-separated usernames whose approval counts (default: anyone "
+                                                   "but the author; or CHANGE_INTEL_REVIEWERS)")
+    g.add_argument("--note", action="store_true", help="write one merge request note, updated in place")
+    args = ap.parse_args(argv)
+    env = dict(os.environ) if env is None else env
+    token = env.get("CHANGE_INTEL_GITLAB_TOKEN", "")
+    missing = [k for k in ("CI_API_V4_URL", "CI_PROJECT_ID", "CI_PIPELINE_ID") if not env.get(k)]
+    if not token or missing:
+        print("❌ the gate cannot read the pipeline: " + ("set the CI/CD variable CHANGE_INTEL_GITLAB_TOKEN "
+              "(project access token, Reporter, read_api)" if not token else "missing " + ", ".join(missing)))
+        return 2
+    return run_gate(args, env, Api(env["CI_API_V4_URL"], token, opener))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
