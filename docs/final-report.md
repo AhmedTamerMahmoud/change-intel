@@ -1,7 +1,8 @@
 # Security Change Intelligence Engine: final report
 
 AppSec AI Hackathon 2026 · team: Abdelrahman Eladwy (lead, DevSecOps), Ahmed Tamer (agent and model), Ahmed Ibrahim
-(benchmark and detection) · report date 22 Nov 2026 (brought forward from 31 Dec)
+(benchmark and detection) · report date 22 Nov 2026 (brought forward from 31 Dec) · **updated 6 Dec 2026** for the
+client design (sections 2.1, 3.4, 3.5, 4 and 6)
 
 ## 1. The problem and our answer
 
@@ -12,6 +13,13 @@ risk with evidence (file and line), and sends risky changes to a human reviewer.
 On our benchmark the pipeline runs **about 2.5 minutes of tests per change instead of 12 (79% of test time saved)**
 while still selecting **95% of the tests each change needs on the hidden test set**, catching **98% of risky changes with no
 false alarms**.
+
+After the management demo of 24 Nov, management approved the agent and how it decides, but not how it plugged into a
+pipeline (a 672-line workflow copied into each repository, our own scanners, GitHub only). Since 2 Dec the product is a
+**decision maker for the client's own security jobs**: one small signed image decides which of the client's existing
+scans run on a pull request and judges their results; the client keeps its tools and sets its own minimum baseline.
+Replayed on our practice set it chose **99.2% of the jobs each change needs** (our own catalogue: 98.0%); on 150 real pull
+requests it would have skipped **384 of 450 optional job runs** (section 3.5).
 
 ## 2. How it works
 
@@ -40,6 +48,32 @@ Around the assessment, in the same pipeline:
   goes unchecked for more than a day.
 - **Prompt-injection defence:** diff, file and PR text are wrapped as untrusted data; secrets never reach the model
   (checked with a planted canary secret in every feature-pack run).
+
+### 2.1 In a client's own pipeline (since 2 Dec)
+
+```
+pull request
+  ├─ decide        (our image)  the assessment above + the client's catalogue → which client jobs run, review or not
+  ├─ client jobs   (their tools, licences, runners) + change-intel's merge check and dependency check (our image)
+  ├─ human-review  (GitHub)     only when required; the PR's author cannot approve it
+  └─ gate          (our image)  the one required check
+```
+
+- **Client catalogue** (`.change-intel/catalogue.toml`, read from the base branch, never from the PR): each job's result
+  file and format (SARIF, JUnit or exit code), the areas, risk and triggers it covers, and the client's own baseline. The
+  same hard rule holds: the AI picks only jobs that exist, never removes a baseline job.
+- **Tool knowledge base:** 27 profiles of well-known tools (8 SAST, 5 SCA, 2 secrets, 4 IaC, 4 container, 3 DAST, 1 CI), so
+  onboarding fills most of a catalogue from defaults.
+- **`change-intel init`:** reads the client's workflows, drafts the catalogue and wires the jobs in; tried on the real
+  workflows of pypi/warehouse, google/osv-scanner and anchore/syft: all 11 patched workflows valid.
+- **Gate:** fails closed when a chosen job was skipped or left no result, when a baseline job did not pass, or when a
+  required approval is missing. It counts only the findings a PR introduced (`findings = "new"`), and trusts a result
+  file only when it matches the SHA-256 its own job output, so a job that runs the PR's code cannot swap another job's
+  report (found and fixed in our own review, 3 Dec).
+- **Air-gapped clients:** the dependency check reads the client's mirrors and a signed offline advisory pack that we
+  publish every week (PyPI + npm); without data the answer is `unknown` and a review, never "safe".
+- **Packaging:** image about 250 MB, non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.2.4** pinned by
+  digest. **Advisory mode:** every client job still runs until the team switches selection on (plan step 14.4).
 
 ## 3. Results
 
@@ -132,6 +166,32 @@ access-control hole the baseline missed (another user could delete someone else'
 route that lacked the CSRF check another PR had added; the dependency check found a reachable PyYAML remote-code-execution
 pin. With the current models, 6 of the 7 demo PRs get exactly the intended risk and all 7 are within one level.
 
+**Client design, public demo `abdelrahman-eladwy/change-intel-client-demo` (2-5 Dec):** the same Notes app with the client's
+own jobs (its tests, Gitleaks, Bandit, OSV-Scanner) and change-intel's `decide`, merge check, dependency check,
+`human-review` and `gate`, about $0.01 of model cost per round of PRs:
+
+| Pull request | Result |
+|---|---|
+| Friendlier page text | risk none, gate passes |
+| New search route (with login and owner checks) | risk low, gate passes |
+| Removes the login and owner check on delete | risk high with file:line evidence, the app's own tests fail, review required |
+| Imports notes with `yaml.load(FullLoader)` on PyYAML 5.3.1 | risk critical; dependency check: PyYAML reachable at `app.py:191`, review required; Bandit "1 new of 1", OSV-Scanner "2 new of 2": gate fails |
+
+Lesson from the demo: its owner twice merged a blocked PR with an administrator override (both reverted the same day).
+The gate holds only when branch protection binds administrators too; the setup guide now says so.
+
+### 3.5 Choosing among a client's own jobs (plan step 14)
+
+Rules fixed before any run; no model was tuned on these results.
+
+| Test | Result |
+|---|---|
+| **Practice set replay** (14.2): the saved runs of 263 practice cases, against a sample client catalogue (Gitleaks + Semgrep baseline, Fortify, Snyk, Trivy image, ZAP, Checkov, zizmor) | the client's jobs covered **99.2%** of the needed tests they can stand in for (our own catalogue: 98.0%); **0.13 unneeded jobs per change** (ours: 0.72 tests); guard 100%; rules only 80.7% |
+| **Real history** (14.3): the last 50 merged PRs each of pypi/warehouse, google/osv-scanner and anchore/syft, with catalogues of CodeQL, zizmor and OSV-Scanner | the models would skip **384 of 450** optional job runs (rules only: 400). **1 skipped job found something**: a workflow finding that was already on the base branch, not caused by the PR |
+
+The real-history result is a weak signal: CodeQL and OSV-Scanner found nothing new on any of the 150 PRs, so it shows
+how much would be skipped, not yet that nothing important would be. Switching selection on (14.4) is a team decision.
+
 ## 4. Honest limits
 
 - **One target missed on the hidden set:** area naming, 0.791 against 0.80 with the current models (GLM-4.7: 0.741, and
@@ -141,9 +201,16 @@ pin. With the current models, 6 of the 7 demo PRs get exactly the intended risk 
   needs the code around a change (the CI run has the repository; the benchmark has only patches, so this was not built).
 - **Runtimes are measured on small projects:** large repositories scan longer, so minutes saved in absolute terms grow
   but the percentage will differ.
-- **Required reviewers** need a public repository or GitHub Enterprise; the demo repository is private, so the approval
-  step itself is not shown live.
+- **Required reviewers** need a public repository or GitHub Enterprise, and a PR's author cannot approve it. The client
+  demo has one account, so the approval step itself is not shown live yet.
 - Labels of the newest cases and several steps were done by one person's session and still need a second reviewer.
+- **Client design, advisory mode:** every client job still runs; skipping jobs waits for the team's 14.4 decision. The
+  two-user access test, which is needed in about one change in five on the practice set, has no off-the-shelf client tool
+  to stand in for it.
+- **GitHub only** for the client design: GitLab, Azure DevOps and Jenkins adapters are designed, not built.
+- **The nightly dependency fixes still install and test the project inside our container** (Python and Node only).
+  Plan step 15, proposed, moves that into the client's own CI.
+- **The offline pack's age is shown, not enforced**, and the merge check reads Python and JS / TS only.
 
 ## 5. Rules we kept
 
@@ -164,3 +231,7 @@ pin. With the current models, 6 of the 7 demo PRs get exactly the intended risk 
 | Hidden-set results | GLM-4.7: `benchmark/results/20261121-final-holdout_openrouter-z-ai-glm-4.7_3pass_rescored.json`, `20261122-040252_...` (holdout2); current models: `20261122-switch-holdout_*` |
 | Current-engine results | `benchmark/results/20261122-step9.2_openrouter-gemma-4-31b-it+qwen3.8-27b_3pass.json`, `feature_pack/results/20261122-101247_...` |
 | Demo runbook | `change-intel/demo/REHEARSAL.md` |
+| Client design | [docs/decision-maker-integration.md](decision-maker-integration.md), `change-intel/ci/README.md` ("The client's own security jobs") |
+| Engine image and releases | [docs/engine-image.md](engine-image.md) ("Releases") |
+| Client selection results | `benchmark/results/20261203-step14.2_client-replay.json`, `20261203-step14.3_advisory-replay.json` |
+| Latest handover (3-5 Dec) | [docs/handover-2026-12-05.md](handover-2026-12-05.md) |
