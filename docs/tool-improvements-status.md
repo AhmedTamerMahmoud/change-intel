@@ -16,9 +16,9 @@ items that do need plan steps. The handover of 3-5 Dec (`docs/handover-2026-12-0
 | 5 | The client's own model server | ✅ done, waiting for review | #89 |
 | 6 | Better `change-intel init` (matrix jobs, reusable workflows, several workflows) | ⏳ not started | - |
 | 7 | More result formats (Fortify `.fpr`, GitHub code scanning) | ⏳ not started | - |
-| 8 | GitLab adapter | ⏳ not started | - |
+| 8 | GitLab adapter (decide, gate, MR approvals as the review, MR note) | ✅ done, waiting for review (not yet run on a real GitLab) | #92 |
 
-All five PRs say `Plan step: none` and pass CI (pytest and tests on Ubuntu and Windows, image build). They were
+All six PRs say `Plan step: none` and have tests; #86-#90 passed CI (pytest on Ubuntu and Windows, image build). They were
 checked (`git merge-tree`, every pair) to merge with each other and with the open PRs #74, #78 and #85 without conflicts.
 
 ```mermaid
@@ -40,6 +40,7 @@ flowchart LR
         AR["advisory report (#90)"]
     end
     MS["client's own model (#89)"] -.-> D
+    GL["GitLab CI: same decide and gate (#92)"] -.-> G
 ```
 
 ## 2. What each one does
@@ -92,15 +93,25 @@ Two settings in the client's repository: variable `CHANGE_INTEL_MODEL` (for exam
 leaves their network. With both unset nothing changes. **Another model is not measured**: our accuracy numbers are for
 the Gemma + Qwen pair, while the rules' floor and the guard stay the same whatever the model.
 
+### 8. GitLab adapter (#92)
+
+`ci/gitlab/client-pipeline-example.yml` + `ci/gitlab_client.py`: the same decide and gate on GitLab CI. Decide runs in
+stage `.pre`, the gate in `.post`. The gate reads the pipeline through the GitLab API: job states, each result file
+from its own job's artifacts, and the merge request's approvals (someone other than the author) as the human review.
+It can write one merge request note, updated in place. GitLab needs no fingerprints, because a job there cannot replace
+another job's artifacts. Needs a project access token (Reporter, `read_api`; `api` for the note). **Not yet run on a
+real GitLab instance**; no merge check and no `change-intel init` for GitLab yet; ships in the image from v0.2.5.
+
 ## 3. What has to happen next
 
 | Step | Who | Why |
 |---|---|---|
 | Review and merge #86-#90 (read the checks, all green; never `gh pr merge --auto`, `main` has no required checks) | the team | |
-| Tag the next engine release (v0.2.5) and pin it in the example, `docs/engine-image.md`, the demo README and CLAUDE.md | team lead's OK | #86 and #88 run scripts from inside the image; with v0.2.4 the comment job prints a notice and posts nothing, and the nightly summary fails |
+| Tag the next engine release (v0.2.5; it also carries #92's GitLab script) and pin it in the example, `docs/engine-image.md`, the demo README and CLAUDE.md | team lead's OK | #86 and #88 run scripts from inside the image; with v0.2.4 the comment job prints a notice and posts nothing, and the nightly summary fails |
 | Move the client demo to the new release; run the doctor on it and fix what it reports (second reviewer, `enforce_admins`) | owner of the demo repo | |
 | Show the PR comment on the demo's PR #5 (do not merge #5) | anyone | it is what a viewer sees first |
 | Try #89 against one real self-hosted model in advisory mode | when a client asks | not tested against a live vLLM / LM Studio server |
+| Run #92 on a GitLab.com test project in advisory mode (needs v0.2.5) | anyone with a GitLab account | tested only against a fake GitLab API |
 
 ## 4. Not started, and why
 
@@ -108,9 +119,8 @@ the Gemma + Qwen pair, while the rules' floor and the guard stay the same whatev
 |---|---|---|---|
 | 6 | `change-intel init` for matrix jobs, reusable-workflow jobs and tool jobs spread over several workflows (today it lists them for a person to finish) | 1-2 days | Needs careful YAML editing and real client workflows to test against; worth doing when the first real client's workflow shows which case matters |
 | 7 | Fortify `.fpr` reader; reading GitHub code scanning alerts for jobs that write no SARIF file | 1 day | No client has asked for Fortify yet; code scanning needs a token with `security-events: read` in the gate, a permission change to think through first |
-| 8 | GitLab adapter (decide / gate / comment for GitLab CI) | 1-2 days | Management's "GitHub only" point; best started when a GitLab client is in sight, so it can be tested on their setup |
 
-None of these needs a plan step either; each can be its own PR.
+Neither needs a plan step either; each can be its own PR.
 
 ## 5. Improvements that do need a plan step first
 
