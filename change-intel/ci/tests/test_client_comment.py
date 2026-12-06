@@ -1,0 +1,169 @@
+"""ci/client_comment.py: the PR comment of the client pipeline."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tomllib
+from pathlib import Path
+
+from conftest import CI_DIR, load_fixture
+
+import client_catalogue
+import client_comment
+
+EXAMPLE = CI_DIR / "client-catalogue.example.toml"
+GOOD = """
+schema = 1
+[settings]
+baseline = ["gitleaks"]
+[jobs.gitleaks]
+results = "gitleaks.sarif"
+[jobs.zap]
+format = "exit"
+"""
+
+
+def cat():
+    return client_catalogue.parse(tomllib.loads(GOOD))
+
+
+def sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def sarif(n: int) -> dict:
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "x"}},
+                                          "results": [{"ruleId": f"r{i}", "message": {"text": "m"}}
+                                                      for i in range(n)]}]}
+
+
+def setup_run(tmp_path, assessment: dict, *, merge=None, deps=None, gate=None, sarif_n=0):
+    """A run's artifacts and `needs` as the comment jobs see them."""
+    res = tmp_path / "results"
+    dec = res / "change-intel-decision"
+    dec.mkdir(parents=True)
+    a = dec / "assessment.json"
+    a.write_text(json.dumps(assessment), encoding="utf-8")
+    needs = {"decide": {"result": "success", "outputs": {"handover": f"assessment.json={sha(a)}"}}}
+    g = res / "change-intel-result-gitleaks"
+    g.mkdir()
+    (g / "gitleaks.sarif").write_text(json.dumps(sarif(sarif_n)), encoding="utf-8")
+    needs["gitleaks"] = {"result": "success", "outputs": {"result-sha256": sha(g / "gitleaks.sarif")}}
+    needs["zap"] = {"result": "success"}
+    checks = []
+    for job, name, rep in (("change-intel-merge", "merge.json", merge), ("change-intel-deps", "dependencies.json", deps)):
+        d = res / job
+        d.mkdir()
+        rep = rep if rep is not None else {"review_required": False, "reasons": []}
+        (d / name).write_text(json.dumps(rep), encoding="utf-8")
+        needs[job] = {"result": "success", "outputs": {"result-sha256": sha(d / name)}}
+        checks.append(f"{job}={d / name}")
+    if gate:
+        needs["gate"] = {"result": gate}
+        needs["human-review"] = {"result": "success"}
+    return a, needs, checks
+
+
+def run(tmp_path, a, needs, checks, catalogue=None):
+    out = tmp_path / "comment.md"
+    cpath = tmp_path / "catalogue.toml"
+    cpath.write_text(catalogue or GOOD, encoding="utf-8")
+    argv = ["--catalogue", str(cpath), "--assessment", str(a), "--needs-json", json.dumps(needs),
+            "--results", str(tmp_path / "results"), "--require-fingerprints", "--out", str(out),
+            "--run-url", "https://github.com/o/r/actions/runs/1"]
+    for c in checks:
+        argv += ["--check", c]
+    assert client_comment.main(argv) == 0
+    return out.read_text(encoding="utf-8")
+
+
+def test_early_comment_shows_decision_and_waits_for_gate(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("high.json"))
+    text = run(tmp_path, a, needs, checks)
+    assert text.startswith(client_comment.MARKER)
+    assert "**HIGH** risk · human review required" in text
+    assert "⏳ waiting for the security jobs and a reviewer" in text
+    assert "| `gitleaks` | baseline |" in text and "| `zap` | optional |" in text
+    assert "### Merge check" in text and "### Dependencies" in text
+    assert "### Gate" not in text                           # the gate has not run yet
+    assert "[workflow run](https://github.com/o/r/actions/runs/1)" in text
+
+
+def test_final_comment_has_the_gate_table_and_result(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), gate="success")
+    text = run(tmp_path, a, needs, checks)
+    assert "**Gate:** ✅ **passed**" in text
+    assert "### Gate" in text and "| `gitleaks` | baseline | passed | 0 | ✅ |" in text
+    assert "all required checks passed" in text
+
+
+def test_final_comment_reports_a_failed_gate(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), gate="failure", sarif_n=2)
+    text = run(tmp_path, a, needs, checks)
+    assert "**Gate:** ❌ **failed**" in text
+    assert "| `gitleaks` | baseline | findings | 2 | ❌ |" in text
+
+
+def test_a_replaced_assessment_is_never_shown(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("high.json"))
+    forged = load_fixture("none.json")
+    forged["explanation"] = "FORGED all fine"
+    a.write_text(json.dumps(forged), encoding="utf-8")       # a job running the PR's code replaced the artifact
+    text = run(tmp_path, a, needs, checks)
+    assert "FORGED" not in text
+    assert "not the file decide wrote" in text
+    assert "**CRITICAL** risk · human review required" in text   # no trusted assessment: fail safe
+
+
+def test_a_replaced_check_report_is_not_shown(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"))
+    p = Path(checks[1].split("=", 1)[1])
+    p.write_text(json.dumps({"review_required": False, "reasons": [], "report": {"packages": [], "notes": ["EVIL"]}}),
+                 encoding="utf-8")
+    text = run(tmp_path, a, needs, checks)
+    assert "EVIL" not in text and "Report not shown" in text
+
+
+def test_check_reports_render_like_our_pipeline(tmp_path):
+    merge = {"review_required": True, "reasons": ["base branch now: [high] logic: x"],
+             "pairs": [{"label": "base branch now", "ref": "r", "required": True, "error": None,
+                        "report": {"clean_merge": True, "verdict": "conflict", "risk_level": "high",
+                                   "findings": [{"severity": "high", "kind": "logic", "title": "auth removed",
+                                                 "evidence": [{"file": "app.py", "line": 3}]}]}}]}
+    deps = {"review_required": True, "reasons": ["pyyaml 5.3.1"], "error": None,
+            "report": {"status": "ok", "checked": 3, "checked_transitive": 1, "notes": [],
+                       "packages": [{"package": "pyyaml", "version": "5.3.1", "ecosystem": "PyPI", "changed": True,
+                                     "advisories": 2, "verdict": "reachable", "sites": ["app.py:191"]}]}}
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), merge=merge, deps=deps)
+    text = run(tmp_path, a, needs, checks)
+    assert "auth removed" in text and "`app.py:3`" in text
+    assert "| pyyaml | 5.3.1 | yes | 2 | reachable |" in text
+
+
+def test_hostile_text_is_inert(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("hostile_text.json"))
+    text = run(tmp_path, a, needs, checks)
+    body = text.split("\n", 1)[1]
+    assert "<script" not in body.lower() and "<img" not in body.lower()
+    assert "](http" not in body.replace("[workflow run](https://github.com/o/r/actions/runs/1)", "")
+
+
+def test_a_failed_decide_is_a_warning(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"))
+    needs["decide"]["result"] = "failure"
+    text = run(tmp_path, a, needs, checks)
+    assert "did not succeed" in text
+
+
+def test_skipped_checks_are_left_out(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"))
+    needs.pop("change-intel-merge")
+    text = run(tmp_path, a, needs, checks)
+    assert "### Merge check" not in text and "### Dependencies" in text
+
+
+def test_the_example_catalogue_renders(tmp_path):
+    a, needs, checks = setup_run(tmp_path, load_fixture("medium.json"))
+    text = run(tmp_path, a, needs, checks, catalogue=EXAMPLE.read_text(encoding="utf-8"))
+    assert "### Security jobs" in text

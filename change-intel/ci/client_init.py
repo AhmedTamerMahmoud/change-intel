@@ -34,7 +34,8 @@ import tool_profiles  # noqa: E402
 
 EXAMPLE = Path(__file__).resolve().parent / "github" / "client-pipeline-example.yml"
 CHECK_JOBS = ("change-intel-merge", "change-intel-deps")    # change-intel's own checks (ci/client_gate.py --check)
-OUR_JOBS = ("decide", *CHECK_JOBS, "human-review", "gate")
+COMMENT_JOBS = ("change-intel-comment", "change-intel-comment-final")    # the PR comment (ci/client_comment.py)
+OUR_JOBS = ("decide", *CHECK_JOBS, "human-review", "gate", *COMMENT_JOBS)
 KEY_RE = re.compile(r"^( *)([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$")
 SARIF_RE = re.compile(r"""(?<![\w$./-])((?:[\w.-]+/)*[\w.-]+\.sarif)(?![\w-])""")
 
@@ -321,7 +322,7 @@ def _with_image(block: list[str], image: str) -> list[str]:
     out = []
     for ln in block:
         out.append(ln)
-        if re.match(r"^  [A-Za-z_][\w-]*:\s*$", ln) and ln.strip()[:-1] in ("decide", *CHECK_JOBS, "gate"):
+        if re.match(r"^  [A-Za-z_][\w-]*:\s*$", ln) and ln.strip()[:-1] in ("decide", *CHECK_JOBS, "gate", *COMMENT_JOBS):
             out += ["    env:", f"      CHANGE_INTEL_IMAGE: {image}"]
     return out
 
@@ -444,6 +445,11 @@ def patch_workflow(plan: Plan) -> str:
     gate_t = [re.sub(r"^(\s*)needs: \[.*$", lambda m: f"{m.group(1)}needs: [{', '.join(gate_needs)}]"
                      "  # and every job in the catalogue", ln)
               if ln.strip().startswith("needs: [decide,") and "human-review]" in ln else ln for ln in gate_t]
+    # the final PR comment needs what the gate needs, plus the gate and the first comment (ci/client_comment.py)
+    final_needs = ", ".join(gate_needs + ["gate", COMMENT_JOBS[0]])
+    gate_t = [re.sub(r"^(\s*)needs: \[.*$", lambda m: f"{m.group(1)}needs: [{final_needs}]", ln)
+              if ln.strip().startswith("needs: [decide,") and "human-review, gate, change-intel-comment]" in ln else ln
+              for ln in gate_t]
     ours = (["  # --------------------------------------------- change-intel (added by change-intel init)"]
             + decide_t + [""] + ["  # --------------------------------------------- review + gate (added by change-intel init)"]
             + gate_t)

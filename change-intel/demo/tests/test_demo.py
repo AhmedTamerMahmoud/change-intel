@@ -227,8 +227,10 @@ def test_setup_demo_repo_client(tmp_path, capsys):
     wf = yaml.safe_load(wf_text)
     assert wf["env"]["CHANGE_INTEL_IMAGE"] == image
     jobs = wf["jobs"]
-    assert set(jobs) == {"decide", "change-intel-merge", "change-intel-deps", "human-review", "gate", *cat.jobs}
+    assert set(jobs) == {"decide", "change-intel-merge", "change-intel-deps", "human-review", "gate",
+                         "change-intel-comment", "change-intel-comment-final", *cat.jobs}
     assert jobs["gate"]["needs"] == ["decide", "change-intel-merge", "change-intel-deps", *cat.jobs, "human-review"]
+    assert jobs["change-intel-comment-final"]["needs"] == jobs["gate"]["needs"] + ["gate", "change-intel-comment"]
     for jid, job in cat.jobs.items():
         j = jobs[job.job]
         assert j["needs"] == "decide" and j["permissions"] == {"contents": "read"}

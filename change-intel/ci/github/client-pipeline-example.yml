@@ -399,3 +399,141 @@ jobs:
             --check "change-intel-merge=$RUNNER_TEMP/results/change-intel-merge/merge.json" \
             --check "change-intel-deps=$RUNNER_TEMP/results/change-intel-deps/dependencies.json" \
             --require-fingerprints
+
+  # ---------------------------------------------------------------------------------------------- PR comment
+  # One comment on the pull request, updated in place (ci/client_comment.py): risk, why, review, the jobs, the merge
+  # and dependency checks, and after the gate its table and result. Optional and never a check: it decides nothing
+  # (the gate re-derives everything), it shows only files the gate would trust, and everything from the change or the
+  # model is escaped. `change-intel-comment` runs as soon as decide and the two checks finish (the gate may wait hours for a
+  # reviewer); `change-intel-comment-final` (the same steps) updates it after the gate. Fork PRs get a read-only token, so they keep the job
+  # summaries only. Needs an engine image with ci/client_comment.py (the release after v0.2.4); with an older image
+  # the job says so and passes. Delete both jobs to have no comment.
+  change-intel-comment:
+    name: change-intel comment
+    needs: [decide, change-intel-merge, change-intel-deps]
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # create/update the one change-intel comment
+    steps:
+      - name: Catalogue from the base branch (trusted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          sparse-checkout: .change-intel
+          persist-credentials: false
+          path: base
+      - name: Results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: change-intel-*
+          path: ${{ runner.temp }}/results
+      - name: Render the comment
+        id: render
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          docker pull -q "$CHANGE_INTEL_IMAGE"
+          if ! docker run --rm --entrypoint test "$CHANGE_INTEL_IMAGE" -f /opt/change-intel/ci/client_comment.py; then
+            echo "::notice::the engine image has no ci/client_comment.py (older release): no PR comment"
+            exit 0
+          fi
+          r="$RUNNER_TEMP/results"
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e NEEDS -e RUN_URL \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            --entrypoint sh "$CHANGE_INTEL_IMAGE" -c \
+            'exec python /opt/change-intel/ci/client_comment.py "$@" --needs-json "$NEEDS" --run-url "$RUN_URL"' comment \
+            --catalogue "$GITHUB_WORKSPACE/base/.change-intel/catalogue.toml" \
+            --assessment "$r/change-intel-decision/assessment.json" --results "$r" \
+            --diff "$r/change-intel-decision/changes.diff" \
+            --check "change-intel-merge=$r/change-intel-merge/merge.json" \
+            --check "change-intel-deps=$r/change-intel-deps/dependencies.json" \
+            --require-fingerprints --out "$RUNNER_TEMP/comment.md"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Post or update the comment
+        if: ${{ steps.render.outputs.ready == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          marker='<!-- change-intel:client-pr-comment -->'
+          id=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+            echo "updated comment $id"
+          else
+            gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+            echo "posted a new comment"
+          fi
+
+  change-intel-comment-final:
+    name: change-intel comment (final)
+    needs: [decide, change-intel-merge, change-intel-deps, gitleaks, snyk, zap, human-review, gate, change-intel-comment] # the gate's, plus these two
+    if: ${{ always() && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Catalogue from the base branch (trusted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          sparse-checkout: .change-intel
+          persist-credentials: false
+          path: base
+      - name: Results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: change-intel-*
+          path: ${{ runner.temp }}/results
+      - name: Render the comment
+        id: render
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          docker pull -q "$CHANGE_INTEL_IMAGE"
+          if ! docker run --rm --entrypoint test "$CHANGE_INTEL_IMAGE" -f /opt/change-intel/ci/client_comment.py; then
+            echo "::notice::the engine image has no ci/client_comment.py (older release): no PR comment"
+            exit 0
+          fi
+          r="$RUNNER_TEMP/results"
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e NEEDS -e RUN_URL \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            --entrypoint sh "$CHANGE_INTEL_IMAGE" -c \
+            'exec python /opt/change-intel/ci/client_comment.py "$@" --needs-json "$NEEDS" --run-url "$RUN_URL"' comment \
+            --catalogue "$GITHUB_WORKSPACE/base/.change-intel/catalogue.toml" \
+            --assessment "$r/change-intel-decision/assessment.json" --results "$r" \
+            --diff "$r/change-intel-decision/changes.diff" \
+            --check "change-intel-merge=$r/change-intel-merge/merge.json" \
+            --check "change-intel-deps=$r/change-intel-deps/dependencies.json" \
+            --require-fingerprints --out "$RUNNER_TEMP/comment.md"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Post or update the comment
+        if: ${{ steps.render.outputs.ready == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          marker='<!-- change-intel:client-pr-comment -->'
+          id=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+            echo "updated comment $id"
+          else
+            gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+            echo "posted a new comment"
+          fi
