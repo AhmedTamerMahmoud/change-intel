@@ -183,8 +183,9 @@ No data at all means `unknown` and a required review, never "safe". The pack's a
 
 ### 2.3 What every pull request gets
 
-One PR comment (risk, areas with file:line evidence, the jobs chosen and why, merge clashes, reachable dependencies), the
-client's own scans, a reviewer's approval when the risk is high, and one pass / fail gate. The gate trusts a result only
+The decision and the reasons (risk, areas with file:line evidence, the jobs chosen, merge clashes, reachable
+dependencies) in the run's job summaries, the client's own scans, a reviewer's approval when the risk is high, and one
+pass / fail gate. Unlike our full pipeline, the client pipeline does not post a PR comment yet. The gate trusts a result only
 when it matches the SHA-256 its own job output, so a job that runs the PR's code cannot swap another job's report.
 
 A ready example repository: [`abdelrahman-eladwy/change-intel-client-demo`](https://github.com/abdelrahman-eladwy/change-intel-client-demo),
