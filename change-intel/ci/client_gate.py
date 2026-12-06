@@ -217,6 +217,33 @@ def evaluate(cat: ClientCatalogue, assessment, a_problems, results_dir, needs: d
     return problems, rows
 
 
+def check_handover(assessment_path, diff_path, assessment, a_problems, changed, diff_problem, needs: dict,
+                   decide_job: str, require: bool):
+    """decide's hand-over, trusted only as far as decide's own `handover` output vouches for it (module docstring).
+    Returns (assessment, a_problems, changed, diff_problem, tampered, fingerprinted); also used by
+    ci/client_comment.py, so the PR comment never shows a file the gate would not trust."""
+    handover = parse_handover(job_outputs(needs, decide_job).get(HANDOVER_OUTPUT))
+    fingerprinted = bool(handover) or require
+    tampered: list[str] = []
+    if fingerprinted:
+        a_name = Path(assessment_path).name
+        if a_name not in handover:
+            assessment, a_problems = None, [f"{a_name} has no fingerprint in {decide_job}'s "
+                                            f"`outputs.{HANDOVER_OUTPUT}`: not trusted"]
+        elif sha256_file(Path(assessment_path)) != handover[a_name]:
+            assessment, a_problems = None, [f"{a_name} is not the file {decide_job} wrote (SHA-256 differs "
+                                            f"from its `outputs.{HANDOVER_OUTPUT}`)"]
+        if diff_path:
+            d_name = Path(diff_path).name
+            if d_name not in handover:          # decide wrote none: a diff someone else uploaded is ignored
+                changed, diff_problem = None, f"{decide_job} handed over no diff"
+            elif sha256_file(Path(diff_path)) != handover[d_name]:
+                changed, diff_problem = None, f"{d_name} is not the file {decide_job} wrote"
+                tampered.append(f"{d_name} is not the file {decide_job} wrote (SHA-256 differs from its "
+                                f"`outputs.{HANDOVER_OUTPUT}`)")
+    return assessment, a_problems, changed, diff_problem, tampered, fingerprinted
+
+
 def main(argv: list[str] | None = None) -> int:
     safe_console()
     ap = argparse.ArgumentParser(description="Change-intel gate for a client pipeline")
@@ -244,26 +271,9 @@ def main(argv: list[str] | None = None) -> int:
         needs = {}
     changed, diff_problem = (None, "no --diff given") if not args.diff else load_changed_lines(args.diff)
 
-    # decide's hand-over: trusted only as far as decide's own `handover` output vouches for it
-    handover = parse_handover(job_outputs(needs, args.decide_job).get(HANDOVER_OUTPUT))
-    fingerprinted = bool(handover) or args.require_fingerprints
-    tampered: list[str] = []
-    if fingerprinted:
-        a_name = Path(args.assessment).name
-        if a_name not in handover:
-            assessment, a_problems = None, [f"{a_name} has no fingerprint in {args.decide_job}'s "
-                                            f"`outputs.{HANDOVER_OUTPUT}`: not trusted"]
-        elif sha256_file(Path(args.assessment)) != handover[a_name]:
-            assessment, a_problems = None, [f"{a_name} is not the file {args.decide_job} wrote (SHA-256 differs "
-                                            f"from its `outputs.{HANDOVER_OUTPUT}`)"]
-        if args.diff:
-            d_name = Path(args.diff).name
-            if d_name not in handover:          # decide wrote none: a diff someone else uploaded is ignored
-                changed, diff_problem = None, f"{args.decide_job} handed over no diff"
-            elif sha256_file(Path(args.diff)) != handover[d_name]:
-                changed, diff_problem = None, f"{d_name} is not the file {args.decide_job} wrote"
-                tampered.append(f"{d_name} is not the file {args.decide_job} wrote (SHA-256 differs from its "
-                                f"`outputs.{HANDOVER_OUTPUT}`)")
+    assessment, a_problems, changed, diff_problem, tampered, fingerprinted = check_handover(
+        args.assessment, args.diff, assessment, a_problems, changed, diff_problem, needs, args.decide_job,
+        args.require_fingerprints)
     problems, rows = evaluate(cat, assessment, a_problems, args.results, needs, changed=changed,
                               decide_job=args.decide_job, review_job=args.review_job,
                               require_fingerprints=args.require_fingerprints, checks=args.check)

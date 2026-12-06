@@ -142,6 +142,13 @@ def test_patched_workflow_is_valid_and_wired(repo):
     assert "--require-fingerprints" in jobs["gate"]["steps"][-1]["run"]
     assert jobs["gate"]["needs"] == ["decide", "change-intel-merge", "change-intel-deps", "gitleaks", "bandit",
                                      "codeql", "osv", "zap", "human-review"]
+    # the PR comment (ci/client_comment.py): early after decide and the checks, final after the gate
+    assert jobs["change-intel-comment"]["needs"] == ["decide", "change-intel-merge", "change-intel-deps"]
+    assert jobs["change-intel-comment-final"]["needs"] == jobs["gate"]["needs"] + ["gate", "change-intel-comment"]
+    for job in ("change-intel-comment", "change-intel-comment-final"):
+        assert jobs[job]["permissions"] == {"contents": "read", "pull-requests": "write"}
+        assert jobs[job]["env"]["CHANGE_INTEL_IMAGE"].startswith("ghcr.io/")
+        assert "head.repo.full_name == github.repository" in jobs[job]["if"]
     # change-intel's own checks: their jobs with the pinned image, their review to human-review, reports to the gate
     for job in ("change-intel-merge", "change-intel-deps"):
         assert jobs[job]["env"] == jobs["decide"]["env"], job

@@ -280,6 +280,8 @@ def client_workflow_yaml(image: str) -> str:
         ["decide", "change-intel-merge", "change-intel-deps", *ids, "human-review"]) + "]", body)
     if n != 1:
         raise SystemExit("error: ci/github/client-pipeline-example.yml: no gate `needs: [decide, ...]` line")
+    body = re.sub(r"(?m)^(    needs: )\[decide, [^\]]*human-review, gate, change-intel-comment\]", lambda m: m.group(1) + "[" + ", ".join(
+        ["decide", "change-intel-merge", "change-intel-deps", *ids, "human-review", "gate", "change-intel-comment"]) + "]", body)
     missing = [j for j in ids if not re.search(rf"(?m)^  {re.escape(j)}:$", body)]
     if missing:
         raise SystemExit(f"error: demo/client/jobs.yml has no job for {missing}")
