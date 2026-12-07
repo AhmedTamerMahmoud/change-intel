@@ -95,8 +95,9 @@ def test_nothing_missed_and_minutes_saved():
     out = advisory_report.collect(fake_gh(runs), REPO, "security.yml", cat(), 10)
     s = advisory_report.summarise(cat(), out)
     assert s["readable"] == 2 and s["prs"] == 2 and s["misses"] == []
-    assert s["jobs"]["snyk"] == {"runs": 2, "would_skip": 1, "missed": 0, "found_when_run": 1,
-                                 "minutes_saved": 3.0, "baseline": False}
+    assert s["jobs"]["snyk"] == {"runs": 2, "would_skip": 1, "missed": 0, "unknown_when_skipped": 0,
+                                 "found_when_run": 1, "minutes_saved": 3.0, "baseline": False}
+    assert s["unknown"] == []
     assert s["jobs"]["zap"]["would_skip"] == 2 and s["minutes_saved"] == 23.0
 
 
@@ -127,6 +128,92 @@ def test_zip_members_are_read_by_name_never_extracted():
     assert advisory_report.read_zip(z, "decision.json") in (b"{}", b'{"a": 1}')
     assert advisory_report.read_zip(b"not a zip", "decision.json") is None
     assert advisory_report.read_zip(z, "nope.json") is None
+
+
+SHA = "a" * 40
+WF = """name: security
+on: pull_request
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps: []
+  snyk:
+    name: "Snyk scan"   # display name: the runs API reports this, not the key
+    runs-on: ubuntu-latest
+    steps: []
+  zap:
+    name: ZAP ${{ matrix.target }}
+    strategy:
+      matrix:
+        target: [api, web]
+    runs-on: ubuntu-latest
+    steps: []
+"""
+
+
+def with_workflow(gh, text=WF):
+    """fake_gh plus the workflow file at the run's commit (contents API)."""
+    import base64
+
+    def wrapped(args):
+        if args[1] == f"repos/{REPO}/contents/.github/workflows/security.yml?ref={SHA}":
+            return json.dumps({"content": base64.b64encode(text.encode()).decode()}).encode()
+        return gh(args)
+    return wrapped
+
+
+def named(rid, would, *, snyk_n=0, snyk_concl=None, zap=("success", "success")):
+    """A run whose API job names are display names: `Snyk scan`, `ZAP api`, `ZAP web`."""
+    run, arts, jobs = run_data(rid, would, snyk_n=snyk_n)
+    run.update(path=".github/workflows/security.yml", head_sha=SHA)
+    jobs[1]["name"] = "Snyk scan"
+    if snyk_concl is not None:
+        jobs[1]["conclusion"] = snyk_concl
+    z = jobs.pop(2)
+    for target, concl in zip(("api", "web"), zap):
+        jobs.append({**z, "name": f"ZAP {target}", "conclusion": concl})
+    return run, arts, jobs
+
+
+def report(runs, gh_wrap=with_workflow):
+    out = advisory_report.collect(gh_wrap(fake_gh(runs)), REPO, "security.yml", cat(), 10)
+    return advisory_report.summarise(cat(), out)
+
+
+def test_jobs_are_matched_by_their_display_name():
+    # snyk (would skip) failed with 2 findings and one ZAP matrix leg failed: both are misses, minutes counted
+    s = report([named(8, {"gitleaks": "baseline"}, snyk_n=2, zap=("success", "failure"))])
+    assert {(m["job"], m["found"], m["failed"]) for m in s["misses"]} == {("snyk", 2, False), ("zap", None, True)}
+    assert s["jobs"]["snyk"]["minutes_saved"] == 3.0 and s["jobs"]["zap"]["minutes_saved"] == 20.0
+    assert s["unknown"] == []
+
+
+def test_without_the_workflow_file_a_named_job_is_unknown_not_clean():
+    s = report([named(9, {"gitleaks": "baseline"}, zap=("failure", "success"))], gh_wrap=lambda gh: gh)
+    assert s["misses"] == []                                 # the ZAP failure cannot be seen...
+    assert {u["job"] for u in s["unknown"]} == {"snyk", "zap"}   # ...so both named jobs are unknown, never clean
+    assert "nothing missed among the results that could be read" in advisory_report.render(REPO, s)
+
+
+def test_an_unreadable_result_is_unknown_not_clean():
+    run, arts, jobs = run_data(10, {"gitleaks": "baseline"})
+    del arts["change-intel-result-snyk"]                     # expired or never uploaded; the job itself succeeded
+    s = report([(run, arts, jobs)], gh_wrap=lambda gh: gh)
+    assert s["misses"] == [] and [(u["job"], u["why"]) for u in s["unknown"]] == [("snyk", "no readable result")]
+    assert s["jobs"]["snyk"]["unknown_when_skipped"] == 1
+    text = advisory_report.render(REPO, s)
+    assert "**nothing missed**" not in text and "1 skipped job run(s) with no readable result" in text
+
+
+def test_an_unfinished_job_is_unknown_not_clean():
+    run, arts, jobs = run_data(11, {"gitleaks": "baseline"})
+    jobs[2]["conclusion"] = None                             # ZAP still running
+    s = report([(run, arts, jobs)], gh_wrap=lambda gh: gh)
+    assert [(u["job"], u["why"]) for u in s["unknown"]] == [("zap", "job not found in the run, or not finished")]
+
+
+def test_workflow_job_names():
+    assert advisory_report.workflow_job_names(WF) == {"snyk": "Snyk scan", "zap": "ZAP ${{ matrix.target }}"}
 
 
 def test_cli(tmp_path):

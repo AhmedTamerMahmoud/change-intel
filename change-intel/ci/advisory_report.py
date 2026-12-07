@@ -21,6 +21,7 @@ extracted. This reports; it decides nothing (whether to enforce is the team's ca
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import re
@@ -37,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load  # noqa: E402
 from client_results import count_findings, load_changed_lines  # noqa: E402
+import client_init  # noqa: E402
 
 MAX_MEMBER = 64 * 1024 * 1024
 Gh = Callable[[list[str]], bytes]     # gh arguments -> stdout bytes (raises on failure)
@@ -50,6 +52,7 @@ class JobOutcome:
     found: int | None = None          # findings that count (None: no readable result)
     failed: bool = False              # exit-format job failed, or the job errored
     minutes: float = 0.0
+    unknown: str = ""                 # why we cannot tell whether it found something (never counted as clean)
 
     @property
     def flagged(self) -> bool:
@@ -99,8 +102,57 @@ def minutes(job: dict) -> float:
         return 0.0
 
 
-def analyse_run(cat: ClientCatalogue, run: dict, artifacts: dict[str, bytes], jobs: list[dict]) -> RunOutcome:
-    """One run -> its outcome. `artifacts`: artifact name -> zip bytes; `jobs`: the run's job list from the API."""
+def workflow_job_names(text: str) -> dict[str, str]:
+    """Job key -> display name (`name:`) of a workflow file. The runs API names jobs by their display name; the
+    catalogue's `job` and the gate's `needs` use the key. Keys without `name:` are left out (display name = key)."""
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "wf.yml"
+        p.write_text(text, encoding="utf-8")
+        wf = client_init.read_workflow(p)
+    out: dict[str, str] = {}
+    for job in wf.jobs if wf else []:
+        i = client_init.job_keys(wf, job).get("name")
+        if i is None:
+            continue
+        v = wf.lines[i].split(":", 1)[1].split(" #", 1)[0].strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+            v = v[1:-1]
+        if v:
+            out[job.id] = v
+    return out
+
+
+def matching_jobs(display: str, jobs: list[dict]) -> list[dict]:
+    """The API jobs of one workflow job: its display name exactly, a matrix leg (`name (a, b)`), a reusable workflow's
+    jobs (`name / inner`), or, for a name with an expression (`Test ${{ matrix.os }}`), the text before it."""
+    fixed = display.split("${{", 1)[0].rstrip() if "${{" in display else ""
+    out = []
+    for j in jobs:
+        n = str(j.get("name", ""))
+        if (n == display or n.startswith(display + " (") or n.startswith(display + " / ")
+                or (fixed and n.startswith(fixed))):
+            out.append(j)
+    return out
+
+
+def combined(matched: list[dict]) -> tuple[str | None, float]:
+    """One conclusion and the minutes of every matched API job: None while any is unfinished (or none matched),
+    failure when any failed, success when all succeeded, else the first other conclusion (cancelled, skipped, ...)."""
+    concl = [j.get("conclusion") for j in matched]
+    mins = sum(minutes(j) for j in matched)
+    if not matched or any(c is None for c in concl):
+        return None, mins
+    if "failure" in concl:
+        return "failure", mins
+    if all(c == "success" for c in concl):
+        return "success", mins
+    return next(str(c) for c in concl if c != "success"), mins
+
+
+def analyse_run(cat: ClientCatalogue, run: dict, artifacts: dict[str, bytes], jobs: list[dict],
+                names: dict[str, str] | None = None) -> RunOutcome:
+    """One run -> its outcome. `artifacts`: artifact name -> zip bytes; `jobs`: the run's job list from the API;
+    `names`: job key -> display name from the run's workflow file (workflow_job_names)."""
     prs = run.get("pull_requests") or []
     out = RunOutcome(int(run.get("id", 0)), prs[0].get("number") if prs and isinstance(prs[0], dict) else None,
                      str(run.get("html_url", "")), str(run.get("head_branch") or ""))
@@ -123,14 +175,19 @@ def analyse_run(cat: ClientCatalogue, run: dict, artifacts: dict[str, bytes], jo
             p = Path(d) / "changes.diff"
             p.write_bytes(diff)
             changed, _ = load_changed_lines(p)
-    by_name = {str(j.get("name")): j for j in jobs if isinstance(j, dict)}
+    names = names or {}
+    jobs = [j for j in jobs if isinstance(j, dict)]
     would = decision["would_run"]
     for jid, job in cat.jobs.items():
-        j = by_name.get(job.job) or {}
-        o = JobOutcome(jid, jid in would, str(would.get(jid, "")), minutes=minutes(j))
-        concl = j.get("conclusion")
-        if job.format == "exit":
-            o.failed = concl == "failure"
+        concl, mins = combined(matching_jobs(names.get(job.job, job.job), jobs))
+        o = JobOutcome(jid, jid in would, str(would.get(jid, "")), minutes=mins)
+        if concl is None:
+            o.unknown = "job not found in the run, or not finished"
+        elif job.format == "exit":
+            if concl in ("success", "failure"):
+                o.failed = concl == "failure"
+            else:
+                o.unknown = f"job {concl}"
         else:
             data = read_zip(artifacts.get(f"change-intel-result-{jid}", b""), PurePosixPath(job.results).name)
             if data is not None:
@@ -142,8 +199,25 @@ def analyse_run(cat: ClientCatalogue, run: dict, artifacts: dict[str, bytes], jo
                 if not problem:
                     o.found = n[1] if new_only else n
             o.failed = o.found is None and concl == "failure"
+            if o.found is None and not o.failed:
+                o.unknown = "no readable result" if concl == "success" else f"job {concl}, no readable result"
         out.jobs.append(o)
     return out
+
+
+def names_at(gh: Gh, repo: str, run: dict, cache: dict) -> dict[str, str]:
+    """Job key -> display name from the run's own workflow file at its commit. Unreadable: {} (keys as names; a job
+    with its own `name:` then matches nothing and is counted as unknown, never as clean)."""
+    path, sha = str(run.get("path") or ""), str(run.get("head_sha") or "")
+    if not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", path) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return {}
+    if (path, sha) not in cache:
+        try:
+            data = api_json(gh, f"repos/{repo}/contents/{path}?ref={sha}")
+            cache[(path, sha)] = workflow_job_names(base64.b64decode(data["content"]).decode("utf-8"))
+        except (RuntimeError, ValueError, KeyError, TypeError, UnicodeDecodeError):
+            cache[(path, sha)] = {}
+    return cache[(path, sha)]
 
 
 def collect(gh: Gh, repo: str, workflow: str, cat: ClientCatalogue, limit: int) -> list[RunOutcome]:
@@ -159,6 +233,7 @@ def collect(gh: Gh, repo: str, workflow: str, cat: ClientCatalogue, limit: int) 
             break
         page += 1
     out = []
+    name_cache: dict[tuple[str, str], dict[str, str]] = {}
     for run in runs[:limit]:
         rid = run.get("id")
         try:
@@ -171,7 +246,7 @@ def collect(gh: Gh, repo: str, workflow: str, cat: ClientCatalogue, limit: int) 
         except (RuntimeError, ValueError, KeyError, AttributeError) as e:
             out.append(RunOutcome(int(rid or 0), None, str(run.get("html_url", "")), problem=f"not readable: {e}"))
             continue
-        out.append(analyse_run(cat, run, blobs, jobs))
+        out.append(analyse_run(cat, run, blobs, jobs, names_at(gh, repo, run, name_cache)))
     return out
 
 
@@ -183,13 +258,16 @@ def summarise(cat: ClientCatalogue, runs: list[RunOutcome]) -> dict:
         skipped = [j for j in rows if not j.would_run]
         per_job[jid] = {"runs": len(rows), "would_skip": len(skipped),
                         "missed": sum(j.flagged for j in skipped),
+                        "unknown_when_skipped": sum(bool(j.unknown) and not j.flagged for j in skipped),
                         "found_when_run": sum(j.flagged for j in rows if j.would_run),
                         "minutes_saved": round(sum(j.minutes for j in skipped), 1),
                         "baseline": jid in cat.baseline}
     misses = [{"run": r.run_id, "pr": r.pr or r.branch, "url": r.url, "risk": r.risk, "job": j.id,
                "found": j.found, "failed": j.failed} for r in ok for j in r.jobs if not j.would_run and j.flagged]
+    unknown = [{"run": r.run_id, "pr": r.pr or r.branch, "url": r.url, "job": j.id, "why": j.unknown}
+               for r in ok for j in r.jobs if not j.would_run and j.unknown and not j.flagged]
     return {"runs": len(runs), "readable": len(ok), "prs": len({r.pr or r.branch for r in ok if r.pr or r.branch}),
-            "jobs": per_job, "misses": misses,
+            "jobs": per_job, "misses": misses, "unknown": unknown,
             "minutes_total": round(sum(j.minutes for r in ok for j in r.jobs), 1),
             "minutes_saved": round(sum(v["minutes_saved"] for v in per_job.values()), 1),
             "not_readable": [{"run": r.run_id, "why": r.problem} for r in runs if r.problem]}
@@ -199,12 +277,17 @@ def render(repo: str, s: dict) -> str:
     lines = [f"## Advisory-mode report: {repo}", "",
              f"{s['readable']} of {s['runs']} pull request runs readable ({s['prs']} pull requests or branches). Had the selection "
              f"rule been enforced: **{s['minutes_saved']} of {s['minutes_total']} job-minutes saved**, "
-             + (f"**{len(s['misses'])} finding(s) missed**" if s["misses"] else "**nothing missed**") + ".", "",
-             "| Job | Kind | Runs | Would skip | Skipped and found something | Found when it would run | Minutes saved |",
-             "|---|---|---|---|---|---|---|"]
+             + (f"**{len(s['misses'])} finding(s) missed**" if s["misses"] else
+                "**nothing missed**" if not s["unknown"] else "**nothing missed among the results that could be read**")
+             + (f", **{len(s['unknown'])} skipped job run(s) with no readable result** (not counted as clean)"
+                if s["unknown"] else "") + ".", "",
+             "| Job | Kind | Runs | Would skip | Skipped and found something | Skipped, result unknown "
+             "| Found when it would run | Minutes saved |",
+             "|---|---|---|---|---|---|---|---|"]
     for jid, v in s["jobs"].items():
         lines.append(f"| `{jid}` | {'baseline' if v['baseline'] else 'optional'} | {v['runs']} | {v['would_skip']} | "
-                     f"{'❌ ' if v['missed'] else ''}{v['missed']} | {v['found_when_run']} | {v['minutes_saved']} |")
+                     f"{'❌ ' if v['missed'] else ''}{v['missed']} | {'⚠️ ' if v['unknown_when_skipped'] else ''}"
+                     f"{v['unknown_when_skipped']} | {v['found_when_run']} | {v['minutes_saved']} |")
     if s["misses"]:
         lines += ["", "### What enforcement would have missed", "", "| PR | Risk | Job | What it found | Run |",
                   "|---|---|---|---|---|"]
@@ -213,6 +296,10 @@ def render(repo: str, s: dict) -> str:
             url = m["url"] if re.fullmatch(r"https://[A-Za-z0-9._/-]+", m["url"] or "") else ""
             lines.append(f"| {str(m['pr'] or '?').replace('|', '/')[:60]} | {m['risk']} | `{m['job']}` | {what} | "
                          + (f"[run]({url})" if url else str(m["run"])) + " |")
+    if s["unknown"]:
+        lines += ["", f"<details><summary>{len(s['unknown'])} skipped job run(s) with no readable result</summary>", ""]
+        lines += [f"- run {u['run']} ({str(u['pr'] or '?')[:60]}): `{u['job']}`, {u['why']}" for u in s["unknown"][:50]]
+        lines += ["", "</details>"]
     if s["not_readable"]:
         lines += ["", f"<details><summary>{len(s['not_readable'])} run(s) not readable</summary>", ""]
         lines += [f"- {n['run']}: {n['why']}" for n in s["not_readable"][:50]] + ["", "</details>"]
