@@ -849,7 +849,19 @@ every check green; `ci/tests` + `demo/tests` 645 passed on the combined `main`. 
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:8182fde2ca122863485a7c90b6a253a8f2d133b05fd88b8f020a1c8a68d3322e`, signed
 (signature tag in the registry; `cosign verify` itself not run here: no Windows cosign); pinned in the GitHub, nightly and
 GitLab examples, the docs and the demo README. On v0.2.4 the comment job posts nothing and the nightly summary and GitLab gate
-fail. Not yet run on GitHub or GitLab: the comment, the doctor on the client demo, the nightly scan, the GitLab adapter.
+fail. Not yet run on GitLab: the GitLab adapter.
+**First GitHub runs of the v0.2.5 tools (7 Dec, `Plan step: none (demo)`, $0 of model cost):** the client demo moved to v0.2.5
+(`setup_demo_repo.py --client --engine-image <v0.2.5>`, demo `main` 7c13d2f, pushed directly). *PR comment:* demo PR #5 (the YAML
+import) re-run on v0.2.5 (run 47778411125): one comment, updated in place: critical, review required, pyyaml 5.3.1 reachable at
+`app.py:191`, no merge conflict; Bandit and OSV fail on their findings as intended, human-review waits. *Doctor* (first real
+run, `ci/client_doctor.py --repo abdelrahman-eladwy/change-intel-client-demo`, exit 1): 1 fail, admin bypass (`enforce_admins`
+off); 4 warnings: `security-review` has one reviewer, self-review allowed, admins can skip the environment's reviewers, no
+CODEOWNERS; ok: gate required, catalogue, workflow pin, model key. Each finding checked against the GitHub API: all right (the
+demo's known gaps). On a Windows console its icons print as `?` (encoding only). *Nightly scan:* the demo's four catalogue jobs
+(tests, Gitleaks, Bandit, OSV-Scanner, same scan steps as the PR workflow) + the v0.2.5 summary as
+`.github/workflows/security-nightly.yml` (demo `main` 8fe0c65), started by hand (run 47823613622): every job passed, three
+fingerprinted SARIF files read and trusted, "nothing found" (right: the demo's `main` is clean). Only the clean case has run on
+GitHub; a red night (findings, a missing result) is covered by the local tests only.
 
 ## 7. Milestones
 
@@ -870,8 +882,9 @@ test has no client stand-in (a client job for it needs a plan change); (3) Ahmed
 profile changes, rerun the 14.2 replay); (4) outside the plan: a second reviewer in the client demo repo (then
 `enforce_admins`; close demo PR #5 after the demo, never merge it), the live demo on unseen PRs (31 Dec), deleting the unsigned
 image `sha-d665a677f9e5`. `main` has no required checks: never use `gh pr merge --auto`; merge only after reading every check green.
-**Added 7 Dec (v0.2.5):** move the client demo to v0.2.5, run `ci/client_doctor.py` on it and show the PR comment on demo PR #5;
-first GitHub run of the nightly scan; first run of the GitLab adapter on a GitLab.com test project (advisory mode).
+**Added 7 Dec (v0.2.5):** ~~move the client demo to v0.2.5, run `ci/client_doctor.py` on it, show the PR comment on demo PR #5,
+first GitHub run of the nightly scan~~ done 7 Dec (section 6); still to do: fix what the doctor reported in the demo (a second
+reviewer in `security-review`, then `enforce_admins`), first run of the GitLab adapter on a GitLab.com test project (advisory mode).
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is

@@ -108,8 +108,10 @@ real GitLab instance**; no merge check and no `change-intel init` for GitLab yet
 |---|---|---|
 | ~~Review and merge #86-#92~~ done 7 Dec: reviewed, review fixes pushed to #86, #87, #90 and #92, all merged with every check green | the team | |
 | ~~Tag the next engine release~~ done 7 Dec: **v0.2.5** (`main` ba28f3c, `sha256:8182fde2…`), signed, pinned in the GitHub, nightly and GitLab examples, the docs, the demo README and CLAUDE.md | team lead | |
-| Move the client demo to the new release; run the doctor on it and fix what it reports (second reviewer, `enforce_admins`) | owner of the demo repo | |
-| Show the PR comment on the demo's PR #5 (do not merge #5) | anyone | it is what a viewer sees first |
+| ~~Move the client demo to the new release; run the doctor on it~~ done 7 Dec: demo on v0.2.5; the doctor's first real run found 1 fail (admin bypass) and 4 warnings (one reviewer, self-review allowed, admins can skip the environment's reviewers, no CODEOWNERS), each checked against the GitHub API | owner of the demo repo | |
+| Fix what the doctor reported in the demo: a second reviewer in `security-review`, then `enforce_admins` | owner of the demo repo | turning on `enforce_admins` first would leave no one able to approve or override |
+| ~~Show the PR comment on the demo's PR #5 (do not merge #5)~~ done 7 Dec: run 47778411125, one comment updated in place (critical, review required, pyyaml reachable at `app.py:191`) | anyone | |
+| ~~First GitHub run of the nightly scan~~ done 7 Dec: installed in the demo (`security-nightly.yml`), run 47823613622 passed, 3 SARIF files trusted, nothing found (the clean case only) | anyone | |
 | Try #89 against one real self-hosted model in advisory mode | when a client asks | not tested against a live vLLM / LM Studio server |
 | Run #92 on a GitLab.com test project in advisory mode (v0.2.5) | anyone with a GitLab account | tested only against a fake GitLab API |
 
