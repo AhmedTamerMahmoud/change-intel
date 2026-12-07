@@ -106,12 +106,12 @@ real GitLab instance**; no merge check and no `change-intel init` for GitLab yet
 
 | Step | Who | Why |
 |---|---|---|
-| Review and merge #86-#90 (read the checks, all green; never `gh pr merge --auto`, `main` has no required checks) | the team | |
-| Tag the next engine release (v0.2.5; it also carries #92's GitLab script) and pin it in the example, `docs/engine-image.md`, the demo README and CLAUDE.md | team lead's OK | #86 and #88 run scripts from inside the image; with v0.2.4 the comment job prints a notice and posts nothing, and the nightly summary fails |
+| ~~Review and merge #86-#92~~ done 7 Dec: reviewed, review fixes pushed to #86, #87, #90 and #92, all merged with every check green | the team | |
+| ~~Tag the next engine release~~ done 7 Dec: **v0.2.5** (`main` ba28f3c, `sha256:8182fde2…`), signed, pinned in the GitHub, nightly and GitLab examples, the docs, the demo README and CLAUDE.md | team lead | |
 | Move the client demo to the new release; run the doctor on it and fix what it reports (second reviewer, `enforce_admins`) | owner of the demo repo | |
 | Show the PR comment on the demo's PR #5 (do not merge #5) | anyone | it is what a viewer sees first |
 | Try #89 against one real self-hosted model in advisory mode | when a client asks | not tested against a live vLLM / LM Studio server |
-| Run #92 on a GitLab.com test project in advisory mode (needs v0.2.5) | anyone with a GitLab account | tested only against a fake GitLab API |
+| Run #92 on a GitLab.com test project in advisory mode (v0.2.5) | anyone with a GitLab account | tested only against a fake GitLab API |
 
 ## 4. Not started, and why
 

@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 5 Dec 2026.
+Last updated: 7 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -192,7 +192,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 5 Dec 2026)
+## 6. Status (history, newest at the end; last entry 7 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -830,6 +830,27 @@ client's mirrors and an offline pack (#80), release **v0.2.4**; the pack is buil
 and the publish job proves it by pulling it back as a client (#81-#83). Handover for whoever continues:
 [docs/handover-2026-12-05.md](docs/handover-2026-12-05.md).
 
+**Client pipeline tools around the gate, release v0.2.5 (6-7 Dec, PRs #85-#92, all `Plan step: none`, $0 of model cost):**
+none changes a rule, prompt, catalogue or verdict. One PR comment updated in place (`ci/client_comment.py`, #86; shows only
+files the gate trusts); `change-intel doctor` for a repository's settings (`ci/client_doctor.py`, #87: gate required, no
+admin bypass, reviewers, catalogue, workflow pins, CODEOWNERS, model key, pack age); the nightly full scan of every catalogue
+job, fail closed (`ci/client_nightly.py` + `ci/github/client-nightly-example.yml`, #88); the advisory-mode report from past
+PR runs, evidence for 14.4 (`ci/advisory_report.py`, #90); the client's own model server (`CHANGE_INTEL_MODEL` /
+`CHANGE_INTEL_MODEL_URL`, #89; another model is not measured); the GitLab CI adapter (`ci/gitlab_client.py` +
+`ci/gitlab/client-pipeline-example.yml`, #92: decide in `.pre`, gate in `.post`, MR approvals as the review; tested only
+against a fake GitLab API). Report and setup guide updated for the client design (#85), status page
+`docs/tool-improvements-status.md` (#91). **Review on 7 Dec found and fixed:** the comment step's `| head -n 1` under
+`pipefail` (the #79 SIGPIPE pattern) and a mode line that would claim "every job runs" after 14.4 (#86); the doctor called
+admin bypass "ok" when it could not read it, and its CODEOWNERS check was a prefix match (#87); the advisory report matched
+jobs by display name, not key, and counted unreadable or unfinished results as clean, so it under-counted misses (#90); the
+GitLab token is readable by the MR's own jobs (now stated; the example writes no note by default, since with `api` scope a
+note could be rewritten to claim the gate passed), and it was sent after an https -> http redirect (#92). All merged with
+every check green; `ci/tests` + `demo/tests` 645 passed on the combined `main`. Release **v0.2.5** (`main` ba28f3c):
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:8182fde2ca122863485a7c90b6a253a8f2d133b05fd88b8f020a1c8a68d3322e`, signed
+(signature tag in the registry; `cosign verify` itself not run here: no Windows cosign); pinned in the GitHub, nightly and
+GitLab examples, the docs and the demo README. On v0.2.4 the comment job posts nothing and the nightly summary and GitLab gate
+fail. Not yet run on GitHub or GitLab: the comment, the doctor on the client demo, the nightly scan, the GitLab adapter.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -849,6 +870,8 @@ test has no client stand-in (a client job for it needs a plan change); (3) Ahmed
 profile changes, rerun the 14.2 replay); (4) outside the plan: a second reviewer in the client demo repo (then
 `enforce_admins`; close demo PR #5 after the demo, never merge it), the live demo on unseen PRs (31 Dec), deleting the unsigned
 image `sha-d665a677f9e5`. `main` has no required checks: never use `gh pr merge --auto`; merge only after reading every check green.
+**Added 7 Dec (v0.2.5):** move the client demo to v0.2.5, run `ci/client_doctor.py` on it and show the PR comment on demo PR #5;
+first GitHub run of the nightly scan; first run of the GitLab adapter on a GitLab.com test project (advisory mode).
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is

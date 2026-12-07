@@ -8,7 +8,7 @@ Three ways to use the engine:
 | [2. In a client's own pipeline](#2-in-a-clients-own-pipeline-recommended) **(recommended)** | a repository that already has its own security jobs: change-intel decides which run and judges their results, and ships no scanners | about 30 minutes |
 | [3. Our full pipeline](#3-our-full-pipeline) | a repository with no security jobs of its own: our pipeline brings the scans too | about 20 minutes |
 
-Updated 6 Dec 2026 for the client design (engine image v0.2.4). Background: [decision-maker-integration.md](decision-maker-integration.md).
+Updated 6 Dec 2026 for the client design (engine image v0.2.5). Background: [decision-maker-integration.md](decision-maker-integration.md).
 
 ## 1. On your machine
 
@@ -86,8 +86,8 @@ will use.
 ### 2.1 Steps
 
 1. **Pick and check the image.** Pin a release digest from [engine-image.md, "Releases"](engine-image.md#releases), never
-   `main`. Current: **v0.2.4**,
-   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed`.
+   `main`. Current: **v0.2.5**,
+   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:8182fde2ca122863485a7c90b6a253a8f2d133b05fd88b8f020a1c8a68d3322e`.
    Check its signature first:
 
    ```bash
