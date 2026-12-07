@@ -88,6 +88,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.5 | 7 Dec 2026 | ba28f3c | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:8182fde2ca122863485a7c90b6a253a8f2d133b05fd88b8f020a1c8a68d3322e` |
 | v0.2.4 | 4 Dec 2026 | 228c261 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed` |
 | v0.2.3 | 3 Dec 2026 | bd5c51f | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:42e96bfe68eee716b87adb91649e42412381612cae8dd0f8a784b3d7782655a4` |
 | v0.2.2 | 3 Dec 2026 | b344a28 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:02cfd668e62e73b44391da53a69f148883a97ae4910a0eef16fbd08a62e818b1` |
@@ -119,7 +120,15 @@ v0.2.4: the dependency check can use a client's mirrors (`CHANGE_INTEL_OSV_URL`,
 `_GITHUB_URL`) and an offline advisory pack (`CHANGE_INTEL_ADVISORY_PACK`, `change-intel advisory-pack`; PR #77); the
 example's dependency job passes them (PR #80). On v0.2.3 they are ignored and the public services are used. The
 `change-intel init` inside it still writes the merge-check fetch step that fails with no other open PR (fixed in
-PR #79): run `init` from `main`. `ci/github/client-pipeline-example.yml` pins it.
+PR #79): run `init` from `main`. The example pinned it until v0.2.5.
+
+v0.2.5: the client pipeline's tools around the gate, none of which changes a decision: one PR comment updated in
+place (`ci/client_comment.py`, PR #86), `change-intel doctor` for a repository's settings (`ci/client_doctor.py`, #87),
+the nightly full scan of every catalogue job (`ci/client_nightly.py` + `github/client-nightly-example.yml`, #88), the
+advisory-mode report from past runs, evidence for plan step 14.4 (`ci/advisory_report.py`, #90), the client's own model
+server (`CHANGE_INTEL_MODEL` / `_URL` in the example, #89) and the GitLab CI adapter (`ci/gitlab_client.py` +
+`gitlab/client-pipeline-example.yml`, #92). On v0.2.4 the comment job posts nothing, the nightly summary and the
+GitLab gate fail (no such script). The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 
