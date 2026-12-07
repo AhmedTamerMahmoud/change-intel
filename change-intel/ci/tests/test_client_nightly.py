@@ -93,6 +93,70 @@ def test_cli(tmp_path):
     assert client_nightly.main(argv + ["--needs-json", json.dumps(needs)]) == 0
 
 
+def located(results):
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "x"}}, "results": results}]}
+
+
+def setup_file(tmp_path, data):
+    d = tmp_path / "results" / "change-intel-result-gitleaks"
+    d.mkdir(parents=True)
+    f = d / "gitleaks.sarif"
+    f.write_text(json.dumps(data), encoding="utf-8")
+    return {"gitleaks": {"result": "success", "outputs": {"result-sha256": hashlib.sha256(f.read_bytes()).hexdigest()}},
+            "zap": {"result": "success"}}
+
+
+def summary_text(tmp_path, needs):
+    cat = client_catalogue.parse(tomllib.loads(GOOD))
+    rows = client_nightly.evaluate(cat, tmp_path / "results", needs, True)
+    return client_nightly.render(cat, rows, client_nightly.finding_details(cat, tmp_path / "results", rows))
+
+
+def test_findings_are_listed_with_rule_and_location(tmp_path):
+    needs = setup_file(tmp_path, located([
+        {"ruleId": "B307", "level": "warning", "message": {"text": "Use of possibly insecure function eval."},
+         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "./nightly_probe.py"},
+                                             "region": {"startLine": 5}}}]},
+        {"rule": {"id": "generic-api-key"}, "message": {"text": "secret"},
+         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "config.py"}}}]},
+        {"ruleId": "no-place", "message": {"text": "m"}},
+        {"ruleId": "gone", "suppressions": [{"kind": "inSource"}]},          # not counted, not listed
+    ]))
+    text = summary_text(tmp_path, needs)
+    assert "**`gitleaks`**: 3 findings" in text
+    assert "- `B307` · warning · nightly\\_probe.py:5 · Use of possibly insecure function eval." in text
+    assert "- `generic-api-key` · config.py · secret" in text
+    assert "- `no-place` · (no location) · m" in text
+    assert "gone" not in text
+
+
+def test_finding_text_from_the_scanner_is_escaped(tmp_path):
+    needs = setup_file(tmp_path, located([
+        {"ruleId": "x](https://evil.example) @team", "level": "error",
+         "message": {"text": "<img src=x> | [click](https://evil.example) @owner #12"},
+         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "a|b.py"}, "region": {"startLine": 1}}}]}]))
+    text = summary_text(tmp_path, needs)
+    item = next(line for line in text.splitlines() if line.startswith("- "))
+    assert "<img" not in item and "](https" not in item and "@team" not in item and "@owner" not in item
+    assert "a|b" not in item and "#12" not in item
+
+
+def test_long_lists_are_capped(tmp_path):
+    needs = setup_file(tmp_path, sarif(client_nightly.MAX_LISTED + 5))
+    text = summary_text(tmp_path, needs)
+    assert sum(line.startswith("- `r") for line in text.splitlines()) == client_nightly.MAX_LISTED
+    assert "and 5 more" in text
+
+
+def test_nothing_is_listed_for_a_clean_or_untrusted_result(tmp_path):
+    needs = setup_file(tmp_path, sarif(0))
+    assert "finding" not in summary_text(tmp_path, needs).split("|---|")[-1]
+    f = tmp_path / "results" / "change-intel-result-gitleaks" / "gitleaks.sarif"
+    f.write_text(json.dumps(sarif(2)), encoding="utf-8")                  # replaced after the job: not trusted
+    text = summary_text(tmp_path, needs)
+    assert "untrusted result" in text and "`r0`" not in text
+
+
 yaml = pytest.importorskip("yaml")
 
 
