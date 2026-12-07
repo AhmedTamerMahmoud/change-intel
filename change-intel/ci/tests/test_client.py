@@ -1013,3 +1013,59 @@ def test_example_deps_step_checks_the_pack(tmp_path, pack, ok, mounted):
     assert ("-v" in args and f"{value}:{value}:ro" in args) == mounted
     for name in SOURCES + ("CHANGE_INTEL_ADVISORY_PACK",):
         assert args[args.index(name) - 1] == "-e"      # by name: the value is not on the command line
+
+
+PAIR = "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"
+
+
+@pytest.mark.parametrize("key, model, url, ok, want_model, want_config", [
+    ("", "", "", True, "none", None),                                       # no key: rules only
+    ("k", "", "", True, PAIR, None),                                        # the measured pair
+    ("", "ollama:qwen3:8b", "http://host.docker.internal:11434", True, "ollama:qwen3:8b",
+     '[ollama]\nurl = "http://host.docker.internal:11434"\n'),
+    ("k", "openrouter:my-model", "https://u:t@llm.corp/v1", True, "openrouter:my-model",
+     '[openrouter]\nurl = "https://u:t@llm.corp/v1"\n'),
+    ("", "ollama:a+ollama:b", "http://gpu:11434", True, "ollama:a+ollama:b", '[ollama]\nurl = "http://gpu:11434"\n'),
+    ("", "ollama:a+openrouter:b", "http://gpu:11434", False, None, None),   # one address, two kinds of server
+    ("", "qwen3:8b", "http://gpu:11434", False, None, None),               # the kind must be named
+    ("", "ollama:x; rm -rf /", "", False, None, None),
+    ("", "ollama:x", 'http://a"\n[agent]', False, None, None),             # no TOML injection
+    ("", "ollama:x", "file:///etc/passwd", False, None, None),
+])
+def test_example_assess_step_uses_the_clients_own_model(tmp_path, key, model, url, ok, want_model, want_config):
+    """Run the real step with docker as a shell function: the client's model and its address, validated, the config
+    outside the uploaded folder."""
+    import os
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    step = next(s for s in load_wf()["jobs"]["decide"]["steps"] if s.get("name") == "Assess the change")
+    assert step["env"]["CHANGE_INTEL_MODEL"] == "${{ vars.CHANGE_INTEL_MODEL }}"
+    assert step["env"]["CHANGE_INTEL_MODEL_URL"] == "${{ secrets.CHANGE_INTEL_MODEL_URL || vars.CHANGE_INTEL_MODEL_URL }}"
+    assert "${{" not in step["run"]
+    posix = lambda p: str(p).replace("\\", "/")
+    calls = tmp_path / "docker.txt"
+    script = 'docker() { printf "%s\n" "$@" >> "$CALLS"; }\n' + step["run"]
+    (tmp_path / "ci").mkdir()
+    env = {**os.environ, "RUNNER_TEMP": posix(tmp_path), "GITHUB_WORKSPACE": posix(tmp_path), "CALLS": posix(calls),
+           "CHANGE_INTEL_IMAGE": "img", "BASE": "b", "OPENROUTER_API_KEY": key, "CHANGE_INTEL_MODEL": model,
+           "CHANGE_INTEL_MODEL_URL": url}
+    run = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True)
+    assert (run.returncode == 0) == ok, run.stdout + run.stderr
+    cfg = tmp_path / "model.toml"
+    if not ok:
+        assert not calls.exists()
+        return
+    args = calls.read_text(encoding="utf-8").splitlines()
+    assert args[args.index("--model") + 1] == want_model
+    assert key not in args or not key                                      # the key goes by name (-e), never by value
+    if want_config is None:
+        assert "--config" not in args and not cfg.exists()
+    else:
+        assert args[args.index("--config") + 1] == posix(cfg)
+        assert cfg.read_text(encoding="utf-8") == want_config
+        assert not list((tmp_path / "ci").iterdir())                        # nothing in the uploaded folder
+        import tomllib
+        assert tomllib.loads(want_config)                                   # valid TOML
