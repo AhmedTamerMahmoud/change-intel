@@ -139,14 +139,20 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
         out.append("Not required by the assessment" + (" (the checks below may still ask for it)." if checks else "."))
     out.append("")
 
-    out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: every job in the catalogue runs; the last column is "
-            "what the selection rule would choose once it is switched on (plan step 14.4).", "",
-            "| Job | Kind | Would the selection rule run it? |", "|---|---|---|"]
+    advisory = d.mode == "advisory"
+    if advisory:
+        out += ["### Security jobs", "", "Mode **advisory**: every job in the catalogue runs; the last column is "
+                "what the selection rule would choose once it is switched on (plan step 14.4).", "",
+                "| Job | Kind | Would the selection rule run it? |", "|---|---|---|"]
+    else:            # whatever decide's mode is, never claim that every job runs
+        out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: the jobs below run; baseline jobs always do.", "",
+                "| Job | Kind | Why |", "|---|---|---|"]
     for jid in d.run:
         why = d.would_run.get(jid)
         out.append(f"| {code(cat.jobs[jid].job if jid in cat.jobs else jid)} | "
                    f"{'baseline' if jid in d.baseline else 'optional'} | "
-                   f"{'yes: ' + esc(why, 200) if why else 'no (runs anyway)'} |")
+                   + (f"{'yes: ' + esc(why, 200) if why else 'no (runs anyway)'} |" if advisory
+                      else f"{esc(why, 200) if why else ('baseline' if jid in d.baseline else '—')} |"))
     out.append("")
 
     for item in checks:

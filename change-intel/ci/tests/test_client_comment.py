@@ -167,3 +167,51 @@ def test_the_example_catalogue_renders(tmp_path):
     a, needs, checks = setup_run(tmp_path, load_fixture("medium.json"))
     text = run(tmp_path, a, needs, checks, catalogue=EXAMPLE.read_text(encoding="utf-8"))
     assert "### Security jobs" in text
+
+
+def test_mode_line_follows_the_decision(tmp_path, monkeypatch):
+    """Once selection is enforced (plan step 14.4) the comment must not claim that every job runs."""
+    import dataclasses
+    real = client_comment.decide
+    monkeypatch.setattr(client_comment, "decide", lambda *a, **k: dataclasses.replace(real(*a, **k), mode="enforce"))
+    a, needs, checks = setup_run(tmp_path, load_fixture("high.json"))
+    text = run(tmp_path, a, needs, checks)
+    assert "every job in the catalogue runs" not in text and "Would the selection rule" not in text
+    assert "Mode **enforce**: the jobs below run" in text and "| Job | Kind | Why |" in text
+
+
+def _post_step(job: str) -> str:
+    import yaml
+    wf = yaml.safe_load((CI_DIR / "github" / "client-pipeline-example.yml").read_text(encoding="utf-8"))
+    return next(s for s in wf["jobs"][job]["steps"] if s.get("name") == "Post or update the comment")["run"]
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("job", ["change-intel-comment", "change-intel-comment-final"])
+@pytest.mark.parametrize("ids, want", [("", "POST"), ("11", "PATCH 11"), ("11\n12\n" + "13\n" * 50000, "PATCH 11")])
+def test_post_step_finds_its_comment_without_sigpipe(tmp_path, job, ids, want):
+    """The real step under `set -euo pipefail`, with gh as a shell function: many marker comments (a long --paginate
+    output) must not end the step with SIGPIPE, as `| head -n 1` could (the same bug as #79)."""
+    import os
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    run_text = _post_step(job)
+    assert "head -n" not in run_text
+    posix = lambda p: str(p).replace("\\", "/")
+    (tmp_path / "ids.txt").write_text(ids, encoding="utf-8")
+    calls = tmp_path / "calls.txt"
+    script = ('gh() { if [ "$1 $2" = "api -X" ]; then echo "$3 ${4##*/}" >> "$CALLS"; '
+              'else cat "$IDS"; fi; }\n' + run_text)
+    env = {**os.environ, "RUNNER_TEMP": posix(tmp_path), "REPO": "o/r", "PR_NUMBER": "5", "GH_TOKEN": "t",
+           "IDS": posix(tmp_path / "ids.txt"), "CALLS": posix(calls)}
+    r = subprocess.run([bash, "-c", "set -euo pipefail\n" + script], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = calls.read_text(encoding="utf-8").split()
+    assert got[0] == want.split()[0]
+    if want.startswith("PATCH"):
+        assert got[1] == want.split()[1]
