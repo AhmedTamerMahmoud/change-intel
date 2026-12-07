@@ -235,6 +235,36 @@ def test_token_is_not_sent_to_another_host(tmp_path):
     assert all(c[2] == "glpat-test" for c in fake.calls if "gitlab.example.com" in c[1])
 
 
+def test_token_is_not_sent_after_a_downgrade_to_http():
+    """Same host, but https -> http: the token would travel in clear, so it is left off."""
+    seen = []
+
+    def opener(req, timeout=None):
+        seen.append((req.full_url, req.get_header("Private-token")))
+        if req.full_url.startswith("https://"):
+            hdrs = email.message.Message()
+            hdrs["Location"] = "http://gitlab.example.com/api/v4/x"
+            raise urllib.error.HTTPError(req.full_url, 302, "Found", hdrs, None)
+        return Resp(b"{}")
+
+    gitlab_client.Api(API, "glpat-test", opener).request("GET", "x")
+    assert seen == [(f"{API}/x", "glpat-test"), ("http://gitlab.example.com/api/v4/x", None)]
+
+
+def test_the_example_writes_no_note_by_default_and_the_note_says_it_is_not_the_gate():
+    """The token is readable by the merge request's own jobs; with `api` scope a note could be rewritten. The example
+    leaves --note out, and the note itself says only the gate job counts."""
+    import re
+    yaml = pytest.importorskip("yaml")
+    text = WORKFLOW.read_text(encoding="utf-8")
+    script = "\n".join(yaml.safe_load(text)["change-intel-gate"]["script"])
+    commands = "\n".join(ln for ln in script.splitlines() if not ln.strip().startswith("#"))
+    assert "gitlab_client.py gate" in commands and not re.search(r"(^|\s)--note(\s|$)", commands)
+    assert "The token:" in text and "read_api" in text
+    body = gitlab_client.note_body("decision", "gate", True)
+    assert "information only" in body and "`change-intel-gate` job's result is what counts" in body
+
+
 def test_without_a_token_the_gate_fails(tmp_path, capsys):
     env = {k: v for k, v in ENV.items() if k != "CHANGE_INTEL_GITLAB_TOKEN"}
     assert run(tmp_path, FakeGitLab(*pipeline()), env=env) == 2

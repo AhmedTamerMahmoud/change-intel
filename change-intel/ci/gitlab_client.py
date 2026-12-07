@@ -23,7 +23,16 @@ GitHub Actions does for them through `needs`:
 
 Needs a project access token in the CI/CD variable CHANGE_INTEL_GITLAB_TOKEN (masked; role Reporter; scope
 `read_api`, or `api` for --note). Without it the gate cannot read anything and fails. The token is sent only to
-CI_API_V4_URL's host: a redirect elsewhere (artifacts in object storage) is followed without it.
+CI_API_V4_URL's scheme and host: a redirect elsewhere (artifacts in object storage), or from https to http, is
+followed without it.
+
+The token is NOT secret from the merge request: the variable has to be unprotected (merge request pipelines run on
+unprotected branches), so every job of the pipeline gets it, including jobs that run the merge request's own code,
+and anyone who can push a branch can print it. What it can do decides the risk. With `read_api` it reads the
+project; the gate's inputs stay safe, since a Reporter cannot approve, change job results or replace artifacts. With
+`api` (for --note) it can also edit notes, so a merge request could rewrite the change-intel note to say the gate
+passed while the gate job failed (the gate itself still blocks). So: `read_api` and no --note unless the team
+accepts that; never a role above Reporter; an expiry date, and rotate it when someone leaves.
 
 --note writes the decision and the gate's table as one merge request note, updated in place (marker below); it never
 changes the gate's result. Exit: the gate's (0 pass, 1 fail); 2 when GitLab cannot be read.
@@ -71,7 +80,8 @@ class Api:
 
     def __init__(self, base: str, token: str, opener=None):
         self.base = base.rstrip("/")
-        self.host = urllib.parse.urlsplit(self.base).netloc
+        u = urllib.parse.urlsplit(self.base)
+        self.origin = (u.scheme.lower(), u.netloc.lower())    # scheme too: a redirect https -> http keeps no token
         self.token = token
         self.open = opener or urllib.request.build_opener(_NoRedirect).open
 
@@ -80,7 +90,8 @@ class Api:
         body = json.dumps(data).encode() if data is not None else None
         for _ in range(5):
             headers = {"Accept": "application/json"}
-            if urllib.parse.urlsplit(url).netloc == self.host:
+            u = urllib.parse.urlsplit(url)
+            if (u.scheme.lower(), u.netloc.lower()) == self.origin:
                 headers["PRIVATE-TOKEN"] = self.token
             if body is not None:
                 headers["Content-Type"] = "application/json"
@@ -239,7 +250,9 @@ def fence(text: str) -> str:
 def note_body(decision_md: str, gate_text: str, passed: bool) -> str:
     return "\n".join([MARKER, decision_md.rstrip(), "",
                       f"### Gate: {'✅ passed' if passed else '❌ failed'}", "",
-                      "Job names, states and reasons as the gate printed them:", "", fence(gate_text), ""])
+                      "Job names, states and reasons as the gate printed them:", "", fence(gate_text), "",
+                      "<sub>This note is information only: the `change-intel-gate` job's result is what counts. "
+                      "Anyone holding the API token can edit it.</sub>", ""])
 
 
 def post_note(api: Api, env: dict, body: str) -> str:

@@ -11,7 +11,8 @@
 #   * .change-intel/catalogue.toml (read from the target branch, never from the merge request);
 #   * CI/CD variables (Settings > CI/CD > Variables, masked, not protected: merge request pipelines run on
 #     unprotected branches):
-#       CHANGE_INTEL_GITLAB_TOKEN  project access token, role Reporter, scope read_api (api to write the MR note)
+#       CHANGE_INTEL_GITLAB_TOKEN  project access token, role Reporter, scope read_api, with an expiry date
+#                                  (api only to write the MR note: see "The token" below)
 #       CHANGE_INTEL_MODEL_KEY     OpenRouter key (optional; without it the rules alone decide)
 #       CHANGE_INTEL_REVIEWERS     comma-separated usernames whose approval counts (optional; default anyone but
 #                                  the author)
@@ -31,11 +32,19 @@
 # No fingerprints here (unlike GitHub): the gate takes each job's file from that job's own artifacts through the
 # API, and a job cannot change another job's artifacts.
 #
+# The token: an unprotected variable reaches EVERY job of the pipeline, including jobs that run the merge request's
+# own code (unit-tests below), so anyone who can push a branch can read CHANGE_INTEL_GITLAB_TOKEN. Keep it Reporter
+# with read_api: it can read the project, but cannot approve, change job results or replace artifacts, so the gate
+# holds. Scope `api` (needed for --note) also lets whoever holds the token edit notes, so a merge request could rewrite
+# the change-intel note to claim the gate passed (the gate job itself still fails). The gate below therefore runs
+# without --note; add it only if the team accepts that. Rotate the token when someone leaves.
+#
 # Assumes the Docker executor (the default umask 0000 lets the image's non-root user write in the project folder).
 
 variables:
-  # The engine image, pinned by digest. ci/gitlab_client.py ships from release v0.2.5 on (docs/engine-image.md,
-  # "Releases"): pin that release's digest. Verify it with cosign before you pin it.
+  # The engine image, pinned by digest. !! REPLACE THIS PIN BEFORE USE !! The digest below is v0.2.4, which has no
+  # ci/gitlab_client.py, so the gate job fails with "No such file" until you pin v0.2.5 or later
+  # (docs/engine-image.md, "Releases"). Verify the digest with cosign before you pin it.
   CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed
 
 workflow:
@@ -121,11 +130,11 @@ change-intel-gate:
       mkdir -p /tmp/ci
       git fetch -q --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
       git show "FETCH_HEAD:.change-intel/catalogue.toml" > /tmp/ci/catalogue.toml
-      # drop --note with a read_api token; drop the --check line without the change-intel-deps job
+      # drop the --check line without the change-intel-deps job. For a merge request note, add --note and give the
+      # token scope `api` (read "The token" in the header first)
       python /opt/change-intel/ci/gitlab_client.py gate --catalogue /tmp/ci/catalogue.toml --work change-intel-gate \
         --decide-job change-intel-decide \
-        --check change-intel-deps=change-intel-deps/dependencies.json \
-        --note
+        --check change-intel-deps=change-intel-deps/dependencies.json
   artifacts:
     when: always
     paths: [change-intel-gate/gate.md]
