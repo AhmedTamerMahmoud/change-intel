@@ -88,6 +88,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.6 | 7 Dec 2026 | d56a9ea | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4c0336b01af7f80c8e1dd1574522f46c7e3bfa62e59438ed286633cbefd9661e` |
 | v0.2.5 | 7 Dec 2026 | ba28f3c | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:8182fde2ca122863485a7c90b6a253a8f2d133b05fd88b8f020a1c8a68d3322e` |
 | v0.2.4 | 4 Dec 2026 | 228c261 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed` |
 | v0.2.3 | 3 Dec 2026 | bd5c51f | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:42e96bfe68eee716b87adb91649e42412381612cae8dd0f8a784b3d7782655a4` |
@@ -128,7 +129,11 @@ the nightly full scan of every catalogue job (`ci/client_nightly.py` + `github/c
 advisory-mode report from past runs, evidence for plan step 14.4 (`ci/advisory_report.py`, #90), the client's own model
 server (`CHANGE_INTEL_MODEL` / `_URL` in the example, #89) and the GitLab CI adapter (`ci/gitlab_client.py` +
 `gitlab/client-pipeline-example.yml`, #92). On v0.2.4 the comment job posts nothing, the nightly summary and the
-GitLab gate fail (no such script). The GitHub, nightly and GitLab examples pin it.
+GitLab gate fail (no such script). The examples pinned it until v0.2.6.
+
+v0.2.6: the nightly summary lists each finding of a SARIF job under its table: rule, level, `file:line`, message, at
+most 20 per job, escaped (`client_results.sarif_finding_list`, PR #95); on v0.2.5 it shows only the count. Nothing
+else changed. The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 
