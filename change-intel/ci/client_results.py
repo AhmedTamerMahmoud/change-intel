@@ -220,6 +220,35 @@ def sarif_findings(data: object) -> tuple[int | None, str | None]:
         return None, str(exc)
 
 
+def sarif_finding_list(path: str | Path, limit: int = 20) -> tuple[list[tuple[str, str, str, str]], int]:
+    """The findings sarif_findings counts, for a person to read: ([(rule, level, "file:line", message)], how many in
+    all). At most `limit` are listed; an unreadable file gives ([], 0) (the caller already reports why). The values
+    come from the scanner's file: escape them before showing them."""
+    raw, problem = _read(Path(path))
+    if problem:
+        return [], 0
+    try:
+        found = list(_real_results(json.loads(raw.decode("utf-8-sig"))))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return [], 0
+    out = []
+    for r, run in found[:limit]:
+        rule = r.get("ruleId")
+        if not isinstance(rule, str):
+            ref = r.get("rule")
+            rule = ref.get("id") if isinstance(ref, dict) and isinstance(ref.get("id"), str) else ""
+        level = r.get("level") if isinstance(r.get("level"), str) else ""
+        where = ""
+        for uri, start, _end in _physical_locations(r, run):
+            if uri:
+                where = _norm_uri(uri) + (f":{start}" if start else "")
+                break
+        msg = r.get("message")
+        text = msg.get("text") if isinstance(msg, dict) and isinstance(msg.get("text"), str) else ""
+        out.append((rule, level, where, text))
+    return out, len(found)
+
+
 def sarif_new_findings(data: object, changed: Changed) -> tuple[tuple[int, int] | None, str | None]:
     """(all findings, findings the change introduced)."""
     try:

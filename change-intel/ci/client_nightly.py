@@ -10,7 +10,9 @@ old finding, is seen within a day. ci/github/client-nightly-example.yml is the w
 
 One row per catalogue job. Fail closed, as the gate: a job that did not succeed (format "exit"), left no readable
 result, or whose result is not the file it wrote (its `result-sha256` output) fails; any finding fails, old or new,
-so a red nightly means "someone look". Exit 0 when every job passed, 1 otherwise.
+so a red nightly means "someone look". Under the table, each SARIF job with findings lists them (rule, level,
+file:line, message; at most 20 per job, all escaped), so nobody has to open the job's log to see what was found.
+Exit 0 when every job passed, 1 otherwise.
 """
 
 from __future__ import annotations
@@ -24,7 +26,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load, result_path  # noqa: E402
 from client_gate import result_untrusted  # noqa: E402
-from client_results import count_findings  # noqa: E402
+from client_results import count_findings, sarif_finding_list  # noqa: E402
+from render_comment import code, esc  # noqa: E402
+
+MAX_LISTED = 20  # findings listed per job
 
 ICON = {"passed": "✅", "findings": "⚠️", "error": "❌", "no result": "❌", "untrusted result": "❌"}
 
@@ -57,7 +62,17 @@ def evaluate(cat: ClientCatalogue, results_dir, needs: dict, require: bool = Fal
     return rows
 
 
-def render(cat: ClientCatalogue, rows: list[tuple]) -> str:
+def finding_details(cat: ClientCatalogue, results_dir, rows: list[tuple]) -> dict[str, tuple[list, int]]:
+    """For each SARIF job whose (trusted) result has findings: (findings listed, how many in all)."""
+    out = {}
+    for jid, _job, _kind, status, _shown, _ok in rows:
+        job = cat.jobs[jid]
+        if status == "findings" and job.format == "sarif":
+            out[jid] = sarif_finding_list(result_path(results_dir, job), MAX_LISTED)
+    return out
+
+
+def render(cat: ClientCatalogue, rows: list[tuple], details: dict | None = None) -> str:
     bad = [r for r in rows if not r[5]]
     lines = ["## change-intel nightly full scan (client jobs)", "",
              f"{len(rows)} jobs on the whole default branch, every finding counts: "
@@ -65,6 +80,20 @@ def render(cat: ClientCatalogue, rows: list[tuple]) -> str:
              "| | Job | Kind | Status | Findings / detail |", "|---|---|---|---|---|"]
     for _jid, job, kind, status, shown, _ok in sorted(rows, key=lambda r: (r[5], r[0])):
         lines.append(f"| {ICON.get(status, '❌')} | `{job}` | {kind} | {status} | {shown.replace('|', '/')} |")
+    for jid, (found, total) in sorted((details or {}).items()):
+        if not found:
+            continue
+        lines += ["", f"**{code(cat.jobs[jid].job)}**: {total} finding{'s' if total != 1 else ''}", ""]
+        for rule, level, where, text in found:
+            parts = [code(rule) if rule else "(no rule)"]
+            if level:
+                parts.append(esc(level, 20))
+            parts.append(esc(where, 200) if where else "(no location)")
+            if text:
+                parts.append(esc(text, 200))
+            lines.append("- " + " · ".join(parts))
+        if total > len(found):
+            lines.append(f"- … and {total - len(found)} more: the job's result file has them all")
     if cat.errors:
         lines += ["", *[f"- ❌ catalogue: {e}" for e in cat.errors]]
     return "\n".join(lines) + "\n"
@@ -85,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     except json.JSONDecodeError:
         needs = {}
     rows = evaluate(cat, args.results, needs if isinstance(needs, dict) else {}, args.require_fingerprints)
-    text = render(cat, rows)
+    text = render(cat, rows, finding_details(cat, args.results, rows))
     print(text)
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as f:
