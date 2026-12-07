@@ -851,6 +851,13 @@ every check green; `ci/tests` + `demo/tests` 645 passed on the combined `main`. 
 GitLab examples, the docs and the demo README. On v0.2.4 the comment job posts nothing and the nightly summary and GitLab gate
 fail. Not yet run on GitHub or GitLab: the comment, the doctor on the client demo, the nightly scan, the GitLab adapter.
 
+**Client demo rehearsed on local models (7 Dec, `Plan step: none (demo rehearsal)`, $0):** the 4 client demo changes through
+assess, decide, tests, Bandit, the dependency check, the gate and the comment on one PC (RTX 2060 6 GB) with Ollama, no
+OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat`) matched the paid pair on all 4 (06 critical),
+75-150 s per change; qwen3:8b (9-18 s) and gpt-oss:20b (63-126 s) rated 06 medium. The gate blocked 06 under every model (Bandit
++ dependency check). One pass, a smoke test, not a benchmark; the CI default is unchanged. Details:
+[docs/local-model-demo-trial.md](docs/local-model-demo-trial.md).
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
