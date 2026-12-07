@@ -189,3 +189,26 @@ def test_report_file(tmp_path):
     assert client_doctor.main(["--repo", REPO, "--report", str(rep)], api=fake(d)) == 1
     text = rep.read_text(encoding="utf-8")
     assert "1 problem(s) to fix" in text and "| ❌ | no-bypass |" in text
+
+
+def test_unknown_admin_binding_is_never_ok():
+    # the gate is required by branch protection, .../protection is not readable and the branch does not say whether
+    # admins are bound (no enforcement_level): "could not read", not "nobody can merge past the gate"
+    d = good()
+    del d[f"repos/{REPO}/branches/main"]["protection"]["required_status_checks"]["enforcement_level"]
+    findings, _ = client_doctor.run(fake(d, {f"repos/{REPO}/branches/main/protection": 404}), REPO)
+    assert levels(findings, "gate-required") == ["ok"]
+    assert levels(findings, "no-bypass") == ["warn"]
+    msg = next(f.message for f in findings if f.check == "no-bypass")
+    assert "administrators" in msg
+
+
+def test_codeowners_patterns():
+    covers = client_doctor.codeowners_covers
+    for text in ("* @s", "/** @s", "/.change-intel/ @s", ".change-intel @s", "/.change-intel/** @s"):
+        assert covers(text, ".change-intel/"), text
+    assert covers("/.github/ @s", ".github/workflows/")
+    for text in ("/.c @s", "/.change @s", "*.toml @s", "/.change-intel/catalogue.toml @s", "/.change-intel/",
+                 "* @s\n/.change-intel/", "/.change-in*/ @s"):
+        assert not covers(text, ".change-intel/"), text
+    assert covers("/.change-intel/\n* @s", ".change-intel/")         # the last matching line wins

@@ -157,6 +157,8 @@ def check_protection(api: Api, repo: str, branch: str) -> list[Finding]:
     unknown: list[str] = []
     if in_classic and classic_admins is False:
         bypass.append("branch protection does not include administrators (enforce_admins is off)")
+    elif in_classic and classic_admins is None:     # neither .../protection nor the branch said: never "ok"
+        unknown.append("whether branch protection includes administrators")
     for rid in sorted(ruleset_ids):
         st_s, rs = api(f"repos/{repo}/rulesets/{rid}")
         if st_s != 200 or not isinstance(rs, dict):
@@ -267,15 +269,26 @@ def check_workflows(workflows: dict[str, str], example: Path = EXAMPLE) -> list[
 
 
 def codeowners_covers(text: str, path: str) -> bool:
-    """Does any CODEOWNERS line with an owner match `path` (a folder, ending in /)? Simple patterns only."""
+    """Is folder `path` (ending in /) owned by someone? CODEOWNERS semantics for simple patterns: the last matching
+    line wins, and a matching line with no owner removes ownership. A pattern covers the folder when it is `*` / `**`
+    or names the folder or one of its parents (`/.github/`, `.github`, `/.github/workflows/**`); anything else (globs,
+    file patterns, a mere prefix such as `/.c`) is not counted, so this can under-report coverage, never over-report it."""
+    owned = False
     for line in text.splitlines():
         parts = line.split("#", 1)[0].split()
-        if len(parts) < 2:
+        if not parts:
             continue
         pat = parts[0]
-        if pat in ("*", "/*", "**") or path.startswith(pat.lstrip("/").rstrip("*")) and pat.strip("/*"):
-            return True
-    return False
+        folder = pat.lstrip("/")
+        for suffix in ("/**", "/*", "**"):
+            if folder.endswith(suffix):
+                folder = folder[: -len(suffix)]
+                break
+        folder = folder.rstrip("/")
+        if pat in ("*", "/*", "**", "/**") or (folder and not any(c in folder for c in "*?[")
+                                               and path.startswith(folder + "/")):
+            owned = len(parts) >= 2
+    return owned
 
 
 def check_codeowners(text: str | None, require_owner_review: bool | None) -> list[Finding]:
