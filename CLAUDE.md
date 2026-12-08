@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 7 Dec 2026.
+Last updated: 8 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -192,7 +192,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 7 Dec 2026)
+## 6. Status (history, newest at the end; last entry 8 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -867,6 +867,14 @@ GitHub; a red night (findings, a missing result) is covered by the local tests o
 count. The summary now lists each SARIF finding (rule, level, file:line, message; at most 20 per job, escaped; PR #95). Release
 **v0.2.6** (`main` d56a9ea): `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4c0336b01af7f80c8e1dd1574522f46c7e3bfa62e59438ed286633cbefd9661e`,
 signed (signature tag in the registry); pinned in the GitHub, nightly and GitLab examples, the docs and the demo README.
+**Client demo moved to v0.2.6 (8 Dec, `Plan step: none (demo)`):** both demo workflows re-pinned (demo `main` a1878cc, pushed
+directly; `security.yml` is the generator's v0.2.6 output, only the pin changed). Nightly on `main` (run 48009452134): nothing
+found. Nightly on a throwaway branch with the planted `eval()` (run 48009457355, branch deleted after): red, and the summary
+now lists the finding: `B307` · `nightly_probe.py:5` · Bandit's message (Bandit's SARIF gives no level). A missing or replaced
+result is still covered by the local tests only. Demo PR #5 re-run with an empty commit (run 48009494958): as on v0.2.5
+(critical, review required, pyyaml 5.3.1 reachable at `app.py:191`, no merge conflict; tests and Gitleaks pass, Bandit and OSV
+fail as intended; the PR comment updated in place); human-review waits; the v0.2.5 run was cancelled by the workflow's
+`cancel-in-progress`. One model assessment (decide).
 
 ## 7. Milestones
 
