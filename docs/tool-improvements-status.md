@@ -111,7 +111,7 @@ real GitLab instance**; no merge check and no `change-intel init` for GitLab yet
 | ~~Move the client demo to the new release; run the doctor on it~~ done 7 Dec: demo on v0.2.5; the doctor's first real run found 1 fail (admin bypass) and 4 warnings (one reviewer, self-review allowed, admins can skip the environment's reviewers, no CODEOWNERS), each checked against the GitHub API | owner of the demo repo | |
 | Fix what the doctor reported in the demo: a second reviewer in `security-review`, then `enforce_admins` | owner of the demo repo | turning on `enforce_admins` first would leave no one able to approve or override |
 | ~~Show the PR comment on the demo's PR #5 (do not merge #5)~~ done 7 Dec: run 47778411125, one comment updated in place (critical, review required, pyyaml reachable at `app.py:191`) | anyone | |
-| ~~First GitHub run of the nightly scan~~ done 7 Dec: installed in the demo (`security-nightly.yml`), run 47823613622 passed, 3 SARIF files trusted, nothing found (the clean case only) | anyone | |
+| ~~First GitHub run of the nightly scan~~ done 7 Dec: installed in the demo (`security-nightly.yml`), run 47823613622 passed, 3 SARIF files trusted, nothing found. The red case, a planted Bandit finding on a throwaway branch, ran too: run 47828795328 (v0.2.5, count only) and, after the demo moved to **v0.2.6** on 8 Dec, run 48009457355, whose summary lists the finding (`B307` · `nightly_probe.py:5` · message) | anyone | |
 | Try #89 against one real self-hosted model in advisory mode | when a client asks | not tested against a live vLLM / LM Studio server |
 | Run #92 on a GitLab.com test project in advisory mode (v0.2.5) | anyone with a GitLab account | tested only against a fake GitLab API |
 
