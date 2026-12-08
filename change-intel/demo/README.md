@@ -105,7 +105,7 @@ asks for review and gates. Live: `abdelrahman-eladwy/change-intel-client-demo` (
 
 ```bash
 python demo/setup_demo_repo.py ../../change-intel-client-demo --client \
-  --engine-image ghcr.io/ahmedtamermahmoud/change-intel@sha256:8182fde2ca122863485a7c90b6a253a8f2d133b05fd88b8f020a1c8a68d3322e   # v0.2.5
+  --engine-image ghcr.io/ahmedtamermahmoud/change-intel@sha256:4c0336b01af7f80c8e1dd1574522f46c7e3bfa62e59438ed286633cbefd9661e   # v0.2.6
 ```
 
 The client's jobs are `demo/client/jobs.yml` (the app's tests, Gitleaks, Bandit, OSV-Scanner, pinned), spliced into

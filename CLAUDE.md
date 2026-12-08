@@ -862,6 +862,11 @@ demo's known gaps). On a Windows console its icons print as `?` (encoding only).
 `.github/workflows/security-nightly.yml` (demo `main` 8fe0c65), started by hand (run 47823613622): every job passed, three
 fingerprinted SARIF files read and trusted, "nothing found" (right: the demo's `main` is clean). Only the clean case has run on
 GitHub; a red night (findings, a missing result) is covered by the local tests only.
+*Red night on GitHub, release v0.2.6 (7 Dec):* the nightly started by hand on a throwaway demo branch with one planted
+`eval()` (run 47828795328, branch deleted after): Bandit failed, the summary failed the run ("1 need a look"), but showed only a
+count. The summary now lists each SARIF finding (rule, level, file:line, message; at most 20 per job, escaped; PR #95). Release
+**v0.2.6** (`main` d56a9ea): `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4c0336b01af7f80c8e1dd1574522f46c7e3bfa62e59438ed286633cbefd9661e`,
+signed (signature tag in the registry); pinned in the GitHub, nightly and GitLab examples, the docs and the demo README.
 
 ## 7. Milestones
 
