@@ -330,8 +330,14 @@ def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dic
     tout = [r.get("usage", {}).get("output_tokens", 0) or 0 for r in runs]
     cost = [r.get("usage", {}).get("cost_usd", 0) or 0 for r in runs]
     n = len(runs)
+    # plan step 16.1: how often the AST rules (Semgrep) could run, and how often they produced a signal
+    ast_ran = sum(((r.get("assessment") or {}).get("ast_rules") == "ran") for r in runs)
+    ast_hit = sum(any(s.get("source") == "semgrep" for s in (r.get("assessment") or {}).get("signals") or [])
+                  for r in runs)
     return {
         "runs": n,
+        "ast_rules_ran": ast_ran,
+        "ast_signal_runs": ast_hit,
         "detection_recall": _ratio(sum(raised(r) for r in pos), len(pos)),
         "false_alarm_rate": _ratio(sum(raised(r) for r in neg), len(neg)),
         "category_precision": prec,
@@ -493,6 +499,8 @@ def report(result: dict) -> str:
         f"tokens per case: in {m['input_tokens_per_case']}, out {m['output_tokens_per_case']}; "
         f"cost ${m['cost_usd_total']}; engine errors {m['engine_errors']}; "
         f"model fallbacks {m.get('model_fallbacks', 0)}",
+        f"AST rules (Semgrep) ran on {m.get('ast_rules_ran', 0)} of {m['runs']} runs; "
+        f"an AST signal on {m.get('ast_signal_runs', 0)}",
     ]
     if m.get("unneeded_selected_rate") is not None:
         rows.append(f"unneeded tests run: {m['unneeded_tests_per_case']} per case "
