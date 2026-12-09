@@ -89,6 +89,7 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
   "signals": [ /* signal objects */ ],
   "explanation": "2-6 sentences, plain language, cites files/lines",
   "unconfirmed_areas": [ {"name": "data_access", "source": "model|path", "confidence": 0.6, "evidence": []} ],
+  "ast_rules": "ran",
   "tests": {
     "baseline": ["sast_semgrep", "sca_trivy", "secrets_gitleaks"],
     "added": [{"id": "authz_two_user_tests", "reason": "...", "categories": ["authorization"]}]
@@ -109,6 +110,8 @@ when a firm (non-hint) signal of `authentication`, `authorization` or `crypto_se
 `raised_by_firm_area`, and `check_invariants` asserts it. It only raises risk. Categories that only the model names (no signal behind them) are kept when the model's
 confidence is at least `agent.min_model_category_confidence` (default 0.8), or when the change is medium risk
 or more and it would otherwise have no category; signal categories are always kept.
+**Field `ast_rules` (9 Dec, optional, schema version stays 1):** whether the Semgrep (AST) rules in `rules/semgrep/` ran: `ran`, `off` (switched off in the config), `not installed`, `no repository checkout` (a `--diff` without `--repo`), `rules not found` or `failed`. When they did not run, only the path and content (text) rules set `deterministic_floor`; the client PR comment says so. Informational: it changes no risk, test or review.
+
 **Contract change (15 Nov, schema version stays 1): `unconfirmed_areas` and signal `hint`.**
 `categories` now means the areas the engine *asserts*; `unconfirmed_areas` (optional, written only when
 non-empty; `{name, source: "model"|"path", confidence, evidence}`) are areas checked as a precaution. They select

@@ -215,3 +215,18 @@ def test_post_step_finds_its_comment_without_sigpipe(tmp_path, job, ids, want):
     assert got[0] == want.split()[0]
     if want.startswith("PATCH"):
         assert got[1] == want.split()[1]
+
+
+def test_ast_rules_not_run_is_noted(tmp_path):
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "ast_rules": "not installed"})
+    text = run(tmp_path, a, needs, checks)
+    assert "The AST rules (Semgrep) did not run (not installed)" in text
+
+
+@pytest.mark.parametrize("state", ["ran", "off", None])
+def test_ast_rules_ran_or_off_adds_no_note(tmp_path, state):
+    fixture = load_fixture("none.json")
+    if state:
+        fixture["ast_rules"] = state
+    a, needs, checks = setup_run(tmp_path, fixture)
+    assert "AST rules" not in run(tmp_path, a, needs, checks)

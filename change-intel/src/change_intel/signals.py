@@ -55,16 +55,36 @@ def rule_signals(change: Change, rules_dir: Path) -> list[dict]:
     return [s for s in mod.scan(files, rules, source) if _valid(s)]
 
 
+def semgrep_skip(change: Change, rules_dir: Path) -> str | None:
+    """Why the Semgrep rules cannot run for this change, or None when they can."""
+    if not (rules_dir / "semgrep").is_dir():
+        return "semgrep rules not found"
+    if not shutil.which("semgrep"):
+        return "semgrep not installed"
+    if change.repo is None:
+        return "semgrep skipped (no repository checkout)"
+    return None
+
+
+def ast_rules_state(change: Change, rules_dir: Path, use_semgrep: bool, notes: list[str]) -> str:
+    """Whether the Semgrep (AST) rules ran, for the assessment's `ast_rules`: ran / off / not installed /
+    no repository checkout / rules not found / failed. `notes` are collect()'s notes (a failure is one of them)."""
+    if not use_semgrep:
+        return "off"
+    if any(n.startswith("semgrep failed") for n in notes):
+        return "failed"
+    skip = semgrep_skip(change, rules_dir)
+    if skip is None:
+        return "ran"
+    return "no repository checkout" if skip.startswith("semgrep skipped") else skip.removeprefix("semgrep ")
+
+
 def semgrep_signals(change: Change, rules_dir: Path, timeout: int = 300) -> tuple[list[dict], str | None]:
     """(signals, note). note explains a skip or an error; None when Semgrep ran."""
-    cfg = rules_dir / "semgrep"
-    exe = shutil.which("semgrep")
-    if not cfg.is_dir():
-        return [], "semgrep rules not found"
-    if not exe:
-        return [], "semgrep not installed"
-    if change.repo is None:
-        return [], "semgrep skipped (no repository checkout)"
+    skip = semgrep_skip(change, rules_dir)
+    if skip:
+        return [], skip
+    cfg, exe = rules_dir / "semgrep", shutil.which("semgrep")
     targets = [f for f in change.files if f.new_path and f.added_lines and not f.binary]
     if not targets:
         return [], None
