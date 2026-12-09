@@ -160,11 +160,13 @@ and map each result to a signal: `source: "semgrep"`, `id` = last dot-separated 
 `category` / `min_risk` = `extra.metadata.category` / `extra.metadata.min_risk`.
 Semgrep skips `tests/` paths by default, which is what we want here.
 
-### `ast_twins.toml`: text rules and AST rules together (plan step 16, proposed in PR #100)
+### `ast_twins.toml`: text rules and AST rules together (plan step 16, agreed 9 Dec)
 
 Pairs a content rule (text) with the Semgrep rules that match the same construct in real code
 (`semgrep/python-constructs.yml`, `semgrep/javascript-constructs.yml`, ids `sg-twin-*`, same category and
-`min_risk` as the text rule). For a paired text hit in a file:
+`min_risk` as the text rule). **Off by default** (`ast_pairing = false` in `config.toml`, team agreement 9 Dec):
+it never triggered on dev, so it waits for a measurement on new code; with it off the twins are ordinary AST signals
+and every text hit counts in full. With `ast_pairing = true`, for a paired text hit in a file:
 
 | AST twin | Result |
 |---|---|

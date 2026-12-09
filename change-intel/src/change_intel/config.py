@@ -124,6 +124,7 @@ class Settings:
     rules_dir: Path = RULES_DIR
     policy_file: Path = POLICY_FILE
     semgrep: bool = True              # run rules/semgrep on changed files when semgrep is installed
+    ast_pairing: bool = False         # plan step 16.2: a text hit its AST twin did not confirm stops setting the floor (off until measured on new code)
     ollama: OllamaSettings = field(default_factory=OllamaSettings)
     anthropic: AnthropicSettings = field(default_factory=AnthropicSettings)
     openrouter: OpenRouterSettings = field(default_factory=OpenRouterSettings)

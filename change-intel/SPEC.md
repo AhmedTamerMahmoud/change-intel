@@ -110,8 +110,8 @@ when a firm (non-hint) signal of `authentication`, `authorization` or `crypto_se
 `raised_by_firm_area`, and `check_invariants` asserts it. It only raises risk. Categories that only the model names (no signal behind them) are kept when the model's
 confidence is at least `agent.min_model_category_confidence` (default 0.8), or when the change is medium risk
 or more and it would otherwise have no category; signal categories are always kept.
-**Plan steps 16-17 (9 Dec, PROPOSED in PR #100, built on a draft branch; schema version stays 1):**
-- Signals may carry `ast_confirmed` (the id of the AST rule that confirms a paired text hit) or `ast_unconfirmed:
+**Plan steps 16-17 (agreed 9 Dec; schema version stays 1):**
+- Only with `ast_pairing = true` (off by default, agreed 9 Dec): signals may carry `ast_confirmed` (the id of the AST rule that confirms a paired text hit) or `ast_unconfirmed:
   true` (with `hint: true`): a paired text hit whose AST twin did not fire in a file Semgrep parsed cleanly
   (`rules/ast_twins.toml`, rules/README.md). `deterministic_floor` = the highest `min_risk` of the signals **except**
   `ast_unconfirmed` ones; such a signal still selects its tests and keeps its area as unconfirmed.

@@ -14,7 +14,7 @@ always read from the base branch, never from the pull request):
     review_risk      = "high"                    # at or above this risk a human must approve
     pentest          = "advise"                  # "advise" (default): the PR comment names manual-pentest hotspots;
                                                  # "require_signoff": a "required" pentest also requires the review
-                                                 # (plan step 17.4, proposed)
+                                                 # (plan step 17.4)
 
     [jobs.snyk]
     profile    = "snyk-open-source" # optional: defaults for format, categories, min_risk and triggers from the tool

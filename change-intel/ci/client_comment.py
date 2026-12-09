@@ -91,7 +91,7 @@ PENTEST_TITLE = {"required": "🎯 **Required**", "consider": "🔍 **Worth cons
 
 
 def render_pentest(mp) -> list[str]:
-    """The "Manual penetration test" section (plan step 17.2, proposed): advice only, from the assessment."""
+    """The "Manual penetration test" section (plan step 17.2): advice only, from the assessment."""
     if not isinstance(mp, dict) or mp.get("level") not in PENTEST_TITLE:
         return []
     out = ["### Manual penetration test", "",

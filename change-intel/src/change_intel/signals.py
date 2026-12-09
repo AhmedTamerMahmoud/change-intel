@@ -204,7 +204,8 @@ def pair_with_ast(signals: list[dict], ast: list[dict], parsed: set[str], twins:
             s["hint"] = True
 
 
-def collect(change: Change, rules_dir: Path, use_semgrep: bool = True) -> tuple[list[dict], list[str]]:
+def collect(change: Change, rules_dir: Path, use_semgrep: bool = True,
+            ast_pairing: bool = False) -> tuple[list[dict], list[str]]:
     """All signals for a change, plus notes about anything that could not run."""
     notes: list[str] = []
     try:
@@ -215,7 +216,7 @@ def collect(change: Change, rules_dir: Path, use_semgrep: bool = True) -> tuple[
     if use_semgrep:
         parsed: set[str] = set()
         sg, note = semgrep_signals(change, rules_dir, parsed=parsed)
-        if note is None:
+        if note is None and ast_pairing:              # plan step 16.2: off by default (agreed 9 Dec)
             pair_with_ast(signals, sg, parsed, load_twins(rules_dir))
         signals += sg
         if note and not note.startswith(("semgrep not installed", "semgrep skipped")):

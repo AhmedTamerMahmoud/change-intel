@@ -161,3 +161,28 @@ def test_test_files_are_not_given_to_semgrep(monkeypatch):
     diff = NEW_FILE.replace("app.py", "tests/test_app.py")
     signals.semgrep_signals(Change.from_text(diff), RULES)
     assert "cmd" not in seen                       # nothing left to scan
+
+
+def _pairing_calls(monkeypatch, **kw) -> list:
+    calls: list = []
+
+    def fake_semgrep(change, rules_dir, timeout=300, parsed=None):
+        if parsed is not None:
+            parsed.add("app.py")
+        return [], None
+
+    monkeypatch.setattr(signals, "semgrep_signals", fake_semgrep)
+    monkeypatch.setattr(signals, "pair_with_ast", lambda *a: calls.append(a))
+    signals.collect(Change.from_text(MODIFIED), RULES, True, **kw)
+    return calls
+
+
+def test_pairing_is_off_by_default(monkeypatch):
+    """Agreed 9 Dec: 16.2 ships off (`ast_pairing = false`) until measured on new code; text hits count in full."""
+    from change_intel.config import Settings
+    assert Settings().ast_pairing is False
+    assert _pairing_calls(monkeypatch) == []
+
+
+def test_pairing_runs_when_switched_on(monkeypatch):
+    assert len(_pairing_calls(monkeypatch, ast_pairing=True)) == 1
