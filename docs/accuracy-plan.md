@@ -241,6 +241,66 @@ risk ∪ model picks that exist in the catalogue. What is new is that each clien
 Budget: 14.1 $0, 14.2 $0 (replay of saved runs; one fresh pair run of about $1.5 only if the saved runs lack a field the
 replay needs), 14.3 about $0.5 (rules and the pair on 150 PRs). About $2 in all.
 
+## Step 16: Text rules and AST rules together (proposed 9 Dec by plan change, at Ahmed Tamer's request; NOT YET AGREED; about $3.5)
+
+(Step 15 is proposed separately in PR #78; steps 16 and 17 do not depend on it.)
+
+**Status:** proposed, not agreed. Nothing in this step may start before the team agrees.
+
+Why. The deterministic floor comes from two kinds of rules: text rules (40 path rules, 175 content rules: regular
+expressions over the diff) and 48 AST rules (`rules/semgrep/`, Semgrep). Today they are only added together, and the AST
+rules run only where Semgrep is installed and the changed files are on disk: not in the published image before PR #99, and
+**never in the benchmark** (its cases are patches without the files), so no number we have includes them. A text rule
+fires on a comment or a string as readily as on code; an AST rule cannot run on broken code, an unknown language, a
+non-code file or a diff alone. Used together, each covers the other's blind spot.
+
+The hard rule (rule 4) is unchanged: the model still only raises. 16.2 changes how the **deterministic** floor is set (an
+unconfirmed text hit may become a hint): that is why it is a plan step, and why detection is its first target.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 16.1 | **Make the AST rules measurable:** the benchmark gives Semgrep the head version of each changed file where it can (`benchmark/fetch_context.py` already fetches them for commit cases; for a planted case, files the patch adds whole); report per run `ast_rules` and the share of dev cases where the AST rules ran. Then rules only on dev, with and without the AST rules | coverage reported per kind; rules only with AST rules: detection not lower and false alarms not higher than without; the numbers are the reference for 16.2-16.3 | PR #99 (Semgrep in the image, field `ast_rules`) | Ahmed Tamer |
+| 16.2 | **Cooperation rule** (`signals.py` / `guard.py`): for a text rule paired with an AST rule (pairs listed in the rule files, decided before any run), both fire: confirmed (evidence gets the AST rule's function / data flow); only the AST rule fires: counts; only the text rule fires **and Semgrep parsed that file**: the text hit becomes a hint (keeps its tests, not the floor); Semgrep could not parse the file or did not run: the text hit counts in full. Unpaired rules unchanged | rules only on dev: false alarms down, detection not more than 1 point below 16.1; default pair, 3 passes, 0 fallbacks: none of the five measures more than 1 point worse than the current reference; guard 100% | 16.1 | Ahmed Tamer |
+| 16.3 | **Move code-behaviour rules to AST:** content rules about dangerous calls, removed checks and input reaching a sink get an AST twin (Python and JS / TS first), paired as in 16.2. Text-only rules (secrets, keys, URLs, comments, skipped tests) and all path rules stay text. Each new AST rule needs a test case in `rules/tests` | every paired text rule's dev hits are either confirmed by its twin or listed with a reason; rules only on dev: detection up or false alarms down against 16.2, the other measures not more than 1 point worse; same pair check as 16.2 | 16.2 | Ahmed Tamer (rules review: Abdelrahman Eladwy) |
+
+Budget: 16.1 $0 (rules only), 16.2 about $1.6 (one pair run, dev, 3 passes), 16.3 about $1.6. About $3.5 in all.
+
+## Step 17: Manual penetration-test hotspots (proposed 9 Dec by plan change, management's suggestion; NOT YET AGREED; about $4)
+
+**Status:** proposed, not agreed. Nothing in this step may start before the team agrees.
+
+Why. Management asked (meeting of early Dec) that the agent point out which parts of a change need a **manual**
+penetration test. Scanners and our added tests cannot judge business logic, multi-step flows or trust decisions; a
+pentester's time is scarce, so the agent should say *where* to look and *why*, on few PRs. The output is advice by default:
+it changes no risk, no test and no gate unless a client turns on sign-off (17.4).
+
+New output, in the assessment: `manual_pentest = {level: none | consider | required, reasons, hotspots: [{file, lines,
+function, area, why, what_to_try}]}`. Same rule as tests: the deterministic triage sets the minimum level; the model may
+raise the level and add hotspots, never lower or remove one, and every hotspot it adds must quote a changed line.
+
+**Labelling rule** (17.1; the triage of 17.2 implements it). *Required:* (1) authentication mechanics changed (login,
+password reset, MFA, session or token issue, OAuth / SAML / JWT verification); (2) authorization logic changed (roles,
+permissions, ownership checks, tenant boundaries, admin-only actions) where no automated access test covers it; (3) new
+attack surface that parses complex untrusted input (file upload, deserialization, XML / YAML, server-side URL fetch, shell
+commands, rendering user data in templates); (4) a business-critical flow (payments, prices, quantities, coupons, balances,
+approvals; the client names these paths in its catalogue, `critical_paths`); (5) custom cryptography or key handling;
+(6) a weakened control (`weakens_control`) at `high` or more. *Consider:* a new public endpoint returning sensitive data;
+CORS / CSP / security-header changes; new webhooks or third-party integrations; rate limiting removed; GraphQL schema
+changes. *None:* text, UI, docs and tests; refactors with no behaviour change; dependency bumps (the dependency check owns
+them); a hole an automated test already covers and checks (the two-user test on an IDOR).
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 17.1 | **Labels:** the rule above in `benchmark/README.md`; a `pentest` label (`level` and hotspot files) on every dev case, written before any engine run; `validate.py` requires it | every dev case labelled; reviewed by the benchmark lead | - | Ahmed Ibrahim |
+| 17.2 | **Deterministic triage:** `policy/pentest.toml` maps the rule to areas, change facts (`routes`, `checks.access`, `checks.path_guard`, uploads, deserialization), text and AST signals and the client's `critical_paths`; `guard.py` writes `manual_pentest`; the PR comments show a "Manual penetration test" section with the hotspots. New report lines: `required` recall and precision, share of harmless runs flagged | rules only on dev: report only (no target); the five existing measures exactly unchanged (it changes nothing else); guard 100% | 17.1; 16.2 (AST signals) | Ahmed Tamer |
+| 17.3 | **Model hotspots:** one optional field in the verdict (hotspots with quoted changed line, `what_to_try`), merged adds-only for a pair; one prompt paragraph with the rule | default pair, dev, 3 passes, 0 fallbacks: `required` recall ≥ 90%; `required` on at most 10% of harmless runs; the five existing measures not more than 1 point worse | 17.2 | Ahmed Tamer |
+| 17.4 | **Client option** (packaging): `pentest = "advise"` (default, comment only) or `"require_signoff"` (a pentest reviewer group approves in the existing human-review step, GitHub environment / GitLab approval rule) in the client catalogue; the gate reads it | tests for both modes on GitHub and GitLab; advise mode changes no gate result | 17.2 | Abdelrahman Eladwy |
+| 17.5 | **A fresh sealed set, `holdout5`:** advisories published after 23 Nov 2026 from projects in no split, selected by a rule fixed before any run (as 13.2), labelled with the plan's labels and `pentest` before any engine run | at least 40 cases, at least 10 harmless; no project in two splits | 17.1 | Ahmed Ibrahim |
+| 17.6 | Score `holdout5` once, rules only and the default pair, 3 passes, with the code after 16.3 and 17.3. A measurement only: nothing is tuned on it | the plan's targets and 17.3's pentest targets, reported for steps 16 and 17 together | 16.3, 17.3, 17.5 | Ahmed Ibrahim |
+
+Budget: 17.1, 17.2, 17.4, 17.5 $0; 17.3 about $3 (up to two pair runs); 17.6 about $0.6. About $4 in all; with step 16,
+about $7.5. Spending beyond that needs the team's OK (rule 5).
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
