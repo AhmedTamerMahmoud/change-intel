@@ -241,11 +241,15 @@ risk ∪ model picks that exist in the catalogue. What is new is that each clien
 Budget: 14.1 $0, 14.2 $0 (replay of saved runs; one fresh pair run of about $1.5 only if the saved runs lack a field the
 replay needs), 14.3 about $0.5 (rules and the pair on 150 PRs). About $2 in all.
 
-## Step 16: Text rules and AST rules together (proposed 9 Dec by plan change, at Ahmed Tamer's request; NOT YET AGREED; about $3.5)
+## Step 16: Text rules and AST rules together (proposed 9 Dec by plan change, at Ahmed Tamer's request; agreed by the team 9 Dec; about $3.5)
 
 (Step 15 is proposed separately in PR #78; steps 16 and 17 do not depend on it.)
 
-**Status:** proposed, not agreed. Nothing in this step may start before the team agrees.
+**Status:** agreed by the team on 9 Dec (reported by Ahmed Tamer). Change at agreement: the 16.2 cooperation rule ships
+**off by default** (`signals.ast_pairing = false`). On dev it never triggered (0 confirmed, 0 unconfirmed: dev's text hits are
+mostly on removed lines, which Semgrep cannot see), so its target "false alarms down" cannot be shown there, and it is the
+only part of this step that can lower a text rule's floor. It is switched on only after a measurement on new code shows
+the target. 16.1 and 16.3 (the AST rules add detection) are on.
 
 Why. The deterministic floor comes from two kinds of rules: text rules (40 path rules, 175 content rules: regular
 expressions over the diff) and 48 AST rules (`rules/semgrep/`, Semgrep). Today they are only added together, and the AST
@@ -265,9 +269,9 @@ unconfirmed text hit may become a hint): that is why it is a plan step, and why 
 
 Budget: 16.1 $0 (rules only), 16.2 about $1.6 (one pair run, dev, 3 passes), 16.3 about $1.6. About $3.5 in all.
 
-## Step 17: Manual penetration-test hotspots (proposed 9 Dec by plan change, management's suggestion; NOT YET AGREED; about $4)
+## Step 17: Manual penetration-test hotspots (proposed 9 Dec by plan change, management's suggestion; agreed by the team 9 Dec; about $4)
 
-**Status:** proposed, not agreed. Nothing in this step may start before the team agrees.
+**Status:** agreed by the team on 9 Dec (reported by Ahmed Tamer).
 
 Why. Management asked (meeting of early Dec) that the agent point out which parts of a change need a **manual**
 penetration test. Scanners and our added tests cannot judge business logic, multi-step flows or trust decisions; a
