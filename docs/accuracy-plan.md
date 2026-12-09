@@ -246,7 +246,7 @@ replay needs), 14.3 about $0.5 (rules and the pair on 150 PRs). About $2 in all.
 (Step 15 is proposed separately in PR #78; steps 16 and 17 do not depend on it.)
 
 **Status:** agreed by the team on 9 Dec (reported by Ahmed Tamer). Change at agreement: the 16.2 cooperation rule ships
-**off by default** (`signals.ast_pairing = false`). On dev it never triggered (0 confirmed, 0 unconfirmed: dev's text hits are
+**off by default** (setting `ast_pairing = false`). On dev it never triggered (0 confirmed, 0 unconfirmed: dev's text hits are
 mostly on removed lines, which Semgrep cannot see), so its target "false alarms down" cannot be shown there, and it is the
 only part of this step that can lower a text rule's floor. It is switched on only after a measurement on new code shows
 the target. 16.1 and 16.3 (the AST rules add detection) are on.
