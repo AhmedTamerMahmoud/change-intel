@@ -160,6 +160,24 @@ and map each result to a signal: `source: "semgrep"`, `id` = last dot-separated 
 `category` / `min_risk` = `extra.metadata.category` / `extra.metadata.min_risk`.
 Semgrep skips `tests/` paths by default, which is what we want here.
 
+### `ast_twins.toml`: text rules and AST rules together (plan step 16, proposed in PR #100)
+
+Pairs a content rule (text) with the Semgrep rules that match the same construct in real code
+(`semgrep/python-constructs.yml`, `semgrep/javascript-constructs.yml`, ids `sg-twin-*`, same category and
+`min_risk` as the text rule). For a paired text hit in a file:
+
+| AST twin | Result |
+|---|---|
+| fired in the same file | confirmed: the signal gets `ast_confirmed` (the twin's id); counts as before |
+| did not fire, and Semgrep parsed the file cleanly | `ast_unconfirmed` (and `hint`): keeps its tests and its area (as unconfirmed), but no longer sets the floor |
+| Semgrep did not run, or reported any error for the file, or a `.py` file does not parse with Python's own parser | unchanged: the text hit counts in full |
+
+An AST twin that fires where the text rule did not (an alias such as `from yaml import load`, a call split over
+lines) is a signal of its own and counts like any other. Only `on = "added"` rules can be paired (Semgrep reads the
+new file only). A twin must be at least as broad as its text rule in real code: a narrower twin would drop real
+hits. Semgrep recovers from syntax errors silently in some languages (seen for Python and JavaScript), so a clean
+scan is not proof of a clean parse; the Python check covers Python only.
+
 ## Design: how the rules avoid false alarms
 
 1. **Risk calibration.**

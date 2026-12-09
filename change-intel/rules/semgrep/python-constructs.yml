@@ -1,0 +1,78 @@
+# AST twins of text (content) rules (plan step 16.3, PROPOSED in PR #100). Each rule matches the same construct as
+# the text rule it is paired with in rules/ast_twins.toml, but in real code: not in a comment or a string, through
+# import aliases (`from yaml import load`) and across lines. Same category and min_risk as the text rule.
+# Not taint rules: they confirm the construct exists, not where its input comes from.
+rules:
+  - id: sg-twin-py-yaml-unsafe
+    languages: [python]
+    severity: WARNING
+    message: YAML loaded with a loader that can build arbitrary objects. Use yaml.safe_load.
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-502", twin_of: deser-python-yaml-unsafe}
+    patterns:
+      - pattern-either:
+          - pattern: yaml.load(...)
+          - pattern: yaml.load_all(...)
+          - pattern: yaml.unsafe_load(...)
+          - pattern: yaml.unsafe_load_all(...)
+          - pattern: yaml.full_load(...)
+          - pattern: yaml.full_load_all(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=yaml.BaseLoader, ...)
+      - pattern-not: yaml.load(..., Loader=SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=CSafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=BaseLoader, ...)
+      - pattern-not: yaml.load($X, yaml.SafeLoader)
+      - pattern-not: yaml.load($X, SafeLoader)
+      - pattern-not: yaml.load_all(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load_all(..., Loader=SafeLoader, ...)
+
+  - id: sg-twin-py-pickle
+    languages: [python]
+    severity: WARNING
+    message: Deserialization with pickle (or a relative) runs code from the data.
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-502", twin_of: deser-python-pickle}
+    pattern-either:
+      - patterns:
+          - pattern: $MOD.$FN(...)
+          - metavariable-regex: {metavariable: $MOD, regex: '^(pickle|cPickle|_pickle|dill|cloudpickle|jsonpickle|shelve)$'}
+          - metavariable-regex: {metavariable: $FN, regex: '^(load|loads|Unpickler|open|decode)$'}
+      - pattern: marshal.load(...)
+      - pattern: marshal.loads(...)
+
+  - id: sg-twin-py-shell-true
+    languages: [python]
+    severity: WARNING
+    message: A command runs through the shell (shell=True).
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-78", twin_of: cmd-python-shell-true}
+    pattern-either:
+      - pattern: $F(..., shell=True, ...)
+      - pattern: shell = True
+      - pattern: $O.shell = True
+      - pattern: '{..., "shell": True, ...}'
+
+  - id: sg-twin-py-os-system
+    languages: [python]
+    severity: WARNING
+    message: A shell command or a new process from os / commands / subprocess helpers / pty.
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-78", twin_of: cmd-python-os-system}
+    pattern-either:
+      - patterns:
+          - pattern: os.$FN(...)
+          - metavariable-regex: {metavariable: $FN, regex: '^(system|popen[234]?|spawnl\w*|spawnv\w*|execl\w*|execv\w*)$'}
+      - pattern: commands.getoutput(...)
+      - pattern: subprocess.getoutput(...)
+      - pattern: subprocess.getstatusoutput(...)
+      - pattern: pty.spawn(...)
+
+  - id: sg-twin-py-eval
+    languages: [python]
+    severity: WARNING
+    message: eval / exec / execfile runs code built at run time.
+    metadata: {category: input_handling, min_risk: medium, cwe: "CWE-95", twin_of: code-eval-python}
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: exec(...)
+          - pattern: execfile(...)
+      - pattern-not: eval("...")

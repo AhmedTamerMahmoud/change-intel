@@ -113,6 +113,9 @@ def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: l
         reasons.append("the assessment requires human review")
     if risk_rank(risk) >= risk_rank(cat.review_risk):
         reasons.append(f"risk {risk} is at or above the review level {cat.review_risk}")
+    mp = a.get("manual_pentest")
+    if cat.pentest == "require_signoff" and isinstance(mp, dict) and mp.get("level") == "required":
+        reasons.append("a manual penetration test is required: a pentester signs off in the review step")
     run = [b for b in cat.baseline if b in cat.jobs] + [j for j in cat.jobs if j not in cat.baseline]
     would = choose(cat, a, stands_in_for(cat)) if not problems else {j: "problems: every job" for j in run}
     return Decision(MODE, run, list(cat.baseline), risk, bool(reasons), reasons, problems, would)
