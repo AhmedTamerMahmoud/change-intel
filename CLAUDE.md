@@ -876,6 +876,13 @@ result is still covered by the local tests only. Demo PR #5 re-run with an empty
 fail as intended; the PR comment updated in place); human-review waits; the v0.2.5 run was cancelled by the workflow's
 `cancel-in-progress`. One model assessment (decide).
 
+**Client demo rehearsed on local models (7 Dec, `Plan step: none (demo rehearsal)`, $0):** the 4 client demo changes through
+assess, decide, tests, Bandit, the dependency check, the gate and the comment on one PC (RTX 2060 6 GB) with Ollama, no
+OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat`) matched the paid pair on all 4 (06 critical),
+75-150 s per change; qwen3:8b (9-18 s) and gpt-oss:20b (63-126 s) rated 06 medium. The gate blocked 06 under every model (Bandit
++ dependency check). One pass, a smoke test, not a benchmark; the CI default is unchanged. Details:
+[docs/local-model-demo-trial.md](docs/local-model-demo-trial.md).
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
