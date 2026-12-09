@@ -241,6 +241,35 @@ risk ∪ model picks that exist in the catalogue. What is new is that each clien
 Budget: 14.1 $0, 14.2 $0 (replay of saved runs; one fresh pair run of about $1.5 only if the saved runs lack a field the
 replay needs), 14.3 about $0.5 (rules and the pair on 150 PRs). About $2 in all.
 
+## Step 15: Automatic fixes proved in the client's CI (proposed 3 Dec by plan change; NOT YET AGREED; about $2)
+
+**Status:** proposed 3 Dec 2026 (drafted by Abdelrahman Eladwy's session at his request), from roadmap items F1 and F2
+([merge-and-dependency-roadmap.md](merge-and-dependency-roadmap.md), PR #74, not yet merged). **Nothing in this step may
+start until the team agrees** (rule 7). The roadmap's other logic items (M1-M5, D1, D2, F3) need their own steps later.
+
+Why. Today `depfix` and `mitigate` (step 4) install the project and run its tests **inside our container**, next to the
+model key: untrusted install scripts need a sandbox user (`CHANGE_INTEL_PROJECT_USER`, never yet run on GitHub), the
+image would need every language's toolchain, and only Python and Node can be fixed. In the client integration
+(management's 24 Nov decision, PR #50) the client's CI already builds and tests its own code. So: **we propose the
+change, the client's CI proves it.** That changes the fix logic (where the proof comes from, how a failure is retried),
+so it needs a step here.
+
+What stays: nothing is merged automatically (a person merges a draft PR); a fix that fails twice becomes a ticket for a
+person with both logs; the guard rule is untouched (fixes never lower a risk or remove a test); `reach` still decides
+which advisories are worth fixing.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 15.1 | **Propose, do not install:** `depfix` writes the upgrade (manifest + lockfile when the package manager can update it without running the project's scripts, e.g. `npm install --package-lock-only --ignore-scripts`, `uv lock`), with no install or test stage in our image; `mitigate` writes its call-site patch the same way. Output: a branch + patch + `fix.json` (what, why, which advisory, which checks must pass) | on the M3 depfix suite (13 real upgrades) and mitigation suite (5 PoC cases), 3 repeats: the same patches as today in at least 37/39 and 13/15 runs (today 39/39 and 15/15 with install-and-test); 0 project commands run in our container (checked by a test that fails on any subprocess outside git and the lock tool) | - | Abdelrahman Eladwy |
+| 15.2 | **The client's CI is the judge:** a draft PR (or a branch the client's CI picks up) runs the client's own build and tests, plus the PoC as one more test step for mitigations; its result comes back through the same fingerprinted hand-over as the gate (job output + artifact). Pass: the draft PR is marked verified. Fail: the failure log goes back to the model once (pair, F3 later), then a ticket. **The log is scrubbed before it reaches a hosted model** (tokens, keys, URLs with credentials, `.env` lines: the patterns of `rules/content.toml`'s secret rules), and capped | on the same suites with a simulated client CI (our existing test stages run as "the client's job", outside the engine): verified 37/39 depfix, 13/15 mitigation in two runs; every failed first attempt gets exactly one retry; 0 secrets in any log sent to a model (a planted token in a failing test's output never reaches the request) | 15.1 | Abdelrahman Eladwy |
+| 15.3 | **Least privilege for the write:** the job that pushes the fix branch / opens the draft PR is separate from the model job and holds the only write token (`contents: write`, `pull-requests: write`), never the model key; the model job holds the key and no write token | a workflow test (like `ci/tests`) that fails when one job holds both; documented in docs/decision-maker-integration.md | 15.2 | Abdelrahman Eladwy |
+| 15.4 | **Drop the sandbox user (F2):** once 15.1-15.3 meet their targets, remove `CHANGE_INTEL_PROJECT_USER` and the install / test stages from the nightly job; keep them only behind a flag for the old self-contained pipeline until the team retires it | nightly depfix / mitigate workflows run no project command; old pipeline's tests still pass | 15.1-15.3 | team |
+| 15.5 | **On GitHub:** one real draft fix PR in the client demo repository, proved by its own CI (tests + PoC for a mitigation) | a verified draft PR for the demo's PyYAML 5.3.1 (upgrade) and one failed-then-ticket case, both visible in the demo | 15.4 | Abdelrahman Eladwy |
+
+Measured on the M3 suites only (`live_suite/m3.py`), never on the benchmark holdouts; a miss found on the demo becomes a
+new M3 case from another project first. Budget: 15.1 about $0.5 (3 repeats of both suites with the pair), 15.2 about
+$1 (two runs with retries), 15.3-15.5 about $0.5. About $2 in all, within the remaining budget.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
