@@ -230,3 +230,19 @@ def test_ast_rules_ran_or_off_adds_no_note(tmp_path, state):
         fixture["ast_rules"] = state
     a, needs, checks = setup_run(tmp_path, fixture)
     assert "AST rules" not in run(tmp_path, a, needs, checks)
+
+
+def test_manual_pentest_section(tmp_path):
+    mp = {"level": "required", "reasons": [{"rule": "authz-logic", "level": "required", "why": "Authz changed."}],
+          "hotspots": [{"file": "shop/app.py", "lines": "43", "function": "get_order", "area": "authorization",
+                        "why": "w", "what_to_try": ["another user's order by id"], "rule": "authz-logic"}]}
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("high.json"), "manual_pentest": mp})
+    text = run(tmp_path, a, needs, checks)
+    assert "### Manual penetration test" in text and "🎯 **Required**" in text
+    assert "| shop/app.py:43 | `get_order` | authorization | another user's order by id |" in text
+
+
+def test_no_pentest_section_when_none(tmp_path):
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"),
+                                             "manual_pentest": {"level": "none", "reasons": [], "hotspots": []}})
+    assert "Manual penetration test" not in run(tmp_path, a, needs, checks)

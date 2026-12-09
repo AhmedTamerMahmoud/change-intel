@@ -110,6 +110,16 @@ when a firm (non-hint) signal of `authentication`, `authorization` or `crypto_se
 `raised_by_firm_area`, and `check_invariants` asserts it. It only raises risk. Categories that only the model names (no signal behind them) are kept when the model's
 confidence is at least `agent.min_model_category_confidence` (default 0.8), or when the change is medium risk
 or more and it would otherwise have no category; signal categories are always kept.
+**Plan steps 16-17 (9 Dec, PROPOSED in PR #100, built on a draft branch; schema version stays 1):**
+- Signals may carry `ast_confirmed` (the id of the AST rule that confirms a paired text hit) or `ast_unconfirmed:
+  true` (with `hint: true`): a paired text hit whose AST twin did not fire in a file Semgrep parsed cleanly
+  (`rules/ast_twins.toml`, rules/README.md). `deterministic_floor` = the highest `min_risk` of the signals **except**
+  `ast_unconfirmed` ones; such a signal still selects its tests and keeps its area as unconfirmed.
+- Optional field `manual_pentest` = `{level: none | consider | required, reasons: [{rule, level, why}], hotspots:
+  [{file, lines, function, area, why, what_to_try, rule}]}` from `policy/pentest.toml` (`src/change_intel/pentest.py`).
+  Advice only: it changes no risk, test or review. A client catalogue with `settings.pentest = "require_signoff"`
+  makes a `required` level require the human review (`ci/decide.py`).
+
 **Field `ast_rules` (9 Dec, optional, schema version stays 1):** whether the Semgrep (AST) rules in `rules/semgrep/` ran: `ran`, `off` (switched off in the config), `not installed`, `no repository checkout` (a `--diff` without `--repo`), `rules not found` or `failed`. When they did not run, only the path and content (text) rules set `deterministic_floor`; the client PR comment says so. Informational: it changes no risk, test or review.
 
 **Contract change (15 Nov, schema version stays 1): `unconfirmed_areas` and signal `hint`.**
