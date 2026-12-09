@@ -13,7 +13,7 @@ from .facts import extract as extract_facts
 from .guard import finalize
 from .llm import LLMError, PairProvider, Provider, provider_for
 from .policy import load_catalogue
-from .signals import collect
+from .signals import ast_rules_state, collect
 
 
 def assess_change(change: Change, model: str = "none", settings: Settings | None = None,
@@ -80,6 +80,7 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
                                        files_changed=len(change.files), facts=facts,
                                        min_model_confidence=s.agent.min_model_category_confidence)
+    assessment["ast_rules"] = ast_rules_state(change, s.rules_dir, s.semgrep, notes)
     meta["guard"] = guard_notes
     meta["model_verdict"] = verdict
     meta["seconds"] = round(time.monotonic() - t0, 2)

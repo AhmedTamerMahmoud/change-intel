@@ -1,6 +1,6 @@
 # change-intel engine as a container image: the target repository needs no copy of the engine.
 #
-#   docker build -t change-intel change-intel/                     # engine only (the default)
+#   docker build -t change-intel change-intel/                     # engine + Semgrep for its AST rules (default)
 #   docker build -t change-intel:full --target full change-intel/  # + the pinned scanners of ci/tools.lock.toml
 #
 #   docker run --rm -v "$PWD:/src" -w /src change-intel assess --repo . --base main --head HEAD --text
@@ -30,6 +30,17 @@ COPY policy ./policy
 COPY ci ./ci
 RUN uv sync --frozen --no-dev --extra anthropic
 
+# ------------------------------------------------------------------------------------------------ semgrep
+# Semgrep for the engine's AST rules (rules/semgrep/), at the version of ci/tools.lock.toml, in its own stage so a
+# source change does not reinstall it. Without Semgrep the engine skips those rules (assessment `ast_rules`).
+FROM ${PYTHON_IMAGE} AS semgrep
+COPY --from=uv /uv /usr/local/bin/
+ENV UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/opt/tools UV_PYTHON_DOWNLOADS=never
+COPY ci/install_tools.py ci/ci_common.py ci/tools.lock.toml /tmp/ci/
+RUN mkdir -p /opt/tools \
+ && python /tmp/ci/install_tools.py --dest /opt/tools semgrep \
+ && rm -rf /root/.cache /tmp/ci
+
 # ------------------------------------------------------------------------------------------------ engine
 FROM ${PYTHON_IMAGE} AS engine
 # git: diffs, merge-tree and worktrees; ca-certificates: model API, OSV, registries, GitHub
@@ -40,7 +51,9 @@ RUN apt-get update \
  && git config --system --add safe.directory '*' \
  && useradd --uid 10001 --home-dir /home/change-intel --create-home change-intel
 COPY --from=build /opt/change-intel /opt/change-intel
-ENV PATH=/opt/change-intel/.venv/bin:$PATH \
+COPY --from=semgrep /opt/uv-tools /opt/uv-tools
+COPY --from=semgrep /opt/tools /opt/tools
+ENV PATH=/opt/change-intel/.venv/bin:/opt/tools:$PATH \
     PYTHONUNBUFFERED=1 \
     CHANGE_INTEL_ENGINE_DIR=/opt/change-intel
 WORKDIR /opt/change-intel
@@ -57,11 +70,10 @@ COPY --from=uv /uv /usr/local/bin/
 ENV UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/opt/tools UV_PYTHON_DOWNLOADS=never
 RUN mkdir -p /opt/tools \
  && python ci/install_tools.py --dest /opt/tools \
-      gitleaks trivy osv-scanner hadolint kube-linter actionlint semgrep checkov bandit zizmor \
+      gitleaks trivy osv-scanner hadolint kube-linter actionlint checkov bandit zizmor \
  && rm -rf /root/.cache
-ENV PATH=/opt/tools:$PATH
 USER 10001
 
 # ------------------------------------------------------------------------------------------------ default
-# a plain `docker build` builds the last stage: keep it the slim engine
+# a plain `docker build` builds the last stage: keep it the engine (with Semgrep, without the other scanners)
 FROM engine AS default

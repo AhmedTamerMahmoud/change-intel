@@ -116,6 +116,10 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
         out += ["**Gate:** ⏳ waiting for the security jobs" + (" and a reviewer" if d.review_required else "")
                 + "; this comment is updated when it finishes.", ""]
 
+    ast = a.get("ast_rules")
+    if isinstance(ast, str) and ast not in ("ran", "off"):
+        out += ["> [!NOTE]", f"> The AST rules (Semgrep) did not run ({esc(ast, 60)}): only the text rules set "
+                "the minimum risk.", ""]
     if a.get("explanation"):
         out += ["### What this change does to security", "", esc_block(a.get("explanation"), 2000), ""]
     cats = [c for c in a.get("categories") or [] if isinstance(c, dict)]
