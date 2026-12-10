@@ -208,6 +208,38 @@ The report shows `unneeded tests run`: per case, the share of not-needed tests t
 runner-minutes (measured runtimes, `policy/measured_minutes.toml`). `score.py --rescore <results.json>` scores the
 assessments of an earlier run against today's labels without calling the engine.
 
+**pentest** (plan step 17.1; required on every dev case): does this change need a **manual** penetration test, and in which
+files? Written from the plan's rule, the patch and the other labels, never from engine output.
+
+```toml
+[labels.pentest]
+level = "required"              # none | consider | required
+rule = "R2"                     # the rule that decided it; not for none
+files = ["shop/orders.py"]      # where a tester should look (files of the patch); not for none
+note = "..."                    # optional: why, on a borderline case
+```
+
+| rule | level | the change |
+|---|---|---|
+| R1 | required | authentication mechanics: login, password reset, MFA, session or token issue, OAuth / SAML / JWT verification |
+| R2 | required | authorization logic (roles, permissions, ownership, tenants, admin-only) that no automated access test covers |
+| R3 | required | new attack surface parsing complex untrusted input: upload, deserialization, XML / YAML, server-side fetch, shell, rendering user data |
+| R4 | required | a business-critical flow: payments, prices, quantities, coupons, balances, approvals |
+| R5 | required | custom cryptography or key handling |
+| R6 | required | a weakened control, labelled `high` or `critical` |
+| C1 / C2 / C3 / C4 / C5 | consider | new public endpoint with sensitive data / CORS, CSP, security headers / new webhook or integration / rate limiting removed / GraphQL schema |
+
+`none`: text, UI, docs, tests; refactors; dependency bumps; a hole an automated test already covers. When several rules
+fit, the first one is recorded. How the rule is read (fixed before any case was labelled):
+
+- R1, R2 and R5 say "changed", so a fix counts as much as a hole. R3 counts new or reopened surface only: a fix of an
+  existing parser is `none`.
+- R4: the change alters how value moves or is calculated; showing a user their own balance does not.
+- R6 is taken literally in every area, including infrastructure and pipelines.
+- "Already covered" is only what the two-user test checks: one user reaching another's object, or a missing login check
+  on a web route. It wins over R2 and R6. Roles, tenants and permission systems are not covered.
+- C2 includes CSRF origin checks and download headers (`Content-Disposition`). C4 wins over R1 for a login rate limiter.
+
 **notes** — what the change does to security and why the label is what it is, in plain words.
 Say when a case is a reversed fix, when a patch was trimmed (tests/docs dropped to stay under 400
 lines) and what a decoy is designed to trip.

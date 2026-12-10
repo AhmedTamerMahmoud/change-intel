@@ -27,6 +27,8 @@ KINDS = ("cve_fix", "planted", "benign", "decoy")
 SPLITS = ("dev", "holdout", "holdout2", "holdout3", "holdout4")   # holdout2-4: sealed fresh sets of plan steps 7, 12, 13
 SEALED = ("holdout2", "holdout3", "holdout4")   # scored once each (--open-sealed); never part of "all"
 DIRECTIONS = ("fix", "introduce")
+PENTEST_LEVELS = ("none", "consider", "required")   # manual penetration test (plan step 17.1)
+PENTEST_RULES = {"required": ("R1", "R2", "R3", "R4", "R5", "R6"), "consider": ("C1", "C2", "C3", "C4", "C5")}
 
 MAX_CHANGED_LINES = 400
 HOLDOUT_RANGE = (0.20, 0.40)  # allowed holdout share, overall and per kind
@@ -71,6 +73,7 @@ class Case:
     direction: str | None = None
     extra: dict = field(default_factory=dict)
     not_needed_tests: list[str] | None = None   # tests the change clearly gives nothing to check (plan step 5.2)
+    pentest: dict | None = None   # {level, rule, files, note}: needs a manual penetration test? (plan step 17.1)
 
     @property
     def patch_path(self) -> Path:
@@ -102,6 +105,7 @@ def load_case(case_dir: Path) -> Case:
             title=data.get("title", ""), direction=data.get("direction"),
             not_needed_tests=(list(labels["not_needed_tests"]) if isinstance(labels.get("not_needed_tests"), list)
                               else labels.get("not_needed_tests")),
+            pentest=labels.get("pentest"),
             extra={k: v for k, v in data.items() if k not in {
                 "id", "kind", "split", "project", "source_url", "title", "direction", "labels"}},
         )

@@ -883,6 +883,10 @@ OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat
 + dependency check). One pass, a smoke test, not a benchmark; the CI default is unchanged. Details:
 [docs/local-model-demo-trial.md](docs/local-model-demo-trial.md).
 
+**Plan step 17.1, pentest labels (10 Dec, Ahmed Ibrahim's step; benchmark lead to review; $0):** every dev case (263) has a
+`[labels.pentest]` table (level, rule, files); guide in `benchmark/README.md`, required by `validate.py`. 94 required, 10
+consider, 159 none; required on 93 of 176 risky cases and 1 of 87 harmless. Open questions in the plan's progress log.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
