@@ -895,7 +895,7 @@ OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat
 
 ## 8. Next steps (in order, 21 Nov 2026; top of the list updated 3 Dec)
 
-**Now (5 Dec; handover: [docs/handover-2026-12-05.md](docs/handover-2026-12-05.md)):** roadmap (PR #74) items 1-2 (M6, D4,
+**Now (5 Dec; handover: [docs/handover-2026-12-05.md](docs/handover-2026-12-05.md)):** roadmap ([docs/merge-and-dependency-roadmap.md](docs/merge-and-dependency-roadmap.md), PR #74) items 1-2 (M6, D4,
 D3) are done; items 3-7 need plan steps. (1) The team agrees or changes **step 15** (PR #78, F1 + F2) and reviews the roadmap
 PR #74; (2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access
 test has no client stand-in (a client job for it needs a plan change); (3) Ahmed Ibrahim reviews the 14.1 tool profiles (if a
