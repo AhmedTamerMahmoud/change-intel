@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from benchlib import (  # noqa: E402
     CASES_DIR, CATEGORIES, DIRECTIONS, HOLDOUT_RANGE, ID_RE, KINDS, MAX_CHANGED_LINES, RISK_LEVELS, SPLITS,
-    CaseError, PatchError, case_dirs, changed_lines, known_test_ids, load_case, load_catalogue, parse_patch,
+    PENTEST_LEVELS, PENTEST_RULES, CaseError, PatchError, case_dirs, changed_lines, known_test_ids, load_case, load_catalogue, parse_patch,
     risk_rank,
 )
 
@@ -119,6 +119,7 @@ def validate_case(case_dir: Path, known_tests: set[str] | None = None) -> tuple[
             warnings.append(f"{name}: benign case lists categories {case.categories}")
 
     # patch
+    patch_files: set[str] | None = None
     if not case.patch_path.is_file():
         e(f"{name}: change.patch is missing")
     else:
@@ -133,12 +134,49 @@ def validate_case(case_dir: Path, known_tests: set[str] | None = None) -> tuple[
                 e(f"{name}: change.patch does not parse: {exc}")
             else:
                 n = changed_lines(files)
+                patch_files = {p for f in files for p in (f.old_path, f.new_path) if p}
                 info.update(files=len(files), changed_lines=n)
                 if n == 0:
                     e(f"{name}: change.patch changes no lines")
                 if n > MAX_CHANGED_LINES:
                     e(f"{name}: change.patch changes {n} lines (limit {MAX_CHANGED_LINES})")
+    errors += pentest_errors(case, patch_files)
     return errors, warnings, info
+
+
+def pentest_errors(case, patch_files: set[str] | None) -> list[str]:
+    """Plan step 17.1: every dev case says whether it needs a manual penetration test, by which rule and in which files
+    (benchmark/README.md). Other splits may carry the label; patch_files None = the patch did not parse."""
+    p, name = case.pentest, case.id
+    if p is None:
+        return [f"{name}: dev cases need a [labels.pentest] table (plan step 17.1)"] if case.split == "dev" else []
+    if not isinstance(p, dict):
+        return [f"{name}: labels.pentest must be a table"]
+    errors = []
+    unknown = sorted(set(p) - {"level", "rule", "files", "note"})
+    if unknown:
+        errors.append(f"{name}: pentest: unknown keys {unknown}")
+    level, files = p.get("level"), p.get("files", [])
+    if level not in PENTEST_LEVELS:
+        return errors + [f"{name}: pentest.level {level!r} not in {PENTEST_LEVELS}"]
+    if "note" in p and (not isinstance(p["note"], str) or not p["note"].strip()):
+        errors.append(f"{name}: pentest.note must be a non-empty string")
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        return errors + [f"{name}: pentest.files must be a list of strings"]
+    if level == "none":
+        if files or "rule" in p:
+            errors.append(f"{name}: pentest level none has no rule and no files")
+        return errors
+    if p.get("rule") not in PENTEST_RULES[level]:
+        errors.append(f"{name}: pentest.rule {p.get('rule')!r} is not a rule of level {level}: {PENTEST_RULES[level]}")
+    if not files:
+        errors.append(f"{name}: pentest level {level} needs at least one file")
+    if len(set(files)) != len(files):
+        errors.append(f"{name}: duplicate pentest.files")
+    missing = sorted(set(files) - patch_files) if patch_files is not None else []
+    if missing:
+        errors.append(f"{name}: pentest.files not in the patch: {missing}")
+    return errors
 
 
 def check_split(infos: list[dict], low: float = HOLDOUT_RANGE[0], high: float = HOLDOUT_RANGE[1]) -> list[str]:

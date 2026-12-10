@@ -914,6 +914,10 @@ image + `apt-get upgrade`: the 9 fixable Debian HIGH of v0.2.8 are gone; the ima
 CRITICAL not accepted in `change-intel/.trivyignore.yaml` (reason, owner, end date each; one entry: the `mcp` package Semgrep
 bundles, until 31 Jan 2027).
 
+**Plan step 17.1, pentest labels (10 Dec, Ahmed Ibrahim's step; benchmark lead to review; $0):** every dev case (263) has a
+`[labels.pentest]` table (level, rule, files); guide in `benchmark/README.md`, required by `validate.py`. 94 required, 10
+consider, 159 none; required on 93 of 176 risky cases and 1 of 87 harmless. Open questions in the plan's progress log.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |

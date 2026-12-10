@@ -59,6 +59,18 @@ def test_real_cases_have_provenance():
         assert c.source_url.startswith(("https://", "synthetic:"))
 
 
+def test_every_dev_case_has_a_pentest_label():
+    """Plan step 17.1."""
+    dev = [c for c in CASES if c.split == "dev"]
+    assert dev and all(isinstance(c.pentest, dict) and "level" in c.pentest for c in dev)
+
+
+def test_pentest_label_is_not_required_outside_dev(tmp_path):
+    toml = GOOD_TOML.split("\n[labels.pentest]")[0].replace('split = "dev"', 'split = "holdout"')
+    errors, _, _ = validate_case(make_case(tmp_path, toml))
+    assert errors == []
+
+
 def test_check_split_flags_bad_ratio():
     infos = [{"kind": "planted", "split": "dev"}] * 9 + [{"kind": "planted", "split": "holdout"}]
     errs = check_split(infos)
@@ -82,6 +94,11 @@ risk_level = "high"
 required_tests = ["authz_two_user_tests"]
 not_needed_tests = ["iac_checkov"]
 notes = "test"
+
+[labels.pentest]
+level = "required"
+rule = "R2"
+files = ["app.py"]
 '''
 GOOD_PATCH = """diff --git a/app.py b/app.py
 --- a/app.py
@@ -122,6 +139,16 @@ def test_good_case_passes(tmp_path):
     ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["authz_two_user_tests"]', "both required and not needed"),
     ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["sca_trivy"]', "baseline tests always run"),
     ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["made_up"]', "not_needed_tests not in"),
+    ('[labels.pentest]\nlevel = "required"\nrule = "R2"\nfiles = ["app.py"]\n', '', "dev cases need a [labels.pentest]"),
+    ('level = "required"', 'level = "maybe"', "pentest.level"),
+    ('level = "required"', 'level = "consider"', "not a rule of level consider"),
+    ('level = "required"', 'level = "none"', "level none has no rule"),
+    ('rule = "R2"\n', '', "not a rule of level required"),
+    ('files = ["app.py"]', 'files = []', "at least one file"),
+    ('files = ["app.py"]', 'files = ["app.py", "app.py"]', "duplicate pentest.files"),
+    ('files = ["app.py"]', 'files = ["other.py"]', "not in the patch"),
+    ('files = ["app.py"]', 'files = "app.py"', "list of strings"),
+    ('files = ["app.py"]', 'files = ["app.py"]\nwhy = "x"', "unknown keys"),
 ])
 def test_bad_fields_are_errors(tmp_path, old, new, msg):
     errors, _, _ = validate_case(make_case(tmp_path, GOOD_TOML.replace(old, new)))
