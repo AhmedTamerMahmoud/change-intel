@@ -24,8 +24,9 @@ CATEGORIES = (
 )
 RISK_LEVELS = ("none", "low", "medium", "high", "critical")
 KINDS = ("cve_fix", "planted", "benign", "decoy")
-SPLITS = ("dev", "holdout", "holdout2", "holdout3", "holdout4")   # holdout2-4: sealed fresh sets of plan steps 7, 12, 13
-SEALED = ("holdout2", "holdout3", "holdout4")   # scored once each (--open-sealed); never part of "all"
+SPLITS = ("dev", "holdout", "holdout2", "holdout3", "holdout4",
+          "holdout5")   # holdout2-5: sealed fresh sets of plan steps 7, 12, 13, 17
+SEALED = ("holdout2", "holdout3", "holdout4", "holdout5")   # scored once each (--open-sealed); never part of "all"
 DIRECTIONS = ("fix", "introduce")
 PENTEST_LEVELS = ("none", "consider", "required")   # manual penetration test (plan step 17.1)
 PENTEST_RULES = {"required": ("R1", "R2", "R3", "R4", "R5", "R6"), "consider": ("C1", "C2", "C3", "C4", "C5")}

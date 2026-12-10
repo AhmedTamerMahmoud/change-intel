@@ -1,0 +1,137 @@
+From 13d047bf1637e82926e6914aa3ca0f29a4c9704a
+Subject: Merge commit from fork
+
+diff --git a/src/Concerns/Persist.php b/src/Concerns/Persist.php
+index 483576d..9b8ab98 100644
+--- a/src/Concerns/Persist.php
++++ b/src/Concerns/Persist.php
+@@ -4,6 +4,7 @@ namespace PowerComponents\LivewirePowerGrid\Concerns;
+ 
+ use Exception;
+ use Illuminate\Support\Facades\{Cache, Cookie, Session};
++use PowerComponents\LivewirePowerGrid\DataSource\Support\Sql;
+ use PowerComponents\LivewirePowerGrid\PowerGridComponent;
+ use Psr\SimpleCache\InvalidArgumentException;
+ 
+@@ -99,7 +100,7 @@ trait Persist
+ 
+         if (in_array('sorting', $this->persist) && array_key_exists('sortField', $state)) {
+             $this->sortField = $state['sortField'];
+-            $this->sortDirection = $state['sortDirection'];
++            $this->sortDirection = Sql::sanitizeSortDirection($state['sortDirection'] ?? null);
+             $this->sortArray = $state['sortArray'];
+             $this->multiSort = $state['multiSort'];
+         }
+diff --git a/src/Concerns/Sorting.php b/src/Concerns/Sorting.php
+index 5784b75..ebdf023 100644
+--- a/src/Concerns/Sorting.php
++++ b/src/Concerns/Sorting.php
+@@ -4,6 +4,7 @@ namespace PowerComponents\LivewirePowerGrid\Concerns;
+ 
+ use Exception;
+ use PowerComponents\LivewirePowerGrid\Column;
++use PowerComponents\LivewirePowerGrid\DataSource\Support\Sql;
+ use stdClass;
+ 
+ trait Sorting
+@@ -27,7 +28,7 @@ trait Sorting
+             return;
+         }
+ 
+-        $this->sortDirection = $this->sortField === $field ? $this->reverseSort() : $direction;
++        $this->sortDirection = $this->sortField === $field ? $this->reverseSort() : Sql::sanitizeSortDirection($direction);
+ 
+         $this->sortField = $field;
+ 
+@@ -102,6 +103,8 @@ trait Sorting
+ 
+     public function updatedSortDirection(): void
+     {
++        $this->sortDirection = Sql::sanitizeSortDirection($this->sortDirection);
++
+         if ($this->hasLazyEnabled) {
+             data_set($this->setUp, 'lazy.items', 0);
+ 
+diff --git a/src/DataSource/Processors/Database/Pipelines/ColumnRawQueries.php b/src/DataSource/Processors/Database/Pipelines/ColumnRawQueries.php
+index 2886bd7..c606b4d 100644
+--- a/src/DataSource/Processors/Database/Pipelines/ColumnRawQueries.php
++++ b/src/DataSource/Processors/Database/Pipelines/ColumnRawQueries.php
+@@ -6,6 +6,7 @@ use Closure;
+ use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
+ use Illuminate\Database\Eloquent\Relations\MorphToMany;
+ use Illuminate\Database\Query\Builder as QueryBuilder;
++use PowerComponents\LivewirePowerGrid\DataSource\Support\Sql;
+ use PowerComponents\LivewirePowerGrid\PowerGridComponent;
+ 
+ class ColumnRawQueries
+@@ -62,6 +63,13 @@ class ColumnRawQueries
+         return preg_replace_callback('/\{(\w+)\}/', function ($matches) {
+             $property = trim($matches[1]);
+ 
++            // The sort direction is interpolated verbatim into a raw ORDER BY
++            // clause, so it must be restricted to an "asc"/"desc" allowlist to
++            // prevent SQL injection through the public sortDirection property.
++            if ($property === 'sortDirection') {
++                return Sql::sanitizeSortDirection($this->component->sortDirection);
++            }
++
+             return data_get($this->component, $property, '');
+         }, $sql);
+     }
+diff --git a/src/DataSource/Processors/Database/Pipelines/Sorting.php b/src/DataSource/Processors/Database/Pipelines/Sorting.php
+index 042f18d..11f32d3 100644
+--- a/src/DataSource/Processors/Database/Pipelines/Sorting.php
++++ b/src/DataSource/Processors/Database/Pipelines/Sorting.php
+@@ -6,6 +6,7 @@ use Closure;
+ use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
+ use Illuminate\Database\Eloquent\Relations\MorphToMany;
+ use Illuminate\Database\Query\Builder as QueryBuilder;
++use PowerComponents\LivewirePowerGrid\DataSource\Support\Sql;
+ use PowerComponents\LivewirePowerGrid\PowerGridComponent;
+ 
+ class Sorting
+@@ -31,6 +32,10 @@ class Sorting
+ 
+     private function applySingleSort(EloquentBuilder|MorphToMany|QueryBuilder $query, string $sortField, string $direction): void
+     {
++        // A sort callback may interpolate the direction into a raw ORDER BY
++        // (e.g. orderByRaw), so it must be restricted to "asc"/"desc" here.
++        $direction = Sql::sanitizeSortDirection($direction);
++
+         $sortCallback = $this->component->getSortCallback($sortField);
+ 
+         if ($sortCallback !== null) {
+@@ -45,6 +50,8 @@ class Sorting
+     private function applyMultipleSort(EloquentBuilder|MorphToMany|QueryBuilder $results): void
+     {
+         foreach ($this->component->sortArray as $sortField => $direction) {
++            $direction = Sql::sanitizeSortDirection($direction);
++
+             $sortCallback = $this->component->getSortCallback($sortField);
+ 
+             if ($sortCallback !== null) {
+diff --git a/src/DataSource/Support/Sql.php b/src/DataSource/Support/Sql.php
+index 241dc4b..5ee71d1 100644
+--- a/src/DataSource/Support/Sql.php
++++ b/src/DataSource/Support/Sql.php
+@@ -114,6 +114,20 @@ class Sql
+         return in_array($sortFieldType, self::$sortStringNumberTypes);
+     }
+ 
++    /**
++     * Restrict a sort direction to a strict "asc"/"desc" allowlist.
++     *
++     * The direction keyword is interpolated verbatim into raw ORDER BY clauses
++     * (it cannot be a bound parameter), so anything outside the allowlist must
++     * be normalized to prevent SQL injection. Defaults to "asc".
++     */
++    public static function sanitizeSortDirection(?string $direction): string
++    {
++        $direction = strtolower(trim((string) $direction));
++
++        return in_array($direction, ['asc', 'desc'], true) ? $direction : 'asc';
++    }
++
+     /**
+      * @throws Exception
+      */

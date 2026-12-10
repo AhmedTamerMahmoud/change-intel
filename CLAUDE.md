@@ -886,6 +886,9 @@ OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat
 **Plan step 17.1, pentest labels (10 Dec, Ahmed Ibrahim's step; benchmark lead to review; $0):** every dev case (263) has a
 `[labels.pentest]` table (level, rule, files); guide in `benchmark/README.md`, required by `validate.py`. 94 required, 10
 consider, 159 none; required on 93 of 176 risky cases and 1 of 87 harmless. Open questions in the plan's progress log.
+**Plan step 17.5, sealed `holdout5` (10 Dec, Ahmed Ibrahim's step; benchmark lead to review the labels; $0):** 56 cases from 28
+projects used nowhere else (28 fixes, 7 reversed, 21 harmless), advisories of 24 Nov - 9 Dec 2026, chosen by a rule fixed first
+(`benchmark/holdout5_selection.json`), labelled with `pentest`. **Never run the engine on it before step 17.6, which scores it once.**
 
 ## 7. Milestones
 

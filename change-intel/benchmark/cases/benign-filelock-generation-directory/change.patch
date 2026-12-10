@@ -1,0 +1,155 @@
+From efc648d23180069ee041a3c195ca27940d7b190c
+Subject: 🐛 fix(soft-rw): restore a missing generation directory (#1103)
+
+diff --git a/docs/changelog/1102.bugfix.rst b/docs/changelog/1102.bugfix.rst
+new file mode 100644
+index 0000000..e3604fb
+--- /dev/null
++++ b/docs/changelog/1102.bugfix.rst
+@@ -0,0 +1,2 @@
++``SoftReadWriteLock`` now recreates a missing generation directory while acquiring a read or write lock. Previously, a
++surviving holder record could make each retry skip directory creation until the acquisition timed out.
+diff --git a/docs/how-to.rst b/docs/how-to.rst
+index c9eda12..941f506 100644
+--- a/docs/how-to.rst
++++ b/docs/how-to.rst
+@@ -707,8 +707,9 @@ To recover, rename the whole ``<path>.rw`` directory aside, then delete it. Rena
+ A recursive delete on the live path can leave other participants reading a partial log. Wait until all holders finish
+ if possible. A holder that loses the tree learns of the loss through ``on_compromise`` at its next heartbeat.
+ 
+-The first snapshot in the new log has generation 1. A waiter may enter at a later generation. Reset the high-water
+-mark of any resource you fence with ``generation``.
++A waiter also recreates a missing ``gen/`` directory when it retries publication. The first snapshot in the new log has
++generation 1. A waiter may enter at a later generation. Reset the high-water mark of any resource you fence with
++``generation``.
+ 
+ .. warning::
+ 
+diff --git a/src/filelock/_soft_rw/_protocol.py b/src/filelock/_soft_rw/_protocol.py
+index 65645cc..c024f38 100644
+--- a/src/filelock/_soft_rw/_protocol.py
++++ b/src/filelock/_soft_rw/_protocol.py
+@@ -343,8 +343,9 @@ class GenerationLog:
+         try:
+             self._files.create(temporary, data, durable=generation)
+         except FileNotFoundError:
+-            # No gen/: the log was removed, or nobody has prepared it yet. Either way there is nothing to publish into
+-            # until a participant's prepare() creates it, and the caller re-reads whatever log exists by then.
++            # If only gen/ vanished, the holder record still exists and won't trigger directory creation on retry.
++            if generation:
++                self._files.prepare(str(self._directory.parent), force=True)
+             return False
+         try:
+             if not generation:
+diff --git a/tests/soft_rw/test_soft_rw_protocol.py b/tests/soft_rw/test_soft_rw_protocol.py
+index 0761be6..354fbc9 100644
+--- a/tests/soft_rw/test_soft_rw_protocol.py
++++ b/tests/soft_rw/test_soft_rw_protocol.py
+@@ -1137,6 +1137,23 @@ def test_a_failed_head_rename_keeps_the_commit(
+     ) == (True, _FIRST)
+ 
+ 
++@pytest.mark.requires_hard_links
++def test_missing_directory_while_staging_head_stays_removed(
++    lock_file: str, files: OsFiles, root: str, mocker: MockerFixture
++) -> None:
++    log = _committed(files, lock_file, root, [None])
++    create = files.create
++
++    def remove_before_head(path: str, data: bytes, *, durable: bool = False) -> tuple[int, int]:
++        if not durable:
++            Path(path).parent.rename(Path(root, "removed"))
++        return create(path, data, durable=durable)
++
++    mocker.patch.object(files, "create", autospec=True, side_effect=remove_before_head)
++    assert log.commit(Snapshot(generation=2, writer=_FIRST, readers=frozenset()))
++    assert not Path(root, "gen").exists()
++
++
+ @pytest.mark.requires_hard_links
+ def test_a_log_whose_epoch_was_never_written_runs_without_head(
+     lock_file: str, files: OsFiles, root: str, head: Path
+diff --git a/tests/soft_rw/test_soft_rw_sync.py b/tests/soft_rw/test_soft_rw_sync.py
+index 3023392..e8c21ed 100644
+--- a/tests/soft_rw/test_soft_rw_sync.py
++++ b/tests/soft_rw/test_soft_rw_sync.py
+@@ -43,7 +43,7 @@ if TYPE_CHECKING:
+     from contextlib import AbstractContextManager
+     from multiprocessing.synchronize import Event as EventType
+ 
+-    from pytest_mock import MockerFixture
++    from pytest_mock import MockerFixture, MockType
+ 
+ pytestmark: Final[pytest.MarkDecorator] = pytest.mark.requires_hard_links
+ 
+@@ -1510,6 +1510,70 @@ def _remove_log(lock_file: str) -> None:
+     shutil.rmtree(removed)
+ 
+ 
++@pytest.mark.parametrize("missing", ["tree", "gen", "temporary"])
++@pytest.mark.parametrize(
++    "hold",
++    [pytest.param(SoftReadWriteLock.read_lock, id="read"), pytest.param(SoftReadWriteLock.write_lock, id="write")],
++)
++def test_acquire_after_a_staged_snapshot_disappears(
++    lock_file: str,
++    lock: SoftReadWriteLock,
++    mocker: MockerFixture,
++    missing: str,
++    hold: Callable[[SoftReadWriteLock, float], AbstractContextManager[None]],
++) -> None:
++    removed = _remove_at_next_link(lock_file, missing, mocker)
++    with hold(lock, 2):
++        removed.assert_called_once()
++        assert not _writer_gets_in(lock_file)
++    assert _writer_gets_in(lock_file)
++
++
++def _remove_at_next_link(lock_file: str, missing: str, mocker: MockerFixture) -> MockType:
++    link = OsFiles.link
++
++    def remove_before_link(files: OsFiles, source: str, target: str) -> bool:
++        mocker.stop(interrupt)
++        if missing == "tree":
++            _remove_log(lock_file)
++        elif missing == "gen":
++            shutil.rmtree(Path(source).parent)
++        else:
++            Path(source).unlink()
++        return link(files, source, target)
++
++    interrupt = mocker.patch.object(OsFiles, "link", autospec=True, side_effect=remove_before_link)
++    return interrupt
++
++
++@pytest.mark.parametrize("missing", ["tree", "gen", "temporary"])
++def test_release_after_a_staged_snapshot_disappears(
++    lock_file: str, lock: SoftReadWriteLock, mocker: MockerFixture, missing: str
++) -> None:
++    lock.acquire_write(timeout=2)
++    removed = _remove_at_next_link(lock_file, missing, mocker)
++    lock.release()
++    removed.assert_called_once()
++    assert _writer_gets_in(lock_file)
++
++
++def test_missing_generation_directory_before_staging(
++    lock_file: str, lock: SoftReadWriteLock, mocker: MockerFixture
++) -> None:
++    create = OsFiles.create
++
++    def remove_before_create(files: OsFiles, path: str, data: bytes, *, durable: bool = False) -> tuple[int, int]:
++        if Path(path).name.startswith(".commit-"):
++            mocker.stop(interrupt)
++            shutil.rmtree(Path(path).parent)
++        return create(files, path, data, durable=durable)
++
++    interrupt = mocker.patch.object(OsFiles, "create", autospec=True, side_effect=remove_before_create)
++    with lock.write_lock(timeout=2):
++        assert not _writer_gets_in(lock_file)
++    assert _writer_gets_in(lock_file)
++
++
+ def test_a_contender_waiting_when_the_log_is_removed_starts_over(
+     lock_file: str, lock: SoftReadWriteLock, mocker: MockerFixture
+ ) -> None:
