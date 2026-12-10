@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 8 Dec 2026.
+Last updated: 9 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -192,7 +192,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 8 Dec 2026)
+## 6. Status (history, newest at the end; last entry 9 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -883,6 +883,20 @@ OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat
 + dependency check). One pass, a smoke test, not a benchmark; the CI default is unchanged. Details:
 [docs/local-model-demo-trial.md](docs/local-model-demo-trial.md).
 
+**AST rules in the image; steps 16-17 proposed and drafted (9 Dec, Ahmed Tamer's session; handover:
+[docs/handover-2026-12-09.md](docs/handover-2026-12-09.md)):** management asked for manual-pentest hotspots and for AST
+analysis next to the text rules. (1) **PR #99** (`Plan step: none (packaging)`): the published image had no Semgrep, so the 48
+AST rules were skipped in every client pipeline (v0.1.0-v0.2.6); Semgrep 1.183.0 now comes from its own build stage (image
+380 -> 814 MB; one new HIGH, CVE-2026-115563 in the `mcp` package Semgrep pins exactly in every release up to 1.188.0, unused
+by `semgrep scan`), and the assessment field `ast_rules` says whether they ran. (2) **PR #100** (`Plan step: none (plan
+change)`): proposes **step 16** (text + AST rules together) and **step 17** (manual pentest hotspots); **not yet agreed**.
+(3) **Draft PR #101**, stacked on #99, builds 16.1-16.3, 17.2 and 17.4 ahead of the agreement (do not merge before #100).
+Rules only, dev 263, local Semgrep: text rules 43.2 / 0.0 / 0.612 / 69.6 / 64.0; + AST rules identical (they ran on 206 of
+263 runs, a signal on 3); + six AST twins and pairing 43.8 / 0.0 / 0.616 / 69.6 / 64.0 (one more CVE fix caught: a pickle
+RCE). Pairing never triggered on dev: most text hits are on removed lines, which Semgrep cannot see, and dev already has 0%
+rules-only false alarms. Pentest triage, rules only: `required` on 42 of 176 risky and 1 of 87 harmless runs (no labels yet).
+No model run ($0). Files `benchmark/results/20261209-step16*`.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -905,6 +919,11 @@ image `sha-d665a677f9e5`. `main` has no required checks: never use `gh pr merge 
 **Added 7 Dec (v0.2.5):** ~~move the client demo to v0.2.5, run `ci/client_doctor.py` on it, show the PR comment on demo PR #5,
 first GitHub run of the nightly scan~~ done 7 Dec (section 6); still to do: fix what the doctor reported in the demo (a second
 reviewer in `security-review`, then `enforce_admins`), first run of the GitLab adapter on a GitLab.com test project (advisory mode).
+
+**Added 9 Dec (handover: [docs/handover-2026-12-09.md](docs/handover-2026-12-09.md)):** (1) the team agrees or changes
+steps 16-17 (PR #100); (2) review and merge PR #99 (Semgrep in the image), then a release (team lead's OK); (3) after the
+agreement: review draft PR #101, Ahmed Ibrahim labels `pentest` on dev (17.1), then 17.3 (model hotspots) and the paid pair
+runs (about $6), then the sealed `holdout5` (17.5-17.6).
 
 **The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
 binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is
