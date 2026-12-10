@@ -1,0 +1,17 @@
+From f3395da08783ec273d23bf69db96fce8c1f6665c
+Subject: fix(executions): reject executing a soft-deleted flow
+
+diff --git a/core/src/main/java/io/kestra/core/services/FlowService.java b/core/src/main/java/io/kestra/core/services/FlowService.java
+index e8263c5..435c014 100644
+--- a/core/src/main/java/io/kestra/core/services/FlowService.java
++++ b/core/src/main/java/io/kestra/core/services/FlowService.java
+@@ -616,7 +616,8 @@ public class FlowService {
+         }
+ 
+         Optional<Flow> optional = flowRepository.get().findByIdWithoutAcl(tenant, namespace, id, revision);
+-        if (optional.isEmpty()) {
++        // findByIdWithoutAcl is deleted-inclusive, so reject a resolved flow the same way as a nonexistent one.
++        if (optional.isEmpty() || optional.get().isDeleted()) {
+             throw new NoSuchElementException("Requested Flow is not found.");
+         }
+ 

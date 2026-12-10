@@ -1,0 +1,423 @@
+From 0e247793ee17f8461a5c542c4f904a628150d30b
+Subject: refactor(eio): pass transport options through constructors
+
+diff --git a/packages/engine.io/lib/server.ts b/packages/engine.io/lib/server.ts
+index 41a2e58..9272745 100644
+--- a/packages/engine.io/lib/server.ts
++++ b/packages/engine.io/lib/server.ts
+@@ -22,6 +22,7 @@ import { createPacketDecoderStream } from "engine.io-parser";
+ import type { EngineRequest, Transport } from "./transport";
+ import type { CookieSerializeOptions } from "./contrib/types.cookie";
+ import { objectFromEntries } from "./utils/objectFromEntries";
++import { ZlibOptions } from "node:zlib";
+ 
+ const debug = debugModule("engine");
+ 
+@@ -114,7 +115,7 @@ export interface ServerOptions {
+    * parameters of the http compression for the polling transports (see zlib api docs). Set to false to disable.
+    * @default true
+    */
+-  httpCompression?: boolean | object;
++  httpCompression?: false | (ZlibOptions & { threshold: number });
+   /**
+    * what WebSocket server implementation to use. Specified module must
+    * conform to the ws interface (see ws module api docs).
+@@ -482,12 +483,6 @@ export abstract class BaseServer extends EventEmitter {
+ 
+     try {
+       var transport = this.createTransport(transportName, req);
+-      if ("polling" === transportName) {
+-        transport.maxHttpBufferSize = this.opts.maxHttpBufferSize;
+-        transport.httpCompression = this.opts.httpCompression;
+-      } else if ("websocket" === transportName) {
+-        transport.perMessageDeflate = this.opts.perMessageDeflate;
+-      }
+     } catch (e) {
+       debug('error handshaking to transport "%s"', transportName);
+       this.emit("connection_error", {
+@@ -596,7 +591,7 @@ export abstract class BaseServer extends EventEmitter {
+     }
+ 
+     if (value.data === undefined) {
+-      const transport = new WebTransport(session, stream, reader);
++      const transport = new WebTransport(session, stream, reader, {});
+ 
+       // note: we cannot use "this.generateId()", because there is no "req" argument
+       const id = base64id.generateId();
+@@ -637,7 +632,7 @@ export abstract class BaseServer extends EventEmitter {
+     } else {
+       debug("upgrading existing transport");
+ 
+-      const transport = new WebTransport(session, stream, reader);
++      const transport = new WebTransport(session, stream, reader, {});
+       client._maybeUpgrade(transport);
+     }
+   }
+@@ -784,7 +779,11 @@ export class Server extends BaseServer {
+     req: IncomingMessage,
+   ): Transport {
+     // @ts-expect-error 'polling' is a plain function used as constructor
+-    return new transports[transportName](req);
++    return new transports[transportName](req, {
++      perMessageDeflate: this.opts.perMessageDeflate,
++      maxHttpBufferSize: this.opts.maxHttpBufferSize,
++      httpCompression: this.opts.httpCompression,
++    });
+   }
+ 
+   /**
+@@ -938,8 +937,6 @@ export class Server extends BaseServer {
+           req._query.transport as TransportName,
+           req,
+         );
+-        // @ts-expect-error this option is only for WebSocket impl
+-        transport.perMessageDeflate = this.opts.perMessageDeflate;
+         client._maybeUpgrade(transport);
+       }
+     } else {
+diff --git a/packages/engine.io/lib/transport.ts b/packages/engine.io/lib/transport.ts
+index 6d3b9cb..8d0aa1f 100644
+--- a/packages/engine.io/lib/transport.ts
++++ b/packages/engine.io/lib/transport.ts
+@@ -4,7 +4,8 @@ import * as parser_v3 from "./parser-v3/index";
+ import debugModule from "debug";
+ import type { IncomingMessage, ServerResponse } from "http";
+ import { Packet, RawData } from "engine.io-parser";
+-import type { WebSocket } from "ws";
++import type { PerMessageDeflateOptions, WebSocket } from "ws";
++import type { ZlibOptions } from "node:zlib";
+ 
+ const debug = debugModule("engine:transport");
+ 
+@@ -23,6 +24,12 @@ export type EngineRequest = IncomingMessage & {
+   };
+ };
+ 
++export interface TransportOptions {
++  perMessageDeflate?: PerMessageDeflateOptions;
++  maxHttpBufferSize?: number;
++  httpCompression?: false | (ZlibOptions & { threshold: number });
++}
++
+ export abstract class Transport extends EventEmitter {
+   /**
+    * The session ID.
+@@ -87,9 +94,13 @@ export abstract class Transport extends EventEmitter {
+   /**
+    * Transport constructor.
+    *
+-   * @param {EngineRequest} req
++   * @param {EngineRequest} req - initial HTTP request
++   * @param {TransportOptions} opts - options
+    */
+-  constructor(req: { _query: Record<string, string> }) {
++  constructor(
++    req: { _query: Record<string, string> },
++    protected readonly opts: TransportOptions = {},
++  ) {
+     super();
+     this.protocol = req._query.EIO === "4" ? 4 : 3; // 3rd revision by default
+     this.parser = this.protocol === 4 ? parser_v4 : parser_v3;
+diff --git a/packages/engine.io/lib/transports-uws/polling.ts b/packages/engine.io/lib/transports-uws/polling.ts
+index 0e272f3..3099465 100644
+--- a/packages/engine.io/lib/transports-uws/polling.ts
++++ b/packages/engine.io/lib/transports-uws/polling.ts
+@@ -14,25 +14,13 @@ const compressionMethods = {
+ };
+ 
+ export class Polling extends Transport {
+-  public maxHttpBufferSize: number;
+-  public httpCompression: any;
+-
+   private req: HttpRequest & { cleanup: () => void };
+   private res: HttpResponse;
+   private dataReq: HttpRequest;
+   private dataRes: HttpResponse;
+   private shouldClose: Function;
+ 
+-  private readonly closeTimeout: number;
+-
+-  /**
+-   * HTTP polling constructor.
+-   */
+-  constructor(req) {
+-    super(req);
+-
+-    this.closeTimeout = 30 * 1000;
+-  }
++  private readonly closeTimeout = 30 * 1000;
+ 
+   /**
+    * Transport name
+@@ -127,7 +115,7 @@ export class Polling extends Transport {
+       return;
+     }
+ 
+-    if (expectedContentLength > this.maxHttpBufferSize) {
++    if (expectedContentLength > this.opts.maxHttpBufferSize) {
+       this.onError("payload too large");
+       res.writeStatus("413 Payload Too Large").end();
+       return;
+@@ -326,13 +314,13 @@ export class Polling extends Transport {
+       callback();
+     };
+ 
+-    if (!this.httpCompression || !options.compress) {
++    if (!this.opts.httpCompression || !options.compress) {
+       respond(data);
+       return;
+     }
+ 
+     const len = isString ? Buffer.byteLength(data) : data.length;
+-    if (len < this.httpCompression.threshold) {
++    if (len < this.opts.httpCompression.threshold) {
+       respond(data);
+       return;
+     }
+@@ -367,7 +355,7 @@ export class Polling extends Transport {
+     const buffers = [];
+     let nread = 0;
+ 
+-    compressionMethods[encoding](this.httpCompression)
++    compressionMethods[encoding](this.opts.httpCompression)
+       .on("error", callback)
+       .on("data", function (chunk) {
+         buffers.push(chunk);
+diff --git a/packages/engine.io/lib/transports-uws/websocket.ts b/packages/engine.io/lib/transports-uws/websocket.ts
+index aa5e1c9..14c641d 100644
+--- a/packages/engine.io/lib/transports-uws/websocket.ts
++++ b/packages/engine.io/lib/transports-uws/websocket.ts
+@@ -4,20 +4,8 @@ import debugModule from "debug";
+ const debug = debugModule("engine:ws");
+ 
+ export class WebSocket extends Transport {
+-  protected perMessageDeflate: any;
+   private socket: any;
+ 
+-  /**
+-   * WebSocket transport
+-   *
+-   * @param req
+-   */
+-  constructor(req) {
+-    super(req);
+-    this.writable = false;
+-    this.perMessageDeflate = null;
+-  }
+-
+   /**
+    * Transport name
+    */
+@@ -48,8 +36,8 @@ export class WebSocket extends Transport {
+       const send = (data) => {
+         const isBinary = typeof data !== "string";
+         const compress =
+-          this.perMessageDeflate &&
+-          Buffer.byteLength(data) > this.perMessageDeflate.threshold;
++          this.opts.perMessageDeflate &&
++          Buffer.byteLength(data) > this.opts.perMessageDeflate.threshold;
+ 
+         debug('writing "%s"', data);
+         this.socket.send(data, isBinary, compress);
+diff --git a/packages/engine.io/lib/transports/index.ts b/packages/engine.io/lib/transports/index.ts
+index 47b3f17..eaa4bf0 100644
+--- a/packages/engine.io/lib/transports/index.ts
++++ b/packages/engine.io/lib/transports/index.ts
+@@ -2,7 +2,7 @@ import { Polling as XHR } from "./polling";
+ import { JSONP } from "./polling-jsonp";
+ import { WebSocket } from "./websocket";
+ import { WebTransport } from "./webtransport";
+-import type { EngineRequest } from "../transport";
++import type { EngineRequest, TransportOptions } from "../transport";
+ 
+ export default {
+   polling,
+@@ -13,11 +13,11 @@ export default {
+ /**
+  * Polling polymorphic constructor.
+  */
+-function polling(req: EngineRequest) {
++function polling(req: EngineRequest, opts: TransportOptions) {
+   if ("string" === typeof req._query.j) {
+-    return new JSONP(req);
++    return new JSONP(req, opts);
+   } else {
+-    return new XHR(req);
++    return new XHR(req, opts);
+   }
+ }
+ 
+diff --git a/packages/engine.io/lib/transports/polling-jsonp.ts b/packages/engine.io/lib/transports/polling-jsonp.ts
+index 0580600..4d5121d 100644
+--- a/packages/engine.io/lib/transports/polling-jsonp.ts
++++ b/packages/engine.io/lib/transports/polling-jsonp.ts
+@@ -1,6 +1,7 @@
+ import { Polling } from "./polling";
+ import * as qs from "querystring";
+ import type { RawData } from "engine.io-parser";
++import type { TransportOptions } from "../transport";
+ 
+ const rDoubleSlashes = /\\\\n/g;
+ const rSlashes = /(\\)?\\n/g;
+@@ -12,8 +13,8 @@ export class JSONP extends Polling {
+   /**
+    * JSON-P polling transport.
+    */
+-  constructor(req) {
+-    super(req);
++  constructor(req, opts: TransportOptions) {
++    super(req, opts);
+ 
+     this.head = "___eio[" + (req._query.j || "").replace(/[^0-9]/g, "") + "](";
+     this.foot = ");";
+diff --git a/packages/engine.io/lib/transports/polling.ts b/packages/engine.io/lib/transports/polling.ts
+index 38b30a5..29180b0 100644
+--- a/packages/engine.io/lib/transports/polling.ts
++++ b/packages/engine.io/lib/transports/polling.ts
+@@ -15,25 +15,13 @@ const compressionMethods = {
+ };
+ 
+ export class Polling extends Transport {
+-  public maxHttpBufferSize: number;
+-  public httpCompression: any;
+-
+   private req: EngineRequest;
+   private res: ServerResponse;
+   private dataReq: IncomingMessage;
+   private dataRes: ServerResponse;
+   private shouldClose: () => void;
+ 
+-  private readonly closeTimeout: number;
+-
+-  /**
+-   * HTTP polling constructor.
+-   */
+-  constructor(req) {
+-    super(req);
+-
+-    this.closeTimeout = 30 * 1000;
+-  }
++  private readonly closeTimeout = 30 * 1000;
+ 
+   /**
+    * Transport name
+@@ -149,7 +137,7 @@ export class Polling extends Transport {
+     const onData = (chunk) => {
+       contentLength += isBinary ? chunk.length : Buffer.byteLength(chunk);
+ 
+-      if (contentLength > this.maxHttpBufferSize) {
++      if (contentLength > this.opts.maxHttpBufferSize) {
+         exceededMaxHttpBufferSize = true;
+         res.writeHead(413).end();
+         cleanup();
+@@ -297,13 +285,13 @@ export class Polling extends Transport {
+       callback();
+     };
+ 
+-    if (!this.httpCompression || !options.compress) {
++    if (!this.opts.httpCompression || !options.compress) {
+       respond(data);
+       return;
+     }
+ 
+     const len = isString ? Buffer.byteLength(data) : data.length;
+-    if (len < this.httpCompression.threshold) {
++    if (len < this.opts.httpCompression.threshold) {
+       respond(data);
+       return;
+     }
+@@ -319,7 +307,7 @@ export class Polling extends Transport {
+     headers["Content-Encoding"] = encoding;
+     this.res.writeHead(200, this.headers(this.req, headers));
+ 
+-    const stream = compressionMethods[encoding](this.httpCompression);
++    const stream = compressionMethods[encoding](this.opts.httpCompression);
+ 
+     let isErrored = false;
+     let isDone = false;
+diff --git a/packages/engine.io/lib/transports/websocket.ts b/packages/engine.io/lib/transports/websocket.ts
+index ebc0553..5c0ca8e 100644
+--- a/packages/engine.io/lib/transports/websocket.ts
++++ b/packages/engine.io/lib/transports/websocket.ts
+@@ -1,21 +1,21 @@
+-import { EngineRequest, Transport } from "../transport";
++import { EngineRequest, Transport, TransportOptions } from "../transport";
+ import debugModule from "debug";
+ import type { Packet, RawData } from "engine.io-parser";
+-import type { PerMessageDeflateOptions, WebSocket as WsWebSocket } from "ws";
++import type { WebSocket as WsWebSocket } from "ws";
+ 
+ const debug = debugModule("engine:ws");
+ 
+ export class WebSocket extends Transport {
+-  perMessageDeflate?: boolean | PerMessageDeflateOptions;
+   private socket: WsWebSocket;
+ 
+   /**
+    * WebSocket transport
+    *
+    * @param {EngineRequest} req
++   * @param {TransportOptions} opts
+    */
+-  constructor(req: EngineRequest) {
+-    super(req);
++  constructor(req: EngineRequest, opts: TransportOptions) {
++    super(req, opts);
+     this.socket = req.websocket;
+     this.socket.on("message", (data, isBinary) => {
+       const message = isBinary ? data : data.toString();
+@@ -25,7 +25,6 @@ export class WebSocket extends Transport {
+     this.socket.once("close", this.onClose.bind(this));
+     this.socket.on("error", this.onError.bind(this));
+     this.writable = true;
+-    this.perMessageDeflate = null;
+   }
+ 
+   /**
+@@ -74,7 +73,7 @@ export class WebSocket extends Transport {
+    */
+   private _canSendPreEncodedFrame(packet: Packet) {
+     return (
+-      !this.perMessageDeflate &&
++      !this.opts.perMessageDeflate &&
+       // @ts-expect-error use of untyped member
+       typeof this.socket?._sender?.sendFrame === "function" &&
+       packet.options?.wsPreEncodedFrame !== undefined
+diff --git a/packages/engine.io/lib/transports/webtransport.ts b/packages/engine.io/lib/transports/webtransport.ts
+index f675e7c..9f3d87e 100644
+--- a/packages/engine.io/lib/transports/webtransport.ts
++++ b/packages/engine.io/lib/transports/webtransport.ts
+@@ -1,4 +1,4 @@
+-import { Transport } from "../transport";
++import { Transport, TransportOptions } from "../transport";
+ import debugModule from "debug";
+ import { createPacketEncoderStream } from "engine.io-parser";
+ 
+@@ -14,8 +14,9 @@ export class WebTransport extends Transport {
+     private readonly session,
+     stream,
+     reader,
++    opts: TransportOptions,
+   ) {
+-    super({ _query: { EIO: "4" } });
++    super({ _query: { EIO: "4" } }, opts);
+ 
+     const transformStream = createPacketEncoderStream();
+     transformStream.readable.pipeTo(stream.writable).catch(() => {
+diff --git a/packages/engine.io/lib/userver.ts b/packages/engine.io/lib/userver.ts
+index 4d15e2c..37cb96a 100644
+--- a/packages/engine.io/lib/userver.ts
++++ b/packages/engine.io/lib/userver.ts
+@@ -63,7 +63,11 @@ export class uServer extends BaseServer {
+   }
+ 
+   protected createTransport(transportName: string, req: EngineRequest) {
+-    return new transports[transportName](req);
++    return new transports[transportName](req, {
++      perMessageDeflate: this.opts.perMessageDeflate,
++      maxHttpBufferSize: this.opts.maxHttpBufferSize,
++      httpCompression: this.opts.httpCompression,
++    });
+   }
+ 
+   /**

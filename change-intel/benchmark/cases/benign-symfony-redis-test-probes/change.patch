@@ -1,0 +1,160 @@
+From 37a06c4f170db20c0598bd24b2fbadb8ccc0904b
+Subject: Revert "Give the Redis test probes an explicit connect timeout"
+
+diff --git a/src/Symfony/Bundle/FrameworkBundle/Tests/Functional/CachePoolsTest.php b/src/Symfony/Bundle/FrameworkBundle/Tests/Functional/CachePoolsTest.php
+index d9ea2a630d..23f4a116ef 100644
+--- a/src/Symfony/Bundle/FrameworkBundle/Tests/Functional/CachePoolsTest.php
++++ b/src/Symfony/Bundle/FrameworkBundle/Tests/Functional/CachePoolsTest.php
+@@ -119,7 +119,7 @@ class CachePoolsTest extends AbstractWebTestCase
+     private function skipIfRedisUnavailable()
+     {
+         try {
+-            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')));
+         } catch (\Exception $e) {
+             self::markTestSkipped($e->getMessage());
+         }
+diff --git a/src/Symfony/Component/Cache/Tests/Adapter/AbstractRedisAdapterTestCase.php b/src/Symfony/Component/Cache/Tests/Adapter/AbstractRedisAdapterTestCase.php
+index 2ba5d2157e..65104981fa 100644
+--- a/src/Symfony/Component/Cache/Tests/Adapter/AbstractRedisAdapterTestCase.php
++++ b/src/Symfony/Component/Cache/Tests/Adapter/AbstractRedisAdapterTestCase.php
+@@ -36,7 +36,7 @@ abstract class AbstractRedisAdapterTestCase extends AdapterTestCase
+             throw new SkippedTestSuiteError('Extension redis required.');
+         }
+         try {
+-            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')));
+         } catch (\Exception $e) {
+             throw new SkippedTestSuiteError(getenv('REDIS_HOST').': '.$e->getMessage());
+         }
+diff --git a/src/Symfony/Component/HttpFoundation/Tests/Session/Storage/Handler/AbstractRedisSessionHandlerTestCase.php b/src/Symfony/Component/HttpFoundation/Tests/Session/Storage/Handler/AbstractRedisSessionHandlerTestCase.php
+index 90b8fa68fc..0cf11c7de2 100644
+--- a/src/Symfony/Component/HttpFoundation/Tests/Session/Storage/Handler/AbstractRedisSessionHandlerTestCase.php
++++ b/src/Symfony/Component/HttpFoundation/Tests/Session/Storage/Handler/AbstractRedisSessionHandlerTestCase.php
+@@ -46,7 +46,7 @@ abstract class AbstractRedisSessionHandlerTestCase extends TestCase
+             self::markTestSkipped('Extension redis required.');
+         }
+         try {
+-            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')));
+         } catch (\Exception $e) {
+             self::markTestSkipped($e->getMessage());
+         }
+diff --git a/src/Symfony/Component/HttpFoundation/Tests/Session/Storage/Handler/RedisSessionHandlerTest.php b/src/Symfony/Component/HttpFoundation/Tests/Session/Storage/Handler/RedisSessionHandlerTest.php
+index 6db6459272..72beffa168 100644
+--- a/src/Symfony/Component/HttpFoundation/Tests/Session/Storage/Handler/RedisSessionHandlerTest.php
++++ b/src/Symfony/Component/HttpFoundation/Tests/Session/Storage/Handler/RedisSessionHandlerTest.php
+@@ -22,7 +22,7 @@ class RedisSessionHandlerTest extends AbstractRedisSessionHandlerTestCase
+     protected function createRedisClient(string $host): object
+     {
+         $client = new \Redis();
+-        $client->connect(...explode(':', $host) + [1 => 6379, 2 => 2]);
++        $client->connect(...explode(':', $host));
+ 
+         return $client;
+     }
+diff --git a/src/Symfony/Component/Lock/Tests/Store/RedisArrayStoreTest.php b/src/Symfony/Component/Lock/Tests/Store/RedisArrayStoreTest.php
+index 0571f75256..e3e3af3f14 100644
+--- a/src/Symfony/Component/Lock/Tests/Store/RedisArrayStoreTest.php
++++ b/src/Symfony/Component/Lock/Tests/Store/RedisArrayStoreTest.php
+@@ -28,7 +28,7 @@ class RedisArrayStoreTest extends AbstractRedisStoreTestCase
+             throw new SkippedTestSuiteError('The RedisArray class is required.');
+         }
+         try {
+-            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')));
+         } catch (\Exception $e) {
+             throw new SkippedTestSuiteError($e->getMessage());
+         }
+diff --git a/src/Symfony/Component/Lock/Tests/Store/RedisStoreTest.php b/src/Symfony/Component/Lock/Tests/Store/RedisStoreTest.php
+index db1d7c265e..a773570821 100644
+--- a/src/Symfony/Component/Lock/Tests/Store/RedisStoreTest.php
++++ b/src/Symfony/Component/Lock/Tests/Store/RedisStoreTest.php
+@@ -29,7 +29,7 @@ class RedisStoreTest extends AbstractRedisStoreTestCase
+     public static function setUpBeforeClass(): void
+     {
+         try {
+-            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')));
+         } catch (\Exception $e) {
+             throw new SkippedTestSuiteError($e->getMessage());
+         }
+@@ -41,7 +41,7 @@ class RedisStoreTest extends AbstractRedisStoreTestCase
+     protected function getRedisConnection(): object
+     {
+         $redis = new \Redis();
+-        $redis->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++        $redis->connect(...explode(':', getenv('REDIS_HOST')));
+ 
+         return $redis;
+     }
+diff --git a/src/Symfony/Component/Messenger/Bridge/Redis/Tests/Transport/RedisTransportFactoryTest.php b/src/Symfony/Component/Messenger/Bridge/Redis/Tests/Transport/RedisTransportFactoryTest.php
+index 927ef695de..d0006f2e3e 100644
+--- a/src/Symfony/Component/Messenger/Bridge/Redis/Tests/Transport/RedisTransportFactoryTest.php
++++ b/src/Symfony/Component/Messenger/Bridge/Redis/Tests/Transport/RedisTransportFactoryTest.php
+@@ -49,7 +49,7 @@ class RedisTransportFactoryTest extends TestCase
+     private function skipIfRedisUnavailable()
+     {
+         try {
+-            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')));
+         } catch (\Exception $e) {
+             self::markTestSkipped($e->getMessage());
+         }
+diff --git a/src/Symfony/Component/Semaphore/Tests/Store/RedisArrayStoreTest.php b/src/Symfony/Component/Semaphore/Tests/Store/RedisArrayStoreTest.php
+index ae496c62f1..5458b16d8e 100644
+--- a/src/Symfony/Component/Semaphore/Tests/Store/RedisArrayStoreTest.php
++++ b/src/Symfony/Component/Semaphore/Tests/Store/RedisArrayStoreTest.php
+@@ -26,7 +26,7 @@ class RedisArrayStoreTest extends AbstractRedisStoreTestCase
+             throw new SkippedTestSuiteError('The RedisArray class is required.');
+         }
+         try {
+-            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')));
+         } catch (\Exception $e) {
+             throw new SkippedTestSuiteError($e->getMessage());
+         }
+diff --git a/src/Symfony/Component/Semaphore/Tests/Store/RedisStoreTest.php b/src/Symfony/Component/Semaphore/Tests/Store/RedisStoreTest.php
+index b8424b84fa..ba6175687e 100644
+--- a/src/Symfony/Component/Semaphore/Tests/Store/RedisStoreTest.php
++++ b/src/Symfony/Component/Semaphore/Tests/Store/RedisStoreTest.php
+@@ -28,7 +28,7 @@ class RedisStoreTest extends AbstractRedisStoreTestCase
+     public static function setUpBeforeClass(): void
+     {
+         try {
+-            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++            (new \Redis())->connect(...explode(':', getenv('REDIS_HOST')));
+         } catch (\Exception $e) {
+             throw new SkippedTestSuiteError($e->getMessage());
+         }
+@@ -40,7 +40,7 @@ class RedisStoreTest extends AbstractRedisStoreTestCase
+     protected function getRedisConnection(): object
+     {
+         $redis = new \Redis();
+-        $redis->connect(...explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2]);
++        $redis->connect(...explode(':', getenv('REDIS_HOST')));
+ 
+         return $redis;
+     }
+diff --git a/src/Symfony/Component/VarDumper/Tests/Caster/RedisCasterTest.php b/src/Symfony/Component/VarDumper/Tests/Caster/RedisCasterTest.php
+index 1a1d0d593b..566de12a5e 100644
+--- a/src/Symfony/Component/VarDumper/Tests/Caster/RedisCasterTest.php
++++ b/src/Symfony/Component/VarDumper/Tests/Caster/RedisCasterTest.php
+@@ -40,7 +40,7 @@ EODUMP;
+ 
+     public function testConnected()
+     {
+-        $redisHost = explode(':', getenv('REDIS_HOST')) + [1 => 6379, 2 => 2];
++        $redisHost = explode(':', getenv('REDIS_HOST')) + [1 => 6379];
+         $redis = new \Redis();
+         try {
+             $redis->connect(...$redisHost);
+@@ -56,7 +56,7 @@ Redis {%A
+   auth: null
+   mode: ATOMIC
+   dbNum: 0
+-  timeout: 2.0
++  timeout: 0.0
+   lastError: null
+   persistentId: null
+   options: {
