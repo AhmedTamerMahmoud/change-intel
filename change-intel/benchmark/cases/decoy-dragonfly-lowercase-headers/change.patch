@@ -1,0 +1,399 @@
+From bf74075bd665a89724eff1977fa9646e7c3a327d
+Subject: downcased header keys as per HTTP2 standard
+
+diff --git a/dev/test.ru b/dev/test.ru
+index 35a12b1..d273b68 100644
+--- a/dev/test.ru
++++ b/dev/test.ru
+@@ -24,7 +24,7 @@ class App
+     end
+     [
+       200,
+-      {'Content-Type' => 'text/html'},
++      {'content-type' => 'text/html'},
+       [%(
+         <style>
+           form, input {
+diff --git a/lib/dragonfly/middleware.rb b/lib/dragonfly/middleware.rb
+index 3983ede..c05a9c2 100644
+--- a/lib/dragonfly/middleware.rb
++++ b/lib/dragonfly/middleware.rb
+@@ -10,7 +10,8 @@ module Dragonfly
+ 
+     def call(env)
+       response = Dragonfly.app(@dragonfly_app_name).call(env)
+-      if response[1]['X-Cascade'] == 'pass'
++      headers = response[1].transform_keys(&:downcase)
++      if headers['x-cascade'] == 'pass'
+         @app.call(env)
+       else
+         response
+diff --git a/lib/dragonfly/response.rb b/lib/dragonfly/response.rb
+index e6b51d1..a37fb83 100644
+--- a/lib/dragonfly/response.rb
++++ b/lib/dragonfly/response.rb
+@@ -26,10 +26,10 @@ module Dragonfly
+         end
+       rescue Job::Fetch::NotFound => e
+         Dragonfly.warn(e.message)
+-        [404, {"Content-Type" => "text/plain"}, ["Not found"]]
++        [404, {"content-type" => "text/plain"}, ["Not found"]]
+       rescue RuntimeError => e
+         Dragonfly.warn("caught error - #{e.message}")
+-        [500, {"Content-Type" => "text/plain"}, ["Internal Server Error"]]
++        [500, {"content-type" => "text/plain"}, ["Internal Server Error"]]
+       end
+       log_response(response)
+       response
+@@ -65,8 +65,8 @@ module Dragonfly
+ 
+     def method_not_allowed_headers
+       {
+-        'Content-Type' => 'text/plain',
+-        'Allow' => 'GET, HEAD'
++        'content-type' => 'text/plain',
++        'allow' => 'GET, HEAD'
+       }
+     end
+ 
+@@ -78,16 +78,16 @@ module Dragonfly
+ 
+     def standard_headers
+       {
+-        "Content-Type" => job.mime_type,
+-        "Content-Length" => job.size.to_s,
+-        "Content-Disposition" => filename_string
++        "content-type" => job.mime_type,
++        "content-length" => job.size.to_s,
++        "content-disposition" => filename_string
+       }
+     end
+ 
+     def cache_headers
+       {
+-        "Cache-Control" => "public, max-age=31536000", # (1 year)
+-        "ETag" => %("#{job.signature}")
++        "cache-control" => "public, max-age=31536000", # (1 year)
++        "etag" => %("#{job.signature}")
+       }
+     end
+ 
+diff --git a/lib/dragonfly/routed_endpoint.rb b/lib/dragonfly/routed_endpoint.rb
+index 4fd3aea..8090f63 100644
+--- a/lib/dragonfly/routed_endpoint.rb
++++ b/lib/dragonfly/routed_endpoint.rb
+@@ -45,7 +45,7 @@ module Dragonfly
+     end
+ 
+     def plain_response(status, message)
+-      [status, {"Content-Type" => "text/plain"}, [message]]
++      [status, {"content-type" => "text/plain"}, [message]]
+     end
+   end
+ end
+diff --git a/lib/dragonfly/server.rb b/lib/dragonfly/server.rb
+index b7514d6..0c069a3 100644
+--- a/lib/dragonfly/server.rb
++++ b/lib/dragonfly/server.rb
+@@ -59,18 +59,18 @@ module Dragonfly
+           response.to_response
+         end
+       else
+-        [404, {'Content-Type' => 'text/plain', 'X-Cascade' => 'pass'}, ['Not found']]
++        [404, {'content-type' => 'text/plain', 'x-cascade' => 'pass'}, ['Not found']]
+       end
+     rescue Job::NoSHAGiven => e
+-      [400, {"Content-Type" => 'text/plain'}, ["You need to give a SHA parameter"]]
++      [400, {"content-type" => 'text/plain'}, ["You need to give a SHA parameter"]]
+     rescue Job::IncorrectSHA => e
+-      [400, {"Content-Type" => 'text/plain'}, ["The SHA parameter you gave is incorrect"]]
++      [400, {"content-type" => 'text/plain'}, ["The SHA parameter you gave is incorrect"]]
+     rescue JobNotAllowed => e
+       Dragonfly.warn(e.message)
+-      [403, {"Content-Type" => 'text/plain'}, ["Forbidden"]]
++      [403, {"content-type" => 'text/plain'}, ["Forbidden"]]
+     rescue Serializer::BadString, Serializer::MaliciousString, Job::InvalidArray => e
+       Dragonfly.warn(e.message)
+-      [404, {'Content-Type' => 'text/plain'}, ['Not found']]
++      [404, {'content-type' => 'text/plain'}, ['Not found']]
+     end
+ 
+     def url_for(job, opts={})
+@@ -111,8 +111,8 @@ module Dragonfly
+             V
+       DRAGONFLY
+       [200, {
+-        'Content-Type' => 'text/plain',
+-        'Content-Size' => body.bytesize.to_s
++        'content-type' => 'text/plain',
++        'content-size' => body.bytesize.to_s
+         },
+         [body]
+       ]
+diff --git a/spec/dragonfly/job/fetch_url_spec.rb b/spec/dragonfly/job/fetch_url_spec.rb
+index b03c5e9..536dc92 100644
+--- a/spec/dragonfly/job/fetch_url_spec.rb
++++ b/spec/dragonfly/job/fetch_url_spec.rb
+@@ -21,7 +21,7 @@ describe Dragonfly::Job::FetchUrl do
+   end
+ 
+   it "should set the mime_type when returned by the request" do
+-    stub_request(:get, %r{http://thing\.com.*}).to_return(:body => '<ok />', :headers => {'Content-Type' => 'text/html'})
++    stub_request(:get, %r{http://thing\.com.*}).to_return(:body => '<ok />', :headers => {'content-type' => 'text/html'})
+     expect(job.fetch_url('http://place.com').mime_type).to eq('application/octet-stream')
+     expect(job.fetch_url('http://thing.com').mime_type).to eq('text/html')
+   end
+diff --git a/spec/dragonfly/job_endpoint_spec.rb b/spec/dragonfly/job_endpoint_spec.rb
+index 1c18b33..1cebc08 100644
+--- a/spec/dragonfly/job_endpoint_spec.rb
++++ b/spec/dragonfly/job_endpoint_spec.rb
+@@ -50,22 +50,22 @@ describe Dragonfly::JobEndpoint do
+   it "should return a correct response to a successful GET request" do
+     response = make_request(@job)
+     response.status.should == 200
+-    response['ETag'].should =~ /^"\w+"$/
+-    response['Cache-Control'].should == "public, max-age=31536000"
+-    response['Content-Type'].should == 'text/plain'
+-    response['Content-Length'].should == '6'
+-    response['Content-Disposition'].should == 'filename="gung.txt"'
++    response['etag'].should =~ /^"\w+"$/
++    response['cache-control'].should == "public, max-age=31536000"
++    response['content-type'].should == 'text/plain'
++    response['content-length'].should == '6'
++    response['content-disposition'].should == 'filename="gung.txt"'
+     response.body.should == 'GUNGLE'
+   end
+ 
+   it "should return the correct headers and no content to a successful HEAD request" do
+     response = make_request(@job, :method => :head)
+     response.status.should == 200
+-    response['ETag'].should =~ /^"\w+"$/
+-    response['Cache-Control'].should == "public, max-age=31536000"
+-    response['Content-Type'].should == 'text/plain'
+-    response['Content-Length'].should == '6'
+-    response['Content-Disposition'].should == 'filename="gung.txt"'
++    response['etag'].should =~ /^"\w+"$/
++    response['cache-control'].should == "public, max-age=31536000"
++    response['content-type'].should == 'text/plain'
++    response['content-length'].should == '6'
++    response['content-disposition'].should == 'filename="gung.txt"'
+     response.body.should == ''
+   end
+ 
+@@ -74,8 +74,8 @@ describe Dragonfly::JobEndpoint do
+     it "should return a 405 error for a #{method} request" do
+       response = make_request(@job, :method => method)
+       response.status.should == 405
+-      response['Allow'].should == "GET, HEAD"
+-      response['Content-Type'].should == 'text/plain'
++      response['allow'].should == "GET, HEAD"
++      response['content-type'].should == 'text/plain'
+       response.body.should == "method not allowed"
+     end
+ 
+@@ -102,12 +102,12 @@ describe Dragonfly::JobEndpoint do
+ 
+     it "doesn't encode utf8 characters" do
+       response = make_request(@job)
+-      response['Content-Disposition'].should == 'filename="güng.txt"'
++      response['content-disposition'].should == 'filename="güng.txt"'
+     end
+ 
+     it "does encode them if the request is from IE" do
+       response = make_request(@job, 'HTTP_USER_AGENT' => "Mozilla/5.0 (Windows; U; MSIE 7.0; Windows NT 6.0; el-GR)")
+-      response['Content-Disposition'].should == 'filename="g%C3%BCng.txt"'
++      response['content-disposition'].should == 'filename="g%C3%BCng.txt"'
+     end
+   end
+ 
+@@ -121,7 +121,7 @@ describe Dragonfly::JobEndpoint do
+   describe "ETag" do
+     it "should return an ETag" do
+       response = make_request(@job)
+-      response.headers['ETag'].should =~ /^"\w+"$/
++      response.headers['etag'].should =~ /^"\w+"$/
+     end
+ 
+     [
+@@ -134,8 +134,8 @@ describe Dragonfly::JobEndpoint do
+         @job.should_receive(:signature).at_least(:once).and_return('dingle')
+         response = make_request(@job, 'HTTP_IF_NONE_MATCH' => header)
+         response.status.should == 304
+-        response['ETag'].should == '"dingle"'
+-        response['Cache-Control'].should == "public, max-age=31536000"
++        response['etag'].should == '"dingle"'
++        response['cache-control'].should == "public, max-age=31536000"
+         response.body.should be_empty
+       end
+     end
+@@ -151,25 +151,25 @@ describe Dragonfly::JobEndpoint do
+       @app.configure{ response_header 'This-is', 'brill' }
+     end
+     it "should allow specifying custom headers" do
+-      make_request(@job).headers['This-is'].should == 'brill'
++      make_request(@job).headers['this-is'].should == 'brill'
+     end
+     it "should not interfere with other headers" do
+-      make_request(@job).headers['Content-Length'].should == '6'
++      make_request(@job).headers['content-length'].should == '6'
+     end
+     it "should allow overridding other headers" do
+-      @app.response_headers['Cache-Control'] = 'try me'
+-      make_request(@job).headers['Cache-Control'].should == 'try me'
++      @app.response_headers['cache-control'] = 'try me'
++      make_request(@job).headers['cache-control'].should == 'try me'
+     end
+     it "should allow giving a proc" do
+-      @app.response_headers['Cache-Control'] = proc{|job, request, headers|
+-        [job.basename.reverse.upcase, request['a'], headers['Cache-Control'].chars.first].join(',')
++      @app.response_headers['cache-control'] = proc{|job, request, headers|
++        [job.basename.reverse.upcase, request.params['a'], headers['cache-control'].chars.first].join(',')
+       }
+       response = make_request(@job, 'QUERY_STRING' => 'a=egg')
+-      response['Cache-Control'].should == 'GNUG,egg,p'
++      response['cache-control'].should == 'GNUG,egg,p'
+     end
+     it "should allow removing by setting to nil" do
+-      @app.response_headers['Cache-Control'] = nil
+-      make_request(@job).headers.should_not have_key('Cache-Control')
++      @app.response_headers['cache-control'] = nil
++      make_request(@job).headers.should_not have_key('cache-control')
+     end
+   end
+ 
+diff --git a/spec/dragonfly/middleware_spec.rb b/spec/dragonfly/middleware_spec.rb
+index a28b8ed..2788c7e 100644
+--- a/spec/dragonfly/middleware_spec.rb
++++ b/spec/dragonfly/middleware_spec.rb
+@@ -2,7 +2,7 @@ require 'spec_helper'
+ require 'rack'
+ 
+ def dummy_rack_app
+-  lambda{|env| [200, {"Content-Type" => "text/html"}, ["dummy_rack_app body"]] }
++  lambda{|env| [200, {"content-type" => "text/html"}, ["dummy_rack_app body"]] }
+ end
+ 
+ describe Dragonfly::Middleware do
+@@ -19,9 +19,18 @@ describe Dragonfly::Middleware do
+       end
+     end
+ 
+-    it "should pass through if the app returns X-Cascade: pass" do
++    it "should pass through if the app returns x-cascade: pass" do
+       Dragonfly.app.should_receive(:call).and_return(
+-        [404, {"Content-Type" => 'text/plain', 'X-Cascade' => 'pass'}, ['Not found']]
++        [404, {"content-type" => 'text/plain', 'x-cascade' => 'pass'}, ['Not found']]
++      )
++      response = make_request(@stack, '/media/hello.png?howare=you')
++      response.body.should == 'dummy_rack_app body'
++      response.status.should == 200
++    end
++
++    it "should still pass through using deprecated uppercase X-Cascade: pass" do
++      Dragonfly.app.should_receive(:call).and_return(
++        [404, {"content-type" => 'text/plain', 'X-Cascade' => 'pass'}, ['Not found']]
+       )
+       response = make_request(@stack, '/media/hello.png?howare=you')
+       response.body.should == 'dummy_rack_app body'
+@@ -30,7 +39,7 @@ describe Dragonfly::Middleware do
+ 
+     it "should return a 404 if the app returns a 404" do
+       Dragonfly.app.should_receive(:call).and_return(
+-        [404, {"Content-Type" => 'text/plain'}, ['Not found']]
++        [404, {"content-type" => 'text/plain'}, ['Not found']]
+       )
+       response = make_request(@stack, '/media/hello.png?howare=you')
+       response.status.should == 404
+@@ -38,7 +47,7 @@ describe Dragonfly::Middleware do
+ 
+     it "should return as per the dragonfly app if the app returns a 200" do
+       Dragonfly.app.should_receive(:call).and_return(
+-        [200, {"Content-Type" => 'text/plain'}, ['ABCD']]
++        [200, {"content-type" => 'text/plain'}, ['ABCD']]
+       )
+       response = make_request(@stack, '/media/hello.png?howare=you')
+       response.status.should == 200
+@@ -57,7 +66,7 @@ describe Dragonfly::Middleware do
+     it "should use the specified dragonfly app" do
+       Dragonfly.app.should_not_receive(:call)
+       Dragonfly.app(:images).should_receive(:call).and_return([
+-        200, {"Content-Type" => 'text/plain'}, ['booboo']
++        200, {"content-type" => 'text/plain'}, ['booboo']
+       ])
+       response = make_request(@stack, '/media/hello.png?howare=you')
+       response.body.should == 'booboo'
+diff --git a/spec/dragonfly/server_spec.rb b/spec/dragonfly/server_spec.rb
+index 62ffeec..7507fd2 100644
+--- a/spec/dragonfly/server_spec.rb
++++ b/spec/dragonfly/server_spec.rb
+@@ -81,7 +81,7 @@ describe Dragonfly::Server do
+           response.status.should == 404
+           response.body.should == 'Not found'
+           response.content_type.should == 'text/plain'
+-          response.headers['X-Cascade'].should == 'pass'
++          response.headers['x-cascade'].should == 'pass'
+         end
+       end
+ 
+@@ -90,7 +90,7 @@ describe Dragonfly::Server do
+         response.status.should == 404
+         response.body.should == 'Not found'
+         response.content_type.should == 'text/plain'
+-        response.headers['X-Cascade'].should be_nil
++        response.headers['x-cascade'].should be_nil
+       end
+ 
+       it "should return a 404 when the url isn't known at all" do
+@@ -98,7 +98,7 @@ describe Dragonfly::Server do
+         response.status.should == 404
+         response.body.should == 'Not found'
+         response.content_type.should == 'text/plain'
+-        response.headers['X-Cascade'].should == 'pass'
++        response.headers['x-cascade'].should == 'pass'
+       end
+ 
+       it "should return a 404 when the url is a well-encoded but bad array" do
+@@ -107,7 +107,7 @@ describe Dragonfly::Server do
+         response.status.should == 404
+         response.body.should == 'Not found'
+         response.content_type.should == 'text/plain'
+-        response.headers['X-Cascade'].should be_nil
++        response.headers['x-cascade'].should be_nil
+       end
+ 
+       it "should return a 403 Forbidden when someone uses fetch_url" do
+diff --git a/spec/functional/to_response_spec.rb b/spec/functional/to_response_spec.rb
+index 8e3d7bd..597a3fe 100644
+--- a/spec/functional/to_response_spec.rb
++++ b/spec/functional/to_response_spec.rb
+@@ -15,7 +15,7 @@ describe "getting rack response directly" do
+     response.should be_a(Array)
+     response.length.should == 3
+     response[0].should == 200
+-    response[1]['Content-Type'].should == 'application/octet-stream'
++    response[1]['content-type'].should == 'application/octet-stream'
+     response[2].data.should == 'bunheads'
+   end
+ 
+@@ -24,7 +24,7 @@ describe "getting rack response directly" do
+     response.should be_a(Array)
+     response.length.should == 3
+     response[0].should == 405
+-    response[1]['Content-Type'].should == 'text/plain'
++    response[1]['content-type'].should == 'text/plain'
+     response[2].should == ["method not allowed"]
+   end
+ 
+diff --git a/spec/functional/urls_spec.rb b/spec/functional/urls_spec.rb
+index c3fad65..49460a2 100644
+--- a/spec/functional/urls_spec.rb
++++ b/spec/functional/urls_spec.rb
+@@ -6,7 +6,7 @@ describe "urls" do
+     Dragonfly::Response.should_receive(:new).with(
+       satisfy{|job| job.to_a == array },
+       instance_of(Hash)
+-    ).and_return(double('response', :to_response => [200, {'Content-Type' => 'text/plain'}, ["OK"]]))
++    ).and_return(double('response', :to_response => [200, {'content-type' => 'text/plain'}, ["OK"]]))
+   end
+ 
+   let (:app) {
