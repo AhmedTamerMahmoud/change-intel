@@ -88,6 +88,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.7 | 10 Dec 2026 | 594d163 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:b1938590de5d0ee280f0c6444fd0ce3d6b858b807aaf914693a656e051dc2427` |
 | v0.2.6 | 7 Dec 2026 | d56a9ea | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4c0336b01af7f80c8e1dd1574522f46c7e3bfa62e59438ed286633cbefd9661e` |
 | v0.2.5 | 7 Dec 2026 | ba28f3c | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:8182fde2ca122863485a7c90b6a253a8f2d133b05fd88b8f020a1c8a68d3322e` |
 | v0.2.4 | 4 Dec 2026 | 228c261 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:92e45c9fa28c0ddc7e39803da75f0fd72e6d318fa9ae2acbdf781fd2f40415ed` |
@@ -133,7 +134,14 @@ GitLab gate fail (no such script). The examples pinned it until v0.2.6.
 
 v0.2.6: the nightly summary lists each finding of a SARIF job under its table: rule, level, `file:line`, message, at
 most 20 per job, escaped (`client_results.sarif_finding_list`, PR #95); on v0.2.5 it shows only the count. Nothing
-else changed. The GitHub, nightly and GitLab examples pin it.
+else changed. The examples pinned it until v0.2.7.
+
+v0.2.7: the image includes Semgrep 1.183.0, so the 48 AST rules (`rules/semgrep/`) run in client pipelines; v0.1.0 to
+v0.2.6 skipped them silently and only the text rules set the minimum risk (PR #99). New assessment field `ast_rules`
+(`ran` / `off` / `not installed` / ...; informational) and a PR-comment note when they did not run. Image about 814 MB
+uncompressed (was 380 MB). One more HIGH in the scan: CVE-2026-115563 in the `mcp` package Semgrep bundles for its MCP
+server, which `semgrep scan` never starts; accepted until a Semgrep release moves to `mcp` 1.30 or later. The GitHub,
+nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 
