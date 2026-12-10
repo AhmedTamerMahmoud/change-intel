@@ -72,7 +72,7 @@ pull request
   report (found and fixed in our own review, 3 Dec).
 - **Air-gapped clients:** the dependency check reads the client's mirrors and a signed offline advisory pack that we
   publish every week (PyPI + npm); without data the answer is `unknown` and a review, never "safe".
-- **Packaging:** image about 250 MB, non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.2.6** pinned by
+- **Packaging:** image about 250 MB, non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.2.7** pinned by
   digest. **Advisory mode:** every client job still runs until the team switches selection on (plan step 14.4).
 
 ## 3. Results
