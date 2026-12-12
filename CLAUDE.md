@@ -12,7 +12,7 @@ Last updated: 8 Dec 2026.
 >   benchmark or the merge / dependency / fix logic, name the plan step it belongs to. If it belongs to no step,
 >   or to a step whose dependencies are not done, stop and ask the user; do not start it on your own.
 > - Method: tune on `dev` only; the holdout is scored once per milestone (M3 and final both moved to 21 Nov by team agreement; no scoring left after that), never used for tuning;
->   3 repeats per model run; misses found in the live suite, M3 suite, feature pack or demo repo become new dev
+>   3 repeats per model run (a quick exploratory run may use 1 pass, marked as such; never for a decision, a reference or a holdout); misses found in the live suite, M3 suite, feature pack or demo repo become new dev
 >   cases from other projects before anything is changed.
 > - Record each finished item in the plan's progress log and in section 6.
 > - Changing the plan needs the whole team's agreement and its own PR that edits the plan first.
@@ -189,7 +189,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 | Guard invariant | 100% (hard fail) |
 
 **Method rules:** tune only on `dev`. Score `holdout` once per milestone, never tune on what it shows.
-Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
+Repeat model runs 3 times (exploratory runs may use 1 pass, marked `1 pass, exploratory`, never for a decision). Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
 ## 6. Status (history, newest at the end; last entry 8 Dec 2026)
