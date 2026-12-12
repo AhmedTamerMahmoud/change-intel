@@ -901,6 +901,12 @@ input (PR #107 plan, this branch code). **New dev reference, default pair, 3 pas
 higher. All earlier model numbers, holdouts included, were measured with the name shown. Rule change (PR #108): a quick exploratory
 run may use 1 pass; decisions, references and holdouts keep 3.
 
+**Release v0.2.8 (12 Dec, `Plan step: none (packaging)`):** `main` 8973e79,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:4a48e5fd7765d5dc5a78ff3f961a2ff2cb95a5c3d0281ff558a87f740460a3c3`, signed (signature tag in
+the registry); pinned in the GitHub, nightly and GitLab examples, the docs and the demo README. Holds steps 16-17, step 18 (no case id
+to the model), the 12 Dec review fixes, and no global git trust in the image (PR #111: run as the checkout's owner, or trust the one
+path; a GitLab pipeline copied before 12 Dec needs the new `before_script` line). Publishing now only from `main` and `v*` tags.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
