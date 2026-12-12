@@ -177,7 +177,7 @@ def settings(tmp_path, monkeypatch):
     s.policy_file = tmp_path / "no-policy.toml"
     s.semgrep = False
     monkeypatch.setattr(eng, "load_catalogue", lambda p: catalogue())
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([dict(SIG_AUTHZ)], []))
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([dict(SIG_AUTHZ)], []))
     return s
 
 
@@ -516,8 +516,8 @@ def test_package_api_shape(tmp_path):
     assert a["change_id"] == "case-1"
     assert set(a) == {"schema", "change_id", "security_relevant", "risk_level", "deterministic_floor",
                       "categories", "signals", "explanation", "tests", "human_review", "model", "errors", "facts",
-                      "ast_rules"}
-    assert a["ast_rules"] == "off"
+                      "ast_rules", "manual_pentest"}
+    assert a["ast_rules"] == "off" and a["manual_pentest"]["level"] in ("none", "consider", "required")
     assert "usage" in meta
 
 
@@ -790,7 +790,7 @@ BENIGN_PATCH = """diff --git a/shop/report.py b/shop/report.py
 @pytest.fixture
 def no_signals(settings, monkeypatch):
     """Like `settings`, but the rules find nothing: only the model can raise the risk."""
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([], []))
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([], []))
     return settings
 
 
@@ -833,7 +833,7 @@ def test_no_second_look_when_rules_or_model_risk_already_say_medium(no_signals, 
     a, _ = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", settings, provider=fake)
     assert a["risk_level"] == "medium" and len(fake.requests) == 1
     settings.agent.confirm_fix_label = True
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([dict(SIG_AUTHZ)], []))   # the floor decides
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([dict(SIG_AUTHZ)], []))   # the floor decides
     fake = _direct([{"text": _fix_verdict()}])
     a, _ = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
     assert len(fake.requests) == 1 and risk_rank(a["risk_level"]) >= risk_rank("high")

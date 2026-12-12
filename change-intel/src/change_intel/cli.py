@@ -19,7 +19,7 @@ from . import __version__
 from .change import Change
 from .config import ConfigError, load_settings, risk_rank
 from .engine import assess_change
-from .llm import LLMError, provider_for
+from .llm import LLMError, PairProvider, provider_for
 
 
 def render_summary(a: dict, meta: dict) -> str:
@@ -117,9 +117,23 @@ def cmd_check(args) -> int:
         if p is None:
             print("model none: rules only, nothing to check")
             return 0
-        r = p.chat("Reply with just: OK", [{"role": "user", "content": "ping"}], [])
-        print(f"{p.name}: {r.text[:40]!r} ({r.usage})")
-        return 0
+        members = getattr(p, "members", None)
+        if not members:
+            r = p.chat("Reply with just: OK", [{"role": "user", "content": "ping"}], [])
+            print(f"{p.name}: {r.text[:40]!r} ({r.usage})")
+            return 0
+        failed = 0                                   # a pair: ask every member, not only the first
+        for i in range(len(members)):
+            PairProvider.member(i)
+            try:
+                r = p.chat("Reply with just: OK", [{"role": "user", "content": "ping"}], [])
+                print(f"{p.member_name(i)}: {r.text[:40]!r} ({r.usage})")
+            except LLMError as exc:
+                failed += 1
+                print(f"{p.member_name(i)}: error: {exc}", file=sys.stderr)
+            finally:
+                PairProvider.member(None)
+        return 1 if failed else 0
     except LLMError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

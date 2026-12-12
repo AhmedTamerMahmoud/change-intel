@@ -12,6 +12,9 @@ always read from the base branch, never from the pull request):
     fail_on_findings = true                      # findings in a chosen job fail the gate
     findings         = "new"                     # "all" (default) | "new": count only findings the PR introduced
     review_risk      = "high"                    # at or above this risk a human must approve
+    pentest          = "advise"                  # "advise" (default): the PR comment names manual-pentest hotspots;
+                                                 # "require_signoff": a "required" pentest also requires the review
+                                                 # (plan step 17.4)
 
     [jobs.snyk]
     profile    = "snyk-open-source" # optional: defaults for format, categories, min_risk and triggers from the tool
@@ -49,6 +52,7 @@ import tool_profiles  # noqa: E402
 SCHEMA = 1
 FORMATS = ("sarif", "junit", "exit")
 FINDINGS = ("all", "new")
+PENTEST = ("advise", "require_signoff")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 JOB_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")     # a GitHub Actions job id
 RESULT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")         # one file name, no folders
@@ -77,6 +81,7 @@ class ClientCatalogue:
     findings: str = "all"
     path: str = ""
     errors: list[str] = field(default_factory=list)
+    pentest: str = "advise"
 
     @property
     def optional(self) -> list[str]:
@@ -189,7 +194,11 @@ def parse(data: dict, path: str = "", profiles: dict | None = None) -> ClientCat
     if fnd not in FINDINGS:
         errors.append(f"settings.findings must be one of {list(FINDINGS)}, got {fnd!r}")
         fnd = "all"
-    return ClientCatalogue(baseline, jobs, fof, rr, fnd, path, errors)
+    pt = settings.get("pentest", "advise")
+    if pt not in PENTEST:
+        errors.append(f"settings.pentest must be one of {list(PENTEST)}, got {pt!r}")
+        pt = "advise"
+    return ClientCatalogue(baseline, jobs, fof, rr, fnd, path, errors, pt)
 
 
 def load(path: str | Path, profiles: dict | None = None) -> ClientCatalogue:

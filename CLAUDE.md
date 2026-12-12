@@ -883,6 +883,15 @@ OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat
 + dependency check). One pass, a smoke test, not a benchmark; the CI default is unchanged. Details:
 [docs/local-model-demo-trial.md](docs/local-model-demo-trial.md).
 
+**Semgrep in the image, release v0.2.7, plan steps 16-17 (9-10 Dec, PRs #99, #103, #104 and this branch):** v0.1.0-v0.2.6 skipped the
+48 AST rules silently in client pipelines (no Semgrep in the image); v0.2.7 (`main` 594d163,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:b1938590de5d0ee280f0c6444fd0ce3d6b858b807aaf914693a656e051dc2427`, signed, 814 MB,
+one accepted HIGH in Semgrep's bundled `mcp`) includes it and is pinned. Steps 16-17 agreed 9 Dec (PR #103); 16.2 (a text hit its
+AST twin did not confirm stops setting the floor) ships off (`ast_pairing = false`): it never triggered on dev. 16.1 / 16.3 (AST
+rules on the head file, six twins) and 17.2 (`manual_pentest` advice, PR comment section) done. Dev 263, rules only: 43.2 -> 43.8%
+detection, F1 0.612 -> 0.616, 0% false alarms. Default pair, 3 passes: 97.4 / 6.9 / 0.805 / 97.3 / 97.3 (step 13.3: 97.2 / 6.5 /
+0.810 / 97.3 / 97.6), every measure within 1 point, $1.35. Next in step 17: 17.1 labels and 17.5 `holdout5` (Ahmed Ibrahim), 17.3, 17.4.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |

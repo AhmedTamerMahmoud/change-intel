@@ -13,6 +13,7 @@ from .facts import extract as extract_facts
 from .guard import finalize
 from .llm import LLMError, PairProvider, Provider, provider_for
 from .policy import load_catalogue
+from .pentest import triage as pentest_triage
 from .signals import ast_rules_state, collect
 
 
@@ -23,7 +24,7 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     s = settings or load_settings()
     t0 = time.monotonic()
     catalogue = load_catalogue(s.policy_file)
-    signals, notes = collect(change, s.rules_dir, s.semgrep)
+    signals, notes = collect(change, s.rules_dir, s.semgrep, s.ast_pairing)
     facts = extract_facts(change)
     errors = list(notes)
     if catalogue.source.startswith("built-in"):
@@ -81,6 +82,9 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
                                        files_changed=len(change.files), facts=facts,
                                        min_model_confidence=s.agent.min_model_category_confidence)
     assessment["ast_rules"] = ast_rules_state(change, s.rules_dir, s.semgrep, notes)
+    mp = pentest_triage(assessment, change)          # plan step 17.2: advice only, changes nothing else
+    if mp is not None:
+        assessment["manual_pentest"] = mp
     meta["guard"] = guard_notes
     meta["model_verdict"] = verdict
     meta["seconds"] = round(time.monotonic() - t0, 2)

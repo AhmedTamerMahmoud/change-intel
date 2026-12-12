@@ -87,6 +87,31 @@ def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
     return out + [""]
 
 
+PENTEST_TITLE = {"required": "🎯 **Required**", "consider": "🔍 **Worth considering**"}
+
+
+def render_pentest(mp) -> list[str]:
+    """The "Manual penetration test" section (plan step 17.2): advice only, from the assessment."""
+    if not isinstance(mp, dict) or mp.get("level") not in PENTEST_TITLE:
+        return []
+    out = ["### Manual penetration test", "",
+           f"{PENTEST_TITLE[mp['level']]}: parts of this change that scanners cannot judge. Advice for the pentest "
+           "team; it does not block the merge.", ""]
+    for r in (mp.get("reasons") or [])[:6]:
+        if isinstance(r, dict):
+            out.append(f"- {esc(r.get('why', ''), 300)}")
+    spots = [h for h in mp.get("hotspots") or [] if isinstance(h, dict)][:8]
+    if spots:
+        out += ["", "| Where | Function | Area | What to try |", "|---|---|---|---|"]
+        for h in spots:
+            where = esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "")
+            tries = "<br>".join(esc(t, 120) for t in (h.get("what_to_try") or [])[:4] if isinstance(t, str))
+            out.append(f"| {where} | {code(h['function']) if h.get('function') else '—'} | "
+                       f"{esc(h.get('area') or '—', 40)} | {tries or '—'} |")
+    out.append("")
+    return out
+
+
 def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict, *, results_dir=None, changed=None,
            diff_problem: str = "", checks: list[str] | tuple = (), require: bool = False, gate_job: str = "gate",
            decide_job: str = "decide", review_job: str = "human-review", run_url: str = "",
@@ -142,6 +167,8 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
     else:
         out.append("Not required by the assessment" + (" (the checks below may still ask for it)." if checks else "."))
     out.append("")
+
+    out += render_pentest(a.get("manual_pentest"))
 
     advisory = d.mode == "advisory"
     if advisory:

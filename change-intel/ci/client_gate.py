@@ -283,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     for _jid, job, kind, status, _findings, ok, shown in rows:
         lines.append(f"| `{job}` | {kind} | {status} | {shown} | {'✅' if ok else '❌'} |")
     lines.append("")
-    if changed is None and any(cat.counts_new_only(cat.jobs[r[0]]) for r in rows):
+    if changed is None and any(cat.counts_new_only(job) for job in cat.jobs.values()):   # check rows are not catalogue jobs
         lines += [f"- ⚠️ every finding counts: the pull request's changed lines are unknown ({diff_problem})", ""]
     if not fingerprinted:
         lines += [f"- ⚠️ the hand-over is not fingerprinted ({args.decide_job} has no `outputs.{HANDOVER_OUTPUT}`): "
