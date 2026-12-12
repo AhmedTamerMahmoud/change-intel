@@ -1093,3 +1093,21 @@ def test_pentest_require_signoff_requires_review_when_required():
 def test_pentest_setting_is_validated():
     cat = cat_from(GOOD.replace('baseline = ["gitleaks"]', 'baseline = ["gitleaks"]\npentest = "always"'))
     assert any("settings.pentest" in e for e in cat.errors)
+
+
+def test_gate_cli_without_diff_and_all_findings_catalogue_reads_checks(tmp_path, write_json, capsys):
+    """Review 12 Dec: with no --diff and no job counting new findings only, the warning check indexed the check rows
+    (change-intel-merge / -deps) as catalogue jobs and raised KeyError."""
+    clean_results(tmp_path)
+    cat = tmp_path / "catalogue.toml"
+    cat.write_text(EXAMPLE.read_text(encoding="utf-8").replace('findings = "new"', 'findings = "all"'),
+                   encoding="utf-8")
+    a = write_json(load_fixture("none.json"))
+    needs = ok_needs()
+    items = write_checks(tmp_path, needs)
+    args = ["--catalogue", str(cat), "--assessment", str(a), "--results", str(tmp_path / "results")]
+    for i in items:
+        args += ["--check", i]
+    rc = client_gate.main(args + ["--needs-json", json.dumps(needs)])
+    assert rc in (0, 1)
+    assert "every finding counts" not in capsys.readouterr().out

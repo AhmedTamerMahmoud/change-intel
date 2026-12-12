@@ -69,6 +69,7 @@ class OpenRouterSettings:
     # USD per million tokens (input, output), used only when OpenRouter does not report the cost
     prices: dict = field(default_factory=lambda: {
         "google/gemma-4-31b-it": (0.20, 0.40),
+        "qwen/qwen3.8-27b": (0.04, 1.35),          # the default pair's second model (OpenRouter list price, 12 Dec)
         "z-ai/glm-4.7": (0.60, 2.20),
         "z-ai/glm-4.6": (0.50, 2.00),
         "qwen/qwen3-235b-a22b-2507": (0.14, 0.80),
