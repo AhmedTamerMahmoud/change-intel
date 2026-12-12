@@ -47,8 +47,8 @@ FROM ${PYTHON_IMAGE} AS engine
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- # repositories are mounted from the host and owned by another user: git must still read them
- && git config --system --add safe.directory '*' \
+ # no global safe.directory: git refuses a checkout owned by another user. Run the container as the checkout's owner
+ # (-u "$(id -u):$(id -g)", the GitHub examples) or trust that one path (the GitLab example's before_script)
  && useradd --uid 10001 --home-dir /home/change-intel --create-home change-intel
 COPY --from=build /opt/change-intel /opt/change-intel
 COPY --from=semgrep /opt/uv-tools /opt/uv-tools
