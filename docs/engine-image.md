@@ -25,6 +25,13 @@ exactly one path first: `git config --global --add safe.directory "$CI_PROJECT_D
 `before_script`; `HOME` must be writable). The image workflow's smoke test checks both: refused as the image's own
 user, accepted after that one line.
 
+**Vulnerabilities (since 12 Dec):** the image workflow fails on any fixable HIGH or CRITICAL finding (Trivy) that is not
+accepted in `change-intel/.trivyignore.yaml`, where each accepted finding has a reason and an end date (after it, the
+build fails again). Unfixed findings are listed in the run summary but do not fail. The engine stage runs
+`apt-get upgrade`, so a rebuild picks up Debian's security fixes; when a base image falls behind, bump its digest in the
+Dockerfile. Accepted now: CVE-2026-115563 in the `mcp` package Semgrep bundles (until 31 Jan 2027). Before 12 Dec the
+scan was report-only and v0.2.8 carries 9 fixable Debian HIGH (glibc, openssl, zstd); fixed from the next release.
+
 **Publishing:** only `main` and `v1.2.3` tags publish and sign. A run started by hand (`workflow_dispatch`) from any
 other branch builds, tests and scans but publishes nothing (since 12 Dec; before, any non-pull-request run published).
 
