@@ -892,6 +892,15 @@ rules on the head file, six twins) and 17.2 (`manual_pentest` advice, PR comment
 detection, F1 0.612 -> 0.616, 0% false alarms. Default pair, 3 passes: 97.4 / 6.9 / 0.805 / 97.3 / 97.3 (step 13.3: 97.2 / 6.5 /
 0.810 / 97.3 / 97.6), every measure within 1 point, $1.35. Next in step 17: 17.1 labels and 17.5 `holdout5` (Ahmed Ibrahim), 17.3, 17.4.
 
+**Outside review and plan step 18 (12 Dec):** GPT-6.3 Astra reviewed the docs and code ($2.97); 7 bugs it found fixed in PR #105
+(repair retries showed the model an empty previous answer, `check` on a pair asked only the first model, a client-gate KeyError, a
+misleading no-signal explanation, a missing Qwen price, version 0.1.0 -> 0.2.8, the pack's date without a zone). Its main finding:
+every model request started with `Change <case id>`, and benchmark case names name the answer. Step 18 removes the id from all model
+input (PR #107 plan, this branch code). **New dev reference, default pair, 3 passes: 94.1 / 6.9 / 0.800 / 95.7 / 95.0**, same risk
+94.3% (with the name, step 16: 97.4 / 6.9 / 0.805 / 97.3 / 97.3): CVE fixes raised 96.5 -> 92.3%, 8 risky cases lower, none
+higher. All earlier model numbers, holdouts included, were measured with the name shown. Rule change (PR #108): a quick exploratory
+run may use 1 pass; decisions, references and holdouts keep 3.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
