@@ -7,11 +7,26 @@ engine** and no checkout of this repository: the pipeline takes everything from 
 
 | Target | Size | Contents |
 |---|---|---|
-| `engine` (default) | about 250 MB | Python 3.12, git, the engine with its locked dependencies (`uv.lock`, incl. the Anthropic extra) in `/opt/change-intel/.venv`, `src/`, `rules/`, `policy/` and `ci/` (the pipeline scripts). Runs as user 10001. Entry point: `change-intel`. |
-| `full` | about 1.3 GB | `engine` plus every scanner of `ci/tools.lock.toml` at its pinned version and SHA-256 (Semgrep, Trivy, Gitleaks, OSV-Scanner, hadolint, kube-linter, actionlint, Checkov, Bandit, zizmor). For CI systems other than GitHub Actions. ZAP stays its own image. |
+| `engine` (default) | about 814 MB on disk, 175 MB to download (v0.2.7, linux/amd64; 380 MB / 87 MB before Semgrep) | Python 3.12, git, the engine with its locked dependencies (`uv.lock`, incl. the Anthropic extra) in `/opt/change-intel/.venv`, `src/`, `rules/`, `policy/` and `ci/` (the pipeline scripts), and Semgrep (since v0.2.7) for the engine's own AST rules. Runs as user 10001. Entry point: `change-intel`. |
+| `full` | about 1.3 GB (measured before v0.2.7; this workflow does not build `full`, so it is not re-measured) | `engine` plus every scanner of `ci/tools.lock.toml` at its pinned version and SHA-256 (Semgrep, Trivy, Gitleaks, OSV-Scanner, hadolint, kube-linter, actionlint, Checkov, Bandit, zizmor). For CI systems other than GitHub Actions. ZAP stays its own image. |
 
 Benchmark, tests, feature pack, live suite and demo are not in the image (`change-intel/.dockerignore` is
 deny-by-default). Base images are pinned by digest in `change-intel/Dockerfile`.
+
+**Where the download goes (v0.2.7, compressed):** Semgrep 88 MB (half), the Python base 43 MB, git and the OS packages
+35 MB, the engine itself with its dependencies 9 MB. Semgrep is there only for the engine's own AST rules; a client's
+Semgrep job, if it has one, uses its own image. An outside review (12 Dec) found the size normal for a Python tool that
+bundles Semgrep and advised against stripping Semgrep, distroless or removing its bundled `mcp` package.
+
+**Git trusts no repository by default (since 12 Dec):** the image no longer sets `safe.directory '*'`, so git refuses a
+checkout owned by another user (a repository's own config can otherwise run commands, e.g. `core.fsmonitor`). Run the
+container as the checkout's owner, as every GitHub example does (`docker run -u "$(id -u):$(id -g)" ...`), or trust
+exactly one path first: `git config --global --add safe.directory "$CI_PROJECT_DIR"` (the GitLab example's
+`before_script`; `HOME` must be writable). The image workflow's smoke test checks both: refused as the image's own
+user, accepted after that one line.
+
+**Publishing:** only `main` and `v1.2.3` tags publish and sign. A run started by hand (`workflow_dispatch`) from any
+other branch builds, tests and scans but publishes nothing (since 12 Dec; before, any non-pull-request run published).
 
 ## How the PR pipeline uses it
 
@@ -166,7 +181,8 @@ built with `--target full`): engine and scanners in one place.
   as before, on any runner.
 - **`merge-test-command` runs inside the engine image** in image mode, where the project's own dependencies are
   not installed. Leave it empty with `engine-image`, or install what it needs inside the command.
-- **Each job pulls the image** (about 250 MB; a few seconds on GitHub-hosted runners). Self-hosted runners keep it.
+- **Each job pulls the image** (about 175 MB compressed since v0.2.7; a few seconds to tens of seconds on GitHub-hosted
+  runners, not yet measured). Self-hosted runners keep it.
 - **A private image needs a pull token** (`engine-token`): the token problem moves from the engine repository to
   the registry; an internal company registry solves it.
 - **Updates are releases:** a rule or prompt change reaches a repository when its `engine-image` digest is bumped,

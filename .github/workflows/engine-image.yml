@@ -39,8 +39,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Pinned tools (trivy, cosign)
-        run: python3 change-intel/ci/install_tools.py --dest "$RUNNER_TEMP/tools" --github-path "$GITHUB_PATH" trivy cosign
+      - name: Pinned tools (trivy)
+        run: python3 change-intel/ci/install_tools.py --dest "$RUNNER_TEMP/tools" --github-path "$GITHUB_PATH" trivy
 
       - name: Build the engine image
         env:
@@ -91,6 +91,14 @@ jobs:
           assert "sg-py-sqli" in ids, a["signals"]
           print("AST rules ok:", ids)
           EOF
+          # no global git trust: as the image's own user, git must refuse the runner-owned checkout, and accept it
+          # once that one path is trusted (what the GitLab example's before_script does)
+          if docker run --rm -e HOME=/tmp -v "$repo:$repo:ro" -w "$repo" --entrypoint git change-intel:test \
+              rev-parse HEAD > /dev/null 2>&1; then
+            echo "::error::git trusts a repository owned by another user (safe.directory)"; exit 1
+          fi
+          docker run --rm -e HOME=/tmp -v "$repo:$repo:ro" -w "$repo" --entrypoint sh change-intel:test -c \
+            'git config --global --add safe.directory "$PWD" && git rev-parse HEAD' > /dev/null
           # the pipeline takes ci/ and policy/ out of the image: they must be there and work
           docker run --rm --entrypoint python change-intel:test ci/matrix.py --baseline-only > "$out/matrix.json"
           grep -q sast_semgrep "$out/matrix.json"
@@ -108,7 +116,7 @@ jobs:
           trivy image --quiet --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json" change-intel:test
 
       - name: Hand the tested image to the publish job
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/handoff"
@@ -116,7 +124,7 @@ jobs:
           cp "$RUNNER_TEMP/sbom.cdx.json" "$RUNNER_TEMP/handoff/"
 
       - name: Upload the tested image
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-image
@@ -124,12 +132,13 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Push and sign the image the job above tested. Only for main and version tags, never for a pull request, so
-  # the write and signing permissions never reach a PR's code.
+  # Push and sign the image the job above tested. Only for main and version tags (also when started by hand: a
+  # workflow_dispatch from another branch builds and tests but never publishes), never for a pull request, so the
+  # write and signing permissions never reach a PR's code.
   publish:
     name: publish, sign, attach SBOM
     needs: image
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

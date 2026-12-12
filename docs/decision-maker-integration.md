@@ -23,8 +23,9 @@ pipelines. They do not want ours next to them.
 
 **The agent decides which of the client's own security jobs run on a pull request. It does not run the scanners.**
 
-- Our container image holds the engine only (about 250 MB: rules, the AI pair, the guard, merge check, dependency
-  reachability, gate). No scanner is shipped for the client's pipeline.
+- Our container image holds the engine only (about 175 MB to download since v0.2.7: rules, the AI pair, the guard,
+  merge check, dependency reachability, gate, and Semgrep for the engine's own AST rules). No scanner is shipped for the
+  client's pipeline.
 - At onboarding we build a **client catalogue**: each of the client's tools, its description, the categories it covers
   and the job that runs it. Well-known tools come from our **tool knowledge base**, so most entries are a few lines.
 - The **client sets the minimum baseline**: the jobs that always run whatever the agent says.
