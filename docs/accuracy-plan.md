@@ -14,7 +14,11 @@ fixes and the time-saved number. Work outside the plan (CI plumbing, demos, docs
    - design and tune on `dev` only; never look at holdout results while tuning;
    - score the holdout **once per milestone** (M3 on 21 Nov, moved from 17 Dec by team agreement; final on 21 Nov, moved from 31 Dec by team agreement at management's request), with 3 repeats, and never change
      anything because of what it shows before the next milestone;
-   - repeat every model run 3 times, with 0 model fallbacks (otherwise the run does not measure the model);
+   - repeat every model run 3 times, with 0 model fallbacks (otherwise the run does not measure the model).
+     **Exception (agreed by the team 12 Dec):** a quick exploratory run may use **1 pass**, marked `1 pass, exploratory`
+     in its result file name and its progress-log row. It only shows whether an idea is worth a full run: it never keeps
+     or drops a change, never becomes a reference, never scores a holdout and is never quoted as a result. Those use
+     3 passes;
    - do not tune prompts or rules on the live suite, the M3 suite, the feature pack or the demo repo. A miss found
      there becomes new **dev cases from other projects**, then it is fixed on dev;
    - rerun `benchmark/score.py --model none --split dev` after any rule change and quote the numbers in the PR.
