@@ -103,6 +103,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.8 | 12 Dec 2026 | 8973e79 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4a48e5fd7765d5dc5a78ff3f961a2ff2cb95a5c3d0281ff558a87f740460a3c3` |
 | v0.2.7 | 10 Dec 2026 | 594d163 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:b1938590de5d0ee280f0c6444fd0ce3d6b858b807aaf914693a656e051dc2427` |
 | v0.2.6 | 7 Dec 2026 | d56a9ea | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4c0336b01af7f80c8e1dd1574522f46c7e3bfa62e59438ed286633cbefd9661e` |
 | v0.2.5 | 7 Dec 2026 | ba28f3c | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:8182fde2ca122863485a7c90b6a253a8f2d133b05fd88b8f020a1c8a68d3322e` |
@@ -156,7 +157,15 @@ v0.2.6 skipped them silently and only the text rules set the minimum risk (PR #9
 (`ran` / `off` / `not installed` / ...; informational) and a PR-comment note when they did not run. Image about 814 MB
 uncompressed (was 380 MB). One more HIGH in the scan: CVE-2026-115563 in the `mcp` package Semgrep bundles for its MCP
 server, which `semgrep scan` never starts; accepted until a Semgrep release moves to `mcp` 1.30 or later. The GitHub,
-nightly and GitLab examples pin it.
+nightly and GitLab examples pinned it until v0.2.8.
+
+v0.2.8: plan steps 16-17 (the AST rules read the head file and skip tests / docs; six AST twins; the text-and-AST
+pairing ships off; a "Manual penetration test" section in the PR comment, advice only), plan step 18 (the model never
+sees the change id), the seven fixes of the 12 Dec review (repair retries showed the model an empty previous answer,
+`check` asks every model of a pair, a client-gate KeyError, the no-signal explanation, the Qwen fallback price, version
+0.2.8, the pack date without a zone) and **no global git trust**: run the image as the checkout's owner (every GitHub
+example does) or trust the one checkout path first (the GitLab example's `before_script`; a GitLab pipeline copied before
+12 Dec needs that line). The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 

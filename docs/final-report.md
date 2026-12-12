@@ -80,7 +80,7 @@ pull request
 - **Air-gapped clients:** the dependency check reads the client's mirrors and a signed offline advisory pack that we
   publish every week (PyPI + npm); without data the answer is `unknown` and a review, never "safe".
 - **Packaging:** image about 814 MB (it bundles Semgrep for our own deterministic rules; the client keeps its own scanning
-  jobs), non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.2.7** pinned by digest. **Advisory mode:**
+  jobs), non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.2.8** pinned by digest. **Advisory mode:**
   every client job still runs until the team switches selection on (plan step 14.4).
 
 ## 3. Results
