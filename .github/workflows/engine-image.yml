@@ -14,7 +14,7 @@ on:
     tags: ["v*"]
     paths: ["change-intel/**", ".github/workflows/engine-image.yml"]
   pull_request:
-    paths: ["change-intel/Dockerfile", "change-intel/.dockerignore", "change-intel/pyproject.toml",
+    paths: ["change-intel/Dockerfile", "change-intel/.dockerignore", "change-intel/.trivyignore.yaml", "change-intel/pyproject.toml",
             "change-intel/uv.lock", "change-intel/src/**", "change-intel/ci/**", "change-intel/rules/**",
             "change-intel/policy/**", ".github/workflows/engine-image.yml"]
   workflow_dispatch:
@@ -107,12 +107,24 @@ jobs:
             echo "::error::unexpected files in the image"; exit 1
           fi
 
-      - name: Scan the image (report only)
+      # Fails on any fixable HIGH / CRITICAL finding not accepted in change-intel/.trivyignore.yaml (each with a
+      # reason and an end date). Unfixed findings are listed in the summary but never fail the build.
+      - name: Scan the image
         run: |
           set -euo pipefail
-          trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
-            --format table change-intel:test | tee "$RUNNER_TEMP/trivy.txt"
-          { echo '### Engine image: vulnerabilities (HIGH/CRITICAL, fixable)'; echo '```'; cat "$RUNNER_TEMP/trivy.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --format table \
+            change-intel:test > "$RUNNER_TEMP/trivy-all.txt" || true
+          rc=0
+          trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --ignorefile change-intel/.trivyignore.yaml --exit-code 1 --format table change-intel:test \
+            | tee "$RUNNER_TEMP/trivy.txt" || rc=$?
+          {
+            echo '### Engine image: fixable HIGH/CRITICAL, not accepted (fails the build)'
+            echo '```'; cat "$RUNNER_TEMP/trivy.txt"; echo '```'
+            echo '### All HIGH/CRITICAL, fixed or not, accepted or not (report only)'
+            echo '```'; cat "$RUNNER_TEMP/trivy-all.txt"; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" = 0 ] || { echo "::error::fixable HIGH/CRITICAL findings in the image (see the summary)"; exit 1; }
           trivy image --quiet --format cyclonedx --output "$RUNNER_TEMP/sbom.cdx.json" change-intel:test
 
       - name: Hand the tested image to the publish job
