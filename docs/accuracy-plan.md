@@ -305,6 +305,22 @@ them); a hole an automated test already covers and checks (the two-user test on 
 Budget: 17.1, 17.2, 17.4, 17.5 $0; 17.3 about $3 (up to two pair runs); 17.6 about $0.6. About $4 in all; with step 16,
 about $7.5. Spending beyond that needs the team's OK (rule 5).
 
+## Step 18: Case names never reach the model (added 12 Dec by plan change, after an outside review; agreed by the team 12 Dec; about $1.5)
+
+**Status:** agreed by the team on 12 Dec (reported by Ahmed Tamer).
+
+Why. An outside code review (GPT-6.3 Astra, 12 Dec) found that every model request began with `Change <id>: ...`, and in the
+benchmark the id is the case name (`decoy-flask-subprocess-timeout`, `planted-flask-idor-order`, `cve-...`), which can tell the
+model the case's kind or answer. Every model number so far, dev and holdouts, was measured with that line. In CI the id is a
+neutral PR number, so production was not affected; the measurements may be.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 18.1 | **The model never sees the change id:** `agent.py` writes "This change: N file(s) changed." and "Part i of n of the diff" without the id; the id stays in `assessment.change_id` for bookkeeping. A test sends benchmark-style ids through every model call path (direct mode, notes of a long diff, second look) and finds them in no request | the test passes; rules only on dev unchanged (the rules never read the id) | - | Ahmed Tamer |
+| 18.2 | **New reference:** the default pair on dev (263 cases), 3 passes, 0 fallbacks, with 18.1 | a measurement, not a target: whatever it shows is the new dev reference for later steps, recorded next to the old one with the difference per kind; nothing is tuned to win back points | 18.1 | Ahmed Tamer |
+
+Budget: 18.1 $0, 18.2 about $1.5.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
