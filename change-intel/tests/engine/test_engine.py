@@ -1181,3 +1181,44 @@ def test_invariants_catch_a_fix_in_a_firm_high_area_below_high():
     a["risk_level"] = "medium"
     with pytest.raises(GuardViolation, match="below high"):
         check_invariants(a, cat)
+
+
+# ------------------------------------------------------------------ plan step 18: case names never reach the model
+
+def _sent(fake) -> str:
+    return json.dumps(fake.requests)
+
+
+def test_case_name_not_in_direct_request(settings):
+    answer = json.dumps(SUBMIT["arguments"] | {"change_type": "weakens_control", "what_changed": "check removed",
+                                               "control_touched": "login check removed"})
+    fake = _direct([{"text": answer}])
+    a, _ = eng.assess_change(Change.from_text(PATCH, "decoy-flask-subprocess-timeout"), "fake", settings, provider=fake)
+    assert a["change_id"] == "decoy-flask-subprocess-timeout"          # kept for bookkeeping
+    assert "decoy" not in _sent(fake) and "subprocess-timeout" not in _sent(fake)
+
+
+def test_case_name_not_in_notes_of_a_long_diff(settings):
+    settings.agent.inline_diff_chars = 3000
+    note = json.dumps({"what_changed": "filler added", "control_touched": "none", "security_effect": "none",
+                       "area": "none"})
+    change = Change.from_text(_long_patch(files=3, lines=60), "planted-flask-idor-order")
+    from change_intel.agent import diff_parts
+    parts, _ = diff_parts(change, [], 3000)
+    fake = _direct([{"text": note} for _ in parts] + [{"text": json.dumps(SUBMIT["arguments"])}])
+    eng.assess_change(change, "fake", settings, provider=fake)
+    assert len(fake.requests) == len(parts) + 1 and "planted" not in _sent(fake) and "idor-order" not in _sent(fake)
+
+
+def test_case_name_not_in_second_look(no_signals):
+    no = json.dumps({"changed_line": "", "what_it_blocks": "nothing", "is_security_control": False})
+    fake = _direct([{"text": _fix_verdict()}, {"text": no}])
+    eng.assess_change(Change.from_text(BENIGN_PATCH, "cve-2099-0001-demo-sqli"), "fake", no_signals, provider=fake)
+    assert len(fake.requests) == 2 and "cve-2099" not in _sent(fake) and "demo-sqli" not in _sent(fake)
+
+
+def test_case_name_not_in_tool_loop(settings):
+    settings.agent.direct_verdict = False
+    fake = _direct([{"tool_calls": [SUBMIT]}])
+    eng.assess_change(Change.from_text(PATCH, "decoy-express-healthz-cors"), "fake", settings, provider=fake)
+    assert "decoy" not in _sent(fake) and "healthz-cors" not in _sent(fake)
