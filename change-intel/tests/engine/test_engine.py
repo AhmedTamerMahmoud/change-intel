@@ -721,7 +721,7 @@ def test_direct_mode_long_diff_is_read_in_parts(settings):
     fake = _direct(replies)
     a, meta = eng.assess_change(change, "fake", settings, provider=fake)
     assert a["errors"] == [] and len(fake.requests) == len(parts) + 1
-    assert "ONE PART" in fake.requests[0]["system"] and "part 1 of" in fake.requests[0]["messages"][0]["content"]
+    assert "ONE PART" in fake.requests[0]["system"] and "Part 1 of" in fake.requests[0]["messages"][0]["content"]
     final = fake.requests[-1]["messages"][0]["content"]
     assert "part 3 [weakens; area authorization]" in final and "yarn.lock" in final
     # the part flagged as weakening is the one shown in full
