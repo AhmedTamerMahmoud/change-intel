@@ -1111,3 +1111,17 @@ def test_gate_cli_without_diff_and_all_findings_catalogue_reads_checks(tmp_path,
     rc = client_gate.main(args + ["--needs-json", json.dumps(needs)])
     assert rc in (0, 1)
     assert "every finding counts" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode, review, code", [("advise", None, 0), ("require_signoff", None, 1),
+                                                ("require_signoff", "success", 0)])
+def test_gate_pentest_signoff_on_github(tmp_path, mode, review, code):
+    """Plan step 17.4: advise changes no gate result; require_signoff makes a `required` pentest need the review job."""
+    clean_results(tmp_path)
+    catalogue = GOOD.replace('baseline = ["gitleaks"]', f'baseline = ["gitleaks"]\npentest = "{mode}"')
+    needs = ok_needs(**({"human_review": review} if review else {}))
+    a = {**load_fixture("none.json"), "manual_pentest": PENTEST_REQUIRED}
+    problems, _ = client_gate.evaluate(cat_from(catalogue), a, [], tmp_path / "results", needs)
+    assert (1 if problems else 0) == code, problems
+    if code:
+        assert any("penetration test" in p for p in problems)

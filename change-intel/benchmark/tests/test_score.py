@@ -388,3 +388,21 @@ def test_two_runs_in_the_same_second_keep_both_files(tmp_path, monkeypatch):
     monkeypatch.setattr(score, "datetime", Fixed)
     assert score.main(argv) == 0 and score.main(argv) == 0
     assert len(list(tmp_path.glob("*.json"))) == 2
+
+
+def test_pentest_metrics_count_required_recall_precision_and_harmless():
+    from score import pentest_metrics
+    def run(kind, label, pred, files=(), hot=()):
+        return {"label": {"kind": kind, "pentest": {"level": label, "files": list(files)}},
+                "assessment": {"manual_pentest": {"level": pred, "hotspots": [{"file": f} for f in hot]}}}
+    runs = [run("cve_fix", "required", "required", ["a.py", "b.py"], ["a.py"]),
+            run("planted", "required", "none"),
+            run("benign", "none", "required"),
+            run("decoy", "none", "consider"),
+            {"label": {"kind": "benign"}, "assessment": {}}]          # no pentest label: left out
+    m = pentest_metrics(runs)
+    assert m["pentest_labelled_runs"] == 4
+    assert m["pentest_required_recall"] == 0.5 and m["pentest_required_precision"] == 0.5
+    assert m["pentest_required_on_harmless"] == 0.5 and m["pentest_any_on_harmless"] == 1.0
+    assert m["pentest_hotspot_file_recall"] == 0.5
+    assert pentest_metrics([{"label": {"kind": "benign"}, "assessment": None}]) == {}
