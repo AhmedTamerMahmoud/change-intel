@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from change_intel.change import Change  # noqa: E402
 from change_intel.config import Settings  # noqa: E402
 from change_intel.engine import assess_change  # noqa: E402
+from change_intel.llm import provider_for  # noqa: E402
 
 QA_DIR = Path(__file__).resolve().parent / "qa_cases"
 RESULTS = Path(__file__).resolve().parent / "results"
@@ -71,17 +72,28 @@ def metrics(rows: list[dict]) -> dict:
                        "gold_positive": len(pos), "file_hits": hits}}
 
 
-def run(cases: list[dict]) -> list[dict]:
+def run(cases: list[dict], model: str = "none") -> tuple[list[dict], dict]:
+    """Rules-only `manual_qa`, plus (with a model) only the optional QA question: the security assessment stays
+    rules-only here, since the QA triage reads none of its output (cheaper, same `manual_qa`)."""
     s = Settings()
-    rows = []
+    provider = None
+    if model not in ("", "none"):
+        s.agent.qa_model = True
+        provider = provider_for(model, s.ollama, s.anthropic, s.openrouter)
+    rows, total = [], {"cost_usd": 0.0, "model_errors": 0, "dropped_hotspots": 0}
     for c in cases:
-        a, _ = assess_change(Change.from_diff(c["dir"] / "change.patch", change_id="qa-case"), "none", s)
+        a, meta = assess_change(Change.from_diff(c["dir"] / "change.patch", change_id="qa-case"),
+                                model, s, provider=provider, security_model=False)
         mq = a.get("manual_qa") or {}
+        total["cost_usd"] = round(total["cost_usd"] + (meta.get("usage", {}).get("cost_usd") or 0), 6)
+        total["model_errors"] += sum(1 for e in a.get("errors", []) if "manual QA model" in str(e))
+        total["dropped_hotspots"] += sum((x or {}).get("dropped", 0) for x in meta.get("qa_model") or [])
         rows.append({"id": c["id"], "gold": c["label"]["level"], "pred": mq.get("level", "none"),
                      "gold_rules": c["label"].get("rules", []), "pred_rules": [x.get("label") for x in mq.get("reasons", [])],
                      "gold_files": c["label"].get("files", []),
-                     "hotspot_files": [h.get("file") for h in mq.get("hotspots", [])]})
-    return rows
+                     "hotspot_files": [h.get("file") for h in mq.get("hotspots", [])],
+                     "model_levels": [(x or {}).get("level") for x in meta.get("qa_model") or []]})
+    return rows, total
 
 
 def report(m: dict) -> str:
@@ -104,6 +116,7 @@ def main(argv=None) -> int:
     ap.add_argument("--split", choices=["qa_dev", "qa_holdout"], default="qa_dev")
     ap.add_argument("--open-sealed", action="store_true", help="required for qa_holdout (scored once, plan step 19.6)")
     ap.add_argument("--cases", action="store_true", help="print each case (qa_dev only)")
+    ap.add_argument("--model", default="none", help="also ask this model the optional QA question (exploratory)")
     ap.add_argument("--no-save", action="store_true")
     a = ap.parse_args(argv)
     if a.split == "qa_holdout" and not a.open_sealed:
@@ -113,9 +126,12 @@ def main(argv=None) -> int:
     if a.cases and a.split == "qa_holdout":
         print("error: --cases is for qa_dev only", file=sys.stderr)
         return 2
-    rows = run(load(a.split))
+    rows, total = run(load(a.split), a.model)
     m = metrics(rows)
     print(report(m))
+    if a.model != "none":
+        print(f"\nmodel {a.model}: cost ${total['cost_usd']:.4f}, QA question errors {total['model_errors']}, "
+              f"model hotspots dropped (quote not a changed line) {total['dropped_hotspots']}")
     if a.cases:
         print()
         for r in rows:
@@ -124,8 +140,9 @@ def main(argv=None) -> int:
                   f"{','.join(x for x in r['pred_rules'] if x)}")
     if not a.no_save:
         RESULTS.mkdir(exist_ok=True)
-        out = RESULTS / f"{time.strftime('%Y%m%d-%H%M%S')}_manual-qa_{a.split}.json"
-        out.write_text(json.dumps({"split": a.split, "metrics": m,
+        tag = "" if a.model == "none" else "_" + a.model.replace("/", "-").replace(":", "-")
+        out = RESULTS / f"{time.strftime('%Y%m%d-%H%M%S')}_manual-qa_{a.split}{tag}.json"
+        out.write_text(json.dumps({"split": a.split, "model": a.model, "passes": 1, "totals": total, "metrics": m,
                                    "runs": rows if a.split == "qa_dev" else [
                                        {k: r[k] for k in ("id", "gold", "pred")} for r in rows]}, indent=1),
                        encoding="utf-8")
