@@ -28,6 +28,7 @@ GOOD = """
 schema = 1
 [settings]
 baseline = ["gitleaks"]
+selection = "advisory"
 [jobs.gitleaks]
 results = "gitleaks.sarif"
 [jobs.snyk]
@@ -194,13 +195,19 @@ def test_decide_cli_writes_outputs(tmp_path, write_json):
     a = write_json(load_fixture("high.json"))
     out, gh = tmp_path / "decision.json", tmp_path / "gh.txt"
     rc = decide.main(["--catalogue", str(EXAMPLE), "--assessment", str(a), "--out", str(out),
-                      "--github-output", str(gh)])
+                      "--github-output", str(gh), "--advisory"])
     assert rc == 0
     lines = dict(line.split("=", 1) for line in gh.read_text(encoding="utf-8").splitlines())
     assert json.loads(lines["run"]) == ["gitleaks", "snyk", "zap"] and lines["review"] == "true"
     # the workflow conditions test the quoted id, so `snyk` never matches `snyk-iac`
     assert '"snyk"' in lines["run"]
     assert json.loads(out.read_text(encoding="utf-8"))["mode"] == "advisory"
+    # without --advisory the example catalogue enforces: the baseline first, only chosen jobs after it
+    assert decide.main(["--catalogue", str(EXAMPLE), "--assessment", str(a), "--out", str(out),
+                        "--github-output", str(gh)]) == 0
+    d = json.loads(out.read_text(encoding="utf-8"))
+    assert d["mode"] == "enforce" and d["run"][0] == "gitleaks" and set(d["run"]) <= {"gitleaks", "snyk", "zap"}
+    assert all(j in d["would_run"] for j in d["run"])
 
 
 def test_decide_cli_fails_on_bad_assessment(tmp_path):
@@ -903,11 +910,64 @@ def test_choose_follows_our_selection_rule():
     assert decide.choose(cat, None, sif).keys() == cat.jobs.keys()  # no assessment: every job
 
 
-def test_decision_reports_would_run_but_runs_everything(tmp_path):
-    cat = cat_from(SEL)
+def test_advisory_mode_reports_would_run_but_runs_everything(tmp_path):
+    cat = cat_from(SEL.replace('baseline = ["gitleaks"]', 'baseline = ["gitleaks"]\nselection = "advisory"'))
     d = decide.decide(cat, _assessment(), [])
+    assert d.mode == "advisory"
     assert d.run == ["gitleaks", "snyk", "fortify", "zap"] and d.would_run == {"gitleaks": "baseline"}
     assert "no (runs anyway: advisory mode)" in decide.render(d, cat)
+
+
+def test_enforce_is_the_default_and_runs_only_the_chosen_jobs():
+    """Plan step 14.4: the baseline always, the rest only when the rule chooses them."""
+    cat = cat_from(SEL)
+    assert cat.selection == "enforce"
+    d = decide.decide(cat, _assessment(), [])
+    assert d.mode == "enforce" and d.run == ["gitleaks"]
+    text = decide.render(d, cat)
+    assert "skipped: not chosen" in text and "runs anyway" not in text
+    d = decide.decide(cat, _assessment("medium", cats=["input_handling"], flags=["deps.changed"]), [])
+    assert d.run[0] == "gitleaks" and {"snyk", "fortify", "zap"} <= set(d.run)
+
+
+def test_enforce_fails_safe():
+    cat = cat_from(SEL)
+    every = ["gitleaks", "snyk", "fortify", "zap"]
+    assert decide.decide(cat, None, ["cannot read assessment.json"]).run == every      # problems
+    assert decide.decide(cat, {}, []).run == every                                     # no assessment
+    bad = cat_from(SEL + '[jobs.extra]\nresults = "x.sarif"\n')
+    bad.errors.append("catalogue: something wrong")
+    assert decide.decide(bad, _assessment(), []).run == every + ["extra"]
+
+
+def test_a_job_the_rule_cannot_choose_always_runs():
+    """No categories, triggers or profile: never silently dropped."""
+    cat = cat_from(SEL + '[jobs.custom]\nresults = "c.sarif"\n')
+    d = decide.decide(cat, _assessment(), [])
+    assert d.run == ["gitleaks", "custom"] and d.would_run["custom"].startswith("always")
+
+
+def test_selection_setting_is_validated_and_advisory_override_only_adds():
+    assert any("settings.selection" in e for e in cat_from(SEL.replace(
+        'baseline = ["gitleaks"]', 'baseline = ["gitleaks"]\nselection = "off"')).errors)
+    cat = cat_from(SEL)
+    assert decide.decide(cat, _assessment(), [], "advisory").run == ["gitleaks", "snyk", "fortify", "zap"]
+    assert decide.decide(cat, _assessment(), [], "bogus").run == ["gitleaks"]        # unknown override: the catalogue
+
+
+def test_gate_checks_only_chosen_jobs_in_enforce_mode_and_every_job_with_advisory(tmp_path):
+    cat = cat_from(SEL)
+    results = tmp_path / "r"
+    put(results, "gitleaks", "g.sarif", sarif(0))
+    needs = {"decide": {"result": "success"}, "gitleaks": {"result": "success"},
+             "snyk": {"result": "skipped"}, "fortify": {"result": "skipped"}, "zap": {"result": "skipped"}}
+    problems, rows = client_gate.evaluate(cat, _assessment(), [], results, needs)
+    assert problems == [] and [r[0] for r in rows] == ["gitleaks"]
+    problems, rows = client_gate.evaluate(cat, _assessment(), [], results, needs, advisory=True)
+    assert problems and {r[0] for r in rows} >= {"snyk", "fortify", "zap"}     # skipped jobs fail when all must run
+    # a job the rule chose but the workflow skipped fails
+    problems, _ = client_gate.evaluate(cat, _assessment(flags=["deps.changed"]), [], results, needs)
+    assert problems
 
 
 @pytest.mark.parametrize("workflow", ["client-pipeline-example.yml", "change-intel.yml"])

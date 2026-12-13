@@ -286,7 +286,8 @@ def run_gate(args, env: dict, api: Api) -> int:
         print(f"- {n}")
     a_path, d_path = work / DECISION_DIR / "assessment.json", work / DECISION_DIR / "changes.diff"
     argv = ["--catalogue", args.catalogue, "--assessment", str(a_path), "--results", str(work / "results"),
-            "--needs-json", json.dumps(needs), "--decide-job", args.decide_job, "--review-job", REVIEW_JOB]
+            "--needs-json", json.dumps(needs), "--decide-job", args.decide_job, "--review-job", REVIEW_JOB,
+            "--advisory"]      # a GitLab pipeline runs every job (no child pipeline of the chosen jobs yet)
     if d_path.is_file():
         argv += ["--diff", str(d_path)]
     for c in check_args:
@@ -299,7 +300,7 @@ def run_gate(args, env: dict, api: Api) -> int:
     gate_text = "\n".join(ln for ln in gate_text.splitlines() if "is not fingerprinted" not in ln) + "\n"
     print(gate_text)
     assessment, a_problems = load_assessment(a_path)
-    decision_md = render(decide(cat, assessment, a_problems), cat)
+    decision_md = render(decide(cat, assessment, a_problems, "advisory"), cat)
     (work / "gate.md").write_text(note_body(decision_md, gate_text, code == 0), encoding="utf-8")
     if args.note:
         try:

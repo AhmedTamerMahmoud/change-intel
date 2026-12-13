@@ -15,6 +15,8 @@ always read from the base branch, never from the pull request):
     pentest          = "advise"                  # "advise" (default): the PR comment names manual-pentest hotspots;
                                                  # "require_signoff": a "required" pentest also requires the review
                                                  # (plan step 17.4)
+    selection        = "enforce"                 # "enforce" (default since v0.3.1, plan step 14.4): only the chosen
+                                                 # jobs run; "advisory": every job runs, the choice is only reported
 
     [jobs.snyk]
     profile    = "snyk-open-source" # optional: defaults for format, categories, min_risk and triggers from the tool
@@ -31,9 +33,10 @@ always read from the base branch, never from the pull request):
 (ci/client_results.py: anything that cannot be placed counts). Findings that were already there are left to a full
 scan of the default branch. JUnit and exit jobs always count everything.
 
-Selection over these jobs needs accuracy-plan step 14. Until 14.4 the decision is advisory: every job runs
-(ci/decide.py). The fields `categories`, `min_risk` and `triggers` are validated so a catalogue written today keeps
-working when selection is switched on.
+Selection over these jobs is accuracy-plan step 14, enforced since 14.4 (team decision, 13 Dec 2026; release v0.3.1):
+ci/decide.py runs the baseline and the jobs its rule chooses from `categories`, `min_risk`, `triggers` and the
+profile. An optional job with none of these can never be chosen, so it always runs. `selection = "advisory"` keeps
+every job running (the choice is only reported); the GitLab adapter is always advisory (no child pipeline yet).
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ SCHEMA = 1
 FORMATS = ("sarif", "junit", "exit")
 FINDINGS = ("all", "new")
 PENTEST = ("advise", "require_signoff")
+SELECTION = ("enforce", "advisory")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 JOB_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")     # a GitHub Actions job id
 RESULT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")         # one file name, no folders
@@ -82,6 +86,7 @@ class ClientCatalogue:
     path: str = ""
     errors: list[str] = field(default_factory=list)
     pentest: str = "advise"
+    selection: str = "enforce"
 
     @property
     def optional(self) -> list[str]:
@@ -198,7 +203,11 @@ def parse(data: dict, path: str = "", profiles: dict | None = None) -> ClientCat
     if pt not in PENTEST:
         errors.append(f"settings.pentest must be one of {list(PENTEST)}, got {pt!r}")
         pt = "advise"
-    return ClientCatalogue(baseline, jobs, fof, rr, fnd, path, errors, pt)
+    sel = settings.get("selection", "enforce")
+    if sel not in SELECTION:
+        errors.append(f"settings.selection must be one of {list(SELECTION)}, got {sel!r}")
+        sel = "advisory"
+    return ClientCatalogue(baseline, jobs, fof, rr, fnd, path, errors, pt, sel)
 
 
 def load(path: str | Path, profiles: dict | None = None) -> ClientCatalogue:
