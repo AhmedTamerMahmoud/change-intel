@@ -928,6 +928,10 @@ without a new model field (no prompt change, $0); 17.4 gate tests for advise / r
 `holdout5` once, default pair, 3 passes, first hidden set without case names: 98.1 / 9.5 / 0.705 / 95.2 / 97.8, guard 100%;
 pentest required recall 90.5%, required on harmless 0.0%**; rules only 14.3 / 4.8 / 0.358 / 58.9 / 55.0. No sealed set is left.
 
+**Release v0.3.0 (13 Dec, `Plan step: none (packaging)`, PRs #117, #118):** `main` 2b450c6,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775`, signed; pinned in the examples, docs and demo README. Plan step 17
+complete (pentest hotspots measured on `holdout5`); no interface change.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -940,7 +944,7 @@ pentest required recall 90.5%, required on harmless 0.0%**; rules only 14.3 / 4.
 
 ## 8. Next steps (13 Dec 2026)
 
-**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.2.9** is pinned everywhere (section 6).
+**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.0** is pinned everywhere (section 6).
 Current dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%, category F1 0.800, risk within
 one 95.7%, test recall 95.0%, guard 100%. No sealed set is left; only `holdout5` (step 17.5) can give a fresh number.
 OpenRouter key: about $4 left of its $50 limit (13 Dec); a 3-pass dev run costs about $1.4, a 1-pass exploratory run about
