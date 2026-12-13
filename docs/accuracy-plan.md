@@ -325,10 +325,15 @@ neutral PR number, so production was not affected; the measurements may be.
 
 Budget: 18.1 $0, 18.2 about $1.5.
 
-## Step 19: Manual QA hotspots (proposed 13 Dec by plan change, management's request; NOT YET AGREED; $0 of model budget)
+## Step 19: Manual QA hotspots (proposed 13 Dec by plan change, management's request; agreed by the team 13 Dec; $0 of model budget)
 
-**Status:** proposed, not agreed. Nothing in this step may start before the team agrees, and the labelling rule below needs
-a sign-off from management or a QA practitioner before any case is labelled.
+**Status:** agreed by the team on 13 Dec (reported by Ahmed Tamer). The labelling rule still needs a sign-off from
+management or a QA practitioner (19.1) before any case is labelled. **Who labels (agreed with the step):** the session that
+builds the rules (19.3-19.5) never labels or opens a QA case before its labels are frozen, and never opens the sealed set.
+A separate Claude session, with no access to the QA rules, selects the cases by a rule fixed first and labels all of them
+blind; Ahmed Ibrahim labels the sealed cases a second time on his own (disagreements settled before any engine run,
+agreement reported) and spot-checks the dev labels. 19.3 and 19.4 (code) may run in parallel with 19.1-19.2: they depend
+on the definition, not on the cases.
 
 Why. After step 17, management asked for "the same feature as the human pentest, for QA": the agent should say which
 changes need **manual QA testing** by a human tester, why, and where. It answers a different question from the security
