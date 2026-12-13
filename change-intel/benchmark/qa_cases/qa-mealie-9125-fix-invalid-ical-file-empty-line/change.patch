@@ -1,0 +1,27 @@
+diff --git a/mealie/services/household_services/mealplan_ical_service.py b/mealie/services/household_services/mealplan_ical_service.py
+index 3d16967..70e546d 100644
+--- a/mealie/services/household_services/mealplan_ical_service.py
++++ b/mealie/services/household_services/mealplan_ical_service.py
+@@ -191,7 +191,7 @@ class MealPlanICalService(BaseService):
+         for entry in entries:
+             lines.extend(self._event_lines(entry, query, tz, group_slug, now))
+         lines.append("END:VCALENDAR")
+-        return "".join(_fold(line) + "\r\n" for line in lines)
++        return "\r\n".join(_fold(line) for line in lines)
+ 
+     def _merge_fields(self, entry: PlanEntryOut, url: str | None) -> dict[str, str]:
+         # when adding or removing fields, also update the "Calendar Feed" list in docs/.../getting-started/features.md
+diff --git a/tests/integration_tests/user_household_tests/test_group_mealplan_ical.py b/tests/integration_tests/user_household_tests/test_group_mealplan_ical.py
+index 3ae0b48..e6d796a 100644
+--- a/tests/integration_tests/user_household_tests/test_group_mealplan_ical.py
++++ b/tests/integration_tests/user_household_tests/test_group_mealplan_ical.py
+@@ -73,7 +73,8 @@ def test_ical_feed(api_client: TestClient, unique_user_fn_scoped: TestUser, h2_u
+ 
+     feed = response.text
+     assert feed.startswith("BEGIN:VCALENDAR\r\n")
+-    assert feed.endswith("END:VCALENDAR\r\n")
++    assert feed.endswith("END:VCALENDAR")
++    assert not feed.endswith("\r\n")
+     assert all(len(line.encode()) <= 75 for line in feed.split("\r\n"))
+ 
+     feed = unfold(feed)

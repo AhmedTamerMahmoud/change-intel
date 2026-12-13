@@ -1,0 +1,96 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 2d3ad26..16fae2a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,8 @@ This changelog consists of the bug & security fixes and new features being inclu
+ 
+ ## Unreleased
+ 
++- A product attribute with no value is now worked out once per product, like any other value, instead of again on every read.
++
+ - The product page's attribute table now loads its attribute names and option labels in a few queries, instead of several for each attribute it shows.
+ 
+ - A setting read through `core()->getConfigData()` is now looked up once per request and channel and locale, instead of on every read; saving or deleting a setting, or a new request or queue job, reads it afresh.
+diff --git a/packages/Webkul/Product/src/Models/Product.php b/packages/Webkul/Product/src/Models/Product.php
+index 1944b4f..97135c2 100755
+--- a/packages/Webkul/Product/src/Models/Product.php
++++ b/packages/Webkul/Product/src/Models/Product.php
+@@ -410,7 +410,7 @@ class Product extends Model implements ProductContract
+                 'parent_id',
+                 'attribute_family_id',
+             ])
+-            && ! isset($this->attributes[$key])
++            && ! array_key_exists($key, $this->attributes)
+         ) {
+             if (isset($this->id)) {
+                 $attribute = $this->checkInLoadedFamilyAttributes()->where('code', $key)->first();
+diff --git a/packages/Webkul/Product/tests/Unit/ProductAttributeReadTest.php b/packages/Webkul/Product/tests/Unit/ProductAttributeReadTest.php
+new file mode 100644
+index 0000000..667ef1d
+--- /dev/null
++++ b/packages/Webkul/Product/tests/Unit/ProductAttributeReadTest.php
+@@ -0,0 +1,64 @@
++<?php
++
++use Webkul\Product\Models\Product;
++
++/**
++ * Load the product as a model that counts how often it works out an attribute's value.
++ */
++function countingProduct(Product $product): Product
++{
++    $model = new class extends Product
++    {
++        protected $table = 'products';
++
++        public int $lookups = 0;
++
++        public function getForeignKey()
++        {
++            return 'product_id';
++        }
++
++        public function getCustomAttributeValue($attribute)
++        {
++            $this->lookups++;
++
++            return parent::getCustomAttributeValue($attribute);
++        }
++    };
++
++    return $model->newQuery()->findOrFail($product->id);
++}
++
++// ============================================================================
++// Product Attribute Reads
++// ============================================================================
++
++it('should work out an attribute with no value once however many times it is read', function () {
++    $product = countingProduct($this->createSimpleProduct());
++
++    foreach (range(1, 10) as $read) {
++        expect($product->special_price)->toBeNull();
++    }
++
++    expect($product->lookups)->toBe(1);
++});
++
++it('should work out an attribute with a value once however many times it is read', function () {
++    $product = countingProduct($this->createSimpleProduct(['name' => ['text_value' => 'Blue Shirt', 'locale' => app()->getLocale()]]));
++
++    foreach (range(1, 10) as $read) {
++        expect($product->name)->toBe('Blue Shirt');
++    }
++
++    expect($product->lookups)->toBe(1);
++});
++
++it('should read the values of different attributes independently', function () {
++    $product = countingProduct($this->createSimpleProduct(['name' => ['text_value' => 'Blue Shirt', 'locale' => app()->getLocale()]]));
++
++    expect($product->special_price)->toBeNull()
++        ->and($product->name)->toBe('Blue Shirt')
++        ->and($product->special_price)->toBeNull()
++        ->and($product->name)->toBe('Blue Shirt')
++        ->and($product->lookups)->toBe(2);
++});

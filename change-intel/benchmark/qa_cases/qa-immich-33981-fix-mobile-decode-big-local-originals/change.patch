@@ -1,0 +1,224 @@
+diff --git a/mobile/android/app/src/main/kotlin/app/alextran/immich/images/LocalImagesImpl.kt b/mobile/android/app/src/main/kotlin/app/alextran/immich/images/LocalImagesImpl.kt
+index c893521..471975f 100644
+--- a/mobile/android/app/src/main/kotlin/app/alextran/immich/images/LocalImagesImpl.kt
++++ b/mobile/android/app/src/main/kotlin/app/alextran/immich/images/LocalImagesImpl.kt
+@@ -192,6 +192,8 @@ class LocalImagesImpl(context: Context) : LocalImageApi {
+     }
+   }
+ 
++  override fun releaseHeldImage() {}
++
+   private fun getEncodedImageInternal(
+     assetId: String,
+     callback: (Result<Map<String, Long>?>) -> Unit,
+diff --git a/mobile/ios/Runner/Images/LocalImagesImpl.swift b/mobile/ios/Runner/Images/LocalImagesImpl.swift
+index a93eade..d06fc7a 100644
+--- a/mobile/ios/Runner/Images/LocalImagesImpl.swift
++++ b/mobile/ios/Runner/Images/LocalImagesImpl.swift
+@@ -21,6 +21,12 @@ class LocalImageApiImpl: LocalImageApi {
+     return requestOptions
+   }()
+ 
++  private static let offlineRequestOptions = {
++    let options = requestOptions.copy() as! PHImageRequestOptions
++    options.isNetworkAccessAllowed = false
++    return options
++  }()
++
+   private static let registry = RequestRegistry<ImageRequest>()
+ 
+   private static let rgbaFormat = vImage_CGImageFormat(
+@@ -54,6 +60,7 @@ class LocalImageApiImpl: LocalImageApi {
+ 
+   func requestImage(assetId: String, requestId: Int64, width: Int64, height: Int64, isVideo: Bool, preferEncoded: Bool, completion: @escaping (Result<[String: Int64]?, any Error>) -> Void) {
+     let request = ImageRequest(completion: completion)
++    let isOriginal = !(width > 0 && height > 0)
+     let operation = BlockOperation {
+       if request.isCancelled {
+         return request.completion(ImageProcessing.cancelledResult)
+@@ -109,7 +116,18 @@ class LocalImageApiImpl: LocalImageApi {
+         ]))
+       }
+ 
+-      let isOriginal = !(width > 0 && height > 0)
++      if isOriginal && asset.pixelWidth * asset.pixelHeight * 4 > ImageProcessing.largeImageThreshold {
++        return ImageProcessing.largeImageQueue.addOperation { render(asset, isLarge: true) }
++      }
++
++      render(asset)
++    }
++
++    @Sendable func render(_ asset: PHAsset, isLarge: Bool = false) {
++      if request.isCancelled {
++        return request.completion(ImageProcessing.cancelledResult)
++      }
++
+       let targetSize = isOriginal
+         ? CGSize(width: ImageProcessing.maxPixelSize, height: ImageProcessing.maxPixelSize)
+         : CGSize(width: Double(width), height: Double(height))
+@@ -119,7 +137,7 @@ class LocalImageApiImpl: LocalImageApi {
+         for: asset,
+         targetSize: targetSize,
+         contentMode: contentMode,
+-        options: Self.requestOptions,
++        options: isLarge ? Self.offlineRequestOptions : Self.requestOptions,
+         resultHandler: { (_image, info) -> Void in
+           image = _image
+         }
+@@ -131,6 +149,10 @@ class LocalImageApiImpl: LocalImageApi {
+ 
+       guard let fastImage = image,
+             var cgImage = fastImage.cgImage else {
++        if isLarge {
++          return ImageProcessing.queue.addOperation { render(asset) }
++        }
++
+         Self.registry.remove(requestId: requestId)
+         return request.completion(.failure(PigeonError(code: "", message: "Could not get pixel data for \(assetId)", details: nil)))
+       }
+@@ -173,12 +195,17 @@ class LocalImageApiImpl: LocalImageApi {
+           return request.completion(ImageProcessing.cancelledResult)
+         }
+ 
++        if isLarge {
++          ImageProcessing.largeImageQueue.isSuspended = true
++        }
++
+         Self.registry.remove(requestId: requestId)
+         return request.completion(.success([
+           "pointer": Int64(Int(bitPattern: buffer.data)),
+           "width": Int64(buffer.width),
+           "height": Int64(buffer.height),
+           "rowBytes": Int64(buffer.rowBytes),
++          "held": isLarge ? 1 : 0,
+         ]))
+       } catch {
+         Self.registry.remove(requestId: requestId)
+@@ -194,6 +221,10 @@ class LocalImageApiImpl: LocalImageApi {
+     Self.registry.remove(requestId: requestId)?.cancel()
+   }
+ 
++  func releaseHeldImage() {
++    ImageProcessing.largeImageQueue.isSuspended = false
++  }
++
+   private static func requestAsset(assetId: String) -> PHAsset? {
+     if let cached = assetCache.object(forKey: assetId as NSString) {
+       return cached
+diff --git a/mobile/lib/infrastructure/loaders/local_image_request.dart b/mobile/lib/infrastructure/loaders/local_image_request.dart
+index e570a24..6771b67 100644
+--- a/mobile/lib/infrastructure/loaders/local_image_request.dart
++++ b/mobile/lib/infrastructure/loaders/local_image_request.dart
+@@ -28,10 +28,16 @@ class LocalImageRequest extends ImageRequest {
+       return null;
+     }
+ 
+-    final frame = await _firstFrame(
+-      await _codecFromDecodedPlatformImage(info["pointer"]!, info["width"]!, info["height"]!, info["rowBytes"]!),
+-    );
+-    return frame == null ? null : ImageInfo(image: frame.image, scale: scale);
++    try {
++      final frame = await _firstFrame(
++        await _codecFromDecodedPlatformImage(info["pointer"]!, info["width"]!, info["height"]!, info["rowBytes"]!),
++      );
++      return frame == null ? null : ImageInfo(image: frame.image, scale: scale);
++    } finally {
++      if (info['held'] == 1) {
++        unawaited(localImageApi.releaseHeldImage());
++      }
++    }
+   }
+ 
+   @override
+diff --git a/mobile/pigeon/local_image_api.dart b/mobile/pigeon/local_image_api.dart
+index 46643b7..c2c81c7 100644
+--- a/mobile/pigeon/local_image_api.dart
++++ b/mobile/pigeon/local_image_api.dart
+@@ -25,6 +25,8 @@ abstract class LocalImageApi {
+ 
+   void cancelRequest(int requestId);
+ 
++  void releaseHeldImage();
++
+   @async
+   Map<String, int> getThumbhash(String thumbhash);
+ }
+diff --git a/mobile/test/infrastructure/loaders/local_image_request_test.dart b/mobile/test/infrastructure/loaders/local_image_request_test.dart
+new file mode 100644
+index 0000000..941a7a0
+--- /dev/null
++++ b/mobile/test/infrastructure/loaders/local_image_request_test.dart
+@@ -0,0 +1,73 @@
++import 'dart:async';
++import 'dart:ffi';
++import 'dart:ui' as ui;
++
++import 'package:ffi/ffi.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
++import 'package:immich_mobile/infrastructure/loaders/image_request.dart';
++import 'package:immich_mobile/platform/local_image_api.g.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  const api = 'dev.flutter.pigeon.immich_mobile.LocalImageApi';
++  const channel = BasicMessageChannel<Object?>('$api.requestImage', LocalImageApi.pigeonChannelCodec);
++  const cancelChannel = BasicMessageChannel<Object?>('$api.cancelRequest', LocalImageApi.pigeonChannelCodec);
++  const releaseChannel = BasicMessageChannel<Object?>('$api.releaseHeldImage', LocalImageApi.pigeonChannelCodec);
++  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
++  late int releases;
++
++  setUp(() {
++    releases = 0;
++    messenger.setMockDecodedMessageHandler(releaseChannel, (_) async {
++      releases++;
++      return <Object?>[null];
++    });
++  });
++
++  tearDown(() {
++    messenger
++      ..setMockDecodedMessageHandler(channel, null)
++      ..setMockDecodedMessageHandler(cancelChannel, null)
++      ..setMockDecodedMessageHandler(releaseChannel, null);
++  });
++
++  Map<Object?, Object?> heldReply() {
++    final pointer = malloc<Uint8>(8)..asTypedList(8).setAll(0, [255, 0, 0, 255, 0, 0, 255, 255]);
++    return <Object?, Object?>{'pointer': pointer.address, 'width': 2, 'height': 1, 'rowBytes': 8, 'held': 1};
++  }
++
++  test('releases a held image only after its frame is made', () async {
++    messenger.setMockDecodedMessageHandler(channel, (_) async => <Object?>[heldReply()]);
++    int? releasesAtFrame;
++    final onCreate = ui.Image.onCreate;
++    addTearDown(() => ui.Image.onCreate = onCreate);
++    ui.Image.onCreate = (image) {
++      releasesAtFrame = releases;
++      onCreate?.call(image);
++    };
++    final request = LocalImageRequest(localId: 'asset', size: ui.Size.zero, assetType: AssetType.image);
++
++    final image = (await request.load((_, {getTargetSize}) => throw UnimplementedError()))!;
++    addTearDown(image.dispose);
++    expect(releasesAtFrame, 0);
++    expect(releases, 1);
++  });
++
++  test('releases a held image when the load is cancelled', () async {
++    final reply = Completer<Object?>();
++    messenger
++      ..setMockDecodedMessageHandler(channel, (_) => reply.future)
++      ..setMockDecodedMessageHandler(cancelChannel, (_) async => const <Object?>[null]);
++    final request = LocalImageRequest(localId: 'asset', size: ui.Size.zero, assetType: AssetType.image);
++    final load = request.load((_, {getTargetSize}) => throw UnimplementedError());
++
++    request.cancel();
++    reply.complete(<Object?>[heldReply()]);
++
++    expect(await load, isNull);
++    expect(releases, 1);
++  });
++}

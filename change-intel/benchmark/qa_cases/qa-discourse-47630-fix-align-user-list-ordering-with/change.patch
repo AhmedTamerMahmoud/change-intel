@@ -1,0 +1,517 @@
+diff --git a/app/models/user_search.rb b/app/models/user_search.rb
+index 4f4b4bfb..19332d81 100644
+--- a/app/models/user_search.rb
++++ b/app/models/user_search.rb
+@@ -42,7 +42,7 @@ class UserSearch
+     users = users.where(id: @user_ids) if @user_ids
+ 
+     if @groups
+-      users = users.joins(:group_users).where("group_users.group_id IN (?)", @groups.map(&:id))
++      users = users.where(id: GroupUser.where(group_id: @groups.map(&:id)).select(:user_id))
+     end
+ 
+     if @can_review
+@@ -55,9 +55,9 @@ class UserSearch
+             .unscope(:order)
+             .select(:id)
+         users =
+-          users.left_joins(:group_users).where(
+-            "users.admin OR users.moderator OR group_users.group_id IN (?)",
+-            category_moderator_group_ids,
++          users.where(
++            "users.admin OR users.moderator OR users.id IN (?)",
++            GroupUser.where(group_id: category_moderator_group_ids).select(:user_id),
+           )
+       else
+         users = users.merge(User.staff)
+@@ -104,8 +104,13 @@ class UserSearch
+       exact_matches = scoped_users.where(username_lower: @term)
+ 
+       # don't pollute mentions with users who haven't shown up in over a year
+-      exact_matches = exact_matches.where("last_seen_at > ?", 1.year.ago) if @topic_id ||
+-        @category_id
++      if @topic_id || @category_id
++        exact_matches =
++          exact_matches.where(
++            "NOT #{@guardian.can_see_profile_sql} OR users.last_seen_at > ?",
++            1.year.ago,
++          )
++      end
+ 
+       exact_matches.limit(@limit).pluck(:id).each { |id| users << id }
+     end
+@@ -131,7 +136,8 @@ class UserSearch
+       end
+ 
+       in_topic
+-        .order("last_seen_at DESC NULLS LAST")
++        .where.not(users: { id: users.to_a })
++        .order(last_seen_order)
+         .limit(@limit - users.size)
+         .pluck(:id)
+         .each { |id| users << id }
+@@ -187,7 +193,8 @@ class UserSearch
+       end
+ 
+       category_users
+-        .order("last_seen_at DESC NULLS LAST")
++        .where.not(users: { id: users.to_a })
++        .order(last_seen_order)
+         .limit(@limit - users.size)
+         .pluck(:id)
+         .each { |id| users << id }
+@@ -198,7 +205,8 @@ class UserSearch
+     # 4. global matches
+     if @term.present?
+       filtered_by_term_users
+-        .order("last_seen_at DESC NULLS LAST")
++        .where.not(users: { id: users.to_a })
++        .order(last_seen_order)
+         .limit(@limit - users.size)
+         .pluck(:id)
+         .each { |id| users << id }
+@@ -209,7 +217,8 @@ class UserSearch
+     # 5. last seen users (for search auto-suggestions)
+     if @last_seen_users
+       scoped_users
+-        .order("last_seen_at DESC NULLS LAST")
++        .where.not(users: { id: users.to_a })
++        .order(last_seen_order)
+         .limit(@limit - users.size)
+         .pluck(:id)
+         .each { |id| users << id }
+@@ -270,6 +279,12 @@ class UserSearch
+     SQL
+   end
+ 
++  def last_seen_order
++    Arel.sql(
++      "CASE WHEN #{@guardian.can_see_profile_sql} THEN users.last_seen_at END DESC NULLS LAST, users.id ASC",
++    )
++  end
++
+   # Filters `scoped_users` by matching `@term` against the `user_search_data`
+   # tsvector (A = username, B = name, C = searchable custom fields). Pass
+   # `weight_filter: "AC"` to skip the name (B) weight when names are disabled,
+diff --git a/lib/directory_items_query.rb b/lib/directory_items_query.rb
+index aa22636a..0c4b143a 100644
+--- a/lib/directory_items_query.rb
++++ b/lib/directory_items_query.rb
+@@ -152,9 +152,13 @@ class DirectoryItemsQuery
+   def order_by_user_field(items, order, direction, default_order)
+     user_field_scope = guardian.is_staff? ? UserField.all : UserField.public_fields
+     user_field = user_field_scope.find_by(name: order)
+-    return items.order(default_order => direction, :id => :asc) if user_field.blank?
++    if user_field.blank? || !guardian.public_can_see_profiles?
++      return items.order(default_order => direction, :id => :asc)
++    end
+ 
+     field_name = "#{User::USER_FIELD_PREFIX}#{user_field.id}"
++    visible = guardian.can_see_profile_sql
++    visible = "(#{visible} AND users.trust_level > 0)" if guardian.anonymous?
+     value_order =
+       if user_field.number?
+         value_sql = UserField.number_value_sql("user_custom_fields.value")
+@@ -164,12 +168,13 @@ class DirectoryItemsQuery
+       end
+ 
+     items
++      .joins(:user)
+       .joins(
+         ActiveRecord::Base.sanitize_sql_array(
+           [
+             "LEFT OUTER JOIN user_custom_fields ON " \
+               "user_custom_fields.user_id = directory_items.user_id AND " \
+-              "user_custom_fields.name = ?",
++              "user_custom_fields.name = ? AND #{visible}",
+             field_name,
+           ],
+         ),
+@@ -180,6 +185,7 @@ class DirectoryItemsQuery
+         ),
+       )
+       .order(value_order)
++      .order("directory_items.id ASC")
+   end
+ 
+   def prioritize_user!(items, period_type:, page:, group_name:, excluded_user_ids:)
+diff --git a/lib/discourse_mcp/tools/groups.rb b/lib/discourse_mcp/tools/groups.rb
+index bdb77b5b..42ad996d 100644
+--- a/lib/discourse_mcp/tools/groups.rb
++++ b/lib/discourse_mcp/tools/groups.rb
+@@ -265,7 +265,8 @@ module DiscourseMcp
+         order =
+           case arguments.fetch("order", "username")
+           when "last_posted_at", "last_seen_at"
+-            "users.#{arguments.fetch("order")} #{direction} NULLS LAST"
++            column = arguments.fetch("order")
++            "CASE WHEN #{guardian.can_see_profile_sql} THEN users.#{column} END #{direction} NULLS LAST"
+           when "added_at"
+             "group_users.created_at #{direction}"
+           else
+diff --git a/lib/search.rb b/lib/search.rb
+index 167506c1..0866b754 100644
+--- a/lib/search.rb
++++ b/lib/search.rb
+@@ -1178,7 +1178,11 @@ class Search
+         .where(staged: false)
+         .where("user_search_data.search_data @@ #{query}")
+         .order("CASE WHEN username_lower = '#{@original_term.downcase}' THEN 0 ELSE 1 END")
+-        .order("last_posted_at DESC")
++        .order(
++          Arel.sql(
++            "CASE WHEN #{@guardian.can_see_profile_sql} THEN users.last_posted_at END DESC NULLS LAST, users.id ASC",
++          ),
++        )
+         .limit(limit)
+ 
+     if !SiteSetting.enable_listing_suspended_users_on_search && !@guardian.user&.admin
+diff --git a/plugins/chat/app/services/chat/search_chatable.rb b/plugins/chat/app/services/chat/search_chatable.rb
+index 19642dde..f06ee7b2 100644
+--- a/plugins/chat/app/services/chat/search_chatable.rb
++++ b/plugins/chat/app/services/chat/search_chatable.rb
+@@ -70,7 +70,13 @@ module Chat
+     end
+ 
+     def search_users(params, guardian)
+-      user_search = ::UserSearch.new(params.term, limit: SEARCH_RESULT_LIMIT)
++      user_search =
++        ::UserSearch.new(
++          params.term,
++          limit: SEARCH_RESULT_LIMIT,
++          searching_user: guardian.user,
++          user_ids: User.not_suspended.select(:id),
++        )
+ 
+       if params.term.blank?
+         user_search = user_search.scoped_users
+diff --git a/plugins/chat/spec/services/chat/search_chatable_spec.rb b/plugins/chat/spec/services/chat/search_chatable_spec.rb
+index d436e289..e739992e 100644
+--- a/plugins/chat/spec/services/chat/search_chatable_spec.rb
++++ b/plugins/chat/spec/services/chat/search_chatable_spec.rb
+@@ -96,6 +96,38 @@ RSpec.describe Chat::SearchChatable do
+           expect(result.users).to contain_exactly(sam)
+         end
+ 
++        it "limits user candidates using the signed-in viewer's profile visibility" do
++          SiteSetting.hide_user_profiles_from_public = true
++          SiteSetting.hide_new_user_profiles = false
++          params[:term] = "recipient"
++          users =
++            11.times.map do |index|
++              Fabricate(:user, username: "recipient#{index}", last_seen_at: 2.days.ago)
++            end
++          users.last.update!(last_seen_at: 1.hour.ago)
++
++          expect(result.users.size).to eq(described_class::SEARCH_RESULT_LIMIT)
++          expect(result.users).to include(users.last)
++        end
++
++        it "keeps suspended users out of staff candidate slots" do
++          current_user.update!(admin: true)
++          params[:term] = "recipient"
++          users =
++            10.times.map do |index|
++              Fabricate(:user, username: "recipient#{index}", last_seen_at: 2.days.ago)
++            end
++          Fabricate(
++            :user,
++            username: "recipientsuspended",
++            last_seen_at: 1.hour.ago,
++            suspended_at: 1.day.ago,
++            suspended_till: 1.year.from_now,
++          )
++
++          expect(result.users).to contain_exactly(*users)
++        end
++
+         context "with match_quality" do
+           fab!(:david) { Fabricate(:user, username: "david") }
+           fab!(:davidb) { Fabricate(:user, username: "davidb") }
+diff --git a/spec/lib/discourse_mcp/core_tools_spec.rb b/spec/lib/discourse_mcp/core_tools_spec.rb
+index 64ea1d13..eba55c25 100644
+--- a/spec/lib/discourse_mcp/core_tools_spec.rb
++++ b/spec/lib/discourse_mcp/core_tools_spec.rb
+@@ -940,7 +940,8 @@ describe DiscourseMcp::Tools::ListDirectoryItems do
+   end
+ 
+   it "orders by a public user field and reports the next page" do
+-    other_user = Fabricate(:user)
++    target.update!(trust_level: TrustLevel[2])
++    other_user = Fabricate(:user, trust_level: TrustLevel[2])
+     DirectoryItem.create!(
+       period_type: DirectoryItem.period_types[:all],
+       user: other_user,
+diff --git a/spec/lib/search_spec.rb b/spec/lib/search_spec.rb
+index e3642599..ca231b2b 100644
+--- a/spec/lib/search_spec.rb
++++ b/spec/lib/search_spec.rb
+@@ -356,6 +356,25 @@ RSpec.describe Search do
+       SearchIndexer.index(user, force: true)
+     end
+ 
++    it "orders users by visible posting activity with stable ties" do
++      SiteSetting.allow_users_to_hide_profile = true
++      SiteSetting.hide_new_user_profiles = false
++      hidden = Fabricate(:user, username: "DonaldHidden", last_posted_at: 1.day.ago)
++      hidden2 = Fabricate(:user, username: "DonaldHiddenTwo", last_posted_at: 2.days.ago)
++      visible = Fabricate(:user, username: "DonaldVisible", last_posted_at: 3.days.ago)
++      user.update!(last_posted_at: visible.last_posted_at)
++      hidden.user_option.update!(hide_profile: true)
++      hidden2.user_option.update!(hide_profile: true)
++      [hidden, hidden2, visible].each { |match| SearchIndexer.index(match, force: true) }
++
++      expect(Search.execute("donald", guardian: Guardian.new(user2)).users.map(&:id)).to eq(
++        [user, visible, hidden, hidden2].map(&:id),
++      )
++      expect(
++        Search.execute("donald", guardian: Guardian.new(Fabricate(:admin))).users.map(&:id),
++      ).to eq([hidden, hidden2, user, visible].map(&:id))
++    end
++
+     it "finds users by their names or custom fields" do
+       result = Search.execute("donaldduck", guardian: Guardian.new(user2))
+       expect(result.users).to contain_exactly(user)
+diff --git a/spec/models/user_search_spec.rb b/spec/models/user_search_spec.rb
+index d85605d6..e57cfd1d 100644
+--- a/spec/models/user_search_spec.rb
++++ b/spec/models/user_search_spec.rb
+@@ -36,6 +36,60 @@ RSpec.describe UserSearch do
+     UserSearch.new(*args).search.map(&:username)
+   end
+ 
++  it "orders last-seen suggestions by visible activity with stable ties" do
++    SiteSetting.allow_users_to_hide_profile = true
++    SiteSetting.hide_new_user_profiles = false
++    mr_b.user_option.update!(hide_profile: true)
++    mr_blue.user_option.update!(hide_profile: true)
++    mr_brown.update!(last_seen_at: mr_pink.last_seen_at)
++    ids = [mr_b, mr_blue, mr_pink, mr_brown, mr_orange].map(&:id)
++
++    expect(search_for("", user_ids: ids, last_seen_users: true)).to eq(
++      [mr_pink, mr_brown, mr_orange, mr_b, mr_blue].map(&:username),
++    )
++    expect(search_for("", user_ids: ids, last_seen_users: true, searching_user: admin)).to eq(
++      [mr_pink, mr_brown, mr_orange, mr_blue, mr_b].map(&:username),
++    )
++  end
++
++  it "keeps hidden exact matches prioritized independently of last-seen activity" do
++    SiteSetting.allow_users_to_hide_profile = true
++    SiteSetting.hide_new_user_profiles = false
++    mr_b.user_option.update!(hide_profile: true)
++    Fabricate(:post, topic: topic, user: mr_blue)
++
++    [2.days.ago, 2.years.ago, nil].each do |last_seen_at|
++      mr_b.update!(last_seen_at: last_seen_at)
++
++      expect(search_for("mrb", topic_id: topic.id).first).to eq(mr_b.username)
++      expect(search_for("mrb", category_id: topic.category_id).first).to eq(mr_b.username)
++    end
++
++    expect(search_for("mrb", topic_id: topic.id, searching_user: admin).first).to eq(
++      mr_blue.username,
++    )
++  end
++
++  it "fills mention results without counting exact matches again in later stages" do
++    SiteSetting.allow_users_to_hide_profile = true
++    SiteSetting.hide_new_user_profiles = false
++    [mr_b, mr_blue].each do |user|
++      user.user_option.update!(hide_profile: true)
++      user.update!(last_seen_at: 2.years.ago)
++    end
++
++    expect(search_for("mrb", topic_id: topic.id, user_ids: [mr_b.id, mr_blue.id], limit: 2)).to eq(
++      [mr_b.username, mr_blue.username],
++    )
++
++    Fabricate(:post, topic: topic, user: mr_b)
++    Fabricate(:post, topic: topic, user: mr_blue)
++
++    expect(search_for("mrb", topic_id: topic.id, user_ids: [mr_b.id, mr_blue.id], limit: 2)).to eq(
++      [mr_b.username, mr_blue.username],
++    )
++  end
++
+   describe "#search with a scoped users modifier" do
+     let(:plugin_instance) { Plugin::Instance.new }
+     let(:modifier) { ->(users, _context) { users.where(id: [mr_blue.id, mr_brown.id]) } }
+@@ -215,6 +269,39 @@ RSpec.describe UserSearch do
+     expect(results).to eq [sam, samantha].map(&:username)
+   end
+ 
++  it "counts users in multiple matching groups only once before limiting results" do
++    SiteSetting.allow_users_to_hide_profile = true
++    SiteSetting.hide_new_user_profiles = false
++    [mr_blue, mr_brown].each { |user| user.user_option.update!(hide_profile: true) }
++    group_1 = Fabricate(:group)
++    group_2 = Fabricate(:group)
++    group_1.add(mr_blue)
++    group_2.add(mr_blue)
++    group_2.add(mr_brown)
++
++    expect(search_for("mrb", groups: [group_1, group_2], limit: 2)).to eq(
++      [mr_blue.username, mr_brown.username],
++    )
++  end
++
++  it "counts reviewers in multiple moderation groups only once before limiting results" do
++    SiteSetting.enable_category_group_moderation = true
++    SiteSetting.allow_users_to_hide_profile = true
++    SiteSetting.hide_new_user_profiles = false
++    [mr_blue, mr_brown].each { |user| user.user_option.update!(hide_profile: true) }
++    group_1 = Fabricate(:group)
++    group_2 = Fabricate(:group)
++    group_1.add(mr_blue)
++    group_2.add(mr_blue)
++    group_2.add(mr_brown)
++    CategoryModerationGroup.create!(category: topic.category, group: group_1)
++    CategoryModerationGroup.create!(category: topic2.category, group: group_2)
++
++    expect(search_for("mrb", can_review: true, limit: 2)).to eq(
++      [mr_blue.username, mr_brown.username],
++    )
++  end
++
+   it "raises when filtering by a group the user cannot see, even if its members are public" do
+     hidden =
+       Fabricate(
+@@ -294,7 +381,10 @@ RSpec.describe UserSearch do
+     fab!(:post7) { Fabricate :post, user: staged, topic: topic4 }
+     fab!(:post8) { Fabricate :post, user: mr_brown, topic: topic2, post_type: Post.types[:whisper] }
+ 
+-    before { mr_white.update(suspended_at: 1.day.ago, suspended_till: 1.year.from_now) }
++    before do
++      mr_white.update(suspended_at: 1.day.ago, suspended_till: 1.year.from_now)
++      SiteSetting.hide_new_user_profiles = false
++    end
+ 
+     it "can search by name and username" do
+       # normal search
+diff --git a/spec/requests/directory_items_controller_spec.rb b/spec/requests/directory_items_controller_spec.rb
+index 44a6ae7a..0514db85 100644
+--- a/spec/requests/directory_items_controller_spec.rb
++++ b/spec/requests/directory_items_controller_spec.rb
+@@ -386,6 +386,57 @@ RSpec.describe DirectoryItemsController do
+       expect(ordered_usernames).to eq(baseline_usernames)
+     end
+ 
++    it "orders user fields by visible values and keeps all rows with stable ties" do
++      %w[text number].each do |field_type|
++        SiteSetting.allow_users_to_hide_profile = true
++        SiteSetting.hide_new_user_profiles = false
++        group.add(walter_white)
++        evil_trout.update!(trust_level: TrustLevel[2])
++        walter_white.update!(trust_level: TrustLevel[2])
++        stage_user.update!(trust_level: TrustLevel[0])
++        evil_trout.user_option.update!(hide_profile: true)
++        field = Fabricate(:user_field, field_type: field_type, show_on_profile: true)
++        { evil_trout => "1", stage_user => "2", walter_white => "3" }.each do |member, value|
++          UserCustomField.create!(user: member, name: "user_field_#{field.id}", value:)
++        end
++        tied_users =
++          DirectoryItem
++            .where(user: [evil_trout, stage_user], period_type: DirectoryItem.period_types[:all])
++            .order(:id)
++            .map(&:user_id)
++
++        [true, false].each do |ascending|
++          get "/directory_items.json",
++              params: {
++                period: "all",
++                group: group.name,
++                order: field.name,
++                asc: ascending ? true : nil,
++              }
++
++          expect(response.status).to eq(200)
++          expect(response.parsed_body["directory_items"].map { |item| item["id"] }).to eq(
++            [walter_white.id, *tied_users],
++          )
++        end
++
++        sign_in(user)
++        get "/directory_items.json",
++            params: {
++              period: "all",
++              group: group.name,
++              order: field.name,
++              asc: true,
++            }
++        expect(response.status).to eq(200)
++        expect(response.parsed_body["directory_items"].map { |item| item["id"] }).to eq(
++          [stage_user.id, walter_white.id, evil_trout.id],
++        )
++        delete "/session/#{user.encoded_username}"
++        expect(response).to redirect_to("/")
++      end
++    end
++
+     it "searches users by user field value" do
+       field1 = Fabricate(:user_field, searchable: true, show_on_profile: true)
+       field2 = Fabricate(:user_field, searchable: true, show_on_profile: true)
+diff --git a/spec/requests/mcp_groups_spec.rb b/spec/requests/mcp_groups_spec.rb
+index 0be0dbe6..b931c780 100644
+--- a/spec/requests/mcp_groups_spec.rb
++++ b/spec/requests/mcp_groups_spec.rb
+@@ -355,6 +355,47 @@ describe "MCP group tools" do
+     expect(visible_member_json).to include("last_seen_at", "last_posted_at")
+   end
+ 
++  it "orders member activity by visible timestamps and then username" do
++    SiteSetting.allow_users_to_hide_profile = true
++    group = Fabricate(:group)
++    first =
++      Fabricate(
++        :user,
++        trust_level: TrustLevel[2],
++        last_seen_at: 2.hours.ago,
++        last_posted_at: 2.hours.ago,
++      )
++    second =
++      Fabricate(
++        :user,
++        trust_level: TrustLevel[2],
++        last_seen_at: 1.hour.ago,
++        last_posted_at: 1.hour.ago,
++      )
++    hidden =
++      Fabricate(
++        :user,
++        trust_level: TrustLevel[2],
++        last_seen_at: 3.hours.ago,
++        last_posted_at: 3.hours.ago,
++      )
++    missing = Fabricate(:user, trust_level: TrustLevel[2], last_seen_at: nil, last_posted_at: nil)
++    hidden.user_option.update!(hide_profile: true)
++    [first, second, hidden, missing].each { |member| group.add(member) }
++    authorize("mcp:groups:read")
++
++    %w[last_seen_at last_posted_at].each do |column|
++      [true, false].each do |ascending|
++        call_tool("discourse_list_group_members", { name: group.name, order: column, ascending: })
++
++        visible = ascending ? [first, second] : [second, first]
++        tied = [hidden, missing].sort_by(&:username_lower)
++        tied.reverse! unless ascending
++        expect(structured_content["members"].pluck("id")).to eq((visible + tied).map(&:id))
++      end
++    end
++  end
++
+   it "uses the existing group API filtering rules for members" do
+     group =
+       Fabricate(
+diff --git a/spec/requests/users_controller_spec.rb b/spec/requests/users_controller_spec.rb
+index e54ceae6..e173e3b6 100644
+--- a/spec/requests/users_controller_spec.rb
++++ b/spec/requests/users_controller_spec.rb
+@@ -8339,6 +8339,7 @@ RSpec.describe UsersController do
+     end
+ 
+     it "filters last-seen suggestions by category member visibility only for allowed-user searches" do
++      SiteSetting.hide_new_user_profiles = false
+       searching_user = Fabricate(:user, last_seen_at: 1.day.ago)
+       hidden_member = Fabricate(:user, last_seen_at: 1.minute.from_now)
+       large_group_member = Fabricate(:user, last_seen_at: 2.minutes.from_now)

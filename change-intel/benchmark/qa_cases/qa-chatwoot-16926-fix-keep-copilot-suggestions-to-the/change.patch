@@ -1,0 +1,483 @@
+diff --git a/app/controllers/api/v1/accounts/captain/tasks_controller.rb b/app/controllers/api/v1/accounts/captain/tasks_controller.rb
+index ea140d3..2dbf7a3 100644
+--- a/app/controllers/api/v1/accounts/captain/tasks_controller.rb
++++ b/app/controllers/api/v1/accounts/captain/tasks_controller.rb
+@@ -7,7 +7,8 @@ class Api::V1::Accounts::Captain::TasksController < Api::V1::Accounts::BaseContr
+       account: Current.account,
+       content: params[:content],
+       operation: params[:operation],
+-      conversation_display_id: params[:conversation_display_id]
++      conversation_display_id: params[:conversation_display_id],
++      private_note: params[:private_note] == true
+     ).perform
+ 
+     render_result(result)
+@@ -37,7 +38,8 @@ class Api::V1::Accounts::Captain::TasksController < Api::V1::Accounts::BaseContr
+       account: Current.account,
+       follow_up_context: params[:follow_up_context]&.to_unsafe_h,
+       user_message: params[:message],
+-      conversation_display_id: params[:conversation_display_id]
++      conversation_display_id: params[:conversation_display_id],
++      private_note: params[:private_note] == true
+     ).perform
+ 
+     render_result(result)
+diff --git a/app/javascript/dashboard/api/captain/tasks.js b/app/javascript/dashboard/api/captain/tasks.js
+index ab9a57c..5a05acf 100644
+--- a/app/javascript/dashboard/api/captain/tasks.js
++++ b/app/javascript/dashboard/api/captain/tasks.js
+@@ -22,13 +22,14 @@ class TasksAPI extends ApiClient {
+    * @param {AbortSignal} [signal] - AbortSignal to cancel the request.
+    * @returns {Promise} A promise that resolves with the rewritten content.
+    */
+-  rewrite({ content, operation, conversationId }, signal) {
++  rewrite({ content, operation, conversationId, isPrivateNote }, signal) {
+     return axios.post(
+       `${this.url}/rewrite`,
+       {
+         content,
+         operation,
+         conversation_display_id: conversationId,
++        private_note: isPrivateNote,
+       },
+       { signal }
+     );
+@@ -75,13 +76,17 @@ class TasksAPI extends ApiClient {
+    * @param {AbortSignal} [signal] - AbortSignal to cancel the request.
+    * @returns {Promise} A promise that resolves with the follow-up response and updated follow-up context.
+    */
+-  followUp({ followUpContext, message, conversationId }, signal) {
++  followUp(
++    { followUpContext, message, conversationId, isPrivateNote },
++    signal
++  ) {
+     return axios.post(
+       `${this.url}/follow_up`,
+       {
+         follow_up_context: followUpContext,
+         message,
+         conversation_display_id: conversationId,
++        private_note: isPrivateNote,
+       },
+       { signal }
+     );
+diff --git a/app/javascript/dashboard/components/widgets/conversation/ReplyBox.vue b/app/javascript/dashboard/components/widgets/conversation/ReplyBox.vue
+index 51cb09e..2f248dc 100644
+--- a/app/javascript/dashboard/components/widgets/conversation/ReplyBox.vue
++++ b/app/javascript/dashboard/components/widgets/conversation/ReplyBox.vue
+@@ -1073,7 +1073,14 @@ export default {
+       this.onFocus();
+     },
+     executeCopilotAction(action, data) {
+-      this.copilot.execute(action, data);
++      this.copilot.execute(action, data, {
++        isPrivateNote: this.isOnPrivateNote,
++      });
++    },
++    sendCopilotFollowUp(message) {
++      this.copilot.sendFollowUp(message, {
++        isPrivateNote: this.isOnPrivateNote,
++      });
+     },
+     clearMessage() {
+       this.message = '';
+@@ -1508,7 +1515,7 @@ export default {
+           @clear-selection="clearEditorSelection"
+           @close="copilot.showEditor.value = false"
+           @content-ready="copilot.setContentReady"
+-          @send="copilot.sendFollowUp"
++          @send="sendCopilotFollowUp"
+         />
+         <WootMessageEditor
+           v-else-if="!showAudioRecorderEditor"
+diff --git a/app/javascript/dashboard/composables/spec/useCaptain.spec.js b/app/javascript/dashboard/composables/spec/useCaptain.spec.js
+index a29ef96..cefe953 100644
+--- a/app/javascript/dashboard/composables/spec/useCaptain.spec.js
++++ b/app/javascript/dashboard/composables/spec/useCaptain.spec.js
+@@ -146,6 +146,34 @@ describe('useCaptain', () => {
+     });
+   });
+ 
++  it('tells a rewrite when the draft is a private note', async () => {
++    TasksAPI.rewrite.mockResolvedValue({ data: { message: 'Rewritten' } });
++
++    const { processEvent } = useCaptain();
++    await processEvent('improve', 'Call summary', { isPrivateNote: true });
++
++    expect(TasksAPI.rewrite).toHaveBeenCalledWith(
++      expect.objectContaining({ isPrivateNote: true }),
++      undefined
++    );
++  });
++
++  it('tells a follow-up when the draft is a private note', async () => {
++    TasksAPI.followUp.mockResolvedValue({ data: { message: 'Refined' } });
++
++    const { followUp } = useCaptain();
++    await followUp({
++      followUpContext: { id: 'ctx3' },
++      message: 'Make it shorter',
++      isPrivateNote: true,
++    });
++
++    expect(TasksAPI.followUp).toHaveBeenCalledWith(
++      expect.objectContaining({ isPrivateNote: true }),
++      undefined
++    );
++  });
++
+   it('processes event and routes to correct method', async () => {
+     TasksAPI.summarize.mockResolvedValue({
+       data: { message: 'Summary' },
+diff --git a/app/javascript/dashboard/composables/useCaptain.js b/app/javascript/dashboard/composables/useCaptain.js
+index b9648fd..427261e 100644
+--- a/app/javascript/dashboard/composables/useCaptain.js
++++ b/app/javascript/dashboard/composables/useCaptain.js
+@@ -116,6 +116,7 @@ export function useCaptain() {
+           content: content || draftMessage.value,
+           operation,
+           conversationId: conversationId.value,
++          isPrivateNote: options.isPrivateNote,
+         },
+         options.signal
+       );
+@@ -181,10 +182,20 @@ export function useCaptain() {
+    * @param {AbortSignal} [options.signal] - AbortSignal to cancel the request.
+    * @returns {Promise<{message: string, followUpContext: Object}>} The follow-up response and updated context.
+    */
+-  const followUp = async ({ followUpContext, message, signal }) => {
++  const followUp = async ({
++    followUpContext,
++    message,
++    isPrivateNote,
++    signal,
++  }) => {
+     try {
+       const result = await TasksAPI.followUp(
+-        { followUpContext, message, conversationId: conversationId.value },
++        {
++          followUpContext,
++          message,
++          conversationId: conversationId.value,
++          isPrivateNote,
++        },
+         signal
+       );
+       const {
+diff --git a/app/javascript/dashboard/composables/useCopilotReply.js b/app/javascript/dashboard/composables/useCopilotReply.js
+index d12bde6..962de37 100644
+--- a/app/javascript/dashboard/composables/useCopilotReply.js
++++ b/app/javascript/dashboard/composables/useCopilotReply.js
+@@ -158,7 +158,7 @@ export function useCopilotReply() {
+    * @param {string} action - The action type
+    * @param {string} data - The content to process
+    */
+-  async function execute(action, data) {
++  async function execute(action, data, { isPrivateNote = false } = {}) {
+     if (action === 'ask_copilot') {
+       openCopilot(COPILOT_OPEN_SOURCES.REPLY_EDITOR);
+       return;
+@@ -181,6 +181,7 @@ export function useCopilotReply() {
+         errorType,
+       } = await processEvent(action, data, {
+         signal: requestController.signal,
++        isPrivateNote,
+       });
+ 
+       if (requestController.signal.aborted) return;
+@@ -243,7 +244,7 @@ export function useCopilotReply() {
+    * Sends a follow-up message to refine the current generated content.
+    * @param {string} message - The follow-up message from the user
+    */
+-  async function sendFollowUp(message) {
++  async function sendFollowUp(message, { isPrivateNote = false } = {}) {
+     if (!followUpContext.value || !message.trim()) return;
+ 
+     const requestController = new AbortController();
+@@ -265,6 +266,7 @@ export function useCopilotReply() {
+       } = await followUp({
+         followUpContext: followUpContext.value,
+         message,
++        isPrivateNote,
+         signal: requestController.signal,
+       });
+ 
+diff --git a/lib/captain/channel_formatting.rb b/lib/captain/channel_formatting.rb
+new file mode 100644
+index 0000000..472759d
+--- /dev/null
++++ b/lib/captain/channel_formatting.rb
+@@ -0,0 +1,30 @@
++# The markdown the reply editor keeps on each channel and in a private note; it
++# strips everything else when a suggestion is accepted. Mirrors FORMATTING in
++# app/javascript/dashboard/constants/editor.js. nil is a plain text channel.
++module Captain::ChannelFormatting
++  FORMATS = {
++    'Channel::Email' => 'bold, italic, inline code, links, bulleted lists, numbered lists, code blocks, block quotes, tables',
++    'Channel::WebWidget' => 'bold, italic, inline code, links, strikethrough, bulleted lists, numbered lists, code blocks, block quotes',
++    'Channel::Api' => 'bold, italic',
++    'Channel::FacebookPage' => 'bold, italic, inline code, strikethrough, bulleted lists, numbered lists, code blocks',
++    'Channel::Whatsapp' => 'bold, italic, inline code, strikethrough, bulleted lists, numbered lists, code blocks',
++    'Channel::Instagram' => 'bold, italic, inline code, strikethrough, bulleted lists, numbered lists',
++    'Channel::Line' => 'bold, italic, inline code, strikethrough, code blocks',
++    'Channel::Telegram' => 'bold, italic, inline code, links',
++    'Channel::TwitterProfile' => nil,
++    'Channel::TwilioSms' => nil,
++    'Channel::Sms' => nil,
++    'Channel::Tiktok' => nil,
++    'Context::PrivateNote' => 'bold, italic, inline code, links, strikethrough, bulleted lists, numbered lists, code blocks, block quotes'
++  }.freeze
++
++  def self.rule_for(inbox, private_note: false)
++    return if inbox.nil?
++
++    channel_type = inbox.twilio_whatsapp? ? 'Channel::Whatsapp' : inbox.channel_type
++    formats = FORMATS.fetch(private_note ? 'Context::PrivateNote' : channel_type)
++    return 'Write plain text without markdown. This channel cannot send any formatting.' if formats.nil?
++
++    "Format with only #{formats}. This channel cannot send headings or any other markdown, so write a section title as a bold line."
++  end
++end
+diff --git a/lib/captain/follow_up_service.rb b/lib/captain/follow_up_service.rb
+index 26f0138..0593cc1 100644
+--- a/lib/captain/follow_up_service.rb
++++ b/lib/captain/follow_up_service.rb
+@@ -1,5 +1,5 @@
+ class Captain::FollowUpService < Captain::BaseTaskService
+-  pattr_initialize [:account!, :follow_up_context!, :user_message!, { conversation_display_id: nil }]
++  pattr_initialize [:account!, :follow_up_context!, :user_message!, { conversation_display_id: nil, private_note: false }]
+ 
+   ALLOWED_EVENT_NAMES = %w[
+     professional
+@@ -50,6 +50,7 @@ class Captain::FollowUpService < Captain::BaseTaskService
+       Change only what the agent asks for. Keep all other content, facts, and any signature exactly as in the previous result.
+       Do not shorten, summarize, or drop sentences unless the agent asks.
+       Output only the reply, no preamble, tags, or explanation.
++      #{Captain::ChannelFormatting.rule_for(conversation&.inbox, private_note: private_note)}
+     PROMPT
+   end
+ 
+diff --git a/lib/captain/reply_suggestion_service.rb b/lib/captain/reply_suggestion_service.rb
+index 7af0148..27986bb 100644
+--- a/lib/captain/reply_suggestion_service.rb
++++ b/lib/captain/reply_suggestion_service.rb
+@@ -22,7 +22,8 @@ class Captain::ReplySuggestionService < Captain::BaseTaskService
+     {
+       'channel_type' => conversation.inbox.channel_type,
+       'agent_name' => user.name,
+-      'agent_signature' => user.message_signature.presence
++      'agent_signature' => user.message_signature.presence,
++      'formatting_rule' => Captain::ChannelFormatting.rule_for(conversation.inbox)
+     }
+   end
+ 
+diff --git a/lib/captain/rewrite_service.rb b/lib/captain/rewrite_service.rb
+index 0d16613..13f6194 100644
+--- a/lib/captain/rewrite_service.rb
++++ b/lib/captain/rewrite_service.rb
+@@ -1,5 +1,5 @@
+ class Captain::RewriteService < Captain::BaseTaskService
+-  pattr_initialize [:account!, :content!, :operation!, { conversation_display_id: nil }]
++  pattr_initialize [:account!, :content!, :operation!, { conversation_display_id: nil, private_note: false }]
+ 
+   TONE_OPERATIONS = %i[casual professional friendly confident straightforward].freeze
+   ALLOWED_OPERATIONS = (%i[fix_spelling_grammar improve] + TONE_OPERATIONS).freeze
+@@ -28,7 +28,8 @@ class Captain::RewriteService < Captain::BaseTaskService
+ 
+     system_prompt = render_liquid_template(template, {
+                                              'conversation_context' => conversation.to_llm_text(include_contact_details: true),
+-                                             'draft_message' => content
++                                             'draft_message' => content,
++                                             'formatting_rule' => Captain::ChannelFormatting.rule_for(conversation.inbox, private_note: private_note)
+                                            })
+ 
+     call_llm_with_prompt(system_prompt, content)
+diff --git a/lib/integrations/openai/openai_prompts/improve.liquid b/lib/integrations/openai/openai_prompts/improve.liquid
+index 8730d1b..1358381 100644
+--- a/lib/integrations/openai/openai_prompts/improve.liquid
++++ b/lib/integrations/openai/openai_prompts/improve.liquid
+@@ -37,6 +37,9 @@ Do NOT use the context to fill in gaps or add information the agent didn't inclu
+ 
+ - Keep the improved message at a similar length to the draft (brief stays brief)
+ - Preserve any markdown formatting
++{%- if formatting_rule %}
++- {{ formatting_rule }}
++{%- endif %}
+ - Block quotes (lines starting with `>`) contain quoted customer text—keep this unchanged, only improve the agent's reply
+ - If the message contains a signature block (text after a `--` line), preserve the signature exactly as written without any modification. Do not add a signature if one is not already present.
+ - Output in the same language as the draft
+diff --git a/lib/integrations/openai/openai_prompts/reply.liquid b/lib/integrations/openai/openai_prompts/reply.liquid
+index f8067bb..82b2b84 100644
+--- a/lib/integrations/openai/openai_prompts/reply.liquid
++++ b/lib/integrations/openai/openai_prompts/reply.liquid
+@@ -31,6 +31,9 @@ General guidelines:
+ - Move the conversation forward
+ - Do not invent product details, policies, or links that weren't mentioned
+ - Reply in the customer's language
++{%- if formatting_rule %}
++- {{ formatting_rule }}
++{%- endif %}
+ {% if has_search_tool %}
+ 
+ **Important**: You have access to a `search_documentation` tool that can search the company's knowledge base for product details, policies, FAQs, and other information.
+diff --git a/spec/controllers/api/v1/accounts/captain/tasks_controller_spec.rb b/spec/controllers/api/v1/accounts/captain/tasks_controller_spec.rb
+index 91be6d0..a613f16 100644
+--- a/spec/controllers/api/v1/accounts/captain/tasks_controller_spec.rb
++++ b/spec/controllers/api/v1/accounts/captain/tasks_controller_spec.rb
+@@ -71,5 +71,15 @@ RSpec.describe 'Captain task conversation access', type: :request do
+ 
+       expect(response).to have_http_status(:ok)
+     end
++
++    it "tells #{action} when the draft is a private note" do
++      create(:inbox_member, inbox: conversation.inbox, user: agent)
++      service = instance_double(service_class, perform: { message: 'Allowed result' })
++      expect(service_class).to receive(:new).with(hash_including(private_note: true)).and_return(service)
++      post "/api/v1/accounts/#{account.id}/captain/tasks/#{action}",
++           params: params.merge(private_note: true), headers: agent.create_new_auth_token, as: :json
++
++      expect(response).to have_http_status(:ok)
++    end
+   end
+ end
+diff --git a/spec/lib/captain/channel_formatting_spec.rb b/spec/lib/captain/channel_formatting_spec.rb
+new file mode 100644
+index 0000000..958f6ec
+--- /dev/null
++++ b/spec/lib/captain/channel_formatting_spec.rb
+@@ -0,0 +1,33 @@
++require 'rails_helper'
++
++RSpec.describe Captain::ChannelFormatting do
++  describe '.rule_for' do
++    it 'lists the formats the channel can send and rules out headings' do
++      inbox = create(:channel_api).inbox
++
++      expect(described_class.rule_for(inbox)).to eq(
++        'Format with only bold, italic. This channel cannot send headings or any other markdown, so write a section title as a bold line.'
++      )
++    end
++
++    it 'asks for plain text on a channel that sends no formatting' do
++      inbox = create(:channel_sms).inbox
++
++      expect(described_class.rule_for(inbox)).to eq('Write plain text without markdown. This channel cannot send any formatting.')
++    end
++
++    it 'treats a Twilio WhatsApp inbox as WhatsApp, not as SMS' do
++      inbox = create(:channel_twilio_sms, :whatsapp).inbox
++
++      expect(described_class.rule_for(inbox)).to include('bulleted lists')
++    end
++
++    it 'lists the private note formats for a note, whatever the channel can send' do
++      inbox = create(:channel_sms).inbox
++
++      expect(described_class.rule_for(inbox, private_note: true)).to include(
++        'Format with only bold, italic, inline code, links, strikethrough, bulleted lists, numbered lists, code blocks, block quotes.'
++      )
++    end
++  end
++end
+diff --git a/spec/lib/captain/follow_up_service_spec.rb b/spec/lib/captain/follow_up_service_spec.rb
+index 9d857b5..c0866f7 100644
+--- a/spec/lib/captain/follow_up_service_spec.rb
++++ b/spec/lib/captain/follow_up_service_spec.rb
+@@ -132,6 +132,36 @@ RSpec.describe Captain::FollowUpService do
+ 
+       expect(prompt).to include('custom_action')
+     end
++
++    it 'tells the model which formatting the conversation channel can send' do
++      prompt = service.send(:build_follow_up_system_prompt, { 'event_name' => 'improve' })
++
++      expect(prompt).to include('Format with only bold, italic, inline code, links, strikethrough,')
++    end
++
++    context 'without a conversation' do
++      let(:service) { described_class.new(account: account, follow_up_context: follow_up_context, user_message: user_message) }
++
++      it 'adds no formatting rule' do
++        prompt = service.send(:build_follow_up_system_prompt, { 'event_name' => 'improve' })
++
++        expect(prompt).not_to include('Format with only')
++      end
++    end
++
++    context 'when refining a private note on a plain text channel' do
++      let(:inbox) { create(:channel_sms, account: account).inbox }
++      let(:service) do
++        described_class.new(account: account, follow_up_context: follow_up_context, user_message: user_message,
++                            conversation_display_id: conversation.display_id, private_note: true)
++      end
++
++      it 'tells the model the private note formats instead' do
++        prompt = service.send(:build_follow_up_system_prompt, { 'event_name' => 'fix_spelling_grammar' })
++
++        expect(prompt).to include('Format with only bold, italic, inline code, links, strikethrough,')
++      end
++    end
+   end
+ 
+   describe '#describe_previous_action' do
+diff --git a/spec/lib/captain/reply_suggestion_service_spec.rb b/spec/lib/captain/reply_suggestion_service_spec.rb
+index 2bcfdfc..1ddc6df 100644
+--- a/spec/lib/captain/reply_suggestion_service_spec.rb
++++ b/spec/lib/captain/reply_suggestion_service_spec.rb
+@@ -61,6 +61,13 @@ RSpec.describe Captain::ReplySuggestionService do
+         expect(system_prompt).to include('brief, conversational')
+         expect(system_prompt).not_to include('EMAIL conversation')
+       end
++
++      it 'tells the model which formatting the channel can send' do
++        service.perform
++
++        system_prompt = captured_messages.find { |m| m[:role] == 'system' }[:content]
++        expect(system_prompt).to include('- Format with only bold, italic, inline code, links, strikethrough,')
++      end
+     end
+ 
+     context 'with email channel' do
+diff --git a/spec/lib/captain/rewrite_service_spec.rb b/spec/lib/captain/rewrite_service_spec.rb
+index 7fdf425..a8d9b11 100644
+--- a/spec/lib/captain/rewrite_service_spec.rb
++++ b/spec/lib/captain/rewrite_service_spec.rb
+@@ -141,6 +141,38 @@ RSpec.describe Captain::RewriteService do
+ 
+       expect(result[:message]).to eq('Rewritten text')
+     end
++
++    context 'with the improve prompt file' do
++      before do
++        allow(service).to receive(:prompt_from_file).with('improve').and_call_original
++      end
++
++      it 'tells the model which formatting the conversation channel can send' do
++        expect(service).to receive(:make_api_call) do |args|
++          expect(args[:messages][0][:content]).to include('- Format with only bold, italic, inline code, links, strikethrough,')
++          { message: 'Improved text' }
++        end
++
++        service.perform
++      end
++
++      context 'when the draft is a private note on a plain text channel' do
++        let(:inbox) { create(:channel_sms, account: account).inbox }
++        let(:service) do
++          described_class.new(account: account, content: content, operation: operation, conversation_display_id: conversation.display_id,
++                              private_note: true)
++        end
++
++        it 'tells the model the private note formats instead' do
++          expect(service).to receive(:make_api_call) do |args|
++            expect(args[:messages][0][:content]).to include('- Format with only bold, italic, inline code, links, strikethrough,')
++            { message: 'Improved text' }
++          end
++
++          service.perform
++        end
++      end
++    end
+   end
+ 
+   describe '#perform with invalid operation' do

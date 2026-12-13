@@ -1,0 +1,459 @@
+diff --git a/admin/app/components/solidus_admin/option_values/table/component.rb b/admin/app/components/solidus_admin/option_values/table/component.rb
+index bec2670..bb452d7 100644
+--- a/admin/app/components/solidus_admin/option_values/table/component.rb
++++ b/admin/app/components/solidus_admin/option_values/table/component.rb
+@@ -6,9 +6,11 @@ class SolidusAdmin::OptionValues::Table::Component < SolidusAdmin::UI::Pages::In
+   end
+ 
+   def call
+-    render_table(embedded: true)
++    render_table
+   end
+ 
++  def embedded? = true
++
+   def model_class = Spree::OptionValue
+ 
+   def rows = @option_type.option_values
+diff --git a/admin/app/components/solidus_admin/orders/show/component.html.erb b/admin/app/components/solidus_admin/orders/show/component.html.erb
+index 2641a49..28fddbe 100644
+--- a/admin/app/components/solidus_admin/orders/show/component.html.erb
++++ b/admin/app/components/solidus_admin/orders/show/component.html.erb
+@@ -12,6 +12,7 @@
+     <%= page_with_sidebar_main do %>
+       <%= render component("orders/cart").new(order: @order) %>
+       <%= render component("orders/show/summary").new(order: @order) %>
++      <%= render component("orders/show/payments").new(order: @order) %>
+     <% end %>
+ 
+     <%= page_with_sidebar_aside do %>
+diff --git a/admin/app/components/solidus_admin/orders/show/payments/component.html.erb b/admin/app/components/solidus_admin/orders/show/payments/component.html.erb
+new file mode 100644
+index 0000000..ac7f3a0
+--- /dev/null
++++ b/admin/app/components/solidus_admin/orders/show/payments/component.html.erb
+@@ -0,0 +1,7 @@
++<div class="<%= stimulus_id %> w-full">
++  <%= render component('ui/panel').new(title:) do |panel| %>
++    <% panel.with_section(wide: true, high: true, class: "rounded-b-lg overflow-hidden") do %>
++      <%= render_table %>
++    <% end %>
++  <% end %>
++</div>
+diff --git a/admin/app/components/solidus_admin/orders/show/payments/component.rb b/admin/app/components/solidus_admin/orders/show/payments/component.rb
+new file mode 100644
+index 0000000..3ad79c0
+--- /dev/null
++++ b/admin/app/components/solidus_admin/orders/show/payments/component.rb
+@@ -0,0 +1,75 @@
++# frozen_string_literal: true
++
++class SolidusAdmin::Orders::Show::Payments::Component < SolidusAdmin::UI::Pages::Index::Component
++  def initialize(order:)
++    @order = order
++  end
++
++  def model_class
++    Spree::Payment
++  end
++
++  def rows
++    @order.payments
++  end
++
++  def embedded?
++    true
++  end
++
++  def title
++    return t(".title") unless @order.payment_state?
++
++    safe_join([
++      t(".title"),
++      render(component("ui/badge").new(
++        name: t("spree.payment_states.#{@order.payment_state}"),
++        color: @order.paid? ? :green : :yellow,
++        size: :s
++      ))
++    ], " ")
++  end
++
++  def columns
++    [
++      {
++        header: t(".identifier"),
++        data: ->(payment) {
++          tag.div(class: "flex flex-col gap-1 py-2") do
++            tag.div(class: "flex items-center gap-1.5") do
++              tag.span(payment.number) + render(component("ui/badge").new(
++                name: t("spree.payment_states.#{payment.state}"),
++                color: state_color(payment),
++                size: :s
++              ))
++            end + tag.span(l(payment.updated_at, format: :short), class: "text-xs text-gray-500")
++          end
++        }
++      },
++      {
++        header: t(".method"),
++        data: ->(payment) { payment.payment_method.name }
++      },
++      {
++        header: t(".transaction_id"),
++        data: :transaction_id
++      },
++      {
++        header: t(".amount"),
++        col: {class: "w-28"},
++        data: ->(payment) { tag.span(payment.display_amount.to_html, class: "font-semibold") }
++      }
++    ]
++  end
++
++  private
++
++  def state_color(payment)
++    case payment.state
++    when "completed" then :green
++    when "failed", "invalid" then :red
++    when "void" then :graphite_light
++    else :yellow
++    end
++  end
++end
+diff --git a/admin/app/components/solidus_admin/orders/show/payments/component.yml b/admin/app/components/solidus_admin/orders/show/payments/component.yml
+new file mode 100644
+index 0000000..a015219
+--- /dev/null
++++ b/admin/app/components/solidus_admin/orders/show/payments/component.yml
+@@ -0,0 +1,6 @@
++en:
++  title: Payments
++  identifier: Identifier
++  method: Method
++  transaction_id: Transaction ID
++  amount: Amount
+diff --git a/admin/app/components/solidus_admin/ui/pages/index/component.rb b/admin/app/components/solidus_admin/ui/pages/index/component.rb
+index f864669..a68e53e 100644
+--- a/admin/app/components/solidus_admin/ui/pages/index/component.rb
++++ b/admin/app/components/solidus_admin/ui/pages/index/component.rb
+@@ -69,6 +69,8 @@ class SolidusAdmin::UI::Pages::Index::Component < SolidusAdmin::BaseComponent
+     @page = page
+   end
+ 
++  def embedded? = false
++
+   def row_fade(_record)
+     false
+   end
+@@ -129,7 +131,7 @@ class SolidusAdmin::UI::Pages::Index::Component < SolidusAdmin::BaseComponent
+     ]
+   end
+ 
+-  def render_table(**options)
++  def render_table
+     render component("ui/table").new(
+       id: stimulus_id,
+       data: {
+@@ -144,9 +146,9 @@ class SolidusAdmin::UI::Pages::Index::Component < SolidusAdmin::BaseComponent
+         page: @page&.current_page,
+         per_page: @page&.limit_value
+       },
++      embedded: embedded?,
+       search: search_options,
+-      sortable: render_sortable(sortable_options),
+-      **options
++      sortable: render_sortable(sortable_options)
+     )
+   end
+ 
+diff --git a/admin/spec/features/orders/show_spec.rb b/admin/spec/features/orders/show_spec.rb
+index 25ec64d..581dfdf 100644
+--- a/admin/spec/features/orders/show_spec.rb
++++ b/admin/spec/features/orders/show_spec.rb
+@@ -139,6 +139,39 @@ describe "Order", :js, type: :feature do
+     end
+   end
+ 
++  describe "payments panel" do
++    it "shows the order payment state and each payment" do
++      order = create(:order_ready_to_ship, number: "R123456789")
++      payment = order.payments.first
++      invalid = create(:payment, order:, amount: 12.34, state: "invalid", response_code: "00000",
++        payment_method: create(:check_payment_method), source: nil)
++
++      visit "/admin/orders/R123456789"
++
++      within(panel(title: "Payments")) do
++        expect(page).to have_content("Payments Paid", normalize_ws: true)
++        expect(page).to have_content(
++          "#{payment.number} Completed #{I18n.l(payment.updated_at, format: :short)} " \
++          "Credit Card #{payment.response_code} #{payment.display_amount}",
++          normalize_ws: true
++        )
++        expect(page).to have_content(
++          "Invalid #{I18n.l(invalid.updated_at, format: :short)} Check 00000 $12.34",
++          normalize_ws: true
++        )
++      end
++      expect(page).to be_axe_clean
++    end
++
++    it "shows a message when there are no payments" do
++      create(:order, number: "R123456789")
++
++      visit "/admin/orders/R123456789"
++
++      expect(page).to have_content("No Payments found")
++    end
++  end
++
+   describe "summary panel" do
+     shared_examples_for "summary panel" do
+       let!(:order) { create(:order, number: "R123456789", total: 4.99, currency:) }
+diff --git a/sample/db/samples/constants.rb b/sample/db/samples/constants.rb
+new file mode 100644
+index 0000000..095d52c
+--- /dev/null
++++ b/sample/db/samples/constants.rb
+@@ -0,0 +1,13 @@
++# frozen_string_literal: true
++
++module SolidusSample
++  COMPLETE_ORDER_NUMBER = "R123456789"
++  RETURNED_ORDER_NUMBER = "R987654321"
++
++  CREDIT_CARD = {cc_type: "visa", last_digits: "1111", name: "Sean Schofield"}.freeze
++  CREDIT_CARD_DETAILS = {
++    month: 12,
++    year: 2.years.from_now.year,
++    gateway_customer_profile_id: "BGS-1234"
++  }.freeze
++end
+diff --git a/sample/db/samples/orders.rb b/sample/db/samples/orders.rb
+index 9813b76..89325ae 100644
+--- a/sample/db/samples/orders.rb
++++ b/sample/db/samples/orders.rb
+@@ -1,5 +1,7 @@
+ # frozen_string_literal: true
+ 
++require_relative "constants"
++
+ Spree::Sample.load_sample("addresses")
+ Spree::Sample.load_sample("stores")
+ 
+@@ -8,7 +10,7 @@ store = Spree::Store.first!
+ 
+ orders = []
+ 
+-orders << Spree::Order.find_or_create_by!(number: "R123456789") do |order|
++orders << Spree::Order.find_or_create_by!(number: SolidusSample::COMPLETE_ORDER_NUMBER) do |order|
+   order.email = "spree@example.com"
+   order.item_total = 150.95
+   order.adjustment_total = 150.95
+@@ -17,7 +19,7 @@ orders << Spree::Order.find_or_create_by!(number: "R123456789") do |order|
+   order.bill_address = Spree::Address.last
+ end
+ 
+-orders << Spree::Order.find_or_create_by!(number: "R987654321") do |order|
++orders << Spree::Order.find_or_create_by!(number: SolidusSample::RETURNED_ORDER_NUMBER) do |order|
+   order.email = "spree@example.com"
+   order.item_total = 15.95
+   order.adjustment_total = 15.95
+@@ -49,3 +51,91 @@ orders.each do |order|
+     order.complete!
+   end
+ end
++
++credit_card_method = Spree::PaymentMethod::BogusCreditCard.find_by!(
++  name: "Credit Card", active: true
++)
++credit_card = Spree::CreditCard
++  .create_with(SolidusSample::CREDIT_CARD_DETAILS)
++  .find_or_create_by!(SolidusSample::CREDIT_CARD)
++
++build_order = lambda do |email|
++  order = Spree::Order.find_or_create_by!(email:) do |new_order|
++    new_order.store = store
++    new_order.ship_address = Spree::Address.first
++    new_order.bill_address = Spree::Address.last
++  end
++
++  order.line_items.find_or_create_by!(
++    variant: Spree::Product.find_by!(name: "Solidus Water Bottle").master
++  ) do |line_item|
++    line_item.quantity = 2
++    line_item.price = 15.99
++  end
++
++  order
++end
++
++complete_checkout = lambda do |order|
++  order.next! until order.payment?
++
++  payment = order.payments.create!(
++    amount: order.total,
++    payment_method: credit_card_method,
++    source: credit_card.clone
++  )
++
++  order.next! until order.can_complete?
++  order.complete!
++  payment.reload
++end
++
++payment_states_order = build_order.call("payments-all-states@example.com")
++balance_due_order = build_order.call("payments-balance-due@example.com")
++paid_order = build_order.call("payments-paid@example.com")
++credit_owed_order = build_order.call("payments-credit-owed@example.com")
++
++payment_states_order.next! until payment_states_order.payment?
++
++unless payment_states_order.payments.exists?
++  partial_amount = (payment_states_order.total / 4).round(2)
++
++  [
++    ["processing", payment_states_order.total],
++    ["pending", payment_states_order.total],
++    ["completed", partial_amount],
++    ["completed", partial_amount],
++    ["failed", payment_states_order.total],
++    ["void", payment_states_order.total],
++    ["invalid", payment_states_order.total],
++    ["checkout", payment_states_order.total]
++  ].each do |state, amount|
++    payment_states_order.payments.create!(
++      state:,
++      amount:,
++      payment_method: credit_card_method,
++      source: credit_card.clone,
++      response_code: ("12345" unless state == "checkout")
++    )
++  end
++end
++
++unless balance_due_order.completed?
++  complete_checkout.call(balance_due_order).capture!(
++    ::Money.from_amount(balance_due_order.total / 4, balance_due_order.currency).cents
++  )
++end
++
++complete_checkout.call(paid_order).capture! unless paid_order.completed?
++
++unless credit_owed_order.completed?
++  complete_checkout.call(credit_owed_order).capture!
++
++  credit_owed_order.payments.create!(
++    state: "completed",
++    amount: 10,
++    payment_method: credit_card_method,
++    source: credit_card.clone,
++    response_code: "12345"
++  )
++end
+diff --git a/sample/db/samples/payments.rb b/sample/db/samples/payments.rb
+index 354ba63..e3babd3 100644
+--- a/sample/db/samples/payments.rb
++++ b/sample/db/samples/payments.rb
+@@ -1,17 +1,17 @@
+ # frozen_string_literal: true
+ 
++require_relative "constants"
++
+ # create payments based on the order totals
+-method = Spree::PaymentMethod.where(name: "Credit Card", active: true).first
++method = Spree::PaymentMethod::BogusCreditCard.find_by!(name: "Credit Card", active: true)
+ 
+ # This table was previously called spree_creditcards, and older migrations
+ # reference it as such. Make it explicit here that this table has been renamed.
+ Spree::CreditCard.table_name = "spree_credit_cards"
+ 
+-creditcard = Spree::CreditCard.find_or_create_by!(cc_type: "visa", last_digits: "1111", name: "Sean Schofield") do |cc|
+-  cc.month = 12
+-  cc.year = 2.years.from_now.year
+-  cc.gateway_customer_profile_id = "BGS-1234"
+-end
++creditcard = Spree::CreditCard
++  .create_with(SolidusSample::CREDIT_CARD_DETAILS)
++  .find_or_create_by!(SolidusSample::CREDIT_CARD)
+ 
+ Spree::Order.all.each_with_index do |order, _index|
+   order.recalculate
+diff --git a/sample/db/samples/reimbursements.rb b/sample/db/samples/reimbursements.rb
+index 7ac10e2..8b2311e 100644
+--- a/sample/db/samples/reimbursements.rb
++++ b/sample/db/samples/reimbursements.rb
+@@ -1,8 +1,10 @@
+ # frozen_string_literal: true
+ 
++require_relative "constants"
++
+ Spree::Sample.load_sample("orders")
+ 
+-order = Spree::Order.last
++order = Spree::Order.find_by!(number: SolidusSample::RETURNED_ORDER_NUMBER)
+ inventory_unit = order.inventory_units.take!
+ stock_location = inventory_unit.find_stock_item.stock_location
+ return_reason = Spree::ReturnReason.active.take!
+diff --git a/sample/spec/lib/load_sample_spec.rb b/sample/spec/lib/load_sample_spec.rb
+index 0f2954d..7a551cb 100644
+--- a/sample/spec/lib/load_sample_spec.rb
++++ b/sample/spec/lib/load_sample_spec.rb
+@@ -10,6 +10,43 @@ describe "Load samples" do
+     }.to output.to_stdout
+   end
+ 
++  it "creates an in progress order with a payment in each state" do
++    unload_seed_files!
++    unload_sample_files!
++    Spree::Core::Engine.load_seed
++    SpreeSample::Engine.load_samples
++
++    order = Spree::Order.find_by!(email: "payments-all-states@example.com")
++
++    expect(order).not_to be_completed
++    expect(order.payments.map(&:state)).to match_array(
++      %w[checkout processing pending completed completed failed void invalid]
++    )
++
++    completed = order.payments.select(&:completed?)
++    expect(completed.map(&:amount)).to all(be_positive.and(be < order.total))
++    expect(completed.sum(&:amount)).to be < order.total
++  end
++
++  it "creates complete orders that are paid, have a balance due, and are owed credit" do
++    unload_seed_files!
++    unload_sample_files!
++    Spree::Core::Engine.load_seed
++    SpreeSample::Engine.load_samples
++
++    {
++      "payments-balance-due@example.com" => "balance_due",
++      "payments-paid@example.com" => "paid",
++      "payments-credit-owed@example.com" => "credit_owed"
++    }.each do |email, payment_state|
++      order = Spree::Order.find_by!(email:)
++
++      expect(order).to be_completed
++      expect(order.payment_state).to eq(payment_state)
++      expect(order.payment_total).to be_positive
++    end
++  end
++
+   it "doesn't change any Spree model counts when run a second time" do
+     # other examples in this run (or this same example, on a re-run) may have already
+     # `require`d these seed/sample files, which would make loading them a no-op against our
+@@ -36,7 +73,11 @@ describe "Load samples" do
+   # files actually re-run, simulating a second `rake spree_sample:load` process invocation
+   def unload_sample_files!
+     samples_dir = Spree::Sample.send(:samples_path)
+-    Dir[samples_dir.join("*.rb")].each { |path| $LOADED_FEATURES.delete(File.expand_path(path)) }
++    Dir[samples_dir.join("*.rb")].each do |path|
++      next if File.basename(path) == "constants.rb"
++
++      $LOADED_FEATURES.delete(File.expand_path(path))
++    end
+   end
+ 
+   # `core/db/seeds.rb` requires each seed file with `require_relative`, so once another example

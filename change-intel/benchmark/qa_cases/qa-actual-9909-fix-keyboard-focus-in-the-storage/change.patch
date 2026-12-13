@@ -1,0 +1,97 @@
+diff --git a/packages/desktop-client/src/components/modals/manager/DeleteFileModal.test.tsx b/packages/desktop-client/src/components/modals/manager/DeleteFileModal.test.tsx
+index def21ba..5b08880 100644
+--- a/packages/desktop-client/src/components/modals/manager/DeleteFileModal.test.tsx
++++ b/packages/desktop-client/src/components/modals/manager/DeleteFileModal.test.tsx
+@@ -43,7 +43,7 @@ const localFile = {
+ } satisfies File;
+ 
+ // Answers each delete with the next result, and the lookups around it
+-function mockBackend(deleteResults: DeleteResult[]) {
++function mockBackend(deleteResults: (DeleteResult | Promise<DeleteResult>)[]) {
+   const sendMock = vi.mocked(
+     send as (name: string, args?: unknown) => Promise<unknown>,
+   );
+@@ -137,6 +137,32 @@ describe('DeleteFileModal', () => {
+     expect(store.getState().modals.modalStack).toHaveLength(1);
+   });
+ 
++  it('keeps focus on Close when the recovery message appears', async () => {
++    const user = userEvent.setup();
++    let completeDeletion!: (result: DeleteResult) => void;
++    const deletion = new Promise<DeleteResult>(resolve => {
++      completeDeletion = resolve;
++    });
++    mockBackend([deletion]);
++    const store = renderModal(localFile);
++
++    await user.click(
++      await screen.findByRole('button', { name: 'Delete file locally' }),
++    );
++    await user.tab();
++    const close = screen.getByRole('button', { name: 'Close' });
++    expect(close).toHaveFocus();
++
++    completeDeletion('opfs-unavailable');
++    await screen.findByText(/not letting Actual use its private file system/);
++    expect(close).toHaveFocus();
++
++    await user.keyboard('{Enter}');
++    await waitFor(() =>
++      expect(store.getState().modals.modalStack).toHaveLength(0),
++    );
++  });
++
+   it('says so when a delete fails', async () => {
+     const user = userEvent.setup();
+     mockBackend(['fail']);
+diff --git a/packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx b/packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx
+index d8ada3c..0107bae 100644
+--- a/packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx
++++ b/packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx
+@@ -1,4 +1,4 @@
+-import React, { useState } from 'react';
++import React, { useLayoutEffect, useRef, useState } from 'react';
+ import { Trans, useTranslation } from 'react-i18next';
+ 
+ import { Button, ButtonWithLoading } from '@actual-app/components/button';
+@@ -47,6 +47,19 @@ export function DeleteFileModal({ file }: DeleteFileModalProps) {
+     browserError: string | null;
+   } | null>(null);
+   const browserError = unreachable?.browserError;
++  const unreachableMessageRef = useRef<HTMLSpanElement>(null);
++
++  useLayoutEffect(() => {
++    const message = unreachableMessageRef.current;
++    // If the delete button had focus when it disappeared, focus falls to the body.
++    if (
++      unreachable &&
++      message &&
++      message.ownerDocument.activeElement === message.ownerDocument.body
++    ) {
++      message.focus();
++    }
++  }, [unreachable]);
+ 
+   async function onDelete(
+     scope: 'cloud' | 'local',
+@@ -101,7 +114,7 @@ export function DeleteFileModal({ file }: DeleteFileModalProps) {
+           >
+             {unreachable && (
+               <>
+-                <Text>
++                <Text ref={unreachableMessageRef} tabIndex={-1}>
+                   <Trans>
+                     This browser is not letting Actual use its private file
+                     system, where the copy of this file on this device is kept.
+diff --git a/upcoming-release-notes/fix-storage-recovery-dialog-focus.md b/upcoming-release-notes/fix-storage-recovery-dialog-focus.md
+new file mode 100644
+index 0000000..3a042a4
+--- /dev/null
++++ b/upcoming-release-notes/fix-storage-recovery-dialog-focus.md
+@@ -0,0 +1,6 @@
++---
++category: Bugfix
++authors: [StephenBrown2]
++---
++
++Fix Escape so it closes the dialog when the browser blocks access to a budget.
