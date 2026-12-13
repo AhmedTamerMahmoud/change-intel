@@ -327,8 +327,10 @@ Budget: 18.1 $0, 18.2 about $1.5.
 
 ## Step 19: Manual QA hotspots (proposed 13 Dec by plan change, management's request; agreed by the team 13 Dec; $0 of model budget)
 
-**Status:** agreed by the team on 13 Dec (reported by Ahmed Tamer). The labelling rule still needs a sign-off from
-management or a QA practitioner (19.1) before any case is labelled. **Who labels (agreed with the step):** the session that
+**Status:** agreed by the team on 13 Dec (reported by Ahmed Tamer). The labelling rule still needs a sign-off (19.1)
+before any case is labelled: **by the team since 13 Dec** (plan change at Ahmed Tamer's request): the benchmark lead (Ahmed
+Ibrahim) and the team lead (Abdelrahman Eladwy) sign for the team, not the author of the rules; management is shown the rule
+and the calibration examples and may still ask for changes before labelling starts. **Who labels (agreed with the step):** the session that
 builds the rules (19.3-19.5) never labels or opens a QA case before its labels are frozen, and never opens the sealed set.
 A separate Claude session, with no access to the QA rules, selects the cases by a rule fixed first and labels all of them
 blind; Ahmed Ibrahim labels the sealed cases a second time on his own (disagreements settled before any engine run,
@@ -378,7 +380,7 @@ rules show a specific gap: adds-only, every addition quoting a changed line, one
 
 | # | What | Target | Depends on | Suggested owner |
 |---|---|---|---|---|
-| 19.1 | **Definition frozen:** the labelling rule above with calibration examples in `benchmark/README.md`, the output, the metrics; signed off by management or a QA practitioner | written and agreed before any case is labelled | - | Ahmed Ibrahim + team |
+| 19.1 | **Definition frozen:** the labelling rule above with calibration examples in `benchmark/README.md`, the output, the metrics; signed off by the team (Ahmed Ibrahim and Abdelrahman Eladwy; changed 13 Dec from management or a QA practitioner), management shown the rule | written and agreed before any case is labelled | - | Ahmed Ibrahim + team |
 | 19.2 | **QA cases:** about 100 ordinary feature and bug-fix PRs from projects used nowhere else, about 60 dev and 40 sealed (`qa_holdout`), by a selection rule fixed first; aim for about a third `required`, a quarter `consider`, the rest `none`, including look-alike contrasts (checkout refactor vs checkout behaviour change, text edit vs form interaction, additive vs converting migration). Labelled blind (no engine output, no security labels), two people per sealed case, disagreements settled before any engine run; agreement (and weighted kappa) reported. If time is short: 40 dev + 30 sealed, reported as preliminary | the set exists, labels frozen and hashed; `validate.py` checks them | 19.1 | Ahmed Ibrahim |
 | 19.3 | **QA facts and policy** (`facts.py`, `manual_qa.py`, `policy/manual_qa.toml`), unit tests for positive, negative, mixed and deletion-only changes | tests pass; the five main measures and the guard on dev exactly unchanged (the field is downstream only) | 19.1 | Ahmed Tamer |
 | 19.4 | **Show it:** `manual_qa` in the assessment and a "Manual QA" section in the PR comment (journeys, scenarios, expected results) | advisory only; no gate result changes | 19.3 | Abdelrahman Eladwy |

@@ -1,7 +1,8 @@
 # Manual QA cases (plan step 19)
 
-**Status: draft of 19.1 for sign-off by management or a QA practitioner (13 Dec 2026). No case may be labelled before the
-sign-off is recorded below.**
+**Status: draft of 19.1 for sign-off by the team (13 Dec 2026): the benchmark lead (Ahmed Ibrahim) and the team lead
+(Abdelrahman Eladwy), not the author of the QA rules. Management is shown this rule and may ask for changes before
+labelling starts. No case may be labelled before the sign-off is recorded below.**
 
 These cases measure one question, separate from every security measure of this benchmark:
 
@@ -124,4 +125,6 @@ labels). Counts are reported next to every percentage, with the 3x3 confusion ma
 
 | Who | Role | Date | Changes asked |
 |---|---|---|---|
-| | management / QA | | |
+| | Ahmed Ibrahim, benchmark lead | | |
+| | Abdelrahman Eladwy, team lead | | |
+| | management (shown the rule; optional comments) | | |
