@@ -119,6 +119,11 @@ or more and it would otherwise have no category; signal categories are always ke
   [{file, lines, function, area, why, what_to_try, rule}]}` from `policy/pentest.toml` (`src/change_intel/pentest.py`).
   Advice only: it changes no risk, test or review. A client catalogue with `settings.pentest = "require_signoff"`
   makes a `required` level require the human review (`ci/decide.py`).
+- Optional field `manual_qa` (plan step 19, 13 Dec) = `{level: none | consider | required, reasons: [{rule, label, level,
+  why}], hotspots: [{file, lines, function, journey, why, what_to_test: [{scenario, expected}], rule}]}` from
+  `policy/manual_qa.toml` (`src/change_intel/manual_qa.py`): does the change need a human QA tester, where, and what to
+  check. It reads only the change and the facts flags, never the security risk, categories or model verdict, and it
+  changes no risk, test, review or gate. The client PR comment shows a "Manual QA" section (at most three journeys).
 
 **Field `ast_rules` (9 Dec, optional, schema version stays 1):** whether the Semgrep (AST) rules in `rules/semgrep/` ran: `ran`, `off` (switched off in the config), `not installed`, `no repository checkout` (a `--diff` without `--repo`), `rules not found` or `failed`. When they did not run, only the path and content (text) rules set `deterministic_floor`; the client PR comment says so. Informational: it changes no risk, test or review.
 

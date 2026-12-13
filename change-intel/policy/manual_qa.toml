@@ -1,0 +1,195 @@
+# Manual QA triage (plan step 19.3, agreed by the team 13 Dec).
+#
+# The engine writes `manual_qa` into the assessment: a level (none < consider < required), the reasons, and hotspots
+# (file, lines, function, journey, why, scenarios with expected results). Advice only: it changes no risk, test,
+# review or gate, and it never reads the security risk, categories or model verdict.
+#
+# A rule fires on a changed file when its evidence is on that file's changed lines (src/change_intel/manual_qa.py,
+# EVIDENCE):
+#   all_facts     every one of these QA facts is in the file
+#   any_facts     at least one of them is
+#   flags         a change fact already in the assessment (routes, openapi): any changed code / UI / config file
+#   area          "critical": the file or its changed lines also name a critical business journey (checkout, payment,
+#                 approval, booking, signup, money transfer)
+#   min_evidence  how many evidence lines the file needs (default 1)
+# A path alone never fires. `label` is the rule of the labelling guide (benchmark/qa_cases/README.md) it stands for.
+
+schema = 1
+
+[[rule]]
+id = "critical-journey"
+label = "R1"
+level = "required"
+area = "critical"
+any_facts = ["qa.workflow", "qa.calculation", "qa.ui_interaction", "qa.validation", "qa.integration"]
+why = "A business-critical journey changed its behaviour."
+template = "critical-journey"
+
+[[rule]]
+id = "workflow"
+label = "R2"
+level = "required"
+all_facts = ["qa.workflow"]
+min_evidence = 2
+why = "A workflow step or a status transition changed."
+template = "workflow"
+
+[[rule]]
+id = "calculation"
+label = "R3"
+level = "required"
+all_facts = ["qa.calculation"]
+why = "A business calculation changed (prices, totals, discounts, fees, balances)."
+template = "calculation"
+
+[[rule]]
+id = "existing-data"
+label = "R4"
+level = "required"
+all_facts = ["qa.migration_data"]
+why = "A migration changes or reinterprets existing data."
+template = "existing-data"
+
+[[rule]]
+id = "interaction"
+label = "R5"
+level = "required"
+all_facts = ["qa.ui_interaction"]
+min_evidence = 4
+why = "A form, navigation or interactive control changed substantially."
+template = "interaction"
+
+[[rule]]
+id = "integration"
+label = "R6"
+level = "required"
+all_facts = ["qa.integration"]
+why = "A customer-visible integration or background flow changed (payments, notifications, webhooks, jobs)."
+template = "integration"
+
+[[rule]]
+id = "ui-minor"
+label = "C1"
+level = "consider"
+all_facts = ["qa.ui_interaction"]
+why = "A visible control or link changed."
+template = "ui-minor"
+
+[[rule]]
+id = "validation"
+label = "C2"
+level = "consider"
+all_facts = ["qa.validation"]
+why = "Input validation or its error messages changed."
+template = "validation"
+
+[[rule]]
+id = "api-contract"
+label = "C3"
+level = "consider"
+any_facts = ["qa.api_contract"]
+flags = ["routes", "openapi"]
+why = "A public endpoint or a response changed: its consumers may see something different."
+template = "api-contract"
+
+[[rule]]
+id = "runtime-config"
+label = "C4"
+level = "consider"
+all_facts = ["qa.runtime_config"]
+why = "A feature flag or a user-facing default changed."
+template = "runtime-config"
+
+[[rule]]
+id = "locale-ordering"
+label = "C5"
+level = "consider"
+all_facts = ["qa.locale"]
+why = "Dates, time zones, currencies, translations, sorting or pagination changed."
+template = "locale-ordering"
+
+[[rule]]
+id = "dependency-major"
+label = "C6"
+level = "consider"
+all_facts = ["qa.dependency_major"]
+why = "A runtime dependency changed its major version: its visible behaviour may differ."
+template = "dependency-major"
+
+# Never a hotspot: documentation, tests, CI and lockfiles.
+[ignore]
+paths = ["**/*.md", "**/*.rst", "**/*.txt", "docs/**", "**/test/**", "**/tests/**", "**/__tests__/**", "**/spec/**",
+         "**/*_test.*", "**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/conftest.py", ".github/**", ".gitlab-ci.yml",
+         "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml", "**/poetry.lock", "**/uv.lock", "**/go.sum",
+         "**/cargo.lock", "**/gemfile.lock", "**/composer.lock"]
+
+# Scenarios: {journey} is the journey name, {where} the function (or file) that changed. Expected results never invent
+# business values (no prices, limits or field values the diff does not show).
+[template.critical-journey]
+what_to_test = [
+  { scenario = "Complete {journey} end to end with ordinary data.", expected = "Every step works and the final confirmation matches what was entered." },
+  { scenario = "Go back a step, change an entry, then finish {journey}.", expected = "The change is kept and shown consistently on every later step." },
+  { scenario = "Interrupt {journey} (reload or leave) and come back.", expected = "Nothing is lost or done twice; the user can finish or start again cleanly." },
+]
+
+[template.workflow]
+what_to_test = [
+  { scenario = "Take an item through every status the change touches in {where}.", expected = "Each transition is allowed only from the right status and shows the right next steps." },
+  { scenario = "Try a transition the change should forbid (skip a step, repeat one).", expected = "It is refused with a clear message and nothing changes." },
+]
+
+[template.calculation]
+what_to_test = [
+  { scenario = "Run {journey} with ordinary values and compare every place the result is shown.", expected = "The result computed in {where} is the same on every screen, email and document." },
+  { scenario = "Try edge values: zero, one, the largest usual amount, and a discount or credit removed again.", expected = "No negative, rounded-away or doubled amounts; totals still add up." },
+]
+
+[template.existing-data]
+what_to_test = [
+  { scenario = "Open records created before this change (a copy of real data where possible).", expected = "They show, edit and export as before, with the meaning the migration intends." },
+  { scenario = "Create a new record after the change and compare it with an old one.", expected = "Old and new records behave the same way in lists, filters and reports." },
+]
+
+[template.interaction]
+what_to_test = [
+  { scenario = "Use the changed form or screen ({where}) with the mouse, then with the keyboard only.", expected = "Every control can be reached and used; focus order and labels make sense." },
+  { scenario = "Submit valid input, then invalid input.", expected = "Valid input is saved; invalid input is explained next to the field and entered values are kept." },
+  { scenario = "Check the screen on a phone-sized window.", expected = "Nothing overlaps or is cut off; the main action stays visible." },
+]
+
+[template.integration]
+what_to_test = [
+  { scenario = "Trigger the flow in {where} against the provider's test environment.", expected = "The user sees the right confirmation and the provider records the same outcome." },
+  { scenario = "Make the provider fail or time out once.", expected = "The user gets a clear message and can retry without a duplicate charge, message or record." },
+]
+
+[template.ui-minor]
+what_to_test = [
+  { scenario = "Open the changed screen and use the changed control or link ({where}).", expected = "It does what its label says and leads to the right place." },
+]
+
+[template.validation]
+what_to_test = [
+  { scenario = "Submit the form with each changed rule broken once.", expected = "Each error is shown next to its field in plain words, and entered values are kept." },
+  { scenario = "Submit values just inside the changed limits.", expected = "They are accepted." },
+]
+
+[template.api-contract]
+what_to_test = [
+  { scenario = "Call the changed endpoint ({where}) as its existing clients do (web app, mobile app, integrations).", expected = "Existing clients still work; any new or removed field is handled." },
+]
+
+[template.runtime-config]
+what_to_test = [
+  { scenario = "Use the affected feature with the flag or default on, then off.", expected = "Both states work, and the default is the one the team intends for current users." },
+]
+
+[template.locale-ordering]
+what_to_test = [
+  { scenario = "View the changed list or value ({where}) in two languages, two time zones, or with many items.", expected = "Dates, amounts and order are right in each; pages neither repeat nor skip items." },
+]
+
+[template.dependency-major]
+what_to_test = [
+  { scenario = "Smoke-test the main screens and flows that use the upgraded dependency.", expected = "They look and behave as before the upgrade." },
+]

@@ -112,6 +112,37 @@ def render_pentest(mp) -> list[str]:
     return out
 
 
+QA_TITLE = {"required": "🧪 **Recommended**", "consider": "🔍 **Worth considering**"}
+QA_JOURNEYS = 3
+QA_SCENARIOS = 3
+
+
+def render_manual_qa(mq) -> list[str]:
+    """The "Manual QA" section (plan step 19.4): advice only, from the assessment. At most three journeys with three
+    scenarios each; the full list stays in the assessment."""
+    if not isinstance(mq, dict) or mq.get("level") not in QA_TITLE:
+        return []
+    out = ["### Manual QA", "",
+           f"{QA_TITLE[mq['level']]}: user journeys this change may affect, for a human tester. Advice for the QA team; "
+           "it does not block the merge and does not say the change works.", ""]
+    spots = [h for h in mq.get("hotspots") or [] if isinstance(h, dict)]
+    journeys: dict[str, list[dict]] = {}
+    for h in spots:
+        journeys.setdefault(str(h.get("journey") or "—"), []).append(h)
+    for name, hs in list(journeys.items())[:QA_JOURNEYS]:
+        where = ", ".join(esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "")
+                          + (f" ({code(h['function'])})" if h.get("function") else "") for h in hs[:3])
+        out += [f"**{esc(name, 120)}**: {esc(hs[0].get('why', ''), 200)}", f"Where: {where}", ""]
+        scen = [s for h in hs for s in (h.get("what_to_test") or []) if isinstance(s, dict)][:QA_SCENARIOS]
+        if scen:
+            out += ["| Try | Expect |", "|---|---|"]
+            out += [f"| {esc(s.get('scenario', ''), 200)} | {esc(s.get('expected', ''), 200)} |" for s in scen]
+            out.append("")
+    if len(journeys) > QA_JOURNEYS:
+        out += [f"*{len(journeys) - QA_JOURNEYS} more in the assessment (`manual_qa`).*", ""]
+    return out
+
+
 def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict, *, results_dir=None, changed=None,
            diff_problem: str = "", checks: list[str] | tuple = (), require: bool = False, gate_job: str = "gate",
            decide_job: str = "decide", review_job: str = "human-review", run_url: str = "",
@@ -169,6 +200,7 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
     out.append("")
 
     out += render_pentest(a.get("manual_pentest"))
+    out += render_manual_qa(a.get("manual_qa"))
 
     advisory = d.mode == "advisory"
     if advisory:
