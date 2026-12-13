@@ -132,3 +132,24 @@ def test_the_engine_adds_manual_qa_and_nothing_else_changes(monkeypatch):
     b, _ = assess_change(Change.from_text(text, "x"), "none")
     a.pop("manual_qa")
     assert a == b
+
+
+def test_filtering_by_a_status_is_not_a_workflow_change():
+    """19.5: a list filtered by status (`notIn: [Status.DRAFT]`) is ordering / filtering (C5), not R2."""
+    mq = qa(diff("server/find-inbox.ts", [], ["      notIn: [DocumentStatus.DRAFT, DocumentStatus.CANCELLED],"]))
+    assert mq["level"] == "consider" and {r["label"] for r in mq["reasons"]} == {"C5"}
+    mq = qa(diff("server/orders.py", [], ["    order.status = OrderStatus.SHIPPED", "    order.state = 'paid'"]))
+    assert "R2" in {r["label"] for r in mq["reasons"]}
+
+
+def test_words_inside_strings_are_not_behaviour():
+    """19.5: `get-store-credit-account-query` in a query name is not a calculation; an HTTP status code is not a status."""
+    mq = qa(diff("plugins/loyalty/refresh-cart.ts", [], ['  }).config({ name: "get-store-credit-account-query" });',
+                                                         "  if (err.statusCode === 500) {"]))
+    assert mq["level"] == "none"
+
+
+def test_a_ui_screen_change_is_consider():
+    lines = ["  const label = row.name.trim();", "  return <Text>{label}</Text>;"]
+    mq = qa(diff("src/components/Sidebar.tsx", [], lines))
+    assert mq["level"] == "consider" and "C1" in {r["label"] for r in mq["reasons"]}

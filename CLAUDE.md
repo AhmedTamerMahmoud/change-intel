@@ -941,6 +941,11 @@ then 19.5 tuning on `qa_dev` and 19.6 the sealed set once. $0 of model money.
 
 **Plan step 19.2, manual QA cases (13 Dec, labelling session, $0):** selection rule fixed first (`benchmark/qa_selection.json`), 95 cases from 24 public applications used nowhere else (`benchmark/qa_cases/`): `qa_dev` 60 (required 6, consider 22, none 32), `qa_holdout` 35 (required 6, consider 11, none 18), labelled blind; `validate_qa.py` 0 errors. Required is 12 of 95, short of the guide's goal of about a third (labels not changed to fit). Waiting for Ahmed Ibrahim's second label on `qa_holdout`.
 
+**Plan step 19.5 (13 Dec, rules only, $0):** `benchmark/score_qa.py`; tuned on `qa_dev` (60 cases, 6 required): required recall
+66.7%, precision 80.0%, required on none 0.0%, any level on none 18.8%, macro F1 0.661, file hit@3 53.6% (targets met: precision and
+required on none). `qa_holdout` (35, second labels in PR #125, 3 disagreements to settle by a person who did not build the rules)
+waits for 19.6.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
