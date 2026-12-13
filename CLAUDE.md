@@ -951,10 +951,10 @@ OpenRouter key: about $4 left of its $50 limit (13 Dec); a 3-pass dev run costs 
 $0.5. More spending needs the team's OK (rule 5 of the plan). `main` has no required checks: never use `gh pr merge --auto`;
 merge only after reading every check green.
 
-1. **Live demo on unseen pull requests (31 Dec), the last open milestone.** Rehearse it on v0.2.9 first, in the client demo
+1. **Live demo on unseen pull requests (31 Dec), the last open milestone.** Rehearse it on v0.3.0 first, in the client demo
    (`abdelrahman-eladwy/change-intel-client-demo`): add a second reviewer to `security-review` and then turn on
    `enforce_admins`, so the approval and the gate are shown as designed (`ci/client_doctor.py` lists what is still open); move
-   its workflows to v0.2.9 (`setup_demo_repo.py --client --engine-image <v0.2.9>`); close demo PR #5 after the demo, never merge
+   its workflows to v0.3.0 (`setup_demo_repo.py --client --engine-image <v0.3.0>`); close demo PR #5 after the demo, never merge
    it. Running order and expected results: `docs/management-demo.md`, `change-intel/demo/REHEARSAL.md`. A Claude session
    needs push access to the demo repositories (not granted to the cloud sessions so far).
 2. **Step 17 done (13 Dec)** (section 6); `holdout5` is used, so no sealed set is left. The benchmark lead still reviews the
