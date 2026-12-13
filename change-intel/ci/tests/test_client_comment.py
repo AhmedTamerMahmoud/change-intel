@@ -246,3 +246,42 @@ def test_no_pentest_section_when_none(tmp_path):
     a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"),
                                              "manual_pentest": {"level": "none", "reasons": [], "hotspots": []}})
     assert "Manual penetration test" not in run(tmp_path, a, needs, checks)
+
+
+QA = {"level": "required",
+      "reasons": [{"rule": "calculation", "label": "R3", "level": "required", "why": "A business calculation changed."}],
+      "hotspots": [{"file": "shop/checkout.py", "lines": "40-48", "function": "order_total",
+                    "journey": "Customer completes an order", "why": "A business calculation changed.",
+                    "what_to_test": [{"scenario": "Run checkout with a discount.", "expected": "Totals agree."},
+                                     {"scenario": "Remove the discount.", "expected": "The total updates."}],
+                    "rule": "calculation"}]}
+
+
+def test_manual_qa_section(tmp_path):
+    """Plan step 19.4: the journeys, where, and scenarios with expected results; advice only."""
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": QA})
+    text = run(tmp_path, a, needs, checks)
+    assert "### Manual QA" in text and "🧪 **Recommended**" in text and "does not block the merge" in text
+    assert "**Customer completes an order**: A business calculation changed." in text
+    assert "Where: shop/checkout.py:40-48 (`order_total`)" in text
+    assert "| Run checkout with a discount. | Totals agree. |" in text
+
+
+def test_manual_qa_shows_at_most_three_journeys(tmp_path):
+    spots = [{**QA["hotspots"][0], "journey": f"Journey {i}", "file": f"f{i}.py"} for i in range(5)]
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": {**QA, "hotspots": spots}})
+    text = run(tmp_path, a, needs, checks)
+    assert "**Journey 2**" in text and "**Journey 3**" not in text and "2 more in the assessment" in text
+
+
+def test_manual_qa_text_is_escaped(tmp_path):
+    bad = {**QA["hotspots"][0], "journey": "x | <script>", "what_to_test": [{"scenario": "a|b", "expected": "`c`"}]}
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": {**QA, "hotspots": [bad]}})
+    text = run(tmp_path, a, needs, checks)
+    assert "<script>" not in text and "| a|b |" not in text
+
+
+def test_no_manual_qa_section_when_none_or_missing(tmp_path):
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"),
+                                             "manual_qa": {"level": "none", "reasons": [], "hotspots": []}})
+    assert "Manual QA" not in run(tmp_path, a, needs, checks)

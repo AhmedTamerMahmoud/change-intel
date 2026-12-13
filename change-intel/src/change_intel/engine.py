@@ -13,6 +13,7 @@ from .facts import extract as extract_facts
 from .guard import finalize
 from .llm import LLMError, PairProvider, Provider, provider_for
 from .policy import load_catalogue
+from .manual_qa import triage as qa_triage
 from .pentest import triage as pentest_triage
 from .signals import ast_rules_state, collect
 
@@ -85,6 +86,9 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     mp = pentest_triage(assessment, change)          # plan step 17.2: advice only, changes nothing else
     if mp is not None:
         assessment["manual_pentest"] = mp
+    mq = qa_triage(assessment, change)               # plan step 19.3: advice only, reads no security output
+    if mq is not None:
+        assessment["manual_qa"] = mq
     meta["guard"] = guard_notes
     meta["model_verdict"] = verdict
     meta["seconds"] = round(time.monotonic() - t0, 2)

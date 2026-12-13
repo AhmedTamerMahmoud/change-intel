@@ -516,8 +516,9 @@ def test_package_api_shape(tmp_path):
     assert a["change_id"] == "case-1"
     assert set(a) == {"schema", "change_id", "security_relevant", "risk_level", "deterministic_floor",
                       "categories", "signals", "explanation", "tests", "human_review", "model", "errors", "facts",
-                      "ast_rules", "manual_pentest"}
+                      "ast_rules", "manual_pentest", "manual_qa"}
     assert a["ast_rules"] == "off" and a["manual_pentest"]["level"] in ("none", "consider", "required")
+    assert a["manual_qa"]["level"] in ("none", "consider", "required")
     assert "usage" in meta
 
 
