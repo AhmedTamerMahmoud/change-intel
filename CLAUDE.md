@@ -921,6 +921,13 @@ consider, 159 none; required on 93 of 176 risky cases and 1 of 87 harmless. Open
 projects used nowhere else (28 fixes, 7 reversed, 21 harmless), advisories of 24 Nov - 9 Dec 2026, chosen by a rule fixed first
 (`benchmark/holdout5_selection.json`), labelled with `pentest`. **Never run the engine on it before step 17.6, which scores it once.**
 
+**Plan step 17 done (13 Dec, PRs #106 / #117 and this branch):** 17.1 pentest labels on dev and 17.5 sealed `holdout5` (56 cases)
+by BRHM1's session; 17.2 report lines and two triage changes (fact-only rules point at a changed non-code file; R1 from risk low),
+measured by an exact replay on the step 18 run: dev `required` recall 92.6%, precision 74.2%, required on harmless 3.5%; 17.3 met
+without a new model field (no prompt change, $0); 17.4 gate tests for advise / require_signoff on GitHub and GitLab. **17.6
+`holdout5` once, default pair, 3 passes, first hidden set without case names: 98.1 / 9.5 / 0.705 / 95.2 / 97.8, guard 100%;
+pentest required recall 90.5%, required on harmless 0.0%**; rules only 14.3 / 4.8 / 0.358 / 58.9 / 55.0. No sealed set is left.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -946,8 +953,8 @@ merge only after reading every check green.
    its workflows to v0.2.9 (`setup_demo_repo.py --client --engine-image <v0.2.9>`); close demo PR #5 after the demo, never merge
    it. Running order and expected results: `docs/management-demo.md`, `change-intel/demo/REHEARSAL.md`. A Claude session
    needs push access to the demo repositories (not granted to the cloud sessions so far).
-2. **Step 17, manual penetration-test hotspots:** 17.1 labels and 17.5 sealed `holdout5` (Ahmed Ibrahim, PR #106 open),
-   then 17.3 model hotspots (about $3: needs more credit), 17.4 client option (Abdelrahman), 17.6 score `holdout5` once.
+2. **Step 17 done (13 Dec)** (section 6); `holdout5` is used, so no sealed set is left. The benchmark lead still reviews the
+   17.1 / 17.5 labels (the six infrastructure R6 cases and the questions in PR #106).
 3. **Team decisions waiting:** 14.4 (switch client job selection on; until then every client job runs and the savings in the
    report are prospective); step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key.
 4. **Team reviews** of work one session did for its owner: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1, the image changes of 12-13

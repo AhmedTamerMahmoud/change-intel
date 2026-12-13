@@ -15,8 +15,8 @@ risk with evidence (file and line), and sends risky changes to a human reviewer.
 code, 100% on every run). On our latest 263-change practice set, measured as a real pull request is seen (no benchmark case
 names, plan step 18), the current 58B model pair catches **94.1% of risky changes** with **6.9% false alarms**, names the
 right security areas at **F1 0.800**, and selects **95.0% of the tests each change needs**; the rules alone catch 43.8%.
-Across four hidden sets scored once each on earlier engine versions, detection was **88.2-97.9%** and test selection
-**88.2-95.0%** (section 3.1). Naming the security area is the weakest point. The selected tests take about **3.2 of 12.2
+Across five hidden sets scored once each, detection was **88.2-98.1%** and test selection **88.2-97.8%** (section 3.1); the
+newest, `holdout5` (13 Dec), is the first scored without case names: **98.1% / 9.5% / 0.705 / 95.2% / 97.8%**. Naming the security area is the weakest point. The selected tests take about **3.2 of 12.2
 runner-minutes per change (74% fewer)**, a model built from measured per-test runtimes on small projects.
 
 After the management demo of 24 Nov, management approved the agent and how it decides, but not how it plugged into a
@@ -53,6 +53,10 @@ Around the assessment, in the same pipeline:
   when no upgrade works, a patch at the call site; always a **draft** pull request, never merged.
 - **Nightly full scan:** every test once a night on the whole repository, so nothing the per-change selection skipped
   goes unchecked for more than a day.
+- **Manual penetration-test hotspots (plan step 17):** for each pull request, whether a human pentest is needed (`none`,
+  `consider`, `required`), why, and where (file, line, function, what to try), shown in the PR comment; advice only unless
+  a client sets `pentest = "require_signoff"`, which makes a `required` one need the review. On `holdout5`: 90.5% of the
+  changes labelled `required` flagged, none of the harmless ones.
 - **Prompt-injection defence:** diff, file and PR text are wrapped as untrusted data; private files (`.git/config`, `.env`)
   are withheld from the model, and a planted canary secret never reached a model in any feature-pack run.
 
@@ -90,7 +94,7 @@ Targets: detection ≥ 90%, false alarms ≤ 15%, category F1 ≥ 0.80, risk wit
 
 ### 3.1 Hidden sets (each scored once per milestone, never tuned on)
 
-Four sets the engine was never tuned on, each labelled before any run. They were scored on different engine versions, so
+Five sets the engine was never tuned on, each labelled before any run. They were scored on different engine versions, so
 they are not one clean measurement of today's engine.
 
 | Set | Cases (harmless) | Engine | Caught | False alarms | Areas F1 | Risk ±1 | Needed tests | Guard |
@@ -99,6 +103,7 @@ they are not one clean measurement of today's engine.
 | `holdout2` | 30 (6) | step 9, Gemma + Qwen3.8 | 95.8% | 0.0% | 0.812 | 100% | 95.0% | 100% |
 | `holdout3` | 76 (28) | step 12, Gemma + Qwen3.8 | 88.2% | 0.0% | 0.694 | 93.4% | 88.2% | 100% |
 | `holdout4` | 62 (22) | step 13, Gemma + Qwen3.8 | 90.8% | 4.5% | 0.678 | 94.6% | 92.5% | 100% |
+| **`holdout5`** | 56 (21) | step 17, Gemma + Qwen3.8, **no case names** | **98.1%** | **9.5%** | **0.705** | **95.2%** | **97.8%** | 100% |
 | *Rules only, original holdout* | | | 38.7% | 0.0% | 0.649 | 72.6% | 71.4% | 100% |
 
 All model rows: 3 passes, 0 fallbacks. Targets met on every set: false alarms, risk within one level, guard. Detection and
@@ -106,7 +111,7 @@ test selection were met on three of four (`holdout3` missed both: 17 of its 18 m
 fixes, which step 13 then addressed). Area naming met the target only on `holdout2`.
 
 Read with care:
-- **Case names (found 12 Dec, plan step 18):** every hidden-set run above showed the model the benchmark case name
+- **Case names (found 12 Dec, plan step 18):** every hidden-set run above except `holdout5` showed the model the benchmark case name
   (`decoy-...`, `fix-...-xss`). Removing it lowered practice-set detection by 3.3 points (section 3.2), so these numbers are
   likely a little high. No hidden set is left to re-score.
 - The original holdout was scored three times at agreed milestones (M3, final, model switch; GLM-4.7 on 21 Nov: 93.5% /
@@ -193,7 +198,7 @@ how much would be skipped, not yet that nothing important would be. Switching se
 
 ## 4. Honest limits
 
-- **Area naming** misses the 0.80 target on three of four hidden sets (0.68-0.79) and is 0.800 on the practice set. Showing
+- **Area naming** misses the 0.80 target on four of five hidden sets (0.68-0.79) and is 0.800 on the practice set. Showing
   the model the code around a change was built and measured (step 10): no gain, so it is off.
 - **Hidden-set numbers were measured with case names shown** (section 3.1) and are likely a little high; every hidden set
   is now used, so later changes can only be measured on the practice set.
