@@ -932,6 +932,13 @@ pentest required recall 90.5%, required on harmless 0.0%**; rules only 14.3 / 4.
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775`, signed; pinned in the examples, docs and demo README. Plan step 17
 complete (pentest hotspots measured on `holdout5`); no interface change.
 
+**Plan step 19, manual QA hotspots (13 Dec, management's request, agreed by the team):** does a change need a human QA tester,
+where, and what to check (`manual_qa`: level, journeys, scenarios with expected results), rules only, advisory, reading no
+security output. Built: 19.1 labelling guide (`benchmark/qa_cases/README.md`, waits for a management / QA sign-off), 19.3
+`manual_qa.py` + `policy/manual_qa.toml`, 19.4 the "Manual QA" PR comment section; the five dev measures unchanged. 19.2 (about
+100 blind-labelled ordinary PRs, 60 `qa_dev` / 40 sealed `qa_holdout`) goes to a separate labelling session plus Ahmed Ibrahim;
+then 19.5 tuning on `qa_dev` and 19.6 the sealed set once. $0 of model money.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -959,7 +966,8 @@ merge only after reading every check green.
    needs push access to the demo repositories (not granted to the cloud sessions so far).
 2. **Step 17 done (13 Dec)** (section 6); `holdout5` is used, so no sealed set is left. The benchmark lead still reviews the
    17.1 / 17.5 labels (the six infrastructure R6 cases and the questions in PR #106).
-3. **Team decisions waiting:** 14.4 (switch client job selection on; until then every client job runs and the savings in the
+3. **Step 19 (manual QA):** the labelling-rule sign-off, the QA cases (19.2), then 19.5 and 19.6 (section 6).
+4. **Team decisions waiting:** 14.4 (switch client job selection on; until then every client job runs and the savings in the
    report are prospective); step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key.
 4. **Team reviews** of work one session did for its owner: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1, the image changes of 12-13
    Dec), Ahmed Ibrahim (5.2, the holdout `not_needed_tests` labels, the 13.2 and holdout3 / holdout4 labels, the 14.1 tool
