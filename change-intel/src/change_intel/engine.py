@@ -14,14 +14,17 @@ from .guard import finalize
 from .llm import LLMError, PairProvider, Provider, provider_for
 from .policy import load_catalogue
 from .manual_qa import triage as qa_triage
+from . import qa_model
 from .pentest import triage as pentest_triage
 from .signals import ast_rules_state, collect
 
 
 def assess_change(change: Change, model: str = "none", settings: Settings | None = None,
-                  provider: Provider | None = None) -> tuple[dict, dict]:
+                  provider: Provider | None = None, security_model: bool = True) -> tuple[dict, dict]:
     """Assess one change. Returns (assessment, meta). Never raises for model problems: a failed model
-    run falls back to the rules-only result with human_review = true and the error recorded."""
+    run falls back to the rules-only result with human_review = true and the error recorded.
+    security_model=False keeps the security verdict rules-only and uses the model only for the optional QA question
+    (the QA scorer: the QA triage reads none of the security output)."""
     s = settings or load_settings()
     t0 = time.monotonic()
     catalogue = load_catalogue(s.policy_file)
@@ -40,7 +43,9 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
         except LLMError as exc:
             errors.append(str(exc))
     model_name = getattr(provider, "name", None) or (model if model not in ("",) else "none")
-    if provider is not None:
+    if not security_model:
+        model_name = "none"
+    if provider is not None and security_model:
         n = getattr(provider, "pair_size", 0) or 0      # read through wrappers (recorders) too
 
         def run_one(i: int | None):
@@ -87,12 +92,42 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     if mp is not None:
         assessment["manual_pentest"] = mp
     mq = qa_triage(assessment, change)               # plan step 19.3: advice only, reads no security output
+    if mq is not None and provider is not None and s.agent.qa_model:
+        mq = _qa_model(provider, change, signals, mq, meta, assessment.setdefault("errors", []),
+                       s.agent.qa_model_max_level)
     if mq is not None:
         assessment["manual_qa"] = mq
     meta["guard"] = guard_notes
     meta["model_verdict"] = verdict
     meta["seconds"] = round(time.monotonic() - t0, 2)
     return assessment, meta
+
+
+def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: list, max_level: str) -> dict:
+    """Optional QA question to every model (each in its own thread for a pair); answers only add to `mq`."""
+    n = getattr(provider, "pair_size", 0) or 0
+
+    def one(i):
+        PairProvider.member(i)
+        try:
+            raw, usage, err = qa_model.ask(provider, change, signals)
+            cost = provider.cost(usage) if hasattr(provider, "cost") and usage else 0.0
+            return raw, usage, cost, err
+        finally:
+            PairProvider.member(None)
+    results = ensemble.run_parallel([lambda i=i: one(i) for i in (range(n) if n else [None])])
+    u = meta.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+    answers = []
+    for raw, usage, cost, err in results:
+        for k in ("input_tokens", "output_tokens"):
+            u[k] = (u.get(k) or 0) + (usage.get(k) or 0)
+        if isinstance(cost, (int, float)) and isinstance(u.get("cost_usd"), (int, float)):
+            u["cost_usd"] = round(u["cost_usd"] + cost, 6)
+        if err:
+            errors.append(f"manual QA model question: {err}")      # recorded; the rules' triage stands
+        answers.append(qa_model.validate(raw, change) if raw is not None else None)
+    meta["qa_model"] = answers
+    return qa_model.merge(mq, answers, max_level)
 
 
 def _borderline(provider, n: int, change: Change, signals, catalogue, s: Settings, facts, verdict: dict,

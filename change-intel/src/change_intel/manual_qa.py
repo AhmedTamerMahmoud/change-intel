@@ -32,7 +32,7 @@ MAX_HOTSPOTS = 8
 MAX_SCENARIOS = 3
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
-UI_EXT = {".html", ".htm", ".jinja", ".jinja2", ".j2", ".ejs", ".hbs", ".handlebars", ".erb", ".vue", ".svelte",
+UI_EXT = {".dart", ".html", ".htm", ".jinja", ".jinja2", ".j2", ".ejs", ".hbs", ".handlebars", ".erb", ".vue", ".svelte",
           ".jsx", ".tsx", ".twig", ".cshtml", ".razor", ".liquid", ".mustache", ".pug"}
 CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".vue", ".svelte", ".go", ".java", ".kt", ".scala",
             ".php", ".rb", ".cs", ".rs", ".swift", ".ex", ".exs", ".dart", ".sql"}
@@ -46,14 +46,14 @@ EVIDENCE: dict[str, tuple[re.Pattern, frozenset]] = {
         r"|@(click|submit|change|input)\b|v-(model|on:)|ng-(click|submit|model)|\((click|submit|ngSubmit)\)\s*="
         r"|router\.(push|replace|navigate)|\bnavigate\(|\bhref\s*=|\btabindex\b|\baria-\w+|\brole\s*=\s*[\"']"
         r"|type\s*=\s*[\"']submit|\bdisabled\s*=|\bautofocus\b", _I), frozenset({"ui"})),
-    "qa.workflow": (re.compile(
-        r"\b\w*(status|state|stage|step|phase)\w*\s*(==|!=|===|!==|=(?!=)|:\s*[\"'A-Z])"
-        r"|\b(PENDING|APPROVED|REJECTED|CANCELL?ED|COMPLETED|SHIPPED|PAID|UNPAID|REFUNDED|DRAFT|SUBMITTED|EXPIRED"
-        r"|ARCHIVED|PUBLISHED|DELIVERED|FAILED|ON_HOLD)\b|\btransition(_to)?\(|\bnext_step\b|\bwizard\b", 0),
+    "qa.workflow": (re.compile(                       # a status is SET or a transition runs (filtering by one is C5)
+        r"\b(?!(?:http_?)?status_?code)\w*(status|state|stage|phase)\w*\s*(=(?!=)|:=)\s*\S"
+        r"|\.(status|state|stage)\s*=(?!=)|\b(set_?(status|state)|transition(_to)?|advance|mark_as_\w+|to_state)\s*\("
+        r"|\bnext_step\b|\bwizard\b", _I),
         frozenset({"code", "ui"})),
     "qa.calculation": (re.compile(
         r"(?=.*\b\w*(price|total|amount|tax|vat|discount|fee|balance|subtotal|cost|charge|quantity|qty|interest"
-        r"|credit|refund|shipping|rebate|coupon)\w*\b)(?=.*([-+*/%]=?\s*[\w(.]|\bround\(|\bDecimal\b|\bfloor\(|\bceil\(|\bsum\())", _I),
+        r"|credit|refund|shipping|rebate|coupon)\w*\b)(?=.*(\s[-+*/%]\s|[-+*/]=\s|\bround\(|\bDecimal\(|\bfloor\(|\bceil\(|\bsum\())", _I),
         frozenset({"code"})),
     "qa.migration_data": (re.compile(
         r"\bUPDATE\s+\w+\s+SET\b|\bINSERT\s+INTO\b|\bDELETE\s+FROM\b|\bRunPython\b|\bbulk_update\b|\bbackfill"
@@ -73,9 +73,10 @@ EVIDENCE: dict[str, tuple[re.Pattern, frozenset]] = {
         r"\bfeature_?flags?\b|\bFEATURE_\w+|\bflags?\.(is_?enabled|enabled|get)\(|\bisEnabled\(|\blaunchdarkly\b"
         r"|\bunleash\b|\bgrowthbook\b|\bDEFAULT_\w+\s*[=:]|\bdefault\s*[=:]\s*\S", _I), frozenset({"code", "config"})),
     "qa.locale": (re.compile(
-        r"\bstrftime\(|\bstrptime\(|\btimezone\b|\btzinfo\b|\bpytz\b|\bzoneinfo\b|\btoLocale\w*\(|\bIntl\.|\bmoment\("
+        r"\bstrftime\(|\bstrptime\(|\btimezone\b|\btzinfo\b|\bpytz\b|\bzoneinfo\b|\btoLocale(Date|Time)?String\(|\bIntl\.|\bmoment\("
         r"|\bdayjs\(|\bdate-fns\b|\bcurrency\b|\bi18n\b|\bgettext\(|\bngettext\(|\blocale\b|\border_by\(|\bsort_by\b"
-        r"|\.sort\(|\bORDER\s+BY\b|\bpaginat\w*|\bpage_size\b|\bper_page\b|\bPAGE_SIZE\b", _I),
+        r"|\.sort\(|\bORDER\s+BY\b|\bpaginat\w*|\bpage_size\b|\bper_page\b|\bPAGE_SIZE\b|\bdate_?order\b|\bdate_?format\b"
+        r"|\bnotIn\s*:|\bexclude\(", _I),
         frozenset({"code", "ui", "config"})),
     "qa.integration": (re.compile(
         r"\b(stripe|paypal|braintree|adyen|mollie|klarna|twilio|sendgrid|mailgun|postmark|ses|smtp|firebase|onesignal"
@@ -161,7 +162,7 @@ def load_policy(path: Path | None = None) -> Policy | None:
         facts = list(r.get("all_facts") or []) + list(r.get("any_facts") or [])
         if not facts and not r.get("flags"):
             raise ManualQAPolicyError(f"{p.name}: rule {rid} has no condition")
-        unknown_facts = [f for f in facts if f not in EVIDENCE and f != "qa.dependency_major"]
+        unknown_facts = [f for f in facts if f not in EVIDENCE and f not in ("qa.dependency_major", "qa.ui_change")]
         if unknown_facts:
             raise ManualQAPolicyError(f"{p.name}: rule {rid}: unknown facts {unknown_facts}")
         if r.get("area", "") not in ("", "critical"):
@@ -222,6 +223,18 @@ def changed_lines(f: FilePatch) -> list[tuple[int, str]]:
 
 
 _COMMENT = re.compile(r"^\s*(#|//|/\*|\*|<!--|--\s)")
+_IMPORT = re.compile(r"^\s*(import\b|from\s+\S+\s+import\b|export\s+\*|require\(|use\s|using\s|package\s|@import\b|#include)")
+_STRING = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`")
+
+
+def _code_only(text: str) -> str:
+    """The line without the contents of its string literals (a word inside a string is not behaviour)."""
+    return _STRING.sub('""', text)
+
+
+# Facts read on the code of a line only (string contents removed); the others also look inside strings (markup,
+# SQL in a migration, translation keys).
+_CODE_ONLY = {"qa.workflow", "qa.calculation", "qa.validation", "qa.runtime_config"}
 
 
 def evidence(change: Change, ignore: list[str] | None = None) -> list[dict]:
@@ -234,12 +247,18 @@ def evidence(change: Change, ignore: list[str] | None = None) -> list[dict]:
         kinds = _kinds(path)
         if not kinds:
             continue
+        ui_lines = []
         for line, text in changed_lines(f):
             if not text.strip() or _COMMENT.match(text):
                 continue
+            code = _code_only(text)
             for fact, (pat, where) in EVIDENCE.items():
-                if kinds & where and pat.search(text):
+                if kinds & where and pat.search(code if fact in _CODE_ONLY else text):
                     out.append({"fact": fact, "file": path, "line": line, "text": text.strip()[:160]})
+            if "ui" in kinds and not _IMPORT.match(text) and len(text.strip()) > 2:
+                ui_lines.append((line, text))
+        if len(ui_lines) >= 2:                                # C1: a visible screen changed (not one stray line)
+            out.append({"fact": "qa.ui_change", "file": path, "line": ui_lines[0][0], "text": ui_lines[0][1].strip()[:160]})
         for d in dependency_changes(f):                       # C6: a major version change of a runtime dependency
             old, new = str(d.get("from", "")), str(d.get("version", ""))
             mo, mn = re.match(r"\D*(\d+)", old), re.match(r"\D*(\d+)", new)

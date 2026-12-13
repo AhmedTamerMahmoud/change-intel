@@ -928,6 +928,8 @@ without a new model field (no prompt change, $0); 17.4 gate tests for advise / r
 `holdout5` once, default pair, 3 passes, first hidden set without case names: 98.1 / 9.5 / 0.705 / 95.2 / 97.8, guard 100%;
 pentest required recall 90.5%, required on harmless 0.0%**; rules only 14.3 / 4.8 / 0.358 / 58.9 / 55.0. No sealed set is left.
 
+**Model QA review, exploratory (13 Dec, `Plan step: none`, off by default):** `agent.qa_model` asks the model where a human tester should start; adds only, quotes must be changed lines, the level rises only to what both models agree, at most `consider`. `qa_dev`, default pair, 3 passes: macro F1 0.661 -> 0.71, file hit@3 53.6 -> 75-79%, required precision 80% and required on none 0% kept, any level on none 18.8 -> 22-25%; $0.14. Using it in 19.6 or by default needs a plan change. Details in the plan's progress log.
+
 **Release v0.3.0 (13 Dec, `Plan step: none (packaging)`, PRs #117, #118):** `main` 2b450c6,
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775`, signed; pinned in the examples, docs and demo README. Plan step 17
 complete (pentest hotspots measured on `holdout5`); no interface change.
@@ -940,6 +942,11 @@ security output. Built: 19.1 labelling guide (`benchmark/qa_cases/README.md`, wa
 then 19.5 tuning on `qa_dev` and 19.6 the sealed set once. $0 of model money.
 
 **Plan step 19.2, manual QA cases (13 Dec, labelling session, $0):** selection rule fixed first (`benchmark/qa_selection.json`), 95 cases from 24 public applications used nowhere else (`benchmark/qa_cases/`): `qa_dev` 60 (required 6, consider 22, none 32), `qa_holdout` 35 (required 6, consider 11, none 18), labelled blind; `validate_qa.py` 0 errors. Required is 12 of 95, short of the guide's goal of about a third (labels not changed to fit). Waiting for Ahmed Ibrahim's second label on `qa_holdout`.
+
+**Plan step 19.5 (13 Dec, rules only, $0):** `benchmark/score_qa.py`; tuned on `qa_dev` (60 cases, 6 required): required recall
+66.7%, precision 80.0%, required on none 0.0%, any level on none 18.8%, macro F1 0.661, file hit@3 53.6% (targets met: precision and
+required on none). `qa_holdout` (35, second labels in PR #125, 3 disagreements to settle by a person who did not build the rules)
+waits for 19.6.
 
 ## 7. Milestones
 
