@@ -317,3 +317,22 @@ def test_example_pipeline_is_wired():
     assert "allow_failure" not in gate
     for name, f in (("gitleaks", "gitleaks.sarif"), ("bandit", "bandit.sarif")):
         assert doc[name]["artifacts"] == {"when": "always", "paths": [f]}
+
+
+@pytest.mark.parametrize("mode, approvers, code", [("advise", (), 0), ("require_signoff", (), 1),
+                                                   ("require_signoff", ("lead",), 0)])
+def test_pentest_signoff_on_gitlab(tmp_path, mode, approvers, code):
+    """Plan step 17.4: on GitLab a `required` manual pentest under require_signoff needs a merge request approval;
+    advise changes nothing."""
+    jobs, arts = pipeline()
+    a = json.loads((FIXTURES / "none.json").read_text(encoding="utf-8"))
+    a["manual_pentest"] = {"level": "required", "reasons": [{"rule": "authz-logic", "level": "required", "why": "w"}],
+                           "hotspots": []}
+    arts[1] = zipped({"change-intel-decision/assessment.json": json.dumps(a).encode(),
+                      "change-intel-decision/changes.diff": b""})
+    cat = tmp_path / "catalogue.toml"
+    cat.write_text(CATALOGUE.replace('baseline = ["gitleaks"]', f'baseline = ["gitleaks"]\npentest = "{mode}"'),
+                   encoding="utf-8")
+    fake = FakeGitLab(jobs, arts, author="dev", approvers=approvers)
+    argv = ["gate", "--catalogue", str(cat), "--work", str(tmp_path / "w")]
+    assert gitlab_client.main(argv, env=dict(ENV), opener=fake) == code

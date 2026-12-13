@@ -96,7 +96,8 @@ def main(argv: list[str] | None = None) -> int:
     relevant = args.kind in ("cve_fix", "planted")
     lines += ["", "[labels]", f"security_relevant = {'true' if relevant else 'false'}",
               "categories = []  # TODO", f"risk_level = {toml_str('medium' if relevant else 'none')}  # TODO",
-              "required_tests = []  # TODO: catalogue rule, see README", 'notes = "TODO"', ""]
+              "required_tests = []  # TODO: catalogue rule, see README", 'notes = "TODO"', "",
+              "[labels.pentest]", 'level = "TODO"  # none | consider | required, see README', ""]
     out.mkdir(parents=True)
     (out / "change.patch").write_text(patch, encoding="utf-8", newline="\n")
     (out / "case.toml").write_text("\n".join(lines), encoding="utf-8", newline="\n")

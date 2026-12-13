@@ -1,0 +1,25 @@
+From 79fc5b887315ee04773a38be7b87a09e939eae3e
+Subject: Fix error wrapping in HTTP audit device header parsing (#3746) (#3806)
+
+diff --git a/builtin/audit/http/backend.go b/builtin/audit/http/backend.go
+index c0ecade..11d62f7 100644
+--- a/builtin/audit/http/backend.go
++++ b/builtin/audit/http/backend.go
+@@ -84,7 +84,7 @@ func Factory(ctx context.Context, conf *audit.BackendConfig) (audit.Backend, err
+ 			for _, value := range values {
+ 				modified, err := parseutil.ParsePath(value, parseutil.WithNoTrimSpaces(true), parseutil.WithErrorOnMissingEnv(true))
+ 				if err != nil {
+-					return nil, fmt.Errorf("failed to parse header %v: %w", header, nil)
++					return nil, fmt.Errorf("failed to parse header %v: %w", header, err)
+ 				}
+ 
+ 				headers.Add(header, modified)
+diff --git a/changelog/3746.txt b/changelog/3746.txt
+new file mode 100644
+index 0000000..22df1ab
+--- /dev/null
++++ b/changelog/3746.txt
+@@ -0,0 +1,3 @@
++```release-note:bug
++audit/http: Fix error wrapping in header parsing so the underlying cause is not lost.
++```

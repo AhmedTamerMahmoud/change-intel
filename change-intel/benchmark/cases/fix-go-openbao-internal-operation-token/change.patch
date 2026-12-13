@@ -1,0 +1,228 @@
+From 1dd5a82ae1964bb95efc7e22d532d8516d639187
+Subject: Fix internal operation dispatch creating tokens (#3831) (#3832)
+
+diff --git a/helper/testhelpers/logical/testing.go b/helper/testhelpers/logical/testing.go
+index 5151ed3..798245c 100644
+--- a/helper/testhelpers/logical/testing.go
++++ b/helper/testhelpers/logical/testing.go
+@@ -391,13 +391,7 @@ func Test(tt TestT, c TestCase) {
+ 	if c.CredentialFactory != nil || c.CredentialBackend != nil {
+ 		rollbackPath = "auth/" + rollbackPath
+ 	}
+-	req := logical.RollbackRequest(rollbackPath)
+-	req.Data["immediate"] = true
+-	req.ClientToken = client.Token()
+-	resp, err := core.HandleRequest(ctx, req)
+-	if err == nil && resp.IsError() {
+-		err = fmt.Errorf("erroneous response:\n\n%#v", resp)
+-	}
++	err = core.DoRollback(ctx, rollbackPath)
+ 	if err != nil {
+ 		if !errwrap.Contains(err, logical.ErrUnsupportedOperation.Error()) {
+ 			tt.Error(fmt.Sprintf("[ERR] Rollback error: %s", err))
+diff --git a/sdk/logical/request.go b/sdk/logical/request.go
+index 3595b7d..124f28c 100644
+--- a/sdk/logical/request.go
++++ b/sdk/logical/request.go
+@@ -9,6 +9,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"net/http"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -379,6 +380,102 @@ const (
+ 	RollbackOperation Operation = "rollback"
+ )
+ 
++var AllOperations = []Operation{
++	CreateOperation,
++	ReadOperation,
++	UpdateOperation,
++	PatchOperation,
++	DeleteOperation,
++	ListOperation,
++	ScanOperation,
++	HelpOperation,
++	AliasLookaheadOperation,
++	ResolveRoleOperation,
++	HeaderOperation,
++	RevokeOperation,
++	RenewOperation,
++	RollbackOperation,
++}
++
++// ExternalOperations defines user-facing operations.
++var ExternalOperations = []Operation{
++	CreateOperation,
++	ReadOperation,
++	UpdateOperation,
++	PatchOperation,
++	DeleteOperation,
++	ListOperation,
++	ScanOperation,
++	HelpOperation,
++	HeaderOperation,
++}
++
++// InternalOperations defines openbao-facing operations.
++var InternalOperations = []Operation{
++	AliasLookaheadOperation,
++	ResolveRoleOperation,
++	RevokeOperation,
++	RenewOperation,
++	RollbackOperation,
++}
++
++// LoginOperations defines operations we'll process login requests from.
++var LoginOperations = []Operation{
++	// Create and update operations; both are POST/PUT.
++	CreateOperation,
++	UpdateOperation,
++	// Certain third-party plugins return auth responses on GET. This seems to
++	// potentially be a pattern in the OIDC ecosystem.
++	ReadOperation,
++}
++
++// ValidateOperation will verify the given Operation(s) are supported
++func ValidateOperation(vals ...Operation) error {
++	for _, val := range vals {
++		if !slices.Contains(AllOperations, val) {
++			return fmt.Errorf("Operation(s) not valid: %v", val)
++		}
++	}
++
++	return nil
++}
++
++// ValidateExternalOperations returns a nil error if the request is a valid
++// external (user-initiated) operation.
++func ValidateExternalOperation(vals ...Operation) error {
++	for _, val := range vals {
++		if !slices.Contains(ExternalOperations, val) {
++			return fmt.Errorf("Operation(s) not valid for external use: %v", val)
++		}
++	}
++
++	return nil
++}
++
++// ValidateInternalOperation returns a nil error if the request is a valid
++// internal (system-initiated) operation.
++func ValidateInternalOperation(vals ...Operation) error {
++	for _, val := range vals {
++		if !slices.Contains(InternalOperations, val) {
++			return fmt.Errorf("Operation(s) not valid for internal use: %v", val)
++		}
++	}
++
++	return nil
++}
++
++// ValidateLoginOperation returns a nil error if the request is a valid login
++// operation.
++func ValidateLoginOperation(vals ...Operation) error {
++	for _, val := range vals {
++		if !slices.Contains(LoginOperations, val) {
++			return fmt.Errorf("Operation(s) not valid for login: %v", val)
++		}
++	}
++
++	return nil
++}
++
+ type MFACreds map[string][]string
+ 
+ // InitializationRequest stores the parameters and context of an Initialize()
+diff --git a/vault/request_handling.go b/vault/request_handling.go
+index 6ade6bd..7f4bae8 100644
+--- a/vault/request_handling.go
++++ b/vault/request_handling.go
+@@ -722,6 +722,13 @@ func (c *Core) handleInlineAuth(ctx context.Context, req *logical.Request, nsHea
+ 	}
+ 	authReq.Operation = logical.Operation(authOperation[0])
+ 
++	// Only Create, Update, and Read operations are allowed. Certain
++	// third-party plugins support login via GET, so we cannot force
++	// an update operation here.
++	if logical.ValidateLoginOperation(authReq.Operation) != nil {
++		return nil, fmt.Errorf("expected a valid login operation in %v", consts.InlineAuthOperationHeaderName)
++	}
++
+ 	// Find the optional namespace header; this defaults to X-Vault-Namespace
+ 	// if missing.
+ 	authNamespace, present := req.Headers[consts.InlineAuthNamespaceHeaderName]
+@@ -839,6 +846,12 @@ func (c *Core) handleCancelableRequest(ctx context.Context, req *logical.Request
+ 		return logical.ErrorResponse("cannot write to a path ending in '/'"), nil
+ 	}
+ 
++	// Validate that we're only executing external operation types; do not
++	// allow routing internal operation types through this mechanism.
++	if logical.ValidateExternalOperation(req.Operation) != nil {
++		return logical.ErrorResponse("cannot handle internal-only request operation"), nil
++	}
++
+ 	// MountPoint will not always be set at this point, so we ensure the req contains it
+ 	// as it is depended on by some functionality (e.g. quotas)
+ 	req.MountPoint = c.router.MatchingMount(ctx, req.Path)
+@@ -1158,6 +1171,12 @@ func (c *Core) isLoginRequest(ctx context.Context, req *logical.Request) bool {
+ func (c *Core) handleRequest(ctx context.Context, req *logical.Request) (retResp *logical.Response, retAuth *logical.Auth, retErr error) {
+ 	defer metrics.MeasureSince([]string{"core", "handle_request"}, time.Now())
+ 
++	// Validate that we're only executing external operation types; do not
++	// allow routing internal operation types through this mechanism.
++	if logical.ValidateExternalOperation(req.Operation) != nil {
++		return logical.ErrorResponse("cannot handle internal-only request operation"), nil, nil
++	}
++
+ 	var nonHMACReqDataKeys []string
+ 	entry := c.router.MatchingMountEntry(ctx, req.Path)
+ 	if entry != nil {
+@@ -1545,6 +1564,12 @@ func (c *Core) handleRequest(ctx context.Context, req *logical.Request) (retResp
+ func (c *Core) handleLoginRequest(ctx context.Context, req *logical.Request) (retResp *logical.Response, retAuth *logical.Auth, retErr error) {
+ 	defer metrics.MeasureSince([]string{"core", "handle_login_request"}, time.Now())
+ 
++	// Validate that we're only executing external operation types; do not
++	// allow routing internal operation types through this mechanism.
++	if logical.ValidateExternalOperation(req.Operation) != nil {
++		return logical.ErrorResponse("cannot handle internal-only request operation"), nil, nil
++	}
++
+ 	req.Unauthenticated = true
+ 
+ 	var nonHMACReqDataKeys []string
+@@ -1739,6 +1764,11 @@ func (c *Core) handleLoginRequest(ctx context.Context, req *logical.Request) (re
+ 			return nil, nil, retErr
+ 		}
+ 
++		if logical.ValidateLoginOperation(req.Operation) != nil {
++			c.logger.Warn("skipping token creation on non-login operation", "request_path", req.Path, "operation", req.Operation)
++			goto LOGIN_DONE
++		}
++
+ 		// Check for request role in context to role based quotas
+ 		var role string
+ 		reqRole := ctx.Value(logical.CtxKeyRequestRole{})
+@@ -1930,6 +1960,7 @@ func (c *Core) handleLoginRequest(ctx context.Context, req *logical.Request) (re
+ 		}
+ 	}
+ 
++LOGIN_DONE:
+ 	// if we were already going to return some error from this login, do that.
+ 	// if not, we will then check if the API is locked for the requesting
+ 	// namespace, to avoid leaking locked namespaces to unauthenticated clients.
+diff --git a/vault/rollback.go b/vault/rollback.go
+index f3cc39a..032e453 100644
+--- a/vault/rollback.go
++++ b/vault/rollback.go
+@@ -415,3 +415,9 @@ func (c *Core) stopRollback() error {
+ 	}
+ 	return nil
+ }
++
++func (c *Core) DoRollback(ctx context.Context, path string) error {
++	c.stateLock.RLock()
++	defer c.stateLock.RUnlock()
++	return c.rollback.Rollback(ctx, path)
++}
