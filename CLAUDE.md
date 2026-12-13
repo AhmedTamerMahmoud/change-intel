@@ -907,6 +907,12 @@ the registry); pinned in the GitHub, nightly and GitLab examples, the docs and t
 to the model), the 12 Dec review fixes, and no global git trust in the image (PR #111: run as the checkout's owner, or trust the one
 path; a GitLab pipeline copied before 12 Dec needs the new `before_script` line). Publishing now only from `main` and `v*` tags.
 
+**Release v0.2.9 (13 Dec, `Plan step: none (packaging)`, PRs #113, #114):** `main` f6407c8,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:5a5e58b66848a39407a800c057ea947829ac1553ffc4eb50868f46d99f34eced`, signed; pinned in the examples, docs and demo README. Refreshed base
+image + `apt-get upgrade`: the 9 fixable Debian HIGH of v0.2.8 are gone; the image build now fails on any fixable HIGH /
+CRITICAL not accepted in `change-intel/.trivyignore.yaml` (reason, owner, end date each; one entry: the `mcp` package Semgrep
+bundles, until 31 Jan 2027).
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |

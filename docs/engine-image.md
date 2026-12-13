@@ -30,7 +30,7 @@ accepted in `change-intel/.trivyignore.yaml`, where each accepted finding has a 
 build fails again). Unfixed findings are listed in the run summary but do not fail. The engine stage runs
 `apt-get upgrade`, so a rebuild picks up Debian's security fixes; when a base image falls behind, bump its digest in the
 Dockerfile. Accepted now: CVE-2026-115563 in the `mcp` package Semgrep bundles (until 31 Jan 2027). Before 12 Dec the
-scan was report-only and v0.2.8 carries 9 fixable Debian HIGH (glibc, openssl, zstd); fixed from the next release.
+scan was report-only and v0.2.8 carries 9 fixable Debian HIGH (glibc, openssl, zstd); fixed in v0.2.9.
 
 **Publishing:** only `main` and `v1.2.3` tags publish and sign. A run started by hand (`workflow_dispatch`) from any
 other branch builds, tests and scans but publishes nothing (since 12 Dec; before, any non-pull-request run published).
@@ -110,6 +110,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.2.9 | 13 Dec 2026 | f6407c8 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:5a5e58b66848a39407a800c057ea947829ac1553ffc4eb50868f46d99f34eced` |
 | v0.2.8 | 12 Dec 2026 | 8973e79 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4a48e5fd7765d5dc5a78ff3f961a2ff2cb95a5c3d0281ff558a87f740460a3c3` |
 | v0.2.7 | 10 Dec 2026 | 594d163 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:b1938590de5d0ee280f0c6444fd0ce3d6b858b807aaf914693a656e051dc2427` |
 | v0.2.6 | 7 Dec 2026 | d56a9ea | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4c0336b01af7f80c8e1dd1574522f46c7e3bfa62e59438ed286633cbefd9661e` |
@@ -172,7 +173,12 @@ sees the change id), the seven fixes of the 12 Dec review (repair retries showed
 `check` asks every model of a pair, a client-gate KeyError, the no-signal explanation, the Qwen fallback price, version
 0.2.8, the pack date without a zone) and **no global git trust**: run the image as the checkout's owner (every GitHub
 example does) or trust the one checkout path first (the GitLab example's `before_script`; a GitLab pipeline copied before
-12 Dec needs that line). The GitHub, nightly and GitLab examples pin it.
+12 Dec needs that line). The examples pinned it until v0.2.9.
+
+v0.2.9: the refreshed `python:3.12-slim` base plus `apt-get upgrade`: the 9 Debian HIGH of v0.2.8 (glibc, openssl, zstd)
+are fixed, and the image build now fails on any fixable HIGH or CRITICAL not accepted in `.trivyignore.yaml` (one
+accepted: the `mcp` package Semgrep bundles, until 31 Jan 2027). Nothing else changed. The GitHub, nightly and GitLab
+examples pin it.
 
 ## Use it elsewhere
 
