@@ -1,0 +1,119 @@
+diff --git a/.changeset/flush-otel-on-graceful-shutdown.md b/.changeset/flush-otel-on-graceful-shutdown.md
+new file mode 100644
+index 00000000..5036da22
+--- /dev/null
++++ b/.changeset/flush-otel-on-graceful-shutdown.md
+@@ -0,0 +1,5 @@
++---
++"@medusajs/medusa": patch
++---
++
++fix(medusa): shut down the OpenTelemetry SDK from registerOtel on graceful shutdown
+diff --git a/packages/medusa/AGENTS.md b/packages/medusa/AGENTS.md
+index 7356d126..a6a4f1f8 100644
+--- a/packages/medusa/AGENTS.md
++++ b/packages/medusa/AGENTS.md
+@@ -77,6 +77,7 @@ export default defineMiddlewares({
+ - `discoveryPath` is load-bearing: the module loader (`packages/core/modules-sdk/src/loaders/utils/load-internal.ts`) imports it to find the real package for migrations and models. Omitting it breaks module discovery through the re-export.
+ - `buildAllowedFields` strips leading `*` and trailing `.*` from defaults, so `*variants` in `defaults` allows `variants`, not `variants.*`.
+ - Store `query-config.ts` files may set `storeRelationsLimit` per route (e.g. `4` for products); a lower route value overrides `http.storeRelationsLimit` from `medusa-config`, and exceeding it is a `400`, not a silent drop.
++- On `SIGTERM`/`SIGINT`, `medusa start` closes the HTTP server, runs the modules' shutdown hooks (the Redis event bus waits for the events it's processing), then shuts down the OpenTelemetry SDK that `registerOtel` started (`shutdownOtel`). An app's `instrumentation.ts` shouldn't add its own signal handler that calls `process.exit`: it ends the process before in-flight work finishes.
+ - `workerMode: "worker"` skips loading API routes and the admin; scheduled jobs only load in `worker` or `shared` mode. Subscribers always load but only a worker/shared instance processes events.
+ - `loaders/api.ts` replaces Express' `req.query` parsing with `qs.parse(..., { arrayLimit: Infinity })` to work around an Express bug; don't rely on Express' default query parsing in core routes.
+ - Product list routes (`src/api/{admin,store}/products/route.ts`) filter across modules with `query.graph` (`applyCrossModuleFilter` from `@medusajs/framework/http`), not the Index Module. When `MEDUSA_FF_INDEX_ENGINE` is on they still return the deprecated `estimate_count` (equal to `count`), to be removed in the next minor.
+diff --git a/packages/medusa/src/commands/start.ts b/packages/medusa/src/commands/start.ts
+index 975eee5d..28b732a3 100644
+--- a/packages/medusa/src/commands/start.ts
++++ b/packages/medusa/src/commands/start.ts
+@@ -24,6 +24,7 @@ import {
+ import { MedusaModule } from "@medusajs/framework/modules-sdk"
+ import { Logger, MedusaContainer } from "@medusajs/framework/types"
+ import { parse } from "url"
++import { shutdownOtel } from "../instrumentation"
+ import loaders, { initializeContainer } from "../loaders"
+ import { hmrStatusTracker, reloadChangedFiles } from "./utils/dev-server"
+ import { startLicenseRemoteCheck } from "./utils/license-check"
+@@ -348,6 +349,12 @@ async function start(args: {
+           .shutdown()
+           .then(async () => {
+             await shutdown()
++            await shutdownOtel().catch((e) => {
++              logger.error(
++                "Error received when shutting down OpenTelemetry.",
++                e
++              )
++            })
+             process.exit(0)
+           })
+           .catch((e) => {
+diff --git a/packages/medusa/src/instrumentation/__tests__/shutdown-otel.spec.ts b/packages/medusa/src/instrumentation/__tests__/shutdown-otel.spec.ts
+new file mode 100644
+index 00000000..fd0468df
+--- /dev/null
++++ b/packages/medusa/src/instrumentation/__tests__/shutdown-otel.spec.ts
+@@ -0,0 +1,34 @@
++const start = jest.fn()
++const shutdown = jest.fn().mockResolvedValue(undefined)
++
++jest.mock("@medusajs/framework/opentelemetry/sdk-node", () => ({
++  NodeSDK: jest.fn().mockImplementation(() => ({ start, shutdown })),
++}))
++
++jest.mock("../../commands/start", () => {
++  return {}
++})
++
++import { registerOtel, shutdownOtel } from "../index"
++
++describe("shutdownOtel", () => {
++  afterEach(() => {
++    jest.clearAllMocks()
++  })
++
++  it("should shut down the SDK started by registerOtel once", async () => {
++    registerOtel({ serviceName: "test" })
++    expect(start).toHaveBeenCalledTimes(1)
++
++    await shutdownOtel()
++    await shutdownOtel()
++
++    expect(shutdown).toHaveBeenCalledTimes(1)
++  })
++
++  it("should do nothing when registerOtel wasn't called", async () => {
++    await shutdownOtel()
++
++    expect(shutdown).not.toHaveBeenCalled()
++  })
++})
+diff --git a/packages/medusa/src/instrumentation/index.ts b/packages/medusa/src/instrumentation/index.ts
+index 54f56faf..4d8e4cce 100644
+--- a/packages/medusa/src/instrumentation/index.ts
++++ b/packages/medusa/src/instrumentation/index.ts
+@@ -479,6 +479,8 @@ export function instrumentCache() {
+   }
+ }
+ 
++let otelSdk: { shutdown(): Promise<void> } | undefined
++
+ /**
+  * A helper function to configure the OpenTelemetry SDK with some defaults.
+  * For better/more control, please configure the SDK manually.
+@@ -564,5 +566,17 @@ export function registerOtel(
+   } satisfies Partial<NodeSDKConfiguration>)
+ 
+   sdk.start()
++  otelSdk = sdk
+   return sdk
+ }
++
++/**
++ * Shuts down the OpenTelemetry SDK that `registerOtel` started, so the spans
++ * it still holds are exported. The `start` command calls it after the
++ * application has shut down.
++ */
++export async function shutdownOtel() {
++  const sdk = otelSdk
++  otelSdk = undefined
++  await sdk?.shutdown()
++}

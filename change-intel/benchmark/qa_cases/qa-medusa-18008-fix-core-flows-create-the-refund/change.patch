@@ -1,0 +1,390 @@
+diff --git a/.changeset/refund-payment-validate-before-provider.md b/.changeset/refund-payment-validate-before-provider.md
+new file mode 100644
+index 00000000..9440d66d
+--- /dev/null
++++ b/.changeset/refund-payment-validate-before-provider.md
+@@ -0,0 +1,5 @@
++---
++"@medusajs/core-flows": patch
++---
++
++fix(core-flows): create the order credit line before refunding at the payment provider in `refundPaymentWorkflow`, so a refund that can't get its credit line (canceled order or active order change) is rejected before funds move, and a failed provider refund rolls the credit line back. The workflow now holds the order's lock while it runs
+diff --git a/integration-tests/http/__tests__/payment/admin/payment.spec.ts b/integration-tests/http/__tests__/payment/admin/payment.spec.ts
+index 542b5cd7..b5ef7e3e 100644
+--- a/integration-tests/http/__tests__/payment/admin/payment.spec.ts
++++ b/integration-tests/http/__tests__/payment/admin/payment.spec.ts
+@@ -1,6 +1,6 @@
+ import { refundPaymentsWorkflow } from "@medusajs/core-flows"
+ import { medusaIntegrationTestRunner } from "@medusajs/test-utils"
+-import { ClaimType, Modules } from "@medusajs/utils"
++import { ClaimType, Modules, OrderStatus } from "@medusajs/utils"
+ import {
+   adminHeaders,
+   createAdminUser,
+@@ -294,9 +294,9 @@ medusaIntegrationTestRunner({
+         )
+ 
+         expect(response.status).toEqual(200)
+-        expect(providerRefundSpy.mock.calls[0][1].context.idempotency_key).toEqual(
+-          "rma_42_refund"
+-        )
++        expect(
++          providerRefundSpy.mock.calls[0][1].context.idempotency_key
++        ).toEqual("rma_42_refund")
+ 
+         const refunds = await paymentModule.listRefunds({
+           payment_id: payment.id,
+@@ -324,7 +324,11 @@ medusaIntegrationTestRunner({
+ 
+         const body = { amount: 50, idempotency_key: "rma_42_refund" }
+ 
+-        await api.post(`/admin/payments/${payment.id}/refund`, body, adminHeaders)
++        await api.post(
++          `/admin/payments/${payment.id}/refund`,
++          body,
++          adminHeaders
++        )
+         const replay = await api.post(
+           `/admin/payments/${payment.id}/refund`,
+           body,
+@@ -361,13 +365,21 @@ medusaIntegrationTestRunner({
+           idempotency_key: "rma_42_refund",
+         }
+ 
+-        await api.post(`/admin/payments/${payment.id}/refund`, body, adminHeaders)
++        await api.post(
++          `/admin/payments/${payment.id}/refund`,
++          body,
++          adminHeaders
++        )
+ 
+         const afterFirst = (
+           await api.get(`/admin/orders/${order.id}`, adminHeaders)
+         ).data.order
+ 
+-        await api.post(`/admin/payments/${payment.id}/refund`, body, adminHeaders)
++        await api.post(
++          `/admin/payments/${payment.id}/refund`,
++          body,
++          adminHeaders
++        )
+ 
+         const afterReplay = (
+           await api.get(`/admin/orders/${order.id}`, adminHeaders)
+@@ -626,6 +638,175 @@ medusaIntegrationTestRunner({
+         ])
+       })
+ 
++      it("should not refund the payment when the order has an active order change", async () => {
++        const paymentModule = container.resolve(Modules.PAYMENT)
++        const payment = order.payment_collections[0].payments[0]
++
++        await api.post(
++          `/admin/payments/${payment.id}/capture`,
++          undefined,
++          adminHeaders
++        )
++
++        await api.post(
++          "/admin/order-edits",
++          { order_id: order.id, description: "Pending edit" },
++          adminHeaders
++        )
++
++        const providerRefundSpy = jest.spyOn(
++          (paymentModule as any).paymentProviderService_,
++          "refundPayment"
++        )
++        providerRefundSpy.mockClear()
++
++        const error = await api
++          .post(
++            `/admin/payments/${payment.id}/refund`,
++            { amount: 50 },
++            adminHeaders
++          )
++          .catch((e) => e)
++
++        expect(error.response.status).toEqual(400)
++        expect(error.response.data.message).toEqual(
++          `Order (${order.id}) already has an existing active order change`
++        )
++        expect(providerRefundSpy).not.toHaveBeenCalled()
++
++        const updatedPayment = await paymentModule.retrievePayment(payment.id, {
++          relations: ["refunds"],
++        })
++        expect(updatedPayment.refunds).toHaveLength(0)
++
++        const updatedOrder = (
++          await api.get(`/admin/orders/${order.id}`, adminHeaders)
++        ).data.order
++        expect(updatedOrder.credit_lines).toEqual([])
++      })
++
++      it("should refund the payment and create a credit line once the order change is cancelled", async () => {
++        const payment = order.payment_collections[0].payments[0]
++
++        await api.post(
++          `/admin/payments/${payment.id}/capture`,
++          undefined,
++          adminHeaders
++        )
++
++        await api.post(
++          "/admin/order-edits",
++          { order_id: order.id, description: "Pending edit" },
++          adminHeaders
++        )
++        await api.delete(`/admin/order-edits/${order.id}`, adminHeaders)
++
++        const response = await api.post(
++          `/admin/payments/${payment.id}/refund`,
++          { amount: 50 },
++          adminHeaders
++        )
++
++        expect(response.status).toEqual(200)
++
++        const updatedOrder = (
++          await api.get(`/admin/orders/${order.id}`, adminHeaders)
++        ).data.order
++        expect(updatedOrder.credit_line_total).toEqual(50)
++        expect(updatedOrder.credit_lines).toHaveLength(1)
++      })
++
++      it("should not refund the payment when the order is canceled", async () => {
++        const paymentModule = container.resolve(Modules.PAYMENT)
++        const orderModule = container.resolve(Modules.ORDER)
++        const payment = order.payment_collections[0].payments[0]
++
++        await api.post(
++          `/admin/payments/${payment.id}/capture`,
++          undefined,
++          adminHeaders
++        )
++
++        // Canceling through the API refunds the captured payment, which would
++        // leave nothing to refund, so set the status directly.
++        await orderModule.updateOrders(order.id, {
++          status: OrderStatus.CANCELED,
++        })
++
++        const providerRefundSpy = jest.spyOn(
++          (paymentModule as any).paymentProviderService_,
++          "refundPayment"
++        )
++        providerRefundSpy.mockClear()
++
++        try {
++          const error = await api
++            .post(
++              `/admin/payments/${payment.id}/refund`,
++              { amount: 50 },
++              adminHeaders
++            )
++            .catch((e) => e)
++
++          expect(error.response.status).toEqual(400)
++          expect(error.response.data.message).toEqual(
++            `Order with id ${order.id} has been canceled.`
++          )
++          expect(providerRefundSpy).not.toHaveBeenCalled()
++        } finally {
++          providerRefundSpy.mockRestore()
++        }
++
++        const updatedPayment = await paymentModule.retrievePayment(payment.id, {
++          relations: ["refunds"],
++        })
++        expect(updatedPayment.refunds).toHaveLength(0)
++      })
++
++      it("should roll back the credit line when the provider refund fails", async () => {
++        const paymentModule = container.resolve(Modules.PAYMENT)
++        const payment = order.payment_collections[0].payments[0]
++
++        await api.post(
++          `/admin/payments/${payment.id}/capture`,
++          undefined,
++          adminHeaders
++        )
++
++        const providerRefundSpy = jest
++          .spyOn(
++            (paymentModule as any).paymentProviderService_,
++            "refundPayment"
++          )
++          .mockRejectedValueOnce(new Error("Provider returned HTTP 503"))
++
++        const error = await api
++          .post(
++            `/admin/payments/${payment.id}/refund`,
++            { amount: 50 },
++            adminHeaders
++          )
++          .catch((e) => e)
++
++        providerRefundSpy.mockRestore()
++
++        expect(error.response.status).toEqual(500)
++
++        const updatedPayment = await paymentModule.retrievePayment(payment.id, {
++          relations: ["refunds"],
++        })
++        expect(updatedPayment.refunds).toHaveLength(0)
++
++        const updatedOrder = (
++          await api.get(
++            `/admin/orders/${order.id}?fields=+summary`,
++            adminHeaders
++          )
++        ).data.order
++        expect(updatedOrder.credit_lines).toEqual([])
++        expect(updatedOrder.summary.refunded_total).toEqual(0)
++      })
++
+       it("should throw if the refund amount exceeds the payment amount", async () => {
+         const payment = order.payment_collections[0].payments[0]
+ 
+@@ -801,9 +982,11 @@ medusaIntegrationTestRunner({
+ 
+         expect(result).toEqual([])
+         expect(
+-          (await paymentModule.retrievePayment(payment.id, {
+-            relations: ["refunds"],
+-          })).refunds
++          (
++            await paymentModule.retrievePayment(payment.id, {
++              relations: ["refunds"],
++            })
++          ).refunds
+         ).toHaveLength(0)
+         expect(
+           await orderModule.listOrderTransactions({
+diff --git a/packages/core/core-flows/src/payment/workflows/refund-payment.ts b/packages/core/core-flows/src/payment/workflows/refund-payment.ts
+index 47492a79..dcc8c398 100644
+--- a/packages/core/core-flows/src/payment/workflows/refund-payment.ts
++++ b/packages/core/core-flows/src/payment/workflows/refund-payment.ts
+@@ -20,10 +20,14 @@ import {
+   useQueryGraphStep,
+   useRemoteQueryStep,
+ } from "../../common"
++import { acquireLockStep, releaseLockStep } from "../../locking"
+ import { addOrderTransactionStep } from "../../order/steps/add-order-transaction"
+ import { createOrderRefundCreditLinesWorkflow } from "../../order/workflows/payments/create-order-refund-credit-lines"
+ import { refundPaymentStep } from "../steps/refund-payment"
+ 
++const ORDER_LOCK_TIMEOUT_SECONDS = 30
++const ORDER_LOCK_TTL_SECONDS = 120
++
+ /**
+  * The data to refund a payment.
+  */
+@@ -136,6 +140,13 @@ export const refundPaymentWorkflowId = "refund-payment-workflow"
+  * attempt may have gone through can refund twice: only the key tells the provider that
+  * the second request is the same request.
+  *
++ * The workflow creates the order's refund credit line before it refunds at the payment
++ * provider, since the provider refund can't be undone. If the credit line can't be created,
++ * such as when the order is canceled or has an active order change (an unconfirmed order
++ * edit, return, claim, or exchange), the workflow throws before any funds move. If the
++ * provider refund fails, the credit line is rolled back. The workflow holds the order's lock
++ * while it runs, so concurrent refunds or order changes on the same order wait for it.
++ *
+  * @example
+  * const { result } = await refundPaymentWorkflow(container)
+  * .run({
+@@ -183,6 +194,15 @@ export const refundPaymentWorkflow = createWorkflow(
+       throw_if_key_not_found: true,
+     }).config({ name: "order-payment-collection" })
+ 
++    // Held until the refund is recorded, so no other order change is confirmed
++    // between the credit line and the provider refund. Otherwise a failed
++    // provider refund would roll back that change instead of the credit line.
++    acquireLockStep({
++      key: orderPaymentCollection.order.id,
++      timeout: ORDER_LOCK_TIMEOUT_SECONDS,
++      ttl: ORDER_LOCK_TTL_SECONDS,
++    })
++
+     const order = useRemoteQueryStep({
+       entry_point: "order",
+       fields: ["id", "summary", "total", "currency_code", "region_id"],
+@@ -247,8 +267,6 @@ export const refundPaymentWorkflow = createWorkflow(
+       ({ refundTransaction }) => !!refundTransaction?.id
+     )
+ 
+-    const refundPayment = refundPaymentStep(input)
+-
+     const creditLineAmount = transform(
+       { order, payment, input },
+       ({ order, payment, input }) => {
+@@ -271,6 +289,35 @@ export const refundPaymentWorkflow = createWorkflow(
+       }
+     )
+ 
++    when(
++      { creditLineAmount, isReplay },
++      ({ creditLineAmount, isReplay }) =>
++        !isReplay && MathBN.gt(creditLineAmount, 0)
++    ).then(() => {
++      const createRefundCreditLinesData = transform(
++        {
++          order,
++          creditLineAmount,
++          refundReason,
++        },
++        (data) => {
++          return {
++            order_id: data.order.id,
++            amount: data.creditLineAmount,
++            reference: data.refundReason?.label,
++            referenceId: data.refundReason?.code,
++          }
++        }
++      )
++      createOrderRefundCreditLinesWorkflow.runAsStep({
++        input: createRefundCreditLinesData,
++      })
++    })
++
++    // The provider refund can't be compensated, so it runs after every step
++    // that can fail on the order's state.
++    const refundPayment = refundPaymentStep(input)
++
+     // Always run, replay or not: the step skips transactions it already wrote,
+     // so a retry after a half-finished attempt still records the refund.
+     when({ orderPaymentCollection }, ({ orderPaymentCollection }) => {
+@@ -297,29 +344,8 @@ export const refundPaymentWorkflow = createWorkflow(
+       addOrderTransactionStep(orderTransactionData)
+     })
+ 
+-    when(
+-      { creditLineAmount, isReplay },
+-      ({ creditLineAmount, isReplay }) =>
+-        !isReplay && MathBN.gt(creditLineAmount, 0)
+-    ).then(() => {
+-      const createRefundCreditLinesData = transform(
+-        {
+-          order,
+-          creditLineAmount,
+-          refundReason,
+-        },
+-        (data) => {
+-          return {
+-            order_id: data.order.id,
+-            amount: data.creditLineAmount,
+-            reference: data.refundReason?.label,
+-            referenceId: data.refundReason?.code,
+-          }
+-        }
+-      )
+-      createOrderRefundCreditLinesWorkflow.runAsStep({
+-        input: createRefundCreditLinesData,
+-      })
++    releaseLockStep({
++      key: orderPaymentCollection.order.id,
+     })
+ 
+     when({ isReplay }, ({ isReplay }) => !isReplay).then(() => {
