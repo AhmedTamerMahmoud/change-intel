@@ -325,6 +325,67 @@ neutral PR number, so production was not affected; the measurements may be.
 
 Budget: 18.1 $0, 18.2 about $1.5.
 
+## Step 19: Manual QA hotspots (proposed 13 Dec by plan change, management's request; NOT YET AGREED; $0 of model budget)
+
+**Status:** proposed, not agreed. Nothing in this step may start before the team agrees, and the labelling rule below needs
+a sign-off from management or a QA practitioner before any case is labelled.
+
+Why. After step 17, management asked for "the same feature as the human pentest, for QA": the agent should say which
+changes need **manual QA testing** by a human tester, why, and where. It answers a different question from the security
+features, and the levels must never be derived from the security risk: a security fix can need no QA, and a harmless
+checkout change can need a lot. Design from an outside review (GPT-6.3 Astra, 13 Dec, $0.32): deterministic, advisory,
+its own policy, labels and benchmark; no model spending.
+
+| Feature | Question | Output |
+|---|---|---|
+| Test selection (existing) | Which extra jobs should run? | Job ids |
+| Manual pentest (step 17) | Does this change need a specialist security review? | `manual_pentest` |
+| **Manual QA (this step)** | **Could this change break an important user journey or business outcome that a human should check?** | **`manual_qa`: journeys, scenarios, expected results** |
+
+**Output:** `manual_qa = {level: none | consider | required, reasons: [{rule, level, why}], hotspots: [{file, lines,
+function, journey, why, what_to_test: [{scenario, expected}], rule}]}`. Advisory only: it changes no risk, test, review or
+gate (no QA gate in this step). The PR comment shows at most three journeys with up to three scenarios each; the full
+result stays in the assessment. `none` reads "no additional manual QA recommended", never "the change works".
+
+**Labelling rule** (19.1 freezes it before any case is labelled or any rule written). *Required*, when the change materially
+affects: R1 a business-critical user journey (checkout, orders, subscriptions, refunds, approvals; client-declared
+journeys first); R2 a multi-step workflow or a consequential state transition (onboarding, cancellation, submission and
+confirmation); R3 business calculations or decisions with user consequences (prices, taxes, discounts, eligibility,
+balances); R4 existing user data or its meaning (data migrations and conversions, changed defaults for existing records,
+import / export); R5 substantial interaction or presentation that needs human judgement (redesigned forms, navigation,
+keyboard and accessibility-sensitive controls); R6 a customer-visible integration or asynchronous flow (payment provider
+UX, notifications, synchronisation, recovery from an interrupted submission). *Consider*: C1 minor visible UI or template
+behaviour; C2 local form validation, error messages, empty states; C3 public API or response-contract changes; C4
+user-facing flags, defaults or runtime configuration; C5 dates, time zones, currencies, localisation, sorting, filtering,
+pagination; C6 runtime dependency upgrades with evidence of visible behaviour change. *None*: docs, comments, tests;
+formatting, renames, behaviour-preserving refactors; CI, build and tooling; internal security hardening with no visible
+behaviour change; routine dependency and lockfile updates; internal logging and metrics; small deterministic changes with
+no need for human verification. Conventions: behaviour beats filenames; the highest level wins; security severity is not
+a QA criterion; a test file does not prove the journey is covered; label the consequence, not the technology.
+
+**Build (rules, no model):** new evidence-bearing QA facts (file, lines, function, kind), from added and removed lines:
+`qa.ui_interaction`, `qa.workflow`, `qa.calculation`, `qa.migration_data`, `qa.validation` first, then `qa.api_contract`,
+`qa.runtime_config`; reuse the existing `routes`, `templates`, OpenAPI and dependency facts and the function finder of step
+17. `policy/manual_qa.toml` with **conjunctions** (an area AND evidence of changed behaviour; a filename alone never fires);
+optional client-declared journeys in the client catalogue (`[[qa.journey]]`: id, name, paths, critical); about eight
+scenario templates filled from the evidence, never inventing business values. A model may be tried later only if the
+rules show a specific gap: adds-only, every addition quoting a changed line, one exploratory pass at most, with the team's OK.
+
+| # | What | Target | Depends on | Suggested owner |
+|---|---|---|---|---|
+| 19.1 | **Definition frozen:** the labelling rule above with calibration examples in `benchmark/README.md`, the output, the metrics; signed off by management or a QA practitioner | written and agreed before any case is labelled | - | Ahmed Ibrahim + team |
+| 19.2 | **QA cases:** about 100 ordinary feature and bug-fix PRs from projects used nowhere else, about 60 dev and 40 sealed (`qa_holdout`), by a selection rule fixed first; aim for about a third `required`, a quarter `consider`, the rest `none`, including look-alike contrasts (checkout refactor vs checkout behaviour change, text edit vs form interaction, additive vs converting migration). Labelled blind (no engine output, no security labels), two people per sealed case, disagreements settled before any engine run; agreement (and weighted kappa) reported. If time is short: 40 dev + 30 sealed, reported as preliminary | the set exists, labels frozen and hashed; `validate.py` checks them | 19.1 | Ahmed Ibrahim |
+| 19.3 | **QA facts and policy** (`facts.py`, `manual_qa.py`, `policy/manual_qa.toml`), unit tests for positive, negative, mixed and deletion-only changes | tests pass; the five main measures and the guard on dev exactly unchanged (the field is downstream only) | 19.1 | Ahmed Tamer |
+| 19.4 | **Show it:** `manual_qa` in the assessment and a "Manual QA" section in the PR comment (journeys, scenarios, expected results) | advisory only; no gate result changes | 19.3 | Abdelrahman Eladwy |
+| 19.5 | **Tune on the QA dev cases** (rules only) | `required` recall >= 85%, `required` precision >= 75%, `required` on `none` <= 10%, any level on `none` <= 15%, three-level macro F1 >= 0.70, a labelled file among the first three hotspots >= 85%, scenarios rated actionable by a human >= 80% | 19.2, 19.3 | Ahmed Tamer + Ahmed Ibrahim |
+| 19.6 | **Score the sealed QA set once** with frozen code; report counts next to percentages and the full 3x3 confusion matrix; optionally the share flagged on 50-100 consecutive ordinary PRs (alert volume, not accuracy) | 19.5's targets, reported whatever they show | 19.5 | Ahmed Ibrahim |
+
+Out of scope for the hackathon: a QA gate, Jira or test-management integration, UI test generation, screenshots, a
+dashboard, fine-tuning. If time is short, support fewer fact families before shrinking the benchmark; never drop the
+sealed scoring. Budget: $0 of model money (deterministic: one scoring run per frozen revision, not three passes). Demo
+idea: a checkout change with no security risk that is `required` for QA, and a security hardening change that is `none`
+for QA, from PRs outside every benchmark set.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
