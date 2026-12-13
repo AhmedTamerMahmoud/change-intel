@@ -110,6 +110,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.3.0 | 13 Dec 2026 | 2b450c6 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775` |
 | v0.2.9 | 13 Dec 2026 | f6407c8 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:5a5e58b66848a39407a800c057ea947829ac1553ffc4eb50868f46d99f34eced` |
 | v0.2.8 | 12 Dec 2026 | 8973e79 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4a48e5fd7765d5dc5a78ff3f961a2ff2cb95a5c3d0281ff558a87f740460a3c3` |
 | v0.2.7 | 10 Dec 2026 | 594d163 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:b1938590de5d0ee280f0c6444fd0ce3d6b858b807aaf914693a656e051dc2427` |
@@ -177,8 +178,13 @@ example does) or trust the one checkout path first (the GitLab example's `before
 
 v0.2.9: the refreshed `python:3.12-slim` base plus `apt-get upgrade`: the 9 Debian HIGH of v0.2.8 (glibc, openssl, zstd)
 are fixed, and the image build now fails on any fixable HIGH or CRITICAL not accepted in `.trivyignore.yaml` (one
-accepted: the `mcp` package Semgrep bundles, until 31 Jan 2027). Nothing else changed. The GitHub, nightly and GitLab
-examples pin it.
+accepted: the `mcp` package Semgrep bundles, until 31 Jan 2027). Nothing else changed. The examples pinned it until v0.3.0.
+
+v0.3.0: plan step 17 complete, the manual penetration-test hotspots: a weakened control in a Dockerfile, workflow or IaC
+file now gets a hotspot (it had none), any change to authentication mechanics needs a pentest whatever its risk, and the
+triage policy is checked strictly on load. On `holdout5` (unseen): 90.5% of the changes labelled `required` flagged, none
+of the harmless ones. The client setting `pentest = "require_signoff"` is tested on GitHub and GitLab. Pipelines need no
+change. The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 
