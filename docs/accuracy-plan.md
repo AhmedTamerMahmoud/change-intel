@@ -428,6 +428,35 @@ settled before any engine run by someone other than the tuning session.
 Budget: 20.3 about 6 runs of 3 passes at about $0.05 each; 20.5 3 passes on about 40 cases; about $0.5 in all (key: about
 $3.30 left on 14 Dec). Step 19's results stay as recorded; `qa_holdout` is used and never scored again.
 
+## Step 21: Lessons of the client simulation (proposed 14 Dec by plan change, at Ahmed Tamer's request, after an outside review; about $1)
+
+**Status:** proposed 14 Dec; needs the team's agreement before 21.1-21.3 start (rule 7).
+
+Why. On 14 Dec a simulated client (the client demo repository, a disposable base branch `sim/base`, engine v0.3.2, 8 pull
+requests with expected results written first) exercised every feature on GitHub. Job selection, the dependency check, the
+gate (new findings only; tampered inputs fail closed, checked locally) and the comment behaved as designed. Three gaps:
+- **Merge check after the base moves:** pull request A renamed `note_or_404` and added `@csrf_protect` to every write route;
+  B added a POST route using `note_or_404` without it. While both were open the merge check flagged B both ways. After A
+  merged and B was updated from the base (a merge commit), B reported "base branch now: no logic conflict found" although
+  B now raises `NameError` and lacks the check: the merge base moved, so nothing is "between" the branches any more, and
+  no other job saw it (the app's tests do not call the route, the model rated B low, Bandit does not check names).
+- **QA hotspots:** a newly added function was named after the function above it (`create_note` for `import_notes`); a
+  model scenario spoke of updating a note in a change that touched delete.
+- **Pentest hotspots:** fact-only rules added rows at the file's import line with no function, with reasons that did not
+  apply.
+An outside review (GPT-6.3 Astra) put the merge gap first, then second-person approval on GitHub, QA grounding, owner
+approval for policy changes and a repeatable suite of these scenarios. Owner approval for policy changes is a CI rule, not
+accuracy work: `Plan step: none (CI security)`.
+
+| Step | What | Target | Depends on | Owner |
+|---|---|---|---|---|
+| 21.1 | **Present-state merge check:** besides A-vs-B, compare the pull request's head with the base branch now on two deterministic rules: a name the head's new or changed code uses that the head no longer defines (Python and JS / TS, module level and imports), and a new write route that lacks a control every existing write route of the same app has. Reported as `stale_reference` / `control_gap` against "base branch now" | the A/B replay of 14 Dec flags B after the merge **and** after a rebase; 0 new findings on the 66 real M3 pairs and the clean planted pairs; existing structural results unchanged | 21 agreed | Ahmed Tamer |
+| 21.2 | **QA and pentest grounding:** a hotspot's function is the one that contains the changed line in the new file (added functions included); fact-only pentest rows without a changed code line are dropped when a code row for the same rule exists; model QA scenarios must name the operation the quoted line performs (checked against the line's route method / function name, else dropped) | regression fixtures for added, deleted, renamed and multiple functions; `qa_dev` macro F1 and file hit@3 not lower (3 passes, the 20.3 setting); pentest dev measures unchanged or better | 21 agreed | Ahmed Tamer |
+| 21.3 | **Scenario suite:** the 8 simulation pull requests as fixtures (`live_suite/client_sim/`, patch + expected result per feature, deterministic and model parts kept apart) and a runner that replays them locally through assess, decide, the checks and the gate; 3 repeats for the model parts; agreement, time and cost per fixture | the suite runs in CI rules-only; the model run is reported | 21.1, 21.2 | Ahmed Tamer |
+| 21.4 | **Gate on GitHub with two people:** a second account as `security-review` reviewer in the client demo; approve, then push a new commit (approval must not carry over), then the nightly on a branch with a finding | each outcome recorded as expected vs actual | a second account | team |
+
+Budget: 21.2's 3 `qa_dev` passes about $0.2, 21.3's model run about $0.5; about $1 in all.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
