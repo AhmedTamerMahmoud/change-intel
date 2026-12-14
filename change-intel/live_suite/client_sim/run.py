@@ -76,14 +76,26 @@ def git(repo: Path, *args: str) -> str:
     return r.stdout
 
 
+def _lf(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
+
+
 def build(repo: Path) -> None:
-    shutil.copytree(HERE / "base", repo)
+    # LF everywhere: a Windows checkout (core.autocrlf) gives the fixtures CRLF, and the patches would not apply
+    for src in (HERE / "base").rglob("*"):
+        if src.is_file():
+            dst = repo / src.relative_to(HERE / "base")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(_lf(src.read_bytes()))
     git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "core.autocrlf", "false")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "sim/base")
     for s in SCENARIOS:
         git(repo, "checkout", "-q", "-b", s, "main")
-        git(repo, "apply", "--index", str(HERE / "patches" / f"{s}.patch"))
+        patch = repo.parent / f"{s}.patch"
+        patch.write_bytes(_lf((HERE / "patches" / f"{s}.patch").read_bytes()))
+        git(repo, "apply", "--index", str(patch))
         git(repo, "commit", "-q", "-m", s)
     git(repo, "checkout", "-q", "-b", "base-after-a", "main")
     git(repo, "merge", "-q", "--no-edit", "s6-a-csrf-rename")
