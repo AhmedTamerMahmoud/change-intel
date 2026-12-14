@@ -1,0 +1,37 @@
+# The client's catalogue: which of its own security jobs change-intel decides on (format: change-intel ci/client_catalogue.py).
+# Read from the base branch, so a pull request cannot change its own policy.
+#
+# Job selection is on (change-intel accuracy-plan step 14.4): the baseline always runs, the other jobs when the change
+# calls for them; the decision shows the risk, the jobs and whether a human must approve.
+
+schema = 1
+
+[settings]
+baseline = ["tests", "gitleaks"]   # always run
+fail_on_findings = true
+findings = "new"                   # only findings the pull request introduced fail the gate
+review_risk = "high"
+
+# The app's own tests (pytest): only the job result counts.
+[jobs.tests]
+format = "exit"
+
+# Secrets in the files.
+[jobs.gitleaks]
+results = "gitleaks.sarif"
+format = "sarif"
+
+# Python static analysis.
+[jobs.bandit]
+results = "bandit.sarif"
+format = "sarif"
+categories = ["input_handling", "data_access", "authentication", "authorization", "crypto_secrets"]
+min_risk = "low"
+
+# Known vulnerabilities in the dependencies.
+[jobs.osv]
+results = "osv.sarif"
+format = "sarif"
+categories = ["dependencies"]
+min_risk = "low"
+triggers = ["deps.changed"]

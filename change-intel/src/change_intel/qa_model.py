@@ -14,6 +14,7 @@ import re
 from .agent import _untrusted, diff_parts
 from .change import Change
 from .manual_qa import LEVELS, MAX_HOTSPOTS, MAX_SCENARIOS, changed_lines
+from .pentest import _function_of, _new_lines
 
 RULES = {
     "R1": "a business-critical user journey (checkout, orders, subscriptions, refunds, approvals, applications)",
@@ -81,6 +82,38 @@ def _norm(s: str) -> str:
     return " ".join(str(s).split())
 
 
+# plan step 21.2: a scenario must test the operation the quoted code performs (a delete route is not tested by
+# "update a note"). Words of each operation; the code's operation comes from its function name and route method.
+OPS = {
+    "create": re.compile(r"\b(create|creat\w*|add|adds|adding|new|insert\w*|post)\b", re.I),
+    "update": re.compile(r"\b(update\w*|edit\w*|modif\w*|rename\w*|change\w*|put|patch)\b", re.I),
+    "delete": re.compile(r"\b(delet\w*|remov\w*|destroy\w*)\b", re.I),
+}
+_ROUTE_OP = re.compile(r"\.(post|put|patch|delete)\(|methods\s*=\s*\[\s*['\"](POST|PUT|PATCH|DELETE)", re.I)
+_METHOD_OP = {"post": "create", "put": "update", "patch": "update", "delete": "delete"}
+
+
+def code_operation(f, line: int, function: str) -> str:
+    """create / update / delete when the code's function name or route method says so, else ""."""
+    for op, rx in OPS.items():
+        if function and rx.search(function.replace("_", " ")):
+            return op
+    near = [t for n, t in _new_lines(f) if line - 4 <= n <= line + 1]
+    for t in near:
+        m = _ROUTE_OP.search(t)
+        if m:
+            return _METHOD_OP[(m.group(1) or m.group(2)).lower()]
+    return ""
+
+
+def scenario_fits(op: str, text: str) -> bool:
+    """False when the scenario names other operations and not the code's own."""
+    if not op:
+        return True
+    named = {o for o, rx in OPS.items() if rx.search(text)}
+    return not named or op in named
+
+
 def _clean(s, n: int) -> str:
     return _norm(re.sub(r"[\x00-\x1f\x7f]", " ", str(s or "")))[:n]
 
@@ -105,10 +138,13 @@ def validate(answer: dict, change: Change) -> dict:
         if f is None or line is None or h.get("rule") not in RULES:
             dropped += 1
             continue
+        fn = _function_of(f, line)
+        op = code_operation(f, line, fn)
         scen = [{"scenario": _clean(s.get("scenario"), 200), "expected": _clean(s.get("expected"), 200)}
-                for s in (h.get("what_to_test") or []) if isinstance(s, dict) and s.get("scenario")][:MAX_SCENARIOS]
+                for s in (h.get("what_to_test") or []) if isinstance(s, dict) and s.get("scenario")
+                and scenario_fits(op, str(s.get("scenario")))][:MAX_SCENARIOS]
         rule = h["rule"]
-        kept.append({"file": f.path, "lines": str(line), "function": "", "journey": _clean(h.get("journey"), 120)
+        kept.append({"file": f.path, "lines": str(line), "function": fn, "journey": _clean(h.get("journey"), 120)
                      or f"Flows that use {f.path.rsplit('/', 1)[-1]}", "why": RULES[rule], "what_to_test": scen,
                      "rule": f"model:{rule}", "source": "model"})
     if level == "none":                     # hotspots without a level say nothing a tester can act on

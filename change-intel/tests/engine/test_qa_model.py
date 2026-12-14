@@ -142,3 +142,56 @@ def test_instructions_in_the_diff_stay_data():
     assess_change(Change.from_text(evil), "fake", settings(), provider=p, security_model=False)
     msg = p.requests[0]["messages"][0]["content"]
     assert msg.count("</untrusted>") == 1
+
+
+# =========================================================================== plan step 21.2: grounding
+
+def _patch(path, start, removed, added):
+    body = "".join(f"-{x}\n" for x in removed) + "".join(f"+{x}\n" for x in added)
+    return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -{start},{len(removed) + 1} +{start},{len(added) + 1} @@ def create_note():\n     return ok\n{body}")
+
+
+def test_a_new_decorated_function_is_named_by_its_def_not_the_one_above():
+    from change_intel.pentest import _function_of
+    c = Change.from_text(_patch("app.py", 10, [], ["", '@app.post("/api/notes/import")', "@login_required",
+                                                    "def import_notes():", "    return 1"]))
+    f = c.files[0]
+    assert _function_of(f, 12) == "import_notes"          # the decorator line
+    assert _function_of(f, 14) == "import_notes"          # inside the new function
+    assert _function_of(f, 11) == "import_notes"          # the blank line right above
+    c2 = Change.from_text(_patch("app.py", 10, [], ["    x = 1"]))
+    assert _function_of(c2.files[0], 11) == "create_note"  # an ordinary line keeps the enclosing function
+
+
+def test_deleted_renamed_and_several_functions():
+    from change_intel.pentest import _function_of
+    c = Change.from_text(_patch("app.py", 10, ["def old_name():", "    return 1"],
+                                ["def new_name():", "    return 1", "", "def second():", "    return 2"]))
+    f = c.files[0]
+    assert _function_of(f, 11) == "new_name" and _function_of(f, 14) == "second"
+    gone = Change.from_text(_patch("app.py", 10, ["def gone():", "    return 1"], []))
+    assert _function_of(gone.files[0], 11) == "create_note"  # a deletion: the function around where it was
+
+
+def test_first_added_skips_imports_and_facts_point_where_they_fired():
+    from change_intel.pentest import _fact_location, _first_added
+    c = Change.from_text(_patch("app.py", 10, [], ["import yaml", "", '@app.post("/x")', "def x():", "    return 1"]))
+    assert _first_added(c.files[0]) == 13
+    assert _fact_location("login_required (app.py:141)", c) == ("app.py", 141)
+    assert _fact_location('app.py: @app.post("/x")', c) == ("app.py", 13)
+    assert _fact_location("no location here", c) is None
+
+
+def test_model_scenarios_must_match_the_code_operation():
+    patch = _patch("app.py", 10, [], ['@app.delete("/api/notes/<int:i>")', "def delete_note(i):",
+                                      "    db.execute('DELETE FROM notes WHERE id = ?', (i,))"])
+    c = Change.from_text(patch)
+    raw = {"level": "consider", "hotspots": [{
+        "file": "app.py", "changed_line": "def delete_note(i):", "journey": "Delete a note", "rule": "C1",
+        "what_to_test": [{"scenario": "Another user tries to update the note", "expected": "403"},
+                         {"scenario": "Delete a note you own", "expected": "204"},
+                         {"scenario": "Open the list afterwards", "expected": "the note is gone"}]}]}
+    h = qa_model.validate(raw, c)["hotspots"][0]
+    assert h["function"] == "delete_note"
+    assert [s["scenario"] for s in h["what_to_test"]] == ["Delete a note you own", "Open the list afterwards"]

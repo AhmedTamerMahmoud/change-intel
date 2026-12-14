@@ -41,6 +41,8 @@ from change_intel.depfix import Stage, run_depfix  # noqa: E402
 from change_intel.llm import LLMError, provider_for  # noqa: E402
 from change_intel.merge_check import check_merge  # noqa: E402
 
+PRESENT_STATE = False   # --present-state: A plays the base branch now (plan step 21.1)
+
 GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "m3-suite", "GIT_AUTHOR_EMAIL": "m3@change-intel.invalid",
            "GIT_COMMITTER_NAME": "m3-suite", "GIT_COMMITTER_EMAIL": "m3@change-intel.invalid"}
 PY = sys.executable
@@ -172,7 +174,8 @@ def run_pair(pair: C.Pair, model: str, settings, rec, work: Path) -> dict:
     test_cmd = f'"{PY}" run_tests.py' if pair.test_cmd else None
     try:
         with AssessSpy(rec) as spy:
-            r = check_merge(root, "a", "b", model=model, settings=settings, test_cmd=test_cmd, test_timeout=120)
+            r = check_merge(root, "a", "b", model=model, settings=settings, test_cmd=test_cmd, test_timeout=120,
+                            present_state=PRESENT_STATE)
     except Exception as exc:  # a crash is a bug, recorded as a MUST failure
         return {"id": pair.id, "feature": pair.feature, "expect": pair.expect, "limit": pair.limit,
                 "needs_model": pair.model, "crash": f"{type(exc).__name__}: {exc}"[:300], "kinds": [], "caught": None,
@@ -256,7 +259,7 @@ def run_real(rp: dict, model: str, settings, rec, work: Path) -> dict:
     spent0 = rec.spent if rec else 0.0
     try:
         with AssessSpy(rec) as spy:
-            r = check_merge(root, "a", "b", model=model, settings=settings)
+            r = check_merge(root, "a", "b", model=model, settings=settings, present_state=PRESENT_STATE)
     except Exception as exc:
         return {**rp, "crash": f"{type(exc).__name__}: {exc}"[:300], "kinds": [],
                 "checks": [check("no crash", "MUST", False, f"{type(exc).__name__}: {exc}")], "seconds": 0, "cost_usd": 0}
@@ -632,7 +635,10 @@ def main(argv=None) -> int:
     ap.add_argument("--only", help="comma-separated globs on ids")
     ap.add_argument("--pairs-per-repo", type=int, help="override the real pairs per repository")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--present-state", action="store_true", help="also run the present-state checks (plan step 21.1)")
     args = ap.parse_args(argv)
+    global PRESENT_STATE
+    PRESENT_STATE = args.present_state
 
     globs = [g.strip() for g in (args.only or "*").split(",") if g.strip()]
     want = lambda i: any(fnmatch.fnmatch(i, g) for g in globs)   # noqa: E731
