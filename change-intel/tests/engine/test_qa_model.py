@@ -100,7 +100,8 @@ def test_prompt_asks_for_the_consequence_first():
     assert "Materiality" in qa_model.QA_SYSTEM and "lower one" in qa_model.QA_SYSTEM
 
 
-def test_off_by_default_asks_nothing():
+def test_on_by_default_since_20_4_and_off_when_switched_off():
+    assert Settings().agent.qa_model is True
     p = FakeProvider([], name="fake")
     a, meta = assess_change(change(), "fake", settings(on=False), provider=p, security_model=False)
     assert p.requests == [] and "qa_model" not in meta and a["model"] == "none"
