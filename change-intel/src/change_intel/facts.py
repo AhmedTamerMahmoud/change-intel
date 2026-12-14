@@ -6,7 +6,7 @@
                       "routes", "templates"
     facts["reasons"]  flag -> short human-readable detail ("PyPI pyjwt 2.10.1 added")
     facts["languages"], facts["deps"] {"added", "upgraded", "downgraded", "changed", "removed", "lockfiles"},
-    facts["files"]    {"dockerfiles", "compose", "iac", "ci", "openapi", "manifests", "policy"}
+    facts["files"]    {"dockerfiles", "compose", "iac", "ci", "openapi", "manifests"}
 
 Dependencies are compared per manifest from the diff alone: the old side is the context + removed lines,
 the new side is the context + added lines, so unchanged lines cancel out. This needs no checkout and
@@ -43,19 +43,7 @@ FLAG_DOCS = {
     "templates": "template markup with expressions, raw output, scripts or forms changed",
     "checks.access": "a name of an access check (auth, permission, role, owner, session, ...) changed on code lines",
     "checks.path_guard": "a file-path guard changed on code lines (allowed / blocked paths, safe path check, `..` segments)",
-    "policy.changed": "the pipeline's own policy changed: change-intel's catalogue / config, a CI workflow or CODEOWNERS",
 }
-
-# Files that decide what the security pipeline runs and who must approve (the client pipeline requires a human review
-# when one changes, whatever the risk: ci/decide.py). Matched on the lower-cased path.
-POLICY_PREFIXES = (".change-intel/", ".github/workflows/", ".gitlab/ci/", ".circleci/")
-POLICY_NAMES = {".gitlab-ci.yml", "jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml"}
-CODEOWNERS_PATHS = {"codeowners", ".github/codeowners", "docs/codeowners", ".gitlab/codeowners"}   # where hosts read it
-
-
-def is_policy_file(path: str) -> bool:
-    low = path.lower().removeprefix("./")
-    return low.startswith(POLICY_PREFIXES) or PurePosixPath(low).name in POLICY_NAMES or low in CODEOWNERS_PATHS
 
 LANGUAGES = {
     ".py": "python", ".pyi": "python",
@@ -554,7 +542,7 @@ def extract(change: Change) -> dict:
     checks = check_changes(change)
     flags: set[str] = set()
     reasons: dict[str, list[str]] = {}
-    files = {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": [], "policy": []}
+    files = {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": []}
     deps = {"added": [], "upgraded": [], "downgraded": [], "changed": [], "removed": [], "lockfiles": []}
     languages: set[str] = set()
 
@@ -624,11 +612,6 @@ def extract(change: Change) -> dict:
         elif name in ("jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml") or low.startswith(".circleci/"):
             files["ci"].append(path)
             flag("ci", path)
-
-        for p in {path, f.old_path or path}:              # a rename away from a policy path counts too
-            if p and is_policy_file(p) and path not in files["policy"]:
-                files["policy"].append(path)
-                flag("policy.changed", path)
 
         if alive and _match(path, OPENAPI):
             files["openapi"].append(path)

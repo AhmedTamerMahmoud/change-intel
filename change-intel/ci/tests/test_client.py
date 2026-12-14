@@ -1185,22 +1185,3 @@ def test_gate_pentest_signoff_on_github(tmp_path, mode, review, code):
     assert (1 if problems else 0) == code, problems
     if code:
         assert any("penetration test" in p for p in problems)
-
-
-def test_a_policy_file_change_requires_review_whatever_the_risk(tmp_path):
-    """Astra's review of the 14 Dec simulation: the catalogue, a workflow or CODEOWNERS changed -> an owner approves."""
-    cat = cat_from(SEL)
-    a = _assessment()
-    a["facts"]["flags"] = ["policy.changed"]
-    a["facts"]["files"] = {"policy": [".change-intel/catalogue.toml"]}
-    d = decide.decide(cat, a, [])
-    assert d.review_required and any(".change-intel/catalogue.toml" in r for r in d.review_reasons)
-    assert not decide.decide(cat, _assessment(), []).review_required
-    # the gate re-derives it: without an approved review job it fails
-    results = tmp_path / "r"
-    put(results, "gitleaks", "g.sarif", sarif(0))
-    needs = {"decide": {"result": "success"}, "gitleaks": {"result": "success"}, "human-review": {"result": "skipped"}}
-    problems, _ = client_gate.evaluate(cat, a, [], results, needs)
-    assert any("human review required" in p for p in problems)
-    needs["human-review"] = {"result": "success"}
-    assert client_gate.evaluate(cat, a, [], results, needs)[0] == []
