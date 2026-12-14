@@ -146,7 +146,7 @@ def cmd_merge_check(args) -> int:
         s.semgrep = False
     try:
         r = check_merge(args.repo, args.a, args.b, model=args.model, settings=s, test_cmd=args.test_cmd,
-                        test_timeout=args.test_timeout)
+                        test_timeout=args.test_timeout, present_state=args.present_state)
     except MergeCheckError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -296,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--model", default="none")
     m.add_argument("--test-cmd", help="test command to run on the merge result (and on each branch if it fails)")
     m.add_argument("--test-timeout", type=int, default=900)
+    m.add_argument("--present-state", action="store_true",
+                   help="A is the base branch now: also check B's head on its own (stale names, missing controls)")
     m.add_argument("--out", help="write the report JSON here")
     m.add_argument("--summary", help="write a Markdown report here")
     m.add_argument("--config")

@@ -11,6 +11,14 @@ wrong, by comparing what each branch changed against what the other branch newly
   emergent_risk          the engine rates the merged change higher, or in a new security area, than either branch
   tests_fail_after_merge the test command fails on the merge result (re-run on each branch to show they pass alone)
 
+With `present_state` (the pull request against the base branch as it is now: ci/run_merge.py, plan step 21.1), two more
+checks look at the head alone, because once the base has been merged into the branch nothing is "between" them:
+
+  stale_reference        a new line uses a name the head no longer defines (Python: not bound anywhere in the file,
+                         not a builtin; JS / TS: a relative named import the target module no longer exports)
+  control_gap            a new write route lacks a control that every existing write route sharing its other
+                         controls has (or that every existing write route has), in the same file (Python)
+
 Hard rule (same as the guard): this only adds findings and raises risk. It never lowers a risk or removes a
 test. Everything read from the repo is untrusted data; nothing from the repo is executed except the optional,
 caller-supplied test command, which runs in a throw-away worktree.
@@ -23,7 +31,9 @@ name is defined more than once in the repo the finding is kept but downgraded to
 from __future__ import annotations
 
 import ast
+import builtins
 import re
+import symtable
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -542,6 +552,135 @@ def _added_lines_with_numbers(f: FilePatch):
             no += 1
 
 
+# =========================================================================== present state (plan step 21.1)
+
+_BUILTINS = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__spec__", "__loader__", "__package__",
+                                  "__builtins__", "__path__", "__annotations__", "__dict__", "__module__",
+                                  "__qualname__", "__class__", "__debug__", "__all__"}
+
+
+def _tables(t):
+    yield t
+    for c in t.get_children():
+        yield from _tables(c)
+
+
+def undefined_names(src: str, lines: set[int]) -> list[tuple[int, str]]:
+    """(line, name) for every name loaded on `lines` that no scope of the file binds and that is not a builtin. Kept
+    conservative: a name bound anywhere in the file counts as defined, and a file with `import *` is skipped."""
+    try:
+        tree = ast.parse(src)
+        top = symtable.symtable(src, "<head>", "exec")
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names):
+            return []
+    bound: set[str] = set()
+    for t in _tables(top):
+        for sym in t.get_symbols():
+            if sym.is_assigned() or sym.is_imported() or sym.is_parameter() or sym.is_namespace():
+                bound.add(sym.get_name())
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.lineno in lines \
+                and n.id not in bound and n.id not in _BUILTINS:
+            out.append((n.lineno, n.id))
+    return sorted(set(out))
+
+
+def _writes(methods: frozenset[str] | None) -> bool:
+    return methods is None or not methods <= SAFE_METHODS
+
+
+def _present_python(repo: Path, base: str, b: Side) -> list[dict]:
+    out: list[dict] = []
+    for f in b.paths((".py",)):
+        if not f.new_path:
+            continue
+        src = _show(repo, b.sha, f.new_path)
+        if src is None:
+            continue
+        added = {no for no, _t in _added_lines_with_numbers(f)}
+        for no, name in undefined_names(src, added):
+            out.append(_finding(
+                "stale_reference", "critical" if SECURITY_WORDS.search(name) else "high",
+                f"`{name}` is used on {b.name} but no longer defined",
+                f"Line {no} of {f.new_path} uses `{name}`, which the file at the head of {b.name} neither defines nor "
+                f"imports, and which is not a builtin. Typical cause: another change renamed or removed it and was "
+                f"merged first. The line raises NameError when it runs.",
+                [{"branch": b.name, "file": f.new_path, "line": no, "text": _line(src, no)}]))
+        head = _routes(src)
+        before = (_routes(_show(repo, base, f.old_path)) if f.old_path else {}) or {}
+        if not head:
+            continue
+        existing = [v for q, v in head.items() if q in before and _writes(v["methods"])]
+        for q, v in head.items():
+            if q in before or not _writes(v["methods"]):
+                continue
+            mine = {d for d in v["decos"] if _is_control(d)}
+            missing: dict[str, str] = {}
+            groups = [("every other write route in this file", existing)] + [
+                (f"every other write route here with `@{c}`", [e for e in existing if c in e["decos"]]) for c in sorted(mine)]
+            for label, group in groups:
+                if len(group) < 2:
+                    continue
+                common = set.intersection(*[{d for d in e["decos"] if _is_control(d)} for e in group])
+                for d in sorted(common - mine):
+                    missing.setdefault(d, label)
+            for d, label in missing.items():
+                out.append(_finding(
+                    "control_gap", "high",
+                    f"New route `{q}` on {b.name} lacks `@{d}`, which {label} has",
+                    f"In {f.new_path} at the head of {b.name}, {label} carries `@{d}`; the new write route `{q}` does "
+                    f"not. Often the control was added on the base branch after this branch started.",
+                    [{"branch": b.name, "file": f.new_path, "line": v["line"], "text": f"def {_bare(q)}(...)"}],
+                    "authorization" if SECURITY_WORDS.search(d) else "security_config"))
+    return out
+
+
+_JS_NAMED_IMPORT = re.compile(r"""^\s*import\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"](\.{1,2}/[^'"]+)['"]""")
+_JS_DECL_EXPORT = re.compile(r"export\s+(?:declare\s+)?(?:default\s+)?(?:abstract\s+)?(?:async\s+)?"
+                             r"(?:function\*?|const|let|var|class|interface|type|enum|namespace)\s+([A-Za-z_$][\w$]*)")
+_JS_RESOLVE = ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.js", "/index.jsx")
+
+
+def _present_js(repo: Path, b: Side) -> list[dict]:
+    out: list[dict] = []
+    for f in b.paths(JS_EXT):
+        if not f.new_path:
+            continue
+        folder = PurePosixPath(f.new_path).parent
+        for no, text in _added_lines_with_numbers(f):
+            m = _JS_NAMED_IMPORT.match(text)
+            if not m:
+                continue
+            target = str(PurePosixPath(*(folder / m.group(2)).parts)).replace("\\", "/")
+            parts: list[str] = []
+            for seg in target.split("/"):          # normalise ".." without touching the file system
+                if seg == "..":
+                    if parts:
+                        parts.pop()
+                elif seg not in ("", "."):
+                    parts.append(seg)
+            target = "/".join(parts)
+            src = next((x for x in (_show(repo, b.sha, target + e) for e in _JS_RESOLVE) if x is not None), None)
+            if src is None or re.search(r"export\s*\*", src):
+                continue
+            exports = _js_exports(src) | set(_JS_DECL_EXPORT.findall(src))   # TS: interface, type, enum too
+            for part in m.group(1).split(","):
+                name = part.strip().removeprefix("type ").split(" as ")[0].strip()
+                if name and name != "default" and name not in exports:
+                    out.append(_finding(
+                        "stale_reference", "critical" if SECURITY_WORDS.search(name) else "high",
+                        f"`{name}` is imported on {b.name} but `{m.group(2)}` no longer exports it",
+                        f"Line {no} of {f.new_path} imports `{name}` from `{m.group(2)}`, which at the head of "
+                        f"{b.name} does not export it. Typical cause: another change renamed or removed it and was "
+                        f"merged first.",
+                        [{"branch": b.name, "file": f.new_path, "line": no, "text": text.strip()[:200]}]))
+    return out
+
+
 # =========================================================================== the merge result
 
 def _top_counts(src: str | None) -> dict[str, int]:
@@ -595,8 +734,9 @@ def _tests_on(repo: Path, rev: str, cmd: list[str], timeout: int) -> tuple[int, 
 # =========================================================================== entry point
 
 def check_merge(repo: str | Path, ref_a: str, ref_b: str, *, model: str = "none", settings: Settings | None = None,
-                test_cmd: str | None = None, test_timeout: int = 900) -> dict:
-    """Compare two branches that are about to be merged. Returns the report (see module docstring)."""
+                test_cmd: str | None = None, test_timeout: int = 900, present_state: bool = False) -> dict:
+    """Compare two branches that are about to be merged. Returns the report (see module docstring). `present_state`:
+    A is the base branch now and B the pull request; B's head is also checked on its own (plan step 21.1)."""
     from .engine import assess_change  # late import: the engine pulls in the model code
 
     repo = Path(repo)
@@ -620,6 +760,9 @@ def check_merge(repo: str | Path, ref_a: str, ref_b: str, *, model: str = "none"
         findings += _crosscheck_js(repo, base, x, y)
         findings += _control_rollout_js(repo, base, x, y)
         findings += _signature_js(repo, base, x, y)
+    if present_state:
+        findings += _present_python(repo, base, b)
+        findings += _present_js(repo, b)
 
     mt = _git(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", sha_a, sha_b, check=False)
     merged = None

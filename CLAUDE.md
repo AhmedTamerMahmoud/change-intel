@@ -971,6 +971,8 @@ weighted kappa 0.846; the 4 disagreements settled from the guide. Never open or 
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d5d7d8ab047e55de5170535c083efb1e5ff41a3d828f24dfd840d4bbe35ffbf3`, signed; pinned in the examples, docs and demo README. The AI
 model in manual QA on by default (plan step 20).
 
+**Client simulation and plan step 21 (14 Dec):** a simulated client on the demo repo (disposable `sim/base`, v0.3.2, 8 PRs, expectations first, approach reviewed by Astra) passed job selection, dependency check, gate, comment and the catalogue trust boundary; found three gaps. Fixed: a PR changing the pipeline's own policy files requires review (PR #137, CI security); 21.1 `merge-check --present-state` catches a branch that still uses a name or lacks a control after the base moved (0 findings on the 66 real M3 pairs); 21.2 hotspots name the right function and point where facts fired (pentest file recall 90.5 -> 90.9% on replay; `qa_dev` unchanged); 21.3 the 8 PRs as `live_suite/client_sim/`, rules-only in CI. 21.4 (two-person approval on GitHub) needs a second account.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
