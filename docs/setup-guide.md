@@ -87,8 +87,8 @@ chosen job. Any problem runs every job; a job with no categories, triggers or pr
 ### 2.1 Steps
 
 1. **Pick and check the image.** Pin a release digest from [engine-image.md, "Releases"](engine-image.md#releases), never
-   `main`. Current: **v0.3.2**,
-   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d5d7d8ab047e55de5170535c083efb1e5ff41a3d828f24dfd840d4bbe35ffbf3`.
+   `main`. Current: **v0.3.3**,
+   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88`.
    Check its signature first:
 
    ```bash

@@ -110,6 +110,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.3.3 | 14 Dec 2026 | c47801b | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88` |
 | v0.3.2 | 14 Dec 2026 | ec72c58 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d5d7d8ab047e55de5170535c083efb1e5ff41a3d828f24dfd840d4bbe35ffbf3` |
 | v0.3.1 | 14 Dec 2026 | 4dfc08e | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d` |
 | v0.3.0 | 13 Dec 2026 | 2b450c6 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775` |
@@ -198,7 +199,14 @@ v0.3.2: the AI model in manual QA is on by default (plan step 20): one extra que
 only when a model runs (about $0.001 per change with the default pair). It only adds to the rules' QA triage, capped at
 `consider`, and every model hotspot must quote a changed line; it changes no risk, test, review or gate result. On the
 sealed `qa_holdout2` the right file is among the first three QA hotspots in 92-96% of the changes that need QA (rules
-only: 56%). `qa_model = false` under `[agent]` in `config.toml` turns it off. The GitHub, nightly and GitLab examples pin it.
+only: 56%). `qa_model = false` under `[agent]` in `config.toml` turns it off. The examples pinned it until v0.3.3.
+
+v0.3.3: fixes from the 14 Dec client simulation. A pull request that changes the pipeline's own policy (change-intel's
+catalogue, a CI workflow, CODEOWNERS) requires human review whatever its risk. The merge check against the base branch
+now also checks the head alone (plan step 21.1): a new line using a name that no longer exists, or a new write route
+missing a control the other write routes have, after another pull request merged first. Pentest and QA hotspots name
+the right function and point where a fact fired (21.2). Pipelines need no change. The GitHub, nightly and GitLab
+examples pin it.
 
 ## Use it elsewhere
 
