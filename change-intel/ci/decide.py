@@ -125,6 +125,10 @@ def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: l
         reasons.append("the assessment requires human review")
     if risk_rank(risk) >= risk_rank(cat.review_risk):
         reasons.append(f"risk {risk} is at or above the review level {cat.review_risk}")
+    facts = a.get("facts") if isinstance(a.get("facts"), dict) else {}
+    if "policy.changed" in (facts.get("flags") or []):
+        where = ", ".join(str(p) for p in ((facts.get("files") or {}).get("policy") or [])[:5]) or "a policy file"
+        reasons.append(f"the pull request changes the pipeline's own policy ({where}): an owner must approve")
     mp = a.get("manual_pentest")
     if cat.pentest == "require_signoff" and isinstance(mp, dict) and mp.get("level") == "required":
         reasons.append("a manual penetration test is required: a pentester signs off in the review step")
