@@ -960,6 +960,11 @@ selection enforced (14.4; GitLab advisory) and the Manual QA section in the PR c
 
 **Plan step 19.6, `qa_holdout` scored once (14 Dec, rules only, $0):** 35 cases (6 required, 13 consider, 16 none): required recall 50.0% (3/6), precision 60.0% (3/5), required on none 6.2%, any level on none 12.5%, macro F1 0.555, file hit@3 42.1%; targets met only for the two false-alarm measures (`qa_dev`: 66.7 / 80.0 / 0.0 / 18.8 / 0.661 / 53.6). Most misses are `consider` changes the rules call none. No sealed QA set is left.
 
+**Plan step 20.1, sealed `qa_holdout2` (14 Dec, separate labelling session, $0):** selection rule committed first
+(`benchmark/qa_selection_holdout2.json`, 19.2's method); 42 cases from 11 public applications used nowhere else: required 7,
+consider 18, none 17. Second labels by the same separate session at Ahmed Tamer's request: same level on 38 of 42, linear
+weighted kappa 0.846; the 4 disagreements settled from the guide. Never open or tune on it; 20.5 scores it once.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
