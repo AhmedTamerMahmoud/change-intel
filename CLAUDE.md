@@ -973,6 +973,10 @@ model in manual QA on by default (plan step 20).
 
 **Client simulation and plan step 21 (14 Dec):** a simulated client on the demo repo (disposable `sim/base`, v0.3.2, 8 PRs, expectations first, approach reviewed by Astra) passed job selection, dependency check, gate, comment and the catalogue trust boundary; found three gaps. Fixed: a PR changing the pipeline's own policy files requires review (PR #137, CI security); 21.1 `merge-check --present-state` catches a branch that still uses a name or lacks a control after the base moved (0 findings on the 66 real M3 pairs); 21.2 hotspots name the right function and point where facts fired (pentest file recall 90.5 -> 90.9% on replay; `qa_dev` unchanged); 21.3 the 8 PRs as `live_suite/client_sim/`, rules-only in CI. 21.4 (two-person approval on GitHub) needs a second account.
 
+**Release v0.3.3 (14 Dec, `Plan step: none (packaging)`, PRs #137-#139):** `main` c47801b,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88`, signed; pinned in the examples, docs and demo README. Fixes from
+the client simulation: policy-file review, present-state merge check (21.1), hotspot grounding (21.2).
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -985,7 +989,7 @@ model in manual QA on by default (plan step 20).
 
 ## 8. Next steps (13 Dec 2026)
 
-**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.2** is pinned everywhere (section 6).
+**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.3** is pinned everywhere (section 6).
 Current dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%, category F1 0.800, risk within
 one 95.7%, test recall 95.0%, guard 100%. No sealed set is left; only `holdout5` (step 17.5) can give a fresh number.
 OpenRouter key: about $4 left of its $50 limit (13 Dec); a 3-pass dev run costs about $1.4, a 1-pass exploratory run about
