@@ -405,3 +405,26 @@ def test_check_names_is_linear_on_backslashes_and_unclosed_quotes():
     assert time.perf_counter() - t < 1.0
     assert _LONG_STRING.sub("Q", 'a = "it\\"s" + b') == "a = Q + b"
     assert _check_names('if not user.is_admin: raise Forbidden("x" * 50)') == ["is_admin", "Forbidden"]
+
+
+def _one_file(path: str, old: str | None = None) -> Change:
+    a = old or path
+    return Change.from_text(f"diff --git a/{a} b/{path}\n" + (f"rename from {a}\nrename to {path}\n" if old else "")
+                            + f"--- a/{a}\n+++ b/{path}\n@@ -1,1 +1,1 @@\n-x = 1\n+x = 2\n")
+
+
+@pytest.mark.parametrize("path, policy", [
+    (".change-intel/catalogue.toml", True), (".github/workflows/security.yml", True), (".gitlab-ci.yml", True),
+    ("CODEOWNERS", True), (".github/CODEOWNERS", True), ("docs/CODEOWNERS", True),
+    ("app/CODEOWNERS", False), ("src/codeowners/rules.py", False), (".github/dependabot.yml", False), ("README.md", False),
+])
+def test_policy_files_are_a_fact(path, policy):
+    """Files that decide what the pipeline runs and who approves (CI security rule, not accuracy work)."""
+    f = extract(_one_file(path))
+    assert ("policy.changed" in f["flags"]) is policy
+    assert (f["files"]["policy"] == [path]) is policy
+
+
+def test_renaming_a_policy_file_away_counts():
+    f = extract(_one_file("old/catalogue.toml", old=".change-intel/catalogue.toml"))
+    assert "policy.changed" in f["flags"]
