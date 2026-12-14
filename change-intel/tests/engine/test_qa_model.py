@@ -67,10 +67,37 @@ def test_every_model_must_agree_and_the_raise_is_capped():
     req = qa_model.validate(json.loads(answer(level="required", rule="R5")["text"]), c)
     con = qa_model.validate(json.loads(answer()["text"]), c)
     assert qa_model.merge(none, [req, None]) == {"level": "none", "reasons": [], "hotspots": []}   # one says none
-    assert qa_model.merge(none, [req, req])["level"] == "consider"                                 # capped
-    assert qa_model.merge(none, [req, req], max_level="required")["level"] == "required"
+    assert qa_model.merge(none, [req, req], max_level="required")["level"] == "required"     # plan step 20.2: agreed
+    assert qa_model.merge(none, [req, req], max_level="consider")["level"] == "consider"     # capped (the default)
     assert qa_model.merge(none, [req, con], max_level="required")["level"] == "consider"           # the lower agreed one
     assert qa_model.merge(none, [req], max_level="none")["level"] == "none"
+
+
+def test_required_needs_a_quoted_r_rule():
+    """Plan step 20.2: a required answer backed only by consider rules falls to consider."""
+    c = change()
+    assert qa_model.validate(json.loads(answer(level="required", rule="C2")["text"]), c)["level"] == "consider"
+    assert qa_model.validate(json.loads(answer(level="required", rule="R5")["text"]), c)["level"] == "required"
+    bad_quote = qa_model.validate(json.loads(answer(level="required", rule="R5", line="<form>")["text"]), c)
+    assert bad_quote["level"] == "none"
+
+
+def test_a_cut_answer_keeps_only_its_level_and_raises_nothing():
+    from change_intel.llm import Reply
+    cut = Reply('{\n  "user_consequence": "None.",\n  "level": "none"' + " " * 50, [], {"output_tokens": 4096}, None, "length")
+    p = FakeProvider([cut], name="fake")
+    raw, _u, err = qa_model.ask(p, change(), [])
+    assert err == "" and raw["level"] == "none" and raw["hotspots"] == []
+    p = FakeProvider([Reply('{"level": "required", "hotsp', [], {}, None, "length")], name="fake")
+    raw, _u, _e = qa_model.ask(p, change(), [])
+    assert qa_model.validate(raw, change())["level"] == "none"          # no backed hotspot: nothing raised
+    p = FakeProvider([Reply("garbage", [], {}, None, "stop")], name="fake")
+    assert qa_model.ask(p, change(), [])[2] == "QA answer was not JSON"
+
+
+def test_prompt_asks_for_the_consequence_first():
+    assert qa_model.qa_schema()["required"][0] == "user_consequence"
+    assert "Materiality" in qa_model.QA_SYSTEM and "lower one" in qa_model.QA_SYSTEM
 
 
 def test_off_by_default_asks_nothing():
