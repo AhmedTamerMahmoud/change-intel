@@ -110,6 +110,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.3.1 | 14 Dec 2026 | 4dfc08e | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d` |
 | v0.3.0 | 13 Dec 2026 | 2b450c6 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775` |
 | v0.2.9 | 13 Dec 2026 | f6407c8 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:5a5e58b66848a39407a800c057ea947829ac1553ffc4eb50868f46d99f34eced` |
 | v0.2.8 | 12 Dec 2026 | 8973e79 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:4a48e5fd7765d5dc5a78ff3f961a2ff2cb95a5c3d0281ff558a87f740460a3c3` |
@@ -184,7 +185,13 @@ v0.3.0: plan step 17 complete, the manual penetration-test hotspots: a weakened 
 file now gets a hotspot (it had none), any change to authentication mechanics needs a pentest whatever its risk, and the
 triage policy is checked strictly on load. On `holdout5` (unseen): 90.5% of the changes labelled `required` flagged, none
 of the harmless ones. The client setting `pentest = "require_signoff"` is tested on GitHub and GitLab. Pipelines need no
-change. The GitHub, nightly and GitLab examples pin it.
+change. The examples pinned it until v0.3.1.
+
+v0.3.1: **client job selection is on** (plan step 14.4): `decide` runs the baseline and the jobs chosen for the change, the
+others are skipped by their condition, and the gate checks every chosen job. Any problem runs every job; a job the rule
+cannot choose always runs; `selection = "advisory"` in the catalogue keeps every job running. GitLab stays advisory (add
+`--advisory` to the decide step, as the example does). Also the **Manual QA** section in the PR comment (plan step 19:
+journeys and scenarios for a human tester, advice only). The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 

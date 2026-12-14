@@ -149,7 +149,7 @@ def test_workflow_checks():
     assert "fail" in levels(client_doctor.check_workflows({"w.yml": shallow}), "workflow")
     nofp = wf.replace("--require-fingerprints", "")
     assert levels(client_doctor.check_workflows({"w.yml": nofp}), "workflow") == ["warn", "ok"]
-    old = wf.replace("01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775", "0" * 64)
+    old = wf.replace("e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d", "0" * 64)
     assert "warn" in levels(client_doctor.check_workflows({"w.yml": old}), "workflow")
     assert levels(client_doctor.check_workflows({"w.yml": "name: ci\n"}), "workflow") == ["fail"]
 

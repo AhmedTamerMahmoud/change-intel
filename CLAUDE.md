@@ -954,6 +954,10 @@ chooses (unchanged from 14.2 / 14.3), the others are skipped by their condition,
 problem runs every job; a job with no categories, triggers or profile always runs; `"advisory"` keeps every job running.
 GitLab stays advisory (`--advisory` to decide and the gate) until a child pipeline exists. The PR comment lists skipped jobs.
 
+**Release v0.3.1 (14 Dec, `Plan step: none (packaging)`, PRs #126, #127):** `main` 4dfc08e,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d`, signed; pinned in the examples, docs and demo README. Client job
+selection enforced (14.4; GitLab advisory) and the Manual QA section in the PR comment (step 19).
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -966,7 +970,7 @@ GitLab stays advisory (`--advisory` to decide and the gate) until a child pipeli
 
 ## 8. Next steps (13 Dec 2026)
 
-**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.0** is pinned everywhere (section 6).
+**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.1** is pinned everywhere (section 6).
 Current dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%, category F1 0.800, risk within
 one 95.7%, test recall 95.0%, guard 100%. No sealed set is left; only `holdout5` (step 17.5) can give a fresh number.
 OpenRouter key: about $4 left of its $50 limit (13 Dec); a 3-pass dev run costs about $1.4, a 1-pass exploratory run about
