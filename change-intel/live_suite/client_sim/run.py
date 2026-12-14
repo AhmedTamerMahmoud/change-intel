@@ -49,7 +49,8 @@ BASELINE = ["tests", "gitleaks"]
 EXPECT = {
     "s1-readme": {"run": BASELINE, "review": False},
     "s2-template-wording": {"run": BASELINE, "review": False},
-    "s3-yaml-import": {"run_has": ["osv", "bandit"], "review": True, "pentest": "required"},
+    # high (review) with Semgrep's AST rules, medium without them (CI has no Semgrep): only "at least medium" holds for both
+    "s3-yaml-import": {"run_has": ["osv", "bandit"], "min_risk": "medium", "pentest": "required"},
     "s4-delete-authz": {"run_has": ["bandit"], "review": True, "pentest": "required"},
     "s5-qa-form": {"qa": "required"},
     "s6-a-csrf-rename": {},
@@ -107,6 +108,9 @@ def check_scenario(name: str, a: dict, d) -> list[str]:
             out.append(f"job {j} not chosen (jobs {d.run})")
     if "review" in e and d.review_required != e["review"]:
         out.append(f"review {d.review_required}, expected {e['review']}")
+    order = ["none", "low", "medium", "high", "critical"]
+    if "min_risk" in e and order.index(a["risk_level"]) < order.index(e["min_risk"]):
+        out.append(f"risk {a['risk_level']}, expected at least {e['min_risk']}")
     if "pentest" in e and (a.get("manual_pentest") or {}).get("level") != e["pentest"]:
         out.append(f"pentest {(a.get('manual_pentest') or {}).get('level')}, expected {e['pentest']}")
     if "qa" in e and (a.get("manual_qa") or {}).get("level") != e["qa"]:
@@ -124,9 +128,11 @@ def main(argv=None) -> int:
     ap.add_argument("--model", default="none")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--json", help="write the results here")
+    ap.add_argument("--no-semgrep", action="store_true", help="as in CI (Semgrep's AST rules off)")
     args = ap.parse_args(argv)
     settings = load_settings()
-    settings.semgrep = shutil.which("semgrep") is not None and settings.semgrep
+    if args.no_semgrep:
+        settings.semgrep = False
     failures: list[str] = []
     results: dict = {"model": args.model, "repeat": args.repeat, "scenarios": {}, "merges": []}
     with tempfile.TemporaryDirectory(prefix="client-sim-") as tmp:

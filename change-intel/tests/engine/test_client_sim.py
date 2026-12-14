@@ -4,10 +4,15 @@ import importlib.util
 from pathlib import Path
 
 
-def test_client_simulation_suite_rules_only(tmp_path):
+import pytest
+
+
+@pytest.mark.parametrize("semgrep", [True, False])
+def test_client_simulation_suite_rules_only(tmp_path, semgrep):
     path = Path(__file__).resolve().parents[2] / "live_suite" / "client_sim" / "run.py"
     spec = importlib.util.spec_from_file_location("client_sim_run", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     out = tmp_path / "r.json"
-    assert mod.main(["--json", str(out)]) == 0, out.read_text(encoding="utf-8")
+    args = ["--json", str(out)] + ([] if semgrep else ["--no-semgrep"])
+    assert mod.main(args) == 0, out.read_text(encoding="utf-8")
