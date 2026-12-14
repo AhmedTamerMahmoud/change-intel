@@ -13,8 +13,10 @@
 #     bypassing the above settings"; in a ruleset, no bypass list): otherwise an admin merges past the gate.
 # The scan steps themselves do not change: the client's tools, licences and runners.
 #
-# ADVISORY MODE: choosing among the client's jobs is accuracy-plan step 14 and is not switched on, so decide puts
-# every catalogue job in `run`. The conditions below are already the ones enforcement will use.
+# JOB SELECTION (accuracy-plan step 14.4, team decision 13 Dec 2026, from release v0.3.1): decide puts the baseline and the jobs its rule chooses for this
+# change in `run`; the other jobs are skipped by their `if:`, and the gate checks every chosen job. Any problem runs
+# every job. `selection = "advisory"` in the catalogue keeps every job running (a trust period; ci/advisory_report.py
+# then shows what enforcement would skip). The nightly full scan (client-nightly-example.yml) still runs every job.
 #
 # Every security job `needs: decide`, so decide has uploaded its artifact before any job that runs the PR's code
 # starts (an artifact name can be uploaded once per run: a later upload under the same name fails).
@@ -161,7 +163,7 @@ jobs:
   # change-intel's own checks (optional: delete a job, its `needs` entries and its `--check` line in the gate to leave
   # it out). Rules only, inside the engine image; neither runs the PR's code. Their review rules are the old
   # pipeline's (ci/run_merge.py, ci/run_deps.py): a review they ask for goes to human-review, and the gate reads their
-  # fingerprinted reports. ADVISORY MODE: both run on every pull request.
+  # fingerprinted reports. Both run on every pull request (they are not catalogue jobs).
   change-intel-merge:
     name: change-intel merge-check
     runs-on: ubuntu-latest

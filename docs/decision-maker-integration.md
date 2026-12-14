@@ -201,7 +201,9 @@ the default branch (nightly or on push), not to the PR. JUnit and exit-code jobs
 
 ## 8. Rollout per client
 
-1. **Advisory mode first**: add only `decide`. It comments which jobs it would run and skip; every scan keeps running.
+1. **Advisory mode first (optional)**: `selection = "advisory"` in the catalogue. `decide` comments which jobs it would run
+   and skip; every scan keeps running. Enforcement (`selection = "enforce"`, the default since v0.3.1, plan step 14.4)
+   is a one-line change after it.
    A few weeks of this on real PRs is the client's trust period and our accuracy check on their code (we have no sealed
    test set left).
 2. **`change-intel init`**: reads the client's workflow files, drafts the catalogue from the knowledge base and opens one

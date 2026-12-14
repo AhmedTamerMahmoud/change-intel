@@ -948,6 +948,12 @@ then 19.5 tuning on `qa_dev` and 19.6 the sealed set once. $0 of model money.
 required on none). `qa_holdout` (35, second labels in PR #125, 3 disagreements to settle by a person who did not build the rules)
 waits for 19.6.
 
+**Plan step 14.4, job selection enforced (13 Dec, team decision on 14.3's report reported by Ahmed Tamer; for release
+v0.3.1):** client catalogues get `settings.selection`, default `"enforce"`: `decide` runs the baseline and the jobs its rule
+chooses (unchanged from 14.2 / 14.3), the others are skipped by their condition, the gate checks every chosen job. Any
+problem runs every job; a job with no categories, triggers or profile always runs; `"advisory"` keeps every job running.
+GitLab stays advisory (`--advisory` to decide and the gate) until a child pipeline exists. The PR comment lists skipped jobs.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -976,8 +982,8 @@ merge only after reading every check green.
 2. **Step 17 done (13 Dec)** (section 6); `holdout5` is used, so no sealed set is left. The benchmark lead still reviews the
    17.1 / 17.5 labels (the six infrastructure R6 cases and the questions in PR #106).
 3. **Step 19 (manual QA):** the labelling-rule sign-off, the QA cases (19.2), then 19.5 and 19.6 (section 6).
-4. **Team decisions waiting:** 14.4 (switch client job selection on; until then every client job runs and the savings in the
-   report are prospective); step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key.
+4. **Team decisions waiting:** step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key. (14.4
+   decided 13 Dec: job selection enforced from v0.3.1.)
 4. **Team reviews** of work one session did for its owner: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1, the image changes of 12-13
    Dec), Ahmed Ibrahim (5.2, the holdout `not_needed_tests` labels, the 13.2 and holdout3 / holdout4 labels, the 14.1 tool
    profiles).
