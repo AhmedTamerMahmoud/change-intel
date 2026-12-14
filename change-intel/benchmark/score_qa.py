@@ -113,17 +113,17 @@ def report(m: dict) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--split", choices=["qa_dev", "qa_holdout"], default="qa_dev")
+    ap.add_argument("--split", choices=["qa_dev", "qa_holdout", "qa_holdout2"], default="qa_dev")
     ap.add_argument("--open-sealed", action="store_true", help="required for qa_holdout (scored once, plan step 19.6)")
     ap.add_argument("--cases", action="store_true", help="print each case (qa_dev only)")
     ap.add_argument("--model", default="none", help="also ask this model the optional QA question (exploratory)")
     ap.add_argument("--no-save", action="store_true")
     a = ap.parse_args(argv)
-    if a.split == "qa_holdout" and not a.open_sealed:
-        print("error: qa_holdout is sealed: it is scored once with frozen code (plan step 19.6); pass --open-sealed",
+    if a.split != "qa_dev" and not a.open_sealed:
+        print(f"error: {a.split} is sealed: it is scored once with frozen code (plan steps 19.6 / 20.5); pass --open-sealed",
               file=sys.stderr)
         return 2
-    if a.cases and a.split == "qa_holdout":
+    if a.cases and a.split != "qa_dev":
         print("error: --cases is for qa_dev only", file=sys.stderr)
         return 2
     rows, total = run(load(a.split), a.model)
