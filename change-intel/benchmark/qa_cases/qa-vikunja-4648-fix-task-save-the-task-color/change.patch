@@ -1,0 +1,114 @@
+diff --git a/frontend/src/components/input/ColorPicker.test.ts b/frontend/src/components/input/ColorPicker.test.ts
+index d4d3b76..b27ab27 100644
+--- a/frontend/src/components/input/ColorPicker.test.ts
++++ b/frontend/src/components/input/ColorPicker.test.ts
+@@ -22,6 +22,22 @@ describe('ColorPicker', () => {
+ 		expect(emitted).toEqual(['#00ff00'])
+ 	})
+ 
++	it('emits change only once the user has picked a color', async () => {
++		const {wrapper, emitted} = mountPicker('')
++		const input = wrapper.find<HTMLInputElement>('input[type="color"]')
++
++		// Dragging in the native picker fires only input events
++		for (const value of ['#000011', '#000022']) {
++			input.element.value = value
++			await input.trigger('input')
++		}
++		expect(emitted).toEqual(['#000011', '#000022'])
++		expect(wrapper.emitted('change')).toBeUndefined()
++
++		await input.trigger('change')
++		expect(wrapper.emitted('change')).toEqual([['#000022']])
++	})
++
+ 	it('does not echo external model changes back as updates', async () => {
+ 		const {wrapper, emitted} = mountPicker('ff0000')
+ 		await nextTick()
+@@ -38,5 +54,6 @@ describe('ColorPicker', () => {
+ 		const {wrapper, emitted} = mountPicker('ff0000')
+ 		await wrapper.find('button').trigger('click')
+ 		expect(emitted).toEqual([''])
++		expect(wrapper.emitted('change')).toEqual([['']])
+ 	})
+ })
+diff --git a/frontend/src/components/input/ColorPicker.vue b/frontend/src/components/input/ColorPicker.vue
+index 0f4b1dd..7afbd97 100644
+--- a/frontend/src/components/input/ColorPicker.vue
++++ b/frontend/src/components/input/ColorPicker.vue
+@@ -17,6 +17,7 @@
+ 				:class="{'is-empty': isEmpty}"
+ 				:aria-label="$t('input.projectColor')"
+ 				@input="onInput"
++				@change="emit('change', color)"
+ 			>
+ 			<svg
+ 				v-show="isEmpty"
+@@ -76,6 +77,12 @@ const {resettable = true} = defineProps<{
+ 	resettable?: boolean,
+ }>()
+ 
++// update:modelValue follows every step of a drag in the native picker,
++// change fires once the user has picked a color
++const emit = defineEmits<{
++	change: [color: string],
++}>()
++
+ const model = defineModel<string>({ required: true })
+ 
+ // Okabe-Ito based (plus brand blue/purple): survives red-green colorblindness.
+@@ -132,6 +139,7 @@ function reset() {
+ 	//  Not sure if verte is capable of this - it does not show the change when setting this.color = ''
+ 	color.value = ''
+ 	update(true)
++	emit('change', '')
+ }
+ </script>
+ 
+diff --git a/frontend/src/views/tasks/TaskDetailView.test.ts b/frontend/src/views/tasks/TaskDetailView.test.ts
+index e2bdfd7..1ee9bb6 100644
+--- a/frontend/src/views/tasks/TaskDetailView.test.ts
++++ b/frontend/src/views/tasks/TaskDetailView.test.ts
+@@ -34,6 +34,7 @@ import {mapTaskEverywhere} from '@/client/queries/taskCache'
+ import {taskKeys} from '@/client/queries/tasks'
+ import EditLabels from '@/components/tasks/partials/EditLabels.vue'
+ import PercentDoneSelect from '@/components/tasks/partials/PercentDoneSelect.vue'
++import ColorPicker from '@/components/input/ColorPicker.vue'
+ import Datepicker from '@/components/input/Datepicker.vue'
+ import RelatedTasks from '@/components/tasks/partials/RelatedTasks.vue'
+ import TaskDetailView from './TaskDetailView.vue'
+@@ -306,6 +307,21 @@ describe('TaskDetailView property sidebar', () => {
+ 		expect(wrapper.findComponent(RelatedTasks).exists()).toBe(true)
+ 	})
+ 
++	it('saves the color once it is picked, not while it is dragged', async () => {
++		serve()
++		const wrapper = await mountDetail()
++		const picker = wrapper.findComponent(ColorPicker)
++
++		picker.vm.$emit('update:modelValue', '#000011')
++		picker.vm.$emit('update:modelValue', '#000022')
++		await flushPromises()
++		expect(sdk.patchTasksRead).not.toHaveBeenCalled()
++
++		picker.vm.$emit('change', '#000022')
++		await flushPromises()
++		expect(sdk.patchTasksRead).toHaveBeenCalledOnce()
++	})
++
+ 	it('shows every property row to users who can edit the task', async () => {
+ 		serve({due_date: '', labels: []})
+ 		const wrapper = await mountDetail()
+diff --git a/frontend/src/views/tasks/TaskDetailView.vue b/frontend/src/views/tasks/TaskDetailView.vue
+index c9d0d3f..5afbf39 100644
+--- a/frontend/src/views/tasks/TaskDetailView.vue
++++ b/frontend/src/views/tasks/TaskDetailView.vue
+@@ -489,7 +489,7 @@
+ 								:ref="e => setFieldRef('color', e)"
+ 								v-model="taskColor"
+ 								:resettable="false"
+-								@update:modelValue="saveTask()"
++								@change="saveTask()"
+ 							/>
+ 							<ColorBubble
+ 								v-else

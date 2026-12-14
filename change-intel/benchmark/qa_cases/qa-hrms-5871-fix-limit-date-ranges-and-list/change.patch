@@ -1,0 +1,163 @@
+diff --git a/hrms/api/__init__.py b/hrms/api/__init__.py
+index 8fe4025..73f0545 100644
+--- a/hrms/api/__init__.py
++++ b/hrms/api/__init__.py
+@@ -141,6 +141,9 @@ def are_push_notifications_enabled() -> bool:
+ # Attendance
+ @frappe.whitelist()
+ def get_attendance_calendar_events(from_date: str, to_date: str) -> dict[str, str]:
++	from hrms.hr.utils import validate_date_range_length
++
++	validate_date_range_length(from_date, to_date)
+ 	employee = get_current_employee()
+ 	holidays = get_holidays_for_calendar(employee, from_date, to_date)
+ 	attendance = get_attendance_for_calendar(employee, from_date, to_date)
+@@ -749,23 +752,23 @@ def upload_base64_file(
+ 
+ 	from frappe.handler import ALLOWED_MIMETYPES
+ 
++	frappe.has_permission(dt, "write", dn, throw=True)
++
+ 	decoded_content = base64.b64decode(content)
+ 	content_type = guess_type(filename)[0]
+ 	if content_type not in ALLOWED_MIMETYPES:
+ 		frappe.throw(_("You can only upload JPG, PNG, PDF, TXT or Microsoft documents."))
+ 
++	file_content = decoded_content
+ 	if content_type.startswith("image/jpeg"):
+-		# transpose the image according to the orientation tag, and remove the orientation data
+ 		with Image.open(io.BytesIO(decoded_content)) as image:
+-			transpose_img = ImageOps.exif_transpose(image)
+-			# convert the image back to bytes
+-			file_content = io.BytesIO()
+-			transpose_img.save(file_content, format="JPEG")
+-			file_content = file_content.getvalue()
+-	else:
+-		file_content = decoded_content
+-
+-	frappe.has_permission(dt, "write", dn, throw=True)
++			if image.width * image.height <= Image.MAX_IMAGE_PIXELS:
++				# transpose the image according to the orientation tag, and remove the orientation data
++				transpose_img = ImageOps.exif_transpose(image)
++				# convert the image back to bytes
++				file_content = io.BytesIO()
++				transpose_img.save(file_content, format="JPEG")
++				file_content = file_content.getvalue()
+ 
+ 	return frappe.get_doc(
+ 		{
+diff --git a/hrms/hr/doctype/attendance/attendance.py b/hrms/hr/doctype/attendance/attendance.py
+index dafb692..5eaba76 100644
+--- a/hrms/hr/doctype/attendance/attendance.py
++++ b/hrms/hr/doctype/attendance/attendance.py
+@@ -26,6 +26,7 @@ from hrms.hr.doctype.shift_assignment.shift_assignment import has_overlapping_ti
+ from hrms.hr.utils import (
+ 	get_holidays_for_employee,
+ 	validate_active_employee,
++	validate_date_range_length,
+ )
+ from hrms.utils.holiday_list import get_holiday_dates_between_range
+ 
+@@ -484,6 +485,7 @@ def get_unmarked_days(
+ 
+ 	from_date = max(getdate(from_date), joining_date or getdate(from_date))
+ 	to_date = min(getdate(to_date), relieving_date or getdate(to_date))
++	validate_date_range_length(from_date, to_date)
+ 
+ 	records = frappe.get_all(
+ 		"Attendance",
+diff --git a/hrms/hr/doctype/attendance_request/attendance_request.py b/hrms/hr/doctype/attendance_request/attendance_request.py
+index 4c46969..ecd3070 100644
+--- a/hrms/hr/doctype/attendance_request/attendance_request.py
++++ b/hrms/hr/doctype/attendance_request/attendance_request.py
+@@ -10,7 +10,7 @@ from frappe.utils import add_days, comma_or, date_diff, format_date, get_link_to
+ from erpnext.setup.doctype.employee.employee import is_holiday
+ 
+ import hrms
+-from hrms.hr.utils import validate_active_employee, validate_dates
++from hrms.hr.utils import validate_active_employee, validate_date_range_length, validate_dates
+ 
+ 
+ class OverlappingAttendanceRequestError(frappe.ValidationError):
+@@ -44,6 +44,7 @@ class AttendanceRequest(Document):
+ 	def validate(self):
+ 		validate_active_employee(self.employee)
+ 		validate_dates(self, self.from_date, self.to_date, False)
++		validate_date_range_length(self.from_date, self.to_date)
+ 		self.validate_shifts()
+ 		self.validate_half_day()
+ 		self.validate_request_overlap()
+@@ -400,6 +401,7 @@ class AttendanceRequest(Document):
+ 
+ 	@frappe.whitelist()
+ 	def get_attendance_warnings(self) -> list:
++		validate_date_range_length(self.from_date, self.to_date)
+ 		attendance_warnings = []
+ 		request_days = date_diff(self.to_date, self.from_date) + 1
+ 
+diff --git a/hrms/hr/utils.py b/hrms/hr/utils.py
+index 00c82c7..e001a4e 100644
+--- a/hrms/hr/utils.py
++++ b/hrms/hr/utils.py
+@@ -15,6 +15,7 @@ from frappe.utils import (
+ 	add_months,
+ 	comma_and,
+ 	cstr,
++	date_diff,
+ 	flt,
+ 	format_datetime,
+ 	formatdate,
+@@ -200,6 +201,16 @@ def validate_dates(doc, from_date, to_date, restrict_future_dates=True):
+ 		frappe.throw(_("To date can not greater than employee's relieving date"))
+ 
+ 
++def validate_date_range_length(from_date, to_date, max_days=366):
++	if date_diff(to_date, from_date) + 1 > max_days:
++		frappe.throw(
++			_("The period from {0} to {1} cannot be longer than {2} days.").format(
++				formatdate(from_date), formatdate(to_date), max_days
++			),
++			title=_("Date Range Too Long"),
++		)
++
++
+ def validate_overlap(doc, from_date, to_date, company=None):
+ 	if not doc.name:
+ 		# hack! if name is null, it could cause problems with !=
+diff --git a/hrms/payroll/doctype/salary_slip/salary_slip.py b/hrms/payroll/doctype/salary_slip/salary_slip.py
+index 2ac7140..64124d3 100644
+--- a/hrms/payroll/doctype/salary_slip/salary_slip.py
++++ b/hrms/payroll/doctype/salary_slip/salary_slip.py
+@@ -2880,6 +2880,13 @@ def enqueue_email_salary_slips(names: list | str) -> None:
+ 	if isinstance(names, str):
+ 		names = json.loads(names)
+ 
++	names = list(dict.fromkeys(names))
++	if len(names) > 2500:
++		frappe.throw(
++			_("You can email at most 2500 salary slips at a time."),
++			title=_("Too Many Salary Slips"),
++		)
++
+ 	for name in names:
+ 		frappe.has_permission("Salary Slip", "read", name, throw=True)
+ 
+diff --git a/hrms/payroll/doctype/salary_withholding/salary_withholding.py b/hrms/payroll/doctype/salary_withholding/salary_withholding.py
+index 6762099..ff4ef82 100644
+--- a/hrms/payroll/doctype/salary_withholding/salary_withholding.py
++++ b/hrms/payroll/doctype/salary_withholding/salary_withholding.py
+@@ -89,6 +89,14 @@ class SalaryWithholding(Document):
+ 
+ 	@frappe.whitelist()
+ 	def set_withholding_cycles_and_to_date(self) -> None:
++		if cint(self.number_of_withholding_cycles) > 366:
++			frappe.throw(
++				_("{0} cannot be more than 366.").format(
++					frappe.bold(_(self.meta.get_label("number_of_withholding_cycles")))
++				),
++				title=_("Too Many Withholding Cycles"),
++			)
++
+ 		self.to_date = self.get_to_date()
+ 
+ 		cycle_from_date = cycle_to_date = getdate(self.from_date)

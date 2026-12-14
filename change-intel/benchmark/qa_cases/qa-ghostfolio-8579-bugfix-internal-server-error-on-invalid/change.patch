@@ -1,0 +1,416 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b93e4ba..64ce82c 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ ### Fixed
+ 
+ - Fixed the rendering of the country flags in _Chromium_-based browsers on _Windows_
++- Fixed an internal server error in the endpoints with an invalid data source parameter
+ 
+ ## 3.104.0 - 2026-12-10
+ 
+diff --git a/apps/api/src/app/admin/admin.controller.ts b/apps/api/src/app/admin/admin.controller.ts
+index ef20b3a..1a9ea47 100644
+--- a/apps/api/src/app/admin/admin.controller.ts
++++ b/apps/api/src/app/admin/admin.controller.ts
+@@ -43,6 +43,7 @@ import {
+   Inject,
+   Logger,
+   Param,
++  ParseEnumPipe,
+   ParseIntPipe,
+   Patch,
+   Post,
+@@ -152,7 +153,8 @@ export class AdminController {
+   @Post('gather/profile-data/:dataSource/:symbol')
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async gatherProfileDataForSymbol(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<void> {
+     await this.dataGatheringService.removeAssetProfileJobFromQueue({
+@@ -178,7 +180,8 @@ export class AdminController {
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   @HasPermission(permissions.accessAdminControl)
+   public async gatherSymbol(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string,
+     @Query('range') dateRange: DateRange
+   ): Promise<void> {
+@@ -202,7 +205,8 @@ export class AdminController {
+   @Post('gather/:dataSource/:symbol/:dateString')
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async gatherSymbolForDate(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('dateString') dateString: string,
+     @Param('symbol') symbol: string
+   ): Promise<MarketData> {
+@@ -236,7 +240,8 @@ export class AdminController {
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async testMarketData(
+     @Body() data: TestMarketDataDto,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<{ price: number }> {
+     try {
+@@ -265,7 +270,8 @@ export class AdminController {
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async addProfileData(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<SymbolProfile | never> {
+     return this.assetProfilesService.addAssetProfile({
+@@ -281,7 +287,8 @@ export class AdminController {
+   @HasPermission(permissions.accessAdminControl)
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async deleteProfileData(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<void> {
+     return this.assetProfilesService.deleteProfileData({ dataSource, symbol });
+@@ -294,7 +301,8 @@ export class AdminController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async mergeAssetProfile(
+     @Body() targetAssetProfile: MergeAssetProfileDto,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<EnhancedAssetProfile> {
+     return this.assetProfilesService.mergeAssetProfile(
+@@ -309,7 +317,8 @@ export class AdminController {
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async patchAssetProfileData(
+     @Body() assetProfile: UpdateAssetProfileDto,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<EnhancedAssetProfile> {
+     return this.assetProfilesService.patchAssetProfileData(
+diff --git a/apps/api/src/app/endpoints/asset-profiles/asset-profiles.controller.ts b/apps/api/src/app/endpoints/asset-profiles/asset-profiles.controller.ts
+index d02c8c0..87351e8 100644
+--- a/apps/api/src/app/endpoints/asset-profiles/asset-profiles.controller.ts
++++ b/apps/api/src/app/endpoints/asset-profiles/asset-profiles.controller.ts
+@@ -29,6 +29,7 @@ import {
+   HttpException,
+   Inject,
+   Param,
++  ParseEnumPipe,
+   Patch,
+   Post,
+   Query,
+@@ -91,7 +92,8 @@ export class AssetProfilesController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   @UseInterceptors(TransformDataSourceInResponseInterceptor)
+   public async getAssetProfile(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<AssetProfileResponse> {
+     const [assetProfile] = await this.symbolProfileService.getSymbolProfiles([
+@@ -137,7 +139,8 @@ export class AssetProfilesController {
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async createAssetProfile(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<EnhancedAssetProfile> {
+     const createdAssetProfile = await this.assetProfilesService.addAssetProfile(
+@@ -164,7 +167,8 @@ export class AssetProfilesController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async createSplit(
+     @Body() data: CreateAssetProfileSplitDto,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<AssetProfileSplit> {
+     const { id: symbolProfileId } = await this.validateAccessToSplits({
+@@ -189,7 +193,8 @@ export class AssetProfilesController {
+   @HasPermission(permissions.accessAdminControl)
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async deleteAssetProfile(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<void> {
+     return this.assetProfilesService.deleteProfileData({ dataSource, symbol });
+@@ -199,7 +204,8 @@ export class AssetProfilesController {
+   @UseGuards(AuthGuard('jwt'))
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async deleteSplit(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('id') id: string,
+     @Param('symbol') symbol: string
+   ): Promise<void> {
+@@ -225,7 +231,8 @@ export class AssetProfilesController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async mergeAssetProfile(
+     @Body() targetAssetProfile: MergeAssetProfileDto,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<EnhancedAssetProfile> {
+     return this.assetProfilesService.mergeAssetProfile(
+@@ -239,7 +246,8 @@ export class AssetProfilesController {
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async updateAssetProfile(
+     @Body() assetProfileData: UpdateAssetProfileDto,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<EnhancedAssetProfile> {
+     return this.assetProfilesService.updateAssetProfile(
+diff --git a/apps/api/src/app/endpoints/asset-profiles/asset.controller.ts b/apps/api/src/app/endpoints/asset-profiles/asset.controller.ts
+index a296354..6773f5d 100644
+--- a/apps/api/src/app/endpoints/asset-profiles/asset.controller.ts
++++ b/apps/api/src/app/endpoints/asset-profiles/asset.controller.ts
+@@ -6,6 +6,7 @@ import {
+   Controller,
+   Get,
+   Param,
++  ParseEnumPipe,
+   UseGuards,
+   UseInterceptors
+ } from '@nestjs/common';
+@@ -26,7 +27,8 @@ export class AssetController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   @UseInterceptors(TransformDataSourceInResponseInterceptor)
+   public async getAsset(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<AssetResponse> {
+     const { assetProfile, marketData, splits } =
+diff --git a/apps/api/src/app/endpoints/benchmarks/benchmarks.controller.ts b/apps/api/src/app/endpoints/benchmarks/benchmarks.controller.ts
+index 0cfde09..efc1238 100644
+--- a/apps/api/src/app/endpoints/benchmarks/benchmarks.controller.ts
++++ b/apps/api/src/app/endpoints/benchmarks/benchmarks.controller.ts
+@@ -25,6 +25,7 @@ import {
+   Get,
+   HttpException,
+   Param,
++  ParseEnumPipe,
+   Post,
+   Query,
+   UseGuards,
+@@ -80,7 +81,8 @@ export class BenchmarksController {
+   @HasPermission(permissions.accessAdminControl)
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async deleteBenchmark(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ) {
+     let benchmark: Partial<SymbolProfile> | null;
+@@ -121,7 +123,8 @@ export class BenchmarksController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async getBenchmarkMarketDataForUser(
+     @Impersonation() { userId, userSettings }: ImpersonationContext,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('startDateString') startDateString: string,
+     @Param('symbol') symbol: string,
+     @Query()
+diff --git a/apps/api/src/app/endpoints/health/health.controller.ts b/apps/api/src/app/endpoints/health/health.controller.ts
+index d5f6931..27ff1d2 100644
+--- a/apps/api/src/app/endpoints/health/health.controller.ts
++++ b/apps/api/src/app/endpoints/health/health.controller.ts
+@@ -13,10 +13,10 @@ import { permissions } from '@ghostfolio/common/permissions';
+ import {
+   Controller,
+   Get,
+-  HttpException,
+   HttpStatus,
+   Logger,
+   Param,
++  ParseEnumPipe,
+   Res,
+   UseGuards,
+   UseInterceptors
+@@ -105,16 +105,10 @@ export class HealthController {
+   @Get('data-provider/:dataSource')
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async getHealthOfDataProvider(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Res() response: Response
+   ): Promise<Response<DataProviderHealthResponse>> {
+-    if (!DataSource[dataSource]) {
+-      throw new HttpException(
+-        getReasonPhrase(StatusCodes.NOT_FOUND),
+-        StatusCodes.NOT_FOUND
+-      );
+-    }
+-
+     const hasResponse =
+       await this.healthService.hasResponseFromDataProvider(dataSource);
+ 
+diff --git a/apps/api/src/app/endpoints/import/import.controller.ts b/apps/api/src/app/endpoints/import/import.controller.ts
+index 7ac8013..283000e 100644
+--- a/apps/api/src/app/endpoints/import/import.controller.ts
++++ b/apps/api/src/app/endpoints/import/import.controller.ts
+@@ -18,6 +18,7 @@ import {
+   Inject,
+   Logger,
+   Param,
++  ParseEnumPipe,
+   Post,
+   Query,
+   UseGuards,
+@@ -88,7 +89,8 @@ export class ImportController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   @UseInterceptors(TransformDataSourceInResponseInterceptor)
+   public async gatherDividends(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<ImportResponse> {
+     const maxActivitiesToImport = this.importService.getMaxActivitiesToImport({
+diff --git a/apps/api/src/app/endpoints/market-data/market-data.controller.ts b/apps/api/src/app/endpoints/market-data/market-data.controller.ts
+index 89c90fe..63d15e6 100644
+--- a/apps/api/src/app/endpoints/market-data/market-data.controller.ts
++++ b/apps/api/src/app/endpoints/market-data/market-data.controller.ts
+@@ -22,6 +22,7 @@ import {
+   HttpException,
+   Inject,
+   Param,
++  ParseEnumPipe,
+   ParseIntPipe,
+   Post,
+   Query,
+@@ -59,7 +60,8 @@ export class MarketDataController {
+   @UseGuards(AuthGuard('jwt'))
+   public async updateMarketData(
+     @Body() data: UpdateBulkMarketDataDto,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ) {
+     const [assetProfile] = await this.symbolProfileService.getSymbolProfiles([
+diff --git a/apps/api/src/app/endpoints/symbols/symbols.controller.ts b/apps/api/src/app/endpoints/symbols/symbols.controller.ts
+index edfed9d..07bcd4b 100644
+--- a/apps/api/src/app/endpoints/symbols/symbols.controller.ts
++++ b/apps/api/src/app/endpoints/symbols/symbols.controller.ts
+@@ -16,6 +16,7 @@ import {
+   HttpException,
+   Inject,
+   Param,
++  ParseEnumPipe,
+   ParseIntPipe,
+   Query,
+   UseGuards,
+@@ -72,18 +73,12 @@ export class SymbolsController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   @UseInterceptors(TransformDataSourceInResponseInterceptor)
+   public async getSymbolData(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string,
+     @Query('includeHistoricalData', new ParseIntPipe({ optional: true }))
+     includeHistoricalData = 0
+   ): Promise<SymbolResponse> {
+-    if (!DataSource[dataSource]) {
+-      throw new HttpException(
+-        getReasonPhrase(StatusCodes.NOT_FOUND),
+-        StatusCodes.NOT_FOUND
+-      );
+-    }
+-
+     const result = await this.symbolService.get({
+       includeHistoricalData,
+       dataGatheringItem: { dataSource, symbol }
+@@ -102,7 +97,8 @@ export class SymbolsController {
+   @Get(':dataSource/:symbol/:dateString')
+   @UseGuards(AuthGuard('jwt'), HasPermissionGuard)
+   public async gatherSymbolForDate(
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('dateString') dateString: string,
+     @Param('symbol') symbol: string
+   ): Promise<DataProviderHistoricalResponse> {
+diff --git a/apps/api/src/app/endpoints/watchlist/watchlist.controller.ts b/apps/api/src/app/endpoints/watchlist/watchlist.controller.ts
+index 790f0b5..5072cc6 100644
+--- a/apps/api/src/app/endpoints/watchlist/watchlist.controller.ts
++++ b/apps/api/src/app/endpoints/watchlist/watchlist.controller.ts
+@@ -16,6 +16,7 @@ import {
+   Get,
+   HttpException,
+   Param,
++  ParseEnumPipe,
+   Post,
+   UseInterceptors
+ } from '@nestjs/common';
+@@ -49,7 +50,8 @@ export class WatchlistController {
+   @UseInterceptors(TransformDataSourceInRequestInterceptor)
+   public async deleteWatchlistItem(
+     @Impersonation() { userId }: ImpersonationContext,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ) {
+     const hasWatchlistItem = await this.watchlistService.hasWatchlistItem({
+diff --git a/apps/api/src/app/portfolio/portfolio.controller.ts b/apps/api/src/app/portfolio/portfolio.controller.ts
+index 8e302d9..a791d27 100644
+--- a/apps/api/src/app/portfolio/portfolio.controller.ts
++++ b/apps/api/src/app/portfolio/portfolio.controller.ts
+@@ -45,6 +45,7 @@ import {
+   HttpException,
+   Inject,
+   Param,
++  ParseEnumPipe,
+   Put,
+   Query,
+   UseInterceptors,
+@@ -356,7 +357,8 @@ export class PortfolioController {
+   @RequiresScope(scopes.portfolioRead)
+   public async getHolding(
+     @Impersonation() { userId }: ImpersonationContext,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<PortfolioHoldingResponse> {
+     const holding = await this.portfolioService.getHolding({
+@@ -640,7 +642,8 @@ export class PortfolioController {
+   public async updateHoldingTags(
+     @Body() data: UpdateHoldingTagsDto,
+     @Impersonation() { userId }: ImpersonationContext,
+-    @Param('dataSource') dataSource: DataSource,
++    @Param('dataSource', new ParseEnumPipe(DataSource))
++    dataSource: DataSource,
+     @Param('symbol') symbol: string
+   ): Promise<void> {
+     const holding = await this.portfolioService.getHolding({

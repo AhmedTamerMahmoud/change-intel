@@ -1,0 +1,353 @@
+diff --git a/frontend/src/components/tasks/partials/KanbanCard.test.ts b/frontend/src/components/tasks/partials/KanbanCard.test.ts
+index d7fc447..37def32 100644
+--- a/frontend/src/components/tasks/partials/KanbanCard.test.ts
++++ b/frontend/src/components/tasks/partials/KanbanCard.test.ts
+@@ -3,9 +3,13 @@ import {shallowMount, flushPromises} from '@vue/test-utils'
+ import {createPinia, setActivePinia} from 'pinia'
+ import {createRouter, createMemoryHistory} from 'vue-router'
+ import {QueryClient, VueQueryPlugin} from '@tanstack/vue-query'
++import {createI18n} from 'vue-i18n'
++import type {Directive} from 'vue'
+ 
+ import {normalizeTask, type TaskResponse} from '@/client/queries/tasks'
+ import {ApiError} from '@/client/problem'
++import {formatDateLong} from '@/helpers/time/formatDate'
++import langEN from '@/i18n/lang/en.json'
+ 
+ const sdk = vi.hoisted(() => ({
+ 	patchTasksRead: vi.fn(),
+@@ -23,6 +27,12 @@ const attachments = vi.hoisted(() => ({
+ 
+ vi.mock('@/helpers/attachments', () => attachments)
+ 
++const frontendSettings = vi.hoisted(() => ({show_kanban_card_updated: true}))
++
++vi.mock('@/stores/auth', () => ({
++	useAuthStore: () => ({settings: {frontend_settings: frontendSettings}}),
++}))
++
+ import KanbanCard from './KanbanCard.vue'
+ 
+ class FakeIntersectionObserver {
+@@ -72,8 +82,29 @@ const taskWithCover = normalizeTask({
+ 	],
+ })
+ 
++const neverChangedTask = normalizeTask({
++	id: 9,
++	project_id: 1,
++	title: 'Never changed',
++	created: '2024-01-01T10:00:00Z',
++	updated: '2024-01-01T10:00:00Z',
++	created_by: {id: 1, username: 'test', name: 'Test User'},
++})
++
++const changedTask = normalizeTask({
++	...neverChangedTask,
++	updated: '2024-01-05T10:00:00Z',
++})
++
+ const errorHandler = vi.fn()
+ 
++// Keeps the tooltip content readable in the DOM, since the real directive renders it only on hover.
++const tooltip: Directive<HTMLElement, string | {content: string}> = {
++	mounted(el, {value}) {
++		el.dataset.tooltip = typeof value === 'string' ? value : value.content
++	},
++}
++
+ function mountCard(task: TaskResponse) {
+ 	const router = createRouter({
+ 		history: createMemoryHistory(),
+@@ -86,7 +117,13 @@ function mountCard(task: TaskResponse) {
+ 				createPinia(),
+ 				router,
+ 				[VueQueryPlugin, {queryClient: new QueryClient({defaultOptions: {queries: {retry: false}}})}],
++				createI18n({
++					legacy: false,
++					locale: 'en',
++					messages: {en: langEN},
++				}),
+ 			],
++			directives: {tooltip},
+ 			mocks: {$t: (key: string) => key},
+ 			config: {errorHandler},
+ 		},
+@@ -100,6 +137,7 @@ describe('KanbanCard', () => {
+ 		attachments.fetchAttachmentUrl.mockReset()
+ 		attachments.releaseAttachmentUrl.mockReset()
+ 		errorHandler.mockReset()
++		frontendSettings.show_kanban_card_updated = true
+ 		FakeIntersectionObserver.instances = []
+ 		vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+ 	})
+@@ -287,6 +325,35 @@ describe('KanbanCard', () => {
+ 		expect(attachments.fetchAttachmentUrl).toHaveBeenCalledOnce()
+ 	})
+ 
++	it('hides the last change when the user setting is off', () => {
++		frontendSettings.show_kanban_card_updated = false
++		const wrapper = mountCard(changedTask)
++
++		expect(wrapper.find('.updated').exists()).toBe(false)
++	})
++
++	it('labels a task that was never changed with its creation', () => {
++		const wrapper = mountCard(neverChangedTask)
++		const updated = wrapper.get('.updated')
++
++		expect(updated.get('.is-sr-only').text()).toBe('Created')
++		expect(updated.get('time').attributes('datetime')).toBe('2024-01-01T10:00:00.000Z')
++		expect(updated.attributes('data-tooltip'))
++			.toBe(`Created ${formatDateLong('2024-01-01T10:00:00Z')} by Test User`)
++	})
++
++	it('shows the last change and the creation of a changed task', () => {
++		const wrapper = mountCard(changedTask)
++		const updated = wrapper.get('.updated')
++
++		expect(updated.get('.is-sr-only').text()).toBe('Updated')
++		expect(updated.get('time').attributes('datetime')).toBe('2024-01-05T10:00:00.000Z')
++		expect(updated.attributes('data-tooltip')).toBe([
++			`Updated ${formatDateLong('2024-01-05T10:00:00Z')}`,
++			`Created ${formatDateLong('2024-01-01T10:00:00Z')} by Test User`,
++		].join('\n'))
++	})
++
+ 	it('stops watching for visibility when it is unmounted', async () => {
+ 		const wrapper = mountCard(taskWithCover)
+ 		const [observer] = FakeIntersectionObserver.instances
+diff --git a/frontend/src/components/tasks/partials/KanbanCard.vue b/frontend/src/components/tasks/partials/KanbanCard.vue
+index 54419cd..dddd010 100644
+--- a/frontend/src/components/tasks/partials/KanbanCard.vue
++++ b/frontend/src/components/tasks/partials/KanbanCard.vue
+@@ -120,6 +120,17 @@
+ 					:task="task"
+ 					class="checklist"
+ 				/>
++				<span
++					v-if="showUpdated"
++					v-tooltip="{content: updatedTooltip, popperClass: 'is-multiline'}"
++					class="updated"
++				>
++					<Icon :icon="['far', 'clock']" />
++					<span class="is-sr-only">{{ updatedLabel }}</span>
++					<time :datetime="formatISO(task.updated)">
++						{{ formatDateSince(task.updated) }}
++					</time>
++				</span>
+ 			</div>
+ 		</div>
+ 	</div>
+@@ -128,6 +139,7 @@
+ <script lang="ts" setup>
+ import {computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch} from 'vue'
+ import {useRouter} from 'vue-router'
++import {useI18n} from 'vue-i18n'
+ 
+ import {useGlobalNow} from '@/composables/useGlobalNow'
+ 
+@@ -140,13 +152,14 @@ import ChecklistSummary from './ChecklistSummary.vue'
+ import CommentCount from './CommentCount.vue'
+ 
+ import {getHexColor, getTaskIdentifier} from '@/helpers/task'
++import {getDisplayName} from '@/helpers/user'
+ import type {Task as ITask} from '@/client/generated'
+ import type {TaskResponse} from '@/client/queries/tasks'
+ import {canPreviewImage} from '@/helpers/attachmentPreview'
+ import {fetchAttachmentUrl, releaseAttachmentUrl} from '@/helpers/attachments'
+ import {ApiError} from '@/client/problem'
+ 
+-import {formatDateLong, formatDisplayDate, formatISO} from '@/helpers/time/formatDate'
++import {formatDateLong, formatDateSince, formatDisplayDate, formatISO} from '@/helpers/time/formatDate'
+ import {colorIsDark} from '@/helpers/color/colorIsDark'
+ import {useUpdateTaskMutation} from '@/client/queries/taskMutations'
+ import AssigneeList from '@/components/tasks/partials/AssigneeList.vue'
+@@ -155,6 +168,7 @@ import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
+ import {useProjects} from '@/composables/useProjects'
+ import {useDelayedLoading} from '@/composables/useDelayedLoading'
+ import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
++import {useAuthStore} from '@/stores/auth'
+ 
+ const props = defineProps<{
+ 	task: TaskResponse,
+@@ -166,6 +180,8 @@ const emit = defineEmits<{
+ }>()
+ 
+ const router = useRouter()
++const {t} = useI18n({useScope: 'global'})
++const authStore = useAuthStore()
+ const updateTask = useUpdateTaskMutation()
+ 
+ const loadingInternal = ref(false)
+@@ -194,6 +210,21 @@ const isOverdue = computed(() => (
+ 	new Date(props.task.due_date ?? 0).getTime() <= now.value.getTime()
+ ))
+ 
++const showUpdated = computed(() => authStore.settings.frontend_settings.show_kanban_card_updated)
++
++// The server sets updated to created on creation, so equal values mean the task was never changed.
++const wasUpdated = computed(() => +new Date(props.task.created ?? 0) !== +new Date(props.task.updated ?? 0))
++
++const updatedLabel = computed(() => t(wasUpdated.value ? 'task.attributes.updated' : 'task.attributes.created'))
++
++const updatedTooltip = computed(() => {
++	const created = t('task.detail.created', [formatDateLong(props.task.created), getDisplayName(props.task.created_by)])
++	if (!wasUpdated.value) {
++		return created
++	}
++	return `${t('task.detail.updated', [formatDateLong(props.task.updated)])}\n${created}`
++})
++
+ async function toggleTaskDone(task: TaskResponse) {
+ 	const isRecurringTask = task.repeat_after > 0 || task.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH
+ 	const wasBeingMarkedDone = !task.done
+@@ -400,6 +431,15 @@ $task-background: var(--white);
+ 		}
+ 	}
+ 
++	.updated {
++		display: flex;
++		align-items: center;
++		gap: .25rem;
++		padding: 0 .25rem;
++		font-size: .75rem;
++		color: var(--grey-500);
++	}
++
+ 	.footer .icon,
+ 	.due-date,
+ 	.priority-label {
+@@ -433,7 +473,7 @@ $task-background: var(--white);
+ 		}
+ 
+ 		// beat component-level color: var(--grey-500) so secondary text tracks the guaranteed main text color
+-		.task-id, .project-title {
++		.task-id, .project-title, .updated {
+ 			color: inherit;
+ 		}
+ 
+@@ -459,7 +499,7 @@ $task-background: var(--white);
+ 		}
+ 
+ 		// beat component-level color: var(--grey-500) so secondary text tracks the guaranteed main text color
+-		.task-id, .project-title {
++		.task-id, .project-title, .updated {
+ 			color: inherit;
+ 		}
+ 
+diff --git a/frontend/src/helpers/userSettings.ts b/frontend/src/helpers/userSettings.ts
+index 3651de2..7dcdb62 100644
+--- a/frontend/src/helpers/userSettings.ts
++++ b/frontend/src/helpers/userSettings.ts
+@@ -27,6 +27,7 @@ export interface FrontendSettings {
+ 	default_task_relation_type: IRelationKind
+ 	background_brightness: number | null
+ 	always_show_bucket_task_count: boolean
++	show_kanban_card_updated: boolean
+ 	show_last_viewed: boolean
+ 	sidebar_width: number | null
+ 	comment_sort_order: 'asc' | 'desc'
+@@ -86,6 +87,7 @@ export function defaultFrontendSettings(): FrontendSettings {
+ 		default_task_relation_type: RELATION_KIND.RELATED,
+ 		background_brightness: null,
+ 		always_show_bucket_task_count: false,
++		show_kanban_card_updated: false,
+ 		show_last_viewed: true,
+ 		sidebar_width: null,
+ 		comment_sort_order: 'asc',
+diff --git a/frontend/src/i18n/lang/en.json b/frontend/src/i18n/lang/en.json
+index ca06086..4a98153 100644
+--- a/frontend/src/i18n/lang/en.json
++++ b/frontend/src/i18n/lang/en.json
+@@ -156,6 +156,7 @@
+         "playSoundWhenDone": "Play a sound when marking tasks as done",
+         "allowIconChanges": "Show special logos during certain times",
+         "alwaysShowBucketTaskCount": "Always show task count on Kanban buckets",
++        "showKanbanCardUpdated": "Show when a task was last changed on Kanban cards",
+         "defaultTaskRelationType": "Default task relation type",
+         "weekStart": "Week starts on",
+         "weekStartSunday": "Sunday",
+diff --git a/frontend/src/styles/components/tooltip.scss b/frontend/src/styles/components/tooltip.scss
+index 43ae2ba..f26e760 100644
+--- a/frontend/src/styles/components/tooltip.scss
++++ b/frontend/src/styles/components/tooltip.scss
+@@ -6,6 +6,10 @@
+   border-radius: 5px;
+ }
+ 
++.v-popper--theme-tooltip.is-multiline .v-popper__inner {
++  white-space: pre-line;
++}
++
+ .dark .v-popper--theme-tooltip .v-popper__inner {
+   background: var(--white);
+   color: var(--grey-900);
+diff --git a/frontend/src/views/user/settings/GeneralSettingsForm.vue b/frontend/src/views/user/settings/GeneralSettingsForm.vue
+index 37954ec..6ad64b4 100644
+--- a/frontend/src/views/user/settings/GeneralSettingsForm.vue
++++ b/frontend/src/views/user/settings/GeneralSettingsForm.vue
+@@ -239,6 +239,10 @@
+ 				v-model="settings.frontend_settings.always_show_bucket_task_count"
+ 				:label="$t('user.settings.general.alwaysShowBucketTaskCount')"
+ 			/>
++			<FormCheckbox
++				v-model="settings.frontend_settings.show_kanban_card_updated"
++				:label="$t('user.settings.general.showKanbanCardUpdated')"
++			/>
+ 			<FormField
+ 				:label="$t('user.settings.backgroundBrightness.title')"
+ 				layout="two-col"
+diff --git a/frontend/tests/e2e/project/project-view-kanban.spec.ts b/frontend/tests/e2e/project/project-view-kanban.spec.ts
+index b45af97..463d190 100644
+--- a/frontend/tests/e2e/project/project-view-kanban.spec.ts
++++ b/frontend/tests/e2e/project/project-view-kanban.spec.ts
+@@ -200,6 +200,48 @@ test.describe('Project View Kanban', () => {
+ 		await expect(page.locator('.kanban .bucket:nth-child(2) .tasks')).toContainText(tasks[0].title)
+ 	})
+ 
++	test('Hides when a card was last changed by default', async ({authenticatedPage: page}) => {
++		const [task] = await TaskFactory.create(1, {project_id: 1})
++		await TaskBucketFactory.create(1, {
++			task_id: task.id,
++			bucket_id: buckets[0].id,
++			project_view_id: buckets[0].project_view_id,
++		}, false)
++		await page.goto('/projects/1/4')
++
++		const card = page.locator('.kanban .task').filter({hasText: task.title})
++		await expect(card).toBeVisible()
++		await expect(card.locator('.updated')).toHaveCount(0)
++	})
++
++	test('Shows when a card was last changed when the setting is enabled', async ({authenticatedPage: page, apiContext, userToken}) => {
++		await updateUserSettings(apiContext, userToken, {
++			frontend_settings: {
++				show_kanban_card_updated: true,
++			},
++		})
++		const day = 86_400_000
++		const [task] = await TaskFactory.create(1, {
++			project_id: 1,
++			created: new Date(Date.now() - 10 * day).toISOString(),
++			updated: new Date(Date.now() - 2 * day).toISOString(),
++		})
++		await TaskBucketFactory.create(1, {
++			task_id: task.id,
++			bucket_id: buckets[0].id,
++			project_view_id: buckets[0].project_view_id,
++		}, false)
++		await page.goto('/projects/1/4')
++
++		const updated = page.locator('.kanban .task').filter({hasText: task.title}).locator('.updated')
++		await expect(updated).toContainText('2 days ago')
++
++		await updated.hover()
++		const tooltip = page.locator('.v-popper__popper.is-multiline')
++		await expect(tooltip).toContainText('Updated')
++		await expect(tooltip).toContainText('Created')
++	})
++
+ 	test('Expands a collapsed bucket while dragging a task over it', async ({authenticatedPage: page}) => {
+ 		const tasks = await createTaskWithBuckets(buckets)
+ 		await page.goto('/projects/1/4')
