@@ -428,9 +428,10 @@ settled before any engine run by someone other than the tuning session.
 Budget: 20.3 about 6 runs of 3 passes at about $0.05 each; 20.5 3 passes on about 40 cases; about $0.5 in all (key: about
 $3.30 left on 14 Dec). Step 19's results stay as recorded; `qa_holdout` is used and never scored again.
 
-## Step 21: Lessons of the client simulation (proposed 14 Dec by plan change, at Ahmed Tamer's request, after an outside review; about $1)
+## Step 21: Lessons of the client simulation (proposed 14 Dec by plan change, at Ahmed Tamer's request, after an outside review; agreed by the team 14 Dec; about $1)
 
-**Status:** proposed 14 Dec; needs the team's agreement before 21.1-21.3 start (rule 7).
+**Status:** agreed by the team on 14 Dec (reported by Ahmed Tamer; plan change PR #136). 21.1-21.3 by Ahmed Tamer's
+session; 21.4 needs a second account.
 
 Why. On 14 Dec a simulated client (the client demo repository, a disposable base branch `sim/base`, engine v0.3.2, 8 pull
 requests with expected results written first) exercised every feature on GitHub. Job selection, the dependency check, the
