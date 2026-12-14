@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 13 Dec 2026.
+Last updated: 14 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -193,7 +193,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times (exploratory runs may use 1 pass, marked `1 pass, exploratory`, never for a decision). Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 13 Dec 2026)
+## 6. Status (history, newest at the end; last entry 14 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -977,6 +977,10 @@ model in manual QA on by default (plan step 20).
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88`, signed; pinned in the examples, docs and demo README. Fixes from
 the client simulation: policy-file review, present-state merge check (21.1), hotspot grounding (21.2).
 
+**Client demo on v0.3.3 (14 Dec, `Plan step: none (demo)`):** demo `main` 63f9f93 (pushed directly: the account is an admin and `enforce_admins` is still off), both workflows pinned to v0.3.3, catalogue and README from the generator (job selection on). The 8 simulation pull requests (#6-#13) closed, their waiting runs cancelled; branches `sim/*` kept; demo PR #5 (YAML import) stays open for the demo. Not yet re-run on v0.3.3.
+
+**Day summary, 14 Dec 2026 (PRs #126-#140, about $1.5 of model cost):** step 19 finished (19.5 rules tuned, 19.6 `qa_holdout` once: only the false-alarm targets met); step 20 put the model in manual QA (on by default, capped at `consider`; on a fresh sealed `qa_holdout2` the right file is among the first three QA hotspots in 92-96% of the changes that need QA, `required` stays weak); 14.4 job selection enforced (team decision); a simulated client on the demo repo tested every feature on GitHub (approach and results reviewed by GPT-6.3 Astra, about $0.1) and step 21 fixed what it found; releases **v0.3.1** (job selection, QA section), **v0.3.2** (model QA on) and **v0.3.3** (simulation fixes).
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -987,33 +991,32 @@ the client simulation: policy-file review, present-state merge check (21.1), hot
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
 | 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request), report corrected 12 Dec (numbers without case names, all four hidden sets): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
 
-## 8. Next steps (13 Dec 2026)
+## 8. Next steps (14 Dec 2026)
 
-**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.3** is pinned everywhere (section 6).
-Current dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%, category F1 0.800, risk within
-one 95.7%, test recall 95.0%, guard 100%. No sealed set is left; only `holdout5` (step 17.5) can give a fresh number.
-OpenRouter key: about $4 left of its $50 limit (13 Dec); a 3-pass dev run costs about $1.4, a 1-pass exploratory run about
-$0.5. More spending needs the team's OK (rule 5 of the plan). `main` has no required checks: never use `gh pr merge --auto`;
-merge only after reading every check green.
+**Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 are done; release **v0.3.3** is pinned everywhere and the
+client demo runs it (section 6). Security dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%,
+category F1 0.800, risk within one 95.7%, test recall 95.0%, guard 100%. Manual QA (rules + model): on `qa_holdout2` file hit@3
+92-96%, macro F1 0.57-0.63, `required` recall 28.6% (advice; treat `required` as weak). No sealed set of any kind is left.
+OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
+use `gh pr merge --auto`; merge only after reading every check green.
 
-1. **Live demo on unseen pull requests (31 Dec), the last open milestone.** Rehearse it on v0.3.0 first, in the client demo
-   (`abdelrahman-eladwy/change-intel-client-demo`): add a second reviewer to `security-review` and then turn on
-   `enforce_admins`, so the approval and the gate are shown as designed (`ci/client_doctor.py` lists what is still open); move
-   its workflows to v0.3.0 (`setup_demo_repo.py --client --engine-image <v0.3.0>`); close demo PR #5 after the demo, never merge
-   it. Running order and expected results: `docs/management-demo.md`, `change-intel/demo/REHEARSAL.md`. A Claude session
-   needs push access to the demo repositories (not granted to the cloud sessions so far).
-2. **Step 17 done (13 Dec)** (section 6); `holdout5` is used, so no sealed set is left. The benchmark lead still reviews the
-   17.1 / 17.5 labels (the six infrastructure R6 cases and the questions in PR #106).
-3. **Step 19 (manual QA):** the labelling-rule sign-off, the QA cases (19.2), then 19.5 and 19.6 (section 6).
-4. **Team decisions waiting:** step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key. (14.4
-   decided 13 Dec: job selection enforced from v0.3.1.)
+1. **Live demo on unseen pull requests (31 Dec), the last open milestone.** The client demo
+   (`abdelrahman-eladwy/change-intel-client-demo`) is on v0.3.3. Before the demo: add a **second GitHub account** as a reviewer
+   of the `security-review` environment, then turn on `enforce_admins` (plan step 21.4 tests exactly this: approval, a new
+   commit after approval, the nightly); re-run demo PR #5 once on v0.3.3 (dry run); close #5 after the demo, never merge it.
+   Running order and expected results: `docs/management-demo.md`, `change-intel/demo/REHEARSAL.md`. The 14 Dec simulation's 8
+   pull requests are a replayable suite (`live_suite/client_sim/`) and a good script for the demo.
+2. **Team decisions waiting:** step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key; whether the
+   manual QA model's extra `consider` alerts on harmless changes (any level on `none` 29-41% on `qa_holdout2`) are acceptable.
+3. **Known limits to say out loud:** manual QA's `required` is weak (rules find 2 of 7 on unseen data; the model may not add
+   it); the merge check's present-state rules cover Python (names, write-route controls) and JS / TS imports only; the GitLab
+   adapter has never run on GitLab.com; the dependency check needs the network (or the offline pack).
 4. **Team reviews** of work one session did for its owner: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1, the image changes of 12-13
-   Dec), Ahmed Ibrahim (5.2, the holdout `not_needed_tests` labels, the 13.2 and holdout3 / holdout4 labels, the 14.1 tool
-   profiles).
-5. **Smaller items:** the GitLab adapter has never run on GitLab.com (only a simulated API); the image's accepted `mcp`
-   finding ends 31 Jan 2027 (`change-intel/.trivyignore.yaml`); delete the unsigned image `sha-d665a677f9e5`; close the
-   superseded draft PR #101 and the stale handover PR #102; a lighter image without Semgrep for the jobs that do not need it
-   (an option from the 12 Dec image review, only if pull times matter).
+   Dec, 14.4 enforcement, step 21), Ahmed Ibrahim (5.2, the holdout `not_needed_tests` labels, the 13.2 and holdout3 / holdout4
+   labels, the 14.1 tool profiles, 17.1 / 17.5 labels, the QA labels of `qa_dev`, `qa_holdout`, `qa_holdout2`).
+5. **Smaller items:** the image's accepted `mcp` finding ends 31 Jan 2027 (`change-intel/.trivyignore.yaml`); delete the unsigned
+   image `sha-d665a677f9e5`; close the superseded draft PR #101 and the stale handover PR #102; delete the demo's `sim/*`
+   branches when nobody needs them.
 
 ## 9. How we work
 
