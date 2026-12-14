@@ -394,6 +394,39 @@ sealed scoring. Budget: $0 of model money (deterministic: one scoring run per fr
 idea: a checkout change with no security risk that is `required` for QA, and a security hardening change that is `none`
 for QA, from PRs outside every benchmark set.
 
+## Step 20: The AI model in manual QA, and a fresh sealed QA set (proposed 14 Dec by plan change, at Ahmed Tamer's request; about $0.5)
+
+**Status:** proposed 14 Dec; needs the team's agreement before any of it starts (rule 7).
+
+Why. Step 19 built manual QA hotspots from rules only. On the sealed `qa_holdout` (19.6, 35 cases) they met only the two
+false-alarm targets: `required` recall 50.0% (3/6), precision 60.0% (3/5), macro F1 0.555, the right file among the first
+three hotspots 42.1%; most misses are `consider` changes the rules call `none` (8 of 13). The labelling rule asks for the
+**consequence for users**, which keyword evidence rarely shows: small visible UI changes without markup in the diff, an error
+message that stops showing, a dependency bump that changes behaviour. The same happened to the security rules in November
+(75% recall on dev, 39% on the first holdout) and the model closed that gap. An exploratory model QA review, off by default
+(`agent.qa_model`, `src/change_intel/qa_model.py`, `Plan step: none`), already lifted `qa_dev` macro F1 0.661 -> 0.71 and file
+hit@3 53.6 -> 75-79% (3 passes, default pair, $0.14), but it may raise a change only to `consider`, so `required` recall
+stayed at 66.7%, and no sealed QA set is left to measure it.
+
+**Rules kept from step 19:** the labelling guide (19.1) unchanged; QA advice changes no risk, test, review or gate result; the
+model only adds to the rules' triage (level = the higher of the two, hotspots joined); every model hotspot must quote a
+changed line of a changed file or it is dropped; the security prompt, verdict and measures are unchanged (a separate
+question). Tune on `qa_dev` only; 3 passes for any decision (1 pass only for marked exploratory tries); the new sealed set is
+scored once. **Blindness:** the session that tunes the rules and the model prompt (this one) never labels or opens a QA case
+of the new sealed set; a separate session selects and labels it, a second labeller labels it again, disagreements are
+settled before any engine run by someone other than the tuning session.
+
+| Step | What | Target | Depends on | Owner |
+|---|---|---|---|---|
+| 20.1 | **Fresh sealed QA set `qa_holdout2`:** about 40 ordinary feature and bug-fix PRs from projects used nowhere else (not in any benchmark split, the live suite or `qa_dev` / `qa_holdout`), by a selection rule fixed and committed first, as 19.2; labelled blind with the 19.1 guide by a separate session; second labels and disagreements settled before any engine run; agreement (weighted kappa) reported | set frozen and validated by `validate_qa.py` | step agreed | separate labelling session + Ahmed Ibrahim |
+| 20.2 | **Model may name `required`:** the model raises the QA level to `required` only when every model of the pair says `required` and each quotes a changed line for an R1-R6 rule; `consider` as today (every model agrees); the prompt states the guide's conventions (behaviour over file names, materiality, "when unsure, the lower level") and asks for the user-visible consequence first. Unit tests for the merge (adds only, agreement, quote check) | tests pass; security measures on dev exactly unchanged | 20 agreed | Ahmed Tamer |
+| 20.3 | **Tune on `qa_dev`** (rules + model, default pair, 3 passes) | the 19.5 targets: `required` recall >= 85%, precision >= 75%, `required` on `none` <= 10%, any level on `none` <= 15%, macro F1 >= 0.70, file hit@3 >= 85%; report the change against rules only (19.5) and the exploratory review | 20.2 | Ahmed Tamer |
+| 20.4 | **Default:** if 20.3 beats rules only on macro F1 and file hit@3 without worse `required` on `none`, `agent.qa_model` is on by default (one extra question per change, about $0.001 with the pair); otherwise it stays off and the PR comment keeps the rules' triage | team decision on 20.3's report | 20.3 | team |
+| 20.5 | **Score `qa_holdout2` once** with frozen code and the 20.4 default, 3 passes; report counts next to percentages and the 3x3 confusion matrix, rules only alongside | 19.5's targets, reported whatever they show | 20.1, 20.4 | Ahmed Ibrahim |
+
+Budget: 20.3 about 6 runs of 3 passes at about $0.05 each; 20.5 3 passes on about 40 cases; about $0.5 in all (key: about
+$3.30 left on 14 Dec). Step 19's results stay as recorded; `qa_holdout` is used and never scored again.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
