@@ -958,6 +958,8 @@ GitLab stays advisory (`--advisory` to decide and the gate) until a child pipeli
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d`, signed; pinned in the examples, docs and demo README. Client job
 selection enforced (14.4; GitLab advisory) and the Manual QA section in the PR comment (step 19).
 
+**Plan step 19.6, `qa_holdout` scored once (14 Dec, rules only, $0):** 35 cases (6 required, 13 consider, 16 none): required recall 50.0% (3/6), precision 60.0% (3/5), required on none 6.2%, any level on none 12.5%, macro F1 0.555, file hit@3 42.1%; targets met only for the two false-alarm measures (`qa_dev`: 66.7 / 80.0 / 0.0 / 18.8 / 0.661 / 53.6). Most misses are `consider` changes the rules call none. No sealed QA set is left.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
