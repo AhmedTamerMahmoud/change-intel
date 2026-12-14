@@ -107,10 +107,11 @@ class AgentSettings:
     # at medium or above, ask each model one narrow question: who reaches the changed code, past which check. Any
     # answer "high" raises the risk to high (the guard only raises). Never asked below medium (no new false alarms).
     borderline_question: bool = False
-    # Exploratory: one extra model question that may only ADD to the rules' manual QA triage (plan step 19, after
-    # 19.5). Off: changes nothing until measured.
+    # One extra model question that may only ADD to the rules' manual QA triage (plan step 20). Off until the team's
+    # 20.4 decision.
     qa_model: bool = False
-    qa_model_max_level: str = "consider"   # highest QA level the models may raise to (all must agree)
+    qa_model_max_level: str = "consider"   # highest QA level the models may raise to (all must agree). Plan step 20.3:
+                                           # "required" from the models was right 39% of the time on qa_dev
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     # Direct mode, large models: the enclosing function of each changed block (NEW version) and the file's imports,
