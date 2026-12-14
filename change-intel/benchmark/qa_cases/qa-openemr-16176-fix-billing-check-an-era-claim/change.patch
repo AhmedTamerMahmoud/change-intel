@@ -1,0 +1,410 @@
+diff --git a/src/Billing/EraAutoPost/ClaimRecord.php b/src/Billing/EraAutoPost/ClaimRecord.php
+index e8d82a85..e68846b5 100644
+--- a/src/Billing/EraAutoPost/ClaimRecord.php
++++ b/src/Billing/EraAutoPost/ClaimRecord.php
+@@ -80,6 +80,7 @@ final readonly class ClaimRecord
+         return match ($issue) {
+             ClaimIssue::ClaimNotFound => 'claim_not_found',
+             ClaimIssue::ClaimIdAmbiguous => 'claim_id_ambiguous',
++            ClaimIssue::LineControlMismatch => 'line_control_mismatch',
+             ClaimIssue::AlreadyPosted => 'already_posted',
+             ClaimIssue::Denied => 'denied',
+             ClaimIssue::Reversal => 'reversal',
+diff --git a/src/Billing/EraAutoPost/EngineCheckPoster.php b/src/Billing/EraAutoPost/EngineCheckPoster.php
+index 81260b24..b17e1140 100644
+--- a/src/Billing/EraAutoPost/EngineCheckPoster.php
++++ b/src/Billing/EraAutoPost/EngineCheckPoster.php
+@@ -16,6 +16,7 @@ namespace OpenEMR\Billing\EraAutoPost;
+ 
+ use OpenEMR\Billing\EraCheckPosting;
+ use OpenEMR\Billing\EraPosting\ClaimPosting;
++use OpenEMR\Billing\EraPosting\LineControlNumbers;
+ use OpenEMR\Billing\EraPosting\PostingLock;
+ use OpenEMR\Billing\EraReversal;
+ use OpenEMR\Billing\SLEOB;
+@@ -51,6 +52,10 @@ final readonly class EngineCheckPoster implements CheckPoster
+             if (!is_numeric($pid) || (int) $pid <= 0 || !is_numeric($encounter) || (int) $encounter <= 0) {
+                 continue;
+             }
++            // A claim whose lines are another patient's says nothing about this check's payer.
++            if (LineControlNumbers::nameAnotherClaim($claim->lineControlNumbers(), (int) $pid, (int) $encounter)) {
++                continue;
++            }
+             $serviceDate = ClaimPosting::parseDate($claim->serviceDate);
+             if ($serviceDate === '') {
+                 $encounterDate = QueryUtils::fetchSingleValue(
+diff --git a/src/Billing/EraPosting/ClaimIssue.php b/src/Billing/EraPosting/ClaimIssue.php
+index 2d3acbf6..38c581a6 100644
+--- a/src/Billing/EraPosting/ClaimIssue.php
++++ b/src/Billing/EraPosting/ClaimIssue.php
+@@ -20,6 +20,8 @@ enum ClaimIssue
+     case ClaimNotFound;
+     /** The claim id came back without its separator and fits more than one patient. With ClaimNotFound. */
+     case ClaimIdAmbiguous;
++    /** The line control numbers the payer returned are charges of another patient or encounter. Nothing posted. */
++    case LineControlMismatch;
+     /** This check already posted to the claim in an earlier run. Nothing posted. */
+     case AlreadyPosted;
+     /** Claim status 4. The denial is recorded on the claim; nothing posted. */
+diff --git a/src/Billing/EraPosting/ClaimPosting.php b/src/Billing/EraPosting/ClaimPosting.php
+index 06654ee9..17cc6b69 100644
+--- a/src/Billing/EraPosting/ClaimPosting.php
++++ b/src/Billing/EraPosting/ClaimPosting.php
+@@ -119,6 +119,19 @@ final class ClaimPosting
+                 $this->issue(ClaimIssue::ClaimIdAmbiguous);
+             }
+         }
++        // The claim id names one patient and encounter; the line control numbers the payer
++        // returned (the billing.id of each line) must not name another.
++        $lineControlMismatch = !$inverror
++            && LineControlNumbers::nameAnotherClaim($claim->lineControlNumbers(), $pid, $encounter);
++        if ($lineControlMismatch) {
++            $inverror = true;
++            $this->issue(ClaimIssue::LineControlMismatch);
++            $invnumber = $claim->ourClaimId;
++            $pid = 0;
++            $encounter = 0;
++            $codes = [];
++            $encounterRow = [];
++        }
+ 
+         // The level the payer processed the claim at.
+         $csc = $claim->claimStatusCode;
+@@ -142,7 +155,9 @@ final class ClaimPosting
+ 
+         $this->message(ReportStyle::Info, "Claim status $csc: " . (BillingUtilities::CLAIM_STATUS_CODES_CLP02[$csc] ?? ''));
+ 
+-        if ($inverror && $ambiguousClaimId === true) {
++        if ($lineControlMismatch) {
++            $this->message(ReportStyle::Error, "The following claim's line control numbers belong to another patient or visit; it was not posted");
++        } elseif ($inverror && $ambiguousClaimId === true) {
+             $this->message(ReportStyle::Error, "The following claim's ID has no separator and fits more than one patient; it was not posted");
+         } elseif ($inverror) {
+             $this->message(ReportStyle::Error, "The following claim is not in our database");
+diff --git a/src/Billing/EraPosting/LineControlNumbers.php b/src/Billing/EraPosting/LineControlNumbers.php
+new file mode 100644
+index 00000000..184387ce
+--- /dev/null
++++ b/src/Billing/EraPosting/LineControlNumbers.php
+@@ -0,0 +1,63 @@
++<?php
++
++/**
++ * The line item control numbers a payer returned for a claim (REF*6R): the billing.id of
++ * each line as the 837 sent it. They say which patient and encounter the payer answered,
++ * apart from the claim id.
++ *
++ * @package   OpenEMR
++ * @link      https://www.open-emr.org
++ * @author    Stephen Waite <stephen.waite@cmsvt.com>
++ * @copyright Copyright (c) 2026 Stephen Waite <stephen.waite@cmsvt.com>
++ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
++ */
++
++declare(strict_types=1);
++
++namespace OpenEMR\Billing\EraPosting;
++
++use OpenEMR\Common\Database\QueryUtils;
++
++final class LineControlNumbers
++{
++    /** LX01, the 837's line counter, is at most three digits. */
++    private const HIGHEST_LINE_COUNTER = 999;
++
++    /**
++     * Whether any of the numbers is a charge of another patient or encounter than the one
++     * the claim id named. Numbers that are not charges here decide nothing: a payer may
++     * return its own. Neither do the numbers 1 to 999: for a claim sent without line control
++     * numbers (before OpenEMR sent them, or on paper) a payer may return the claim's line
++     * counter, LX01, which runs from 1 and is some early patient's billing.id.
++     *
++     * @param list<string> $lineControlNumbers
++     */
++    public static function nameAnotherClaim(array $lineControlNumbers, int $pid, int $encounter): bool
++    {
++        $ids = [];
++        foreach ($lineControlNumbers as $number) {
++            if (ctype_digit($number) && (int) $number > self::HIGHEST_LINE_COUNTER) {
++                $ids[(int) $number] = true;
++            }
++        }
++        $ids = array_keys($ids);
++        if ($ids === []) {
++            return false;
++        }
++        $rows = QueryUtils::fetchRecords(
++            'SELECT DISTINCT pid, encounter FROM billing WHERE id IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')',
++            $ids
++        );
++        foreach ($rows as $row) {
++            $rowPid = $row['pid'] ?? null;
++            $rowEncounter = $row['encounter'] ?? null;
++            if (!is_numeric($rowPid) || !is_numeric($rowEncounter)) {
++                continue;
++            }
++            if ((int) $rowPid !== $pid || (int) $rowEncounter !== $encounter) {
++                return true;
++            }
++        }
++        return false;
++    }
++}
+diff --git a/templates/billing/era_worklist.html.twig b/templates/billing/era_worklist.html.twig
+index c636522a..e592843d 100644
+--- a/templates/billing/era_worklist.html.twig
++++ b/templates/billing/era_worklist.html.twig
+@@ -18,6 +18,7 @@
+ {% macro reason(code) %}
+     {%- if code == 'claim_not_found' -%}{{ 'Claim not found'|xlt }}
+     {%- elseif code == 'claim_id_ambiguous' -%}{{ 'Claim ID fits more than one patient'|xlt }}
++    {%- elseif code == 'line_control_mismatch' -%}{{ 'Line control numbers belong to another claim'|xlt }}
+     {%- elseif code == 'already_posted' -%}{{ 'Already posted from this check'|xlt }}
+     {%- elseif code == 'denied' -%}{{ 'Denied'|xlt }}
+     {%- elseif code == 'reversal' -%}{{ 'Reversal'|xlt }}
+diff --git a/tests/Tests/Isolated/Billing/EraAutoPost/ClaimRecordTest.php b/tests/Tests/Isolated/Billing/EraAutoPost/ClaimRecordTest.php
+index a233bc24..763aaed4 100644
+--- a/tests/Tests/Isolated/Billing/EraAutoPost/ClaimRecordTest.php
++++ b/tests/Tests/Isolated/Billing/EraAutoPost/ClaimRecordTest.php
+@@ -48,6 +48,7 @@ class ClaimRecordTest extends TestCase
+             'nothing wrong' => [[], ClaimOutcome::Posted, []],
+             'posted before' => [[ClaimIssue::AlreadyPosted], ClaimOutcome::Skipped, ['already_posted']],
+             'not found' => [[ClaimIssue::ClaimNotFound], ClaimOutcome::Review, ['claim_not_found']],
++            'lines of another claim' => [[ClaimIssue::LineControlMismatch], ClaimOutcome::Review, ['line_control_mismatch']],
+             'ambiguous id' => [[ClaimIssue::ClaimNotFound, ClaimIssue::ClaimIdAmbiguous], ClaimOutcome::Review, ['claim_not_found', 'claim_id_ambiguous']],
+             'denied' => [[ClaimIssue::Denied], ClaimOutcome::Review, ['denied']],
+             'reversal' => [[ClaimIssue::Reversal], ClaimOutcome::Review, ['reversal']],
+diff --git a/tests/Tests/Isolated/Billing/EraWorklist/WorklistFilterTest.php b/tests/Tests/Isolated/Billing/EraWorklist/WorklistFilterTest.php
+index ef605db5..25ce966d 100644
+--- a/tests/Tests/Isolated/Billing/EraWorklist/WorklistFilterTest.php
++++ b/tests/Tests/Isolated/Billing/EraWorklist/WorklistFilterTest.php
+@@ -121,7 +121,7 @@ final class WorklistFilterTest extends TestCase
+     public function offersEveryReasonAClaimIsLeftForReviewFor(): void
+     {
+         self::assertSame(
+-            ['claim_not_found', 'claim_id_ambiguous', 'denied', 'reversal', 'charge_mismatch', 'code_not_on_invoice', 'unpaid_adjustment', 'lines_pended'],
++            ['claim_not_found', 'claim_id_ambiguous', 'line_control_mismatch', 'denied', 'reversal', 'charge_mismatch', 'code_not_on_invoice', 'unpaid_adjustment', 'lines_pended'],
+             WorklistFilter::reviewReasons()
+         );
+         foreach (WorklistFilter::reviewReasons() as $reason) {
+diff --git a/tests/Tests/Isolated/Common/Twig/fixtures/render/era-worklist-review-empty.html b/tests/Tests/Isolated/Common/Twig/fixtures/render/era-worklist-review-empty.html
+index 65b3d2c2..7dda0278 100644
+--- a/tests/Tests/Isolated/Common/Twig/fixtures/render/era-worklist-review-empty.html
++++ b/tests/Tests/Isolated/Common/Twig/fixtures/render/era-worklist-review-empty.html
+@@ -55,6 +55,7 @@
+                     <option value="">All</option>
+                                             <option value="claim_not_found">Claim not found</option>
+                                             <option value="claim_id_ambiguous">Claim ID fits more than one patient</option>
++                                            <option value="line_control_mismatch">Line control numbers belong to another claim</option>
+                                             <option value="denied">Denied</option>
+                                             <option value="reversal">Reversal</option>
+                                             <option value="charge_mismatch">Charge does not match the invoice</option>
+diff --git a/tests/Tests/Isolated/Common/Twig/fixtures/render/era-worklist-review.html b/tests/Tests/Isolated/Common/Twig/fixtures/render/era-worklist-review.html
+index 184cc766..a5482e4c 100644
+--- a/tests/Tests/Isolated/Common/Twig/fixtures/render/era-worklist-review.html
++++ b/tests/Tests/Isolated/Common/Twig/fixtures/render/era-worklist-review.html
+@@ -55,6 +55,7 @@
+                     <option value="">All</option>
+                                             <option value="claim_not_found">Claim not found</option>
+                                             <option value="claim_id_ambiguous">Claim ID fits more than one patient</option>
++                                            <option value="line_control_mismatch">Line control numbers belong to another claim</option>
+                                             <option value="denied" selected>Denied</option>
+                                             <option value="reversal">Reversal</option>
+                                             <option value="charge_mismatch">Charge does not match the invoice</option>
+diff --git a/tests/Tests/Isolated/Controllers/Interface/Billing/EraWorklistControllerTest.php b/tests/Tests/Isolated/Controllers/Interface/Billing/EraWorklistControllerTest.php
+index d2173051..0a8e7a9d 100644
+--- a/tests/Tests/Isolated/Controllers/Interface/Billing/EraWorklistControllerTest.php
++++ b/tests/Tests/Isolated/Controllers/Interface/Billing/EraWorklistControllerTest.php
+@@ -82,7 +82,7 @@ final class EraWorklistControllerTest extends TestCase
+ 
+         $response = $this->controller->show(Request::create('/interface/billing/era_worklist.php'));
+ 
+-        self::assertSame('review|0/0/500|view=review|4,2|ACME HEALTH,OTHER PLAN|8|2026-11-27|token|', $response->getContent());
++        self::assertSame('review|0/0/500|view=review|4,2|ACME HEALTH,OTHER PLAN|9|2026-11-27|token|', $response->getContent());
+         self::assertSame('text/html; charset=utf-8', $response->headers->get('Content-Type'));
+     }
+ 
+diff --git a/tests/Tests/Services/Billing/EraPosting/ClaimPostingTest.php b/tests/Tests/Services/Billing/EraPosting/ClaimPostingTest.php
+index 53bf758e..c2501329 100644
+--- a/tests/Tests/Services/Billing/EraPosting/ClaimPostingTest.php
++++ b/tests/Tests/Services/Billing/EraPosting/ClaimPostingTest.php
+@@ -38,6 +38,9 @@ class ClaimPostingTest extends TestCase
+     private const ENC = 99990141;
+     private const PRIMARY = '99990341';
+     private const SECONDARY = '99990342';
++    /** Another patient, whose charge a payer's line control number can name. */
++    private const OTHER_PID = 99990047;
++    private const OTHER_CHARGE = 999900470;
+     private const DOS = '2026-09-15';
+     private const CHECK = 'POSTCHK1';
+     private const CHECK_DATE = '20261020';
+@@ -182,6 +185,52 @@ class ClaimPostingTest extends TestCase
+         $this->assertNotContains('Error: The following claim is not in our database', $this->report($result));
+     }
+ 
++    public function testLineControlNumbersOfAnotherPatientsChargePostNothing(): void
++    {
++        // The claim id names this test's claim; the payer's REF*6R is a charge of another patient.
++        QueryUtils::sqlStatementThrowException(
++            "INSERT INTO billing (id, date, code_type, code, pid, provider_id, user, groupname, authorized, "
++            . "encounter, code_text, billed, activity, fee, units, modifier) "
++            . "VALUES (?, '2026-09-15 00:00:00', 'CPT4', '99213', ?, 1, 1, 'Default', 1, 7, 'test', 1, 1, 100.00, 1, '')",
++            [self::OTHER_CHARGE, self::OTHER_PID]
++        );
++        $line = new ServiceLine('99213', '', 100.00, 70.0, 80.0, null, [new Adjustment('CO', '45', 30.00)], (string) self::OTHER_CHARGE);
++
++        // Paid as primary and as secondary, denied, and reversed: no status writes for the claim.
++        foreach (['1', '2', '4', '22'] as $status) {
++            $result = $this->post($this->claim([$line], status: $status));
++
++            $this->assertContains(ClaimIssue::LineControlMismatch, $result->issues, 'status ' . $status);
++            $this->assertNotContains(ClaimIssue::ClaimNotFound, $result->issues);
++            $this->assertSame(0, $result->pid);
++            $this->assertSame([], $this->activity());
++            $this->assertSame('0', self::text($this->row('SELECT COUNT(*) AS n FROM claims WHERE patient_id = ? AND encounter_id = ?')[0] ?? null));
++            $this->assertSame(0, $this->closedLevel(), 'the insurance level is left as it was');
++            $this->assertContains(
++                "Error: The following claim's line control numbers belong to another patient or visit; it was not posted",
++                $this->report($result)
++            );
++        }
++    }
++
++    public function testLineControlNumbersOfTheClaimsOwnChargesPost(): void
++    {
++        // Above 999, so the number counts (a low one is taken for the claim's line counter).
++        $own = self::OTHER_CHARGE + 1;
++        QueryUtils::sqlStatementThrowException('UPDATE billing SET id = ? WHERE pid = ? AND encounter = ?', [$own, self::PID, self::ENC]);
++        $line = new ServiceLine('99213', '', 100.00, 70.0, 80.0, null, [
++            new Adjustment('PR', '2', 10.00),
++            new Adjustment('CO', '45', 20.00),
++        ], (string) $own);
++
++        // A number that is no charge here (the payer's own) decides nothing.
++        $result = $this->post($this->claim([$line, new ServiceLine('99213', '', 0.0, 0.0, null, null, [], '999999999999')]));
++
++        $this->assertNotContains(ClaimIssue::LineControlMismatch, $result->issues);
++        $this->assertSame(self::PID, $result->pid);
++        $this->assertSame(70.0, $result->paymentsPosted);
++    }
++
+     public function testADenialIsRecordedOnTheClaimAndNotPosted(): void
+     {
+         $line = new ServiceLine('99213', '', 100.00, 0.0, null, null, [new Adjustment('CO', '204', 100.00)]);
+@@ -518,6 +567,7 @@ class ClaimPostingTest extends TestCase
+         QueryUtils::sqlStatementThrowException("DELETE FROM ar_session WHERE reference = ?", ['ePay - ' . self::CHECK]);
+         QueryUtils::sqlStatementThrowException('DELETE FROM claims WHERE patient_id = ?', [self::PID]);
+         QueryUtils::sqlStatementThrowException('DELETE FROM billing WHERE pid = ?', [self::PID]);
++        QueryUtils::sqlStatementThrowException('DELETE FROM billing WHERE pid = ?', [self::OTHER_PID]);
+         QueryUtils::sqlStatementThrowException('DELETE FROM insurance_data WHERE pid = ?', [self::PID]);
+         QueryUtils::sqlStatementThrowException('DELETE FROM form_encounter WHERE pid = ?', [self::PID]);
+         QueryUtils::sqlStatementThrowException('DELETE FROM patient_data WHERE pid = ?', [self::PID]);
+diff --git a/tests/Tests/Services/Billing/EraPosting/LineControlNumbersTest.php b/tests/Tests/Services/Billing/EraPosting/LineControlNumbersTest.php
+new file mode 100644
+index 00000000..3fe34bcd
+--- /dev/null
++++ b/tests/Tests/Services/Billing/EraPosting/LineControlNumbersTest.php
+@@ -0,0 +1,103 @@
++<?php
++
++/**
++ * Database tests for LineControlNumbers: whether the REF*6R numbers a payer returned
++ * are charges of the claim its claim id named.
++ *
++ * @package   OpenEMR
++ * @link      https://www.open-emr.org
++ * @author    Stephen Waite <stephen.waite@cmsvt.com>
++ * @copyright Copyright (c) 2026 Stephen Waite <stephen.waite@cmsvt.com>
++ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
++ */
++
++declare(strict_types=1);
++
++namespace OpenEMR\Tests\Services\Billing\EraPosting;
++
++use OpenEMR\Billing\EraPosting\LineControlNumbers;
++use OpenEMR\Common\Database\QueryUtils;
++use PHPUnit\Framework\TestCase;
++
++class LineControlNumbersTest extends TestCase
++{
++    private const PID = 99990051;
++    private const ENC = 99990151;
++    private const OTHER_PID = 99990052;
++    private const FIRST_CHARGE = 999900510;
++
++    private int $charges = 0;
++
++    protected function setUp(): void
++    {
++        $this->cleanUp();
++    }
++
++    protected function tearDown(): void
++    {
++        $this->cleanUp();
++    }
++
++    public function testTheClaimsOwnChargesNameNoOtherClaim(): void
++    {
++        $first = $this->addCharge(self::PID, self::ENC, true);
++        // A line taken off the fee sheet after billing keeps its id.
++        $removed = $this->addCharge(self::PID, self::ENC, false);
++
++        $this->assertFalse(LineControlNumbers::nameAnotherClaim([(string) $first, (string) $removed, (string) $first], self::PID, self::ENC));
++    }
++
++    public function testAChargeOfAnotherPatientOrEncounterNamesAnotherClaim(): void
++    {
++        $own = $this->addCharge(self::PID, self::ENC, true);
++        $otherPatient = $this->addCharge(self::OTHER_PID, self::ENC, true);
++        $otherEncounter = $this->addCharge(self::PID, self::ENC + 1, true);
++
++        $this->assertTrue(LineControlNumbers::nameAnotherClaim([(string) $otherPatient], self::PID, self::ENC));
++        $this->assertTrue(LineControlNumbers::nameAnotherClaim([(string) $own, (string) $otherEncounter], self::PID, self::ENC));
++    }
++
++    public function testANumberFromOneTo999IsTakenForTheLineCounterAndDecidesNothing(): void
++    {
++        // Another patient's charge with a three-digit id: the one this site has, or one made for the test.
++        $low = QueryUtils::fetchSingleValue(
++            'SELECT id FROM billing WHERE id BETWEEN 1 AND 999 AND pid != ? ORDER BY id LIMIT 1',
++            'id',
++            [self::PID]
++        );
++        if (!is_numeric($low)) {
++            $low = $this->addCharge(self::OTHER_PID, self::ENC, true, 999);
++        }
++
++        $this->assertFalse(LineControlNumbers::nameAnotherClaim([(string) $low, '1', '2', '0999'], self::PID, self::ENC));
++
++        $high = $this->addCharge(self::OTHER_PID, self::ENC, true, 1000 + self::FIRST_CHARGE);
++        $this->assertTrue(LineControlNumbers::nameAnotherClaim([(string) $low, (string) $high], self::PID, self::ENC));
++    }
++
++    public function testNumbersThatAreNotChargesDecideNothing(): void
++    {
++        $this->assertFalse(LineControlNumbers::nameAnotherClaim([], self::PID, self::ENC));
++        $this->assertFalse(LineControlNumbers::nameAnotherClaim(['', 'A1B2', '12.5', '999999999999'], self::PID, self::ENC));
++    }
++
++    /**
++     * @param ?int $id billing.id; by default one above 999, as only those count
++     */
++    private function addCharge(int $pid, int $encounter, bool $active, ?int $id = null): int
++    {
++        $id ??= self::FIRST_CHARGE + $this->charges++;
++        QueryUtils::sqlStatementThrowException(
++            "INSERT INTO billing (id, date, code_type, code, pid, provider_id, user, groupname, authorized, "
++            . "encounter, code_text, billed, activity, fee, units, modifier) "
++            . "VALUES (?, '2026-09-15 00:00:00', 'CPT4', '99213', ?, 1, 1, 'Default', 1, ?, 'test', 1, ?, 100.00, 1, '')",
++            [$id, $pid, $encounter, $active ? 1 : 0]
++        );
++        return $id;
++    }
++
++    private function cleanUp(): void
++    {
++        QueryUtils::sqlStatementThrowException('DELETE FROM billing WHERE pid IN (?, ?)', [self::PID, self::OTHER_PID]);
++    }
++}

@@ -20,7 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchlib import parse_patch  # noqa: E402
 
 QA_DIR = Path(__file__).resolve().parent / "qa_cases"
-QA_SPLITS = ("qa_dev", "qa_holdout")
+QA_SPLITS = ("qa_dev", "qa_holdout", "qa_holdout2")
+SEALED_SPLITS = ("qa_holdout", "qa_holdout2")   # labelled twice; scored once (19.6 / 20.5)
 QA_LEVELS = ("none", "consider", "required")
 QA_RULES = {"required": ("R1", "R2", "R3", "R4", "R5", "R6"), "consider": ("C1", "C2", "C3", "C4", "C5", "C6")}
 LABEL_KEYS = {"level", "rules", "files", "journeys", "must_check", "note", "labelled_by"}
@@ -108,8 +109,8 @@ def validate_case(d: Path) -> tuple[list[str], dict]:
     else:
         errors += label_errors(name, labels["qa"], patch_files)
     if "qa_second" in labels:
-        if data.get("split") != "qa_holdout":
-            errors.append(f"{name}: [labels.qa_second] is for qa_holdout cases")
+        if data.get("split") not in SEALED_SPLITS:
+            errors.append(f"{name}: [labels.qa_second] is for sealed cases ({', '.join(SEALED_SPLITS)})")
         errors += label_errors(name, labels["qa_second"], patch_files, "qa_second")
     unknown_labels = sorted(set(labels) - {"qa", "qa_second"})
     if unknown_labels:

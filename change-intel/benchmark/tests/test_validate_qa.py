@@ -59,7 +59,21 @@ def test_second_label_only_on_the_sealed_split(tmp_path):
     second = 'level = "none"\nlabelled_by = "ahmed-ibrahim"\n'
     case(tmp_path, "qa-shop-a", second=second)
     errors, _ = validate_qa.validate_all(tmp_path)
-    assert any("for qa_holdout cases" in e for e in errors)
+    assert any("is for sealed cases" in e for e in errors)
+
+
+def test_second_label_on_qa_holdout2(tmp_path):
+    second = 'level = "required"\nrules = ["R3"]\nfiles = ["src/checkout.py"]\nlabelled_by = "second-session"\n'
+    case(tmp_path, "qa-shop-a", split="qa_holdout2", second=second)
+    errors, infos = validate_qa.validate_all(tmp_path)
+    assert errors == [] and infos[0]["second"] == "required"
+
+
+def test_a_project_in_qa_holdout_and_qa_holdout2_is_an_error(tmp_path):
+    case(tmp_path, "qa-shop-a", split="qa_holdout")
+    case(tmp_path, "qa-shop-b", split="qa_holdout2")
+    errors, _ = validate_qa.validate_all(tmp_path)
+    assert any("more than one split" in e for e in errors)
 
 
 def test_counts_never_name_a_case(tmp_path, capsys):

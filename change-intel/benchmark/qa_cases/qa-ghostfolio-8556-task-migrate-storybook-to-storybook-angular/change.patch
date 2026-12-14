@@ -1,0 +1,508 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 2455e08..8ab35ee 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ 
+ ### Changed
+ 
++- Migrated _Storybook_ from `@storybook/angular` to `@storybook/angular-vite` and removed `@angular-devkit/build-angular`
+ - Hardened the validation of the request body in the endpoint to test the scraper configuration
+ - Improved the language localization for French (`fr`)
+ - Upgraded `@trivago/prettier-plugin-sort-imports` from version `6.0.2` to `6.0.3`
+diff --git a/libs/ui/.storybook/main.mjs b/libs/ui/.storybook/main.mjs
+index 7242240..1016c08 100644
+--- a/libs/ui/.storybook/main.mjs
++++ b/libs/ui/.storybook/main.mjs
+@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
+ 
+ const require = createRequire(import.meta.url);
+ 
+-/** @type {import('@storybook/angular').StorybookConfig} */
++/** @type {import('@storybook/angular-vite').StorybookConfig} */
+ const config = {
+   addons: [
+     getAbsolutePath('@storybook/addon-docs'),
+@@ -13,8 +13,11 @@ const config = {
+     disableTelemetry: true
+   },
+   framework: {
+-    name: getAbsolutePath('@storybook/angular'),
+-    options: {}
++    name: getAbsolutePath('@storybook/angular-vite'),
++    options: {
++      compodoc: false,
++      inlineStylesExtension: 'scss'
++    }
+   },
+   staticDirs: [
+     {
+@@ -22,15 +25,21 @@ const config = {
+       to: '/assets'
+     }
+   ],
+-  stories: ['../**/*.stories.@(js|jsx|ts|tsx|mdx)']
++  stories: ['../**/*.stories.@(js|jsx|ts|tsx|mdx)'],
++  viteFinal: (viteConfig) => {
++    return {
++      ...viteConfig,
++      resolve: {
++        ...viteConfig.resolve,
++        // Needed by the dev server to resolve the paths of tsconfig.base.json
++        tsconfigPaths: true
++      }
++    };
++  }
+ };
+ 
+ export default config;
+ 
+-// To customize your webpack configuration you can use the webpackFinal field.
+-// Check https://storybook.js.org/docs/react/builders/webpack#extending-storybooks-webpack-config
+-// and https://nx.dev/packages/storybook/documents/custom-builder-configs
+-
+ function getAbsolutePath(value) {
+   return dirname(require.resolve(join(value, 'package.json')));
+ }
+diff --git a/libs/ui/project.json b/libs/ui/project.json
+index a07afd8..83583a1 100644
+--- a/libs/ui/project.json
++++ b/libs/ui/project.json
+@@ -26,12 +26,15 @@
+       }
+     },
+     "storybook": {
+-      "executor": "@storybook/angular:start-storybook",
++      "executor": "@storybook/angular-vite:start-storybook",
+       "options": {
+-        "browserTarget": "ui:build-storybook",
+-        "compodoc": false,
+         "configDir": "libs/ui/.storybook",
+-        "port": 4400
++        "port": 4400,
++        "styles": [
++          "../../apps/client/src/assets/fonts/inter.css",
++          "../../apps/client/src/styles/theme.scss",
++          "../../apps/client/src/styles.scss"
++        ]
+       },
+       "configurations": {
+         "ci": {
+@@ -40,17 +43,16 @@
+       }
+     },
+     "build-storybook": {
+-      "executor": "@storybook/angular:build-storybook",
++      "dependsOn": ["typecheck-storybook"],
++      "executor": "@storybook/angular-vite:build-storybook",
+       "outputs": ["{options.outputDir}"],
+       "options": {
+-        "browserTarget": "ui:build-storybook",
+-        "compodoc": false,
+         "configDir": "libs/ui/.storybook",
+         "outputDir": "dist/apps/client/development/storybook",
+         "styles": [
+-          "apps/client/src/assets/fonts/inter.css",
+-          "apps/client/src/styles/theme.scss",
+-          "apps/client/src/styles.scss"
++          "../../apps/client/src/assets/fonts/inter.css",
++          "../../apps/client/src/styles/theme.scss",
++          "../../apps/client/src/styles.scss"
+         ]
+       },
+       "configurations": {
+@@ -70,6 +72,12 @@
+           "buildTarget": "ui:build-storybook:ci"
+         }
+       }
++    },
++    "typecheck-storybook": {
++      "executor": "nx:run-commands",
++      "options": {
++        "command": "tsc --noEmit --project libs/ui/.storybook/tsconfig.json"
++      }
+     }
+   }
+ }
+diff --git a/libs/ui/src/lib/access-level-icon/access-level-icon.component.stories.ts b/libs/ui/src/lib/access-level-icon/access-level-icon.component.stories.ts
+index f62c320..44b6262 100644
+--- a/libs/ui/src/lib/access-level-icon/access-level-icon.component.stories.ts
++++ b/libs/ui/src/lib/access-level-icon/access-level-icon.component.stories.ts
+@@ -1,5 +1,5 @@
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfAccessLevelIconComponent } from './access-level-icon.component';
+ 
+diff --git a/libs/ui/src/lib/account-selector/account-selector.component.stories.ts b/libs/ui/src/lib/account-selector/account-selector.component.stories.ts
+index 619754b..3533ed8 100644
+--- a/libs/ui/src/lib/account-selector/account-selector.component.stories.ts
++++ b/libs/ui/src/lib/account-selector/account-selector.component.stories.ts
+@@ -8,7 +8,7 @@ import {
+   Meta,
+   moduleMetadata,
+   StoryObj
+-} from '@storybook/angular';
++} from '@storybook/angular-vite';
+ 
+ import { EntityLogoImageSourceService } from '../entity-logo/entity-logo-image-source.service';
+ import { EntityLogoImageSourceServiceMock } from '../mocks/entity-logo-image-source.service.mock';
+diff --git a/libs/ui/src/lib/accounts-table/accounts-table.component.stories.ts b/libs/ui/src/lib/accounts-table/accounts-table.component.stories.ts
+index e83a1af..269b0c3 100644
+--- a/libs/ui/src/lib/accounts-table/accounts-table.component.stories.ts
++++ b/libs/ui/src/lib/accounts-table/accounts-table.component.stories.ts
+@@ -7,8 +7,8 @@ import { MatSortModule } from '@angular/material/sort';
+ import { MatTableModule } from '@angular/material/table';
+ import { provideRouter, RouterModule } from '@angular/router';
+ import { IonIcon } from '@ionic/angular/standalone';
+-import { applicationConfig, moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { applicationConfig, moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfEntityLogoComponent } from '../entity-logo';
+diff --git a/libs/ui/src/lib/activities-table/activities-table.component.stories.ts b/libs/ui/src/lib/activities-table/activities-table.component.stories.ts
+index 72129fd..9cb63d1 100644
+--- a/libs/ui/src/lib/activities-table/activities-table.component.stories.ts
++++ b/libs/ui/src/lib/activities-table/activities-table.component.stories.ts
+@@ -10,8 +10,8 @@ import { MatTableDataSource, MatTableModule } from '@angular/material/table';
+ import { MatTooltipModule } from '@angular/material/tooltip';
+ import { provideRouter, RouterModule } from '@angular/router';
+ import { IonIcon } from '@ionic/angular/standalone';
+-import { applicationConfig, moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { applicationConfig, moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfActivityTypeComponent } from '../activity-type/activity-type.component';
+diff --git a/libs/ui/src/lib/activity-type/activity-type.component.stories.ts b/libs/ui/src/lib/activity-type/activity-type.component.stories.ts
+index 349cf6a..5e01f2c 100644
+--- a/libs/ui/src/lib/activity-type/activity-type.component.stories.ts
++++ b/libs/ui/src/lib/activity-type/activity-type.component.stories.ts
+@@ -1,7 +1,7 @@
+ import { CommonModule } from '@angular/common';
+ import { IonIcon } from '@ionic/angular/standalone';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfActivityTypeComponent } from './activity-type.component';
+ 
+diff --git a/libs/ui/src/lib/currency-selector/currency-selector.component.stories.ts b/libs/ui/src/lib/currency-selector/currency-selector.component.stories.ts
+index 53872ce..d19a75d 100644
+--- a/libs/ui/src/lib/currency-selector/currency-selector.component.stories.ts
++++ b/libs/ui/src/lib/currency-selector/currency-selector.component.stories.ts
+@@ -1,7 +1,7 @@
+ import { ANIMATION_MODULE_TYPE } from '@angular/core';
+ import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
+ import { MatFormFieldModule } from '@angular/material/form-field';
+-import { Meta, moduleMetadata, StoryObj } from '@storybook/angular';
++import { Meta, moduleMetadata, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfCurrencySelectorComponent } from './currency-selector.component';
+ 
+diff --git a/libs/ui/src/lib/entity-logo/entity-logo.component.stories.ts b/libs/ui/src/lib/entity-logo/entity-logo.component.stories.ts
+index b1f70e2..155c0b2 100644
+--- a/libs/ui/src/lib/entity-logo/entity-logo.component.stories.ts
++++ b/libs/ui/src/lib/entity-logo/entity-logo.component.stories.ts
+@@ -1,6 +1,6 @@
+ import { CommonModule } from '@angular/common';
+ import { ANIMATION_MODULE_TYPE, importProvidersFrom } from '@angular/core';
+-import { applicationConfig, Meta, StoryObj } from '@storybook/angular';
++import { applicationConfig, Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { EntityLogoImageSourceServiceMock } from '../mocks/entity-logo-image-source.service.mock';
+ import { EntityLogoImageSourceService } from './entity-logo-image-source.service';
+diff --git a/libs/ui/src/lib/fear-and-greed-index/fear-and-greed-index.component.stories.ts b/libs/ui/src/lib/fear-and-greed-index/fear-and-greed-index.component.stories.ts
+index 52e716a..d08eedb 100644
+--- a/libs/ui/src/lib/fear-and-greed-index/fear-and-greed-index.component.stories.ts
++++ b/libs/ui/src/lib/fear-and-greed-index/fear-and-greed-index.component.stories.ts
+@@ -1,5 +1,5 @@
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfFearAndGreedIndexComponent } from './fear-and-greed-index.component';
+diff --git a/libs/ui/src/lib/file-drop-area/file-drop-area.component.stories.ts b/libs/ui/src/lib/file-drop-area/file-drop-area.component.stories.ts
+index 5d14f27..bece6d2 100644
+--- a/libs/ui/src/lib/file-drop-area/file-drop-area.component.stories.ts
++++ b/libs/ui/src/lib/file-drop-area/file-drop-area.component.stories.ts
+@@ -1,4 +1,4 @@
+-import type { Meta, StoryObj } from '@storybook/angular';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfFileDropAreaComponent } from './file-drop-area.component';
+ import { FileFormat } from './interfaces/interfaces';
+diff --git a/libs/ui/src/lib/fire-calculator/fire-calculator.component.stories.ts b/libs/ui/src/lib/fire-calculator/fire-calculator.component.stories.ts
+index 5d0304a..7a692f8 100644
+--- a/libs/ui/src/lib/fire-calculator/fire-calculator.component.stories.ts
++++ b/libs/ui/src/lib/fire-calculator/fire-calculator.component.stories.ts
+@@ -8,8 +8,8 @@ import { provideNativeDateAdapter } from '@angular/material/core';
+ import { MatDatepickerModule } from '@angular/material/datepicker';
+ import { MatFormFieldModule } from '@angular/material/form-field';
+ import { MatInputModule } from '@angular/material/input';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfValueComponent } from '../value';
+diff --git a/libs/ui/src/lib/holdings-table/holdings-table.component.stories.ts b/libs/ui/src/lib/holdings-table/holdings-table.component.stories.ts
+index 635864f..e4fa58e 100644
+--- a/libs/ui/src/lib/holdings-table/holdings-table.component.stories.ts
++++ b/libs/ui/src/lib/holdings-table/holdings-table.component.stories.ts
+@@ -4,8 +4,8 @@ import { MatDialogModule } from '@angular/material/dialog';
+ import { MatPaginatorModule } from '@angular/material/paginator';
+ import { MatSortModule } from '@angular/material/sort';
+ import { MatTableModule } from '@angular/material/table';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfEntityLogoComponent } from '../entity-logo';
+diff --git a/libs/ui/src/lib/investment-chart/investment-chart.component.stories.ts b/libs/ui/src/lib/investment-chart/investment-chart.component.stories.ts
+index d3c7984..0adf2ed 100644
+--- a/libs/ui/src/lib/investment-chart/investment-chart.component.stories.ts
++++ b/libs/ui/src/lib/investment-chart/investment-chart.component.stories.ts
+@@ -1,5 +1,5 @@
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfInvestmentChartComponent } from './investment-chart.component';
+diff --git a/libs/ui/src/lib/line-chart/line-chart.component.stories.ts b/libs/ui/src/lib/line-chart/line-chart.component.stories.ts
+index ba8ee12..2849101 100644
+--- a/libs/ui/src/lib/line-chart/line-chart.component.stories.ts
++++ b/libs/ui/src/lib/line-chart/line-chart.component.stories.ts
+@@ -1,6 +1,6 @@
+ import { CommonModule } from '@angular/common';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfLineChartComponent } from './line-chart.component';
+diff --git a/libs/ui/src/lib/logo-carousel/logo-carousel.component.stories.ts b/libs/ui/src/lib/logo-carousel/logo-carousel.component.stories.ts
+index a4e88df..f8ac9d5 100644
+--- a/libs/ui/src/lib/logo-carousel/logo-carousel.component.stories.ts
++++ b/libs/ui/src/lib/logo-carousel/logo-carousel.component.stories.ts
+@@ -1,4 +1,4 @@
+-import type { Meta, StoryObj } from '@storybook/angular';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfLogoCarouselComponent } from './logo-carousel.component';
+ 
+diff --git a/libs/ui/src/lib/logo/logo.component.stories.ts b/libs/ui/src/lib/logo/logo.component.stories.ts
+index 50f0471..11fb99b 100644
+--- a/libs/ui/src/lib/logo/logo.component.stories.ts
++++ b/libs/ui/src/lib/logo/logo.component.stories.ts
+@@ -1,5 +1,5 @@
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfLogoComponent } from './logo.component';
+ 
+diff --git a/libs/ui/src/lib/membership-card/membership-card.component.stories.ts b/libs/ui/src/lib/membership-card/membership-card.component.stories.ts
+index 234b351..7059dc1 100644
+--- a/libs/ui/src/lib/membership-card/membership-card.component.stories.ts
++++ b/libs/ui/src/lib/membership-card/membership-card.component.stories.ts
+@@ -2,8 +2,8 @@ import { CommonModule } from '@angular/common';
+ import { MatButtonModule } from '@angular/material/button';
+ import { ActivatedRoute, RouterModule } from '@angular/router';
+ import { IonIcon } from '@ionic/angular/standalone';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { addYears } from 'date-fns';
+ 
+ import { GfLogoComponent } from '../logo';
+diff --git a/libs/ui/src/lib/no-activities-info/no-activities-info.component.stories.ts b/libs/ui/src/lib/no-activities-info/no-activities-info.component.stories.ts
+index 76bdead..c74bb58 100644
+--- a/libs/ui/src/lib/no-activities-info/no-activities-info.component.stories.ts
++++ b/libs/ui/src/lib/no-activities-info/no-activities-info.component.stories.ts
+@@ -1,8 +1,8 @@
+ import { GfLogoComponent } from '@ghostfolio/ui/logo';
+ 
+ import { RouterTestingModule } from '@angular/router/testing';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfNoActivitiesInfoComponent } from './no-activities-info.component';
+ 
+diff --git a/libs/ui/src/lib/portfolio-filter-form/portfolio-filter-form.component.stories.ts b/libs/ui/src/lib/portfolio-filter-form/portfolio-filter-form.component.stories.ts
+index fc56158..718e02b 100644
+--- a/libs/ui/src/lib/portfolio-filter-form/portfolio-filter-form.component.stories.ts
++++ b/libs/ui/src/lib/portfolio-filter-form/portfolio-filter-form.component.stories.ts
+@@ -1,6 +1,6 @@
+ import { AccountWithPlatform } from '@ghostfolio/common/types';
+ 
+-import { Meta, moduleMetadata, StoryObj } from '@storybook/angular';
++import { Meta, moduleMetadata, StoryObj } from '@storybook/angular-vite';
+ 
+ import { holdings } from '../mocks/holdings';
+ import { GfPortfolioFilterFormComponent } from './portfolio-filter-form.component';
+diff --git a/libs/ui/src/lib/portfolio-proportion-chart/portfolio-proportion-chart.component.stories.ts b/libs/ui/src/lib/portfolio-proportion-chart/portfolio-proportion-chart.component.stories.ts
+index ccfdbb9..c9a2512 100644
+--- a/libs/ui/src/lib/portfolio-proportion-chart/portfolio-proportion-chart.component.stories.ts
++++ b/libs/ui/src/lib/portfolio-proportion-chart/portfolio-proportion-chart.component.stories.ts
+@@ -1,6 +1,6 @@
+ import { CommonModule } from '@angular/common';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfPortfolioProportionChartComponent } from './portfolio-proportion-chart.component';
+diff --git a/libs/ui/src/lib/premium-indicator/premium-indicator.component.stories.ts b/libs/ui/src/lib/premium-indicator/premium-indicator.component.stories.ts
+index 4cf6108..f351c6b 100644
+--- a/libs/ui/src/lib/premium-indicator/premium-indicator.component.stories.ts
++++ b/libs/ui/src/lib/premium-indicator/premium-indicator.component.stories.ts
+@@ -1,7 +1,7 @@
+ import { CommonModule } from '@angular/common';
+ import { RouterTestingModule } from '@angular/router/testing';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfPremiumIndicatorComponent } from './premium-indicator.component';
+ 
+diff --git a/libs/ui/src/lib/symbol-autocomplete/symbol-autocomplete.component.stories.ts b/libs/ui/src/lib/symbol-autocomplete/symbol-autocomplete.component.stories.ts
+index 51f5258..7c86088 100644
+--- a/libs/ui/src/lib/symbol-autocomplete/symbol-autocomplete.component.stories.ts
++++ b/libs/ui/src/lib/symbol-autocomplete/symbol-autocomplete.component.stories.ts
+@@ -9,7 +9,7 @@ import {
+   NgControl,
+   ReactiveFormsModule
+ } from '@angular/forms';
+-import { applicationConfig, Meta, StoryObj } from '@storybook/angular';
++import { applicationConfig, Meta, StoryObj } from '@storybook/angular-vite';
+ 
+ import { HttpClientMock } from '../mocks/httpClient.mock';
+ import { GfSymbolAutocompleteComponent } from './symbol-autocomplete.component';
+diff --git a/libs/ui/src/lib/tags-selector/tags-selector.component.stories.ts b/libs/ui/src/lib/tags-selector/tags-selector.component.stories.ts
+index 29e85e3..0cdae24 100644
+--- a/libs/ui/src/lib/tags-selector/tags-selector.component.stories.ts
++++ b/libs/ui/src/lib/tags-selector/tags-selector.component.stories.ts
+@@ -1,6 +1,6 @@
+ import { CommonModule } from '@angular/common';
+ import { ANIMATION_MODULE_TYPE } from '@angular/core';
+-import { Meta, moduleMetadata, StoryObj } from '@storybook/angular';
++import { Meta, moduleMetadata, StoryObj } from '@storybook/angular-vite';
+ 
+ import { GfTagsSelectorComponent } from './tags-selector.component';
+ 
+diff --git a/libs/ui/src/lib/toggle/toggle.component.stories.ts b/libs/ui/src/lib/toggle/toggle.component.stories.ts
+index f93754c..9192ba0 100644
+--- a/libs/ui/src/lib/toggle/toggle.component.stories.ts
++++ b/libs/ui/src/lib/toggle/toggle.component.stories.ts
+@@ -2,8 +2,8 @@ import { CommonModule } from '@angular/common';
+ import { ReactiveFormsModule } from '@angular/forms';
+ import { MatRadioModule } from '@angular/material/radio';
+ import { IonIcon } from '@ionic/angular/standalone';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { addIcons } from 'ionicons';
+ import { gridOutline, reorderFourOutline } from 'ionicons/icons';
+ 
+diff --git a/libs/ui/src/lib/treemap-chart/treemap-chart.component.stories.ts b/libs/ui/src/lib/treemap-chart/treemap-chart.component.stories.ts
+index 72f34e8..b67f6c2 100644
+--- a/libs/ui/src/lib/treemap-chart/treemap-chart.component.stories.ts
++++ b/libs/ui/src/lib/treemap-chart/treemap-chart.component.stories.ts
+@@ -1,6 +1,6 @@
+ import { CommonModule } from '@angular/common';
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { holdings } from '../mocks/holdings';
+diff --git a/libs/ui/src/lib/trend-indicator/trend-indicator.component.stories.ts b/libs/ui/src/lib/trend-indicator/trend-indicator.component.stories.ts
+index 1db9e29..1c9b58b 100644
+--- a/libs/ui/src/lib/trend-indicator/trend-indicator.component.stories.ts
++++ b/libs/ui/src/lib/trend-indicator/trend-indicator.component.stories.ts
+@@ -1,5 +1,5 @@
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfTrendIndicatorComponent } from './trend-indicator.component';
+diff --git a/libs/ui/src/lib/value/value.component.stories.ts b/libs/ui/src/lib/value/value.component.stories.ts
+index eb8520a..50e3f3d 100644
+--- a/libs/ui/src/lib/value/value.component.stories.ts
++++ b/libs/ui/src/lib/value/value.component.stories.ts
+@@ -1,6 +1,6 @@
+ import { ANIMATION_MODULE_TYPE } from '@angular/core';
+-import { applicationConfig, moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { applicationConfig, moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfValueComponent } from './value.component';
+diff --git a/libs/ui/src/lib/world-map-chart/world-map-chart.component.stories.ts b/libs/ui/src/lib/world-map-chart/world-map-chart.component.stories.ts
+index 6d9d852..00498e2 100644
+--- a/libs/ui/src/lib/world-map-chart/world-map-chart.component.stories.ts
++++ b/libs/ui/src/lib/world-map-chart/world-map-chart.component.stories.ts
+@@ -1,7 +1,7 @@
+ import { DEFAULT_CURRENCY } from '@ghostfolio/common/config';
+ 
+-import { moduleMetadata } from '@storybook/angular';
+-import type { Meta, StoryObj } from '@storybook/angular';
++import { moduleMetadata } from '@storybook/angular-vite';
++import type { Meta, StoryObj } from '@storybook/angular-vite';
+ import { NgxSkeletonLoaderModule } from 'ngx-skeleton-loader';
+ 
+ import { GfWorldMapChartComponent } from './world-map-chart.component';
+diff --git a/package.json b/package.json
+index ae7872e..e93e51a 100644
+--- a/package.json
++++ b/package.json
+@@ -155,12 +155,13 @@
+     "zone.js": "0.16.3"
+   },
+   "devDependencies": {
+-    "@angular-devkit/build-angular": "22.1.4",
++    "@analogjs/vite-plugin-angular": "3.0.1",
+     "@angular-devkit/core": "22.1.4",
+     "@angular-devkit/schematics": "22.1.4",
+     "@angular-eslint/eslint-plugin": "22.1.0",
+     "@angular-eslint/eslint-plugin-template": "22.1.0",
+     "@angular-eslint/template-parser": "22.1.0",
++    "@angular/build": "22.1.4",
+     "@angular/cli": "22.1.4",
+     "@angular/compiler-cli": "22.1.2",
+     "@angular/language-service": "22.1.2",
+@@ -184,7 +185,7 @@
+     "@schematics/angular": "22.1.4",
+     "@storybook/addon-docs": "10.5.7",
+     "@storybook/addon-themes": "10.5.7",
+-    "@storybook/angular": "10.5.7",
++    "@storybook/angular-vite": "10.5.7",
+     "@trivago/prettier-plugin-sort-imports": "6.0.3",
+     "@types/big.js": "7.0.0",
+     "@types/cookie-parser": "1.4.10",

@@ -93,7 +93,7 @@ internal logging and metrics; small deterministic changes with no need for human
 
 ```toml
 id = "qa-<project>-<short-description>"     # lower case, letters, digits, dots and dashes
-split = "qa_dev"                            # qa_dev | qa_holdout (sealed: scored once, plan step 19.6)
+split = "qa_dev"                            # qa_dev | qa_holdout | qa_holdout2 (sealed: scored once, plan steps 19.6 / 20.5)
 project = "owner/repo"
 source_url = "https://github.com/owner/repo/pull/123"   # or .../commit/<sha>
 title = "the PR title as written"
@@ -109,7 +109,7 @@ note = "..."                                # optional: why, on a borderline cas
 labelled_by = "session"                     # session | ahmed-ibrahim (qa_holdout: both labels are kept, see below)
 ```
 
-Next to it, `change.patch` (the PR's diff). On `qa_holdout` the second label goes in `[labels.qa_second]` with the same
+Next to it, `change.patch` (the PR's diff). On `qa_holdout` and `qa_holdout2` (plan step 20.1, `benchmark/qa_selection_holdout2.json`) the second label goes in `[labels.qa_second]` with the same
 keys, and the settled label in `[labels.qa]` with `note` saying how a disagreement was settled.
 
 `benchmark/validate_qa.py` checks every case: the keys, the levels, the rules of each level, that `files` are files of the

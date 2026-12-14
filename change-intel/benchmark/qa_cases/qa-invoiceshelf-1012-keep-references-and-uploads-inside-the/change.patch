@@ -1,0 +1,587 @@
+diff --git a/app/Domains/Accounts/Http/Controllers/Company/UserProfileController.php b/app/Domains/Accounts/Http/Controllers/Company/UserProfileController.php
+index 4b431ce..a49ef7f 100644
+--- a/app/Domains/Accounts/Http/Controllers/Company/UserProfileController.php
++++ b/app/Domains/Accounts/Http/Controllers/Company/UserProfileController.php
+@@ -10,6 +10,7 @@ use App\Domains\Accounts\Http\Requests\UpdateSettingsRequest;
+ use App\Domains\Accounts\Http\Resources\UserResource;
+ use App\Domains\Metadata\Contracts\CustomFieldValueWriter;
+ use App\Platform\Http\Controller;
++use App\Support\Media\SafeFileName;
+ use Illuminate\Http\JsonResponse;
+ use Illuminate\Http\Request;
+ 
+@@ -59,7 +60,7 @@ class UserProfileController extends Controller
+             $this->userAvatarManager->replaceFile(
+                 $user,
+                 $file->getRealPath(),
+-                $file->getClientOriginalName(),
++                SafeFileName::forUpload($file),
+             );
+         }
+ 
+diff --git a/app/Domains/Catalog/Http/Requests/ItemsRequest.php b/app/Domains/Catalog/Http/Requests/ItemsRequest.php
+index d8b06a5..b54a3be 100644
+--- a/app/Domains/Catalog/Http/Requests/ItemsRequest.php
++++ b/app/Domains/Catalog/Http/Requests/ItemsRequest.php
+@@ -3,6 +3,7 @@
+ namespace App\Domains\Catalog\Http\Requests;
+ 
+ use App\Domains\Metadata\Http\Requests\Concerns\ValidatesCustomFields;
++use App\Rules\BelongsToCompany;
+ use Illuminate\Foundation\Http\FormRequest;
+ use Illuminate\Validation\Validator;
+ 
+@@ -39,7 +40,7 @@ class ItemsRequest extends FormRequest
+         return [
+             'name' => ['required'],
+             'price' => ['required'],
+-            'unit_id' => ['nullable'],
++            'unit_id' => ['nullable', new BelongsToCompany('units', $this->header('company'))],
+             'description' => ['nullable'],
+             ...$this->customFieldRules(),
+         ];
+diff --git a/app/Domains/Contacts/Http/Controllers/CustomerPortal/ProfileController.php b/app/Domains/Contacts/Http/Controllers/CustomerPortal/ProfileController.php
+index a353001..340431e 100644
+--- a/app/Domains/Contacts/Http/Controllers/CustomerPortal/ProfileController.php
++++ b/app/Domains/Contacts/Http/Controllers/CustomerPortal/ProfileController.php
+@@ -8,6 +8,7 @@ use App\Domains\Contacts\Contracts\CustomerAvatarManager;
+ use App\Domains\Contacts\Http\Requests\CustomerPortal\CustomerProfileRequest;
+ use App\Domains\Contacts\Http\Resources\CustomerPortal\CustomerResource;
+ use App\Platform\Http\Controller;
++use App\Support\Media\SafeFileName;
+ use Illuminate\Http\Request;
+ 
+ class ProfileController extends Controller
+@@ -38,7 +39,7 @@ class ProfileController extends Controller
+             $this->customerAvatarManager->replace(
+                 $customer,
+                 $avatar->getPathname(),
+-                $avatar->getClientOriginalName(),
++                SafeFileName::forUpload($avatar),
+             );
+         }
+ 
+diff --git a/app/Domains/Purchases/Application/PurchaseAttachmentService.php b/app/Domains/Purchases/Application/PurchaseAttachmentService.php
+index 5820167..f311c2a 100644
+--- a/app/Domains/Purchases/Application/PurchaseAttachmentService.php
++++ b/app/Domains/Purchases/Application/PurchaseAttachmentService.php
+@@ -19,7 +19,7 @@ class PurchaseAttachmentService
+         PurchaseInputs::ensure($document->status !== 'VOID', 'file', 'purchase_void_document_attachment');
+ 
+         $media = $document->addMedia($file)
+-            ->usingFileName(SafeFileName::from($file->getClientOriginalName()))
++            ->usingFileName(SafeFileName::forUpload($file))
+             ->toMediaCollection('purchase_documents');
+ 
+         return $media;
+diff --git a/app/Domains/Purchases/Http/Controllers/Company/ExpensesController.php b/app/Domains/Purchases/Http/Controllers/Company/ExpensesController.php
+index bb7259b..49851cc 100644
+--- a/app/Domains/Purchases/Http/Controllers/Company/ExpensesController.php
++++ b/app/Domains/Purchases/Http/Controllers/Company/ExpensesController.php
+@@ -11,6 +11,7 @@ use App\Domains\Purchases\Http\Requests\UploadExpenseReceiptRequest;
+ use App\Domains\Purchases\Http\Resources\ExpenseResource;
+ use App\Domains\Purchases\Models\Expense;
+ use App\Platform\Http\Controller;
++use App\Support\Media\SafeFileName;
+ use Illuminate\Http\JsonResponse;
+ use Illuminate\Http\Request;
+ use Silber\Bouncer\BouncerFacade;
+@@ -195,7 +196,7 @@ class ExpensesController extends Controller
+             return null;
+         }
+ 
+-        return new PendingExpenseReceipt($upload->getPathname(), $upload->getClientOriginalName());
++        return new PendingExpenseReceipt($upload->getPathname(), SafeFileName::forUpload($upload));
+     }
+ 
+     /**
+diff --git a/app/Domains/Purchases/Http/Requests/ExpenseRequest.php b/app/Domains/Purchases/Http/Requests/ExpenseRequest.php
+index bac9f94..a8c486c 100644
+--- a/app/Domains/Purchases/Http/Requests/ExpenseRequest.php
++++ b/app/Domains/Purchases/Http/Requests/ExpenseRequest.php
+@@ -5,6 +5,7 @@ namespace App\Domains\Purchases\Http\Requests;
+ use App\Domains\Accounts\Models\CompanySetting;
+ use App\Domains\Metadata\Http\Requests\Concerns\ValidatesCustomFields;
+ use App\Domains\Taxation\Models\TaxType;
++use App\Rules\BelongsToCompany;
+ use App\Support\MoneyConversion;
+ use Illuminate\Foundation\Http\FormRequest;
+ use Illuminate\Support\Arr;
+@@ -56,11 +57,11 @@ class ExpenseRequest extends FormRequest
+         $rules = [
+             'expense_date' => ['required'],
+             'expense_number' => ['nullable', 'string', 'max:255'],
+-            'expense_category_id' => ['required'],
++            'expense_category_id' => ['required', new BelongsToCompany('expense_categories', $this->header('company'))],
+             'exchange_rate' => ['nullable'],
+-            'payment_method_id' => ['nullable'],
++            'payment_method_id' => ['nullable', new BelongsToCompany('payment_methods', $this->header('company'))],
+             'amount' => ['required', 'integer', 'min:0'],
+-            'customer_id' => ['nullable'],
++            'customer_id' => ['nullable', new BelongsToCompany('customers', $this->header('company'))],
+             'supplier_id' => [
+                 'nullable',
+                 'integer',
+diff --git a/app/Domains/Receivables/Http/Requests/PaymentRequest.php b/app/Domains/Receivables/Http/Requests/PaymentRequest.php
+index 887acbf..854f61e 100644
+--- a/app/Domains/Receivables/Http/Requests/PaymentRequest.php
++++ b/app/Domains/Receivables/Http/Requests/PaymentRequest.php
+@@ -6,6 +6,7 @@ use App\Domains\Accounts\Models\CompanySetting;
+ use App\Domains\Contacts\Models\Customer;
+ use App\Domains\Metadata\Http\Requests\Concerns\ValidatesCustomFields;
+ use App\Domains\Receivables\Application\Composition\PaymentAttributes;
++use App\Rules\BelongsToCompany;
+ use Illuminate\Foundation\Http\FormRequest;
+ use Illuminate\Validation\Rule;
+ use Illuminate\Validation\Rules\Unique;
+@@ -51,7 +52,7 @@ class PaymentRequest extends FormRequest
+             'allocations' => ['sometimes', 'array'],
+             'allocations.*.invoice_id' => ['required', 'integer', 'distinct'],
+             'allocations.*.amount' => ['required', 'integer', 'min:1'],
+-            'payment_method_id' => ['nullable'],
++            'payment_method_id' => ['nullable', new BelongsToCompany('payment_methods', $this->header('company'))],
+             'notes' => ['nullable'],
+             ...$this->customFieldRules(),
+         ];
+diff --git a/app/Domains/Reporting/Http/Controllers/Company/SearchController.php b/app/Domains/Reporting/Http/Controllers/Company/SearchController.php
+index 8bb8707..fafb995 100644
+--- a/app/Domains/Reporting/Http/Controllers/Company/SearchController.php
++++ b/app/Domains/Reporting/Http/Controllers/Company/SearchController.php
+@@ -50,13 +50,11 @@ class SearchController extends Controller
+     }
+ 
+     /**
+-     * Accounts whose email contains the given fragment.
++     * Members of the active company whose email contains the given fragment.
+      *
+-     * KNOWN DEFECT, reproduced deliberately: the lookup is not scoped to a
+-     * company. It backs the invite flow, which has to be able to find an
+-     * account that has no membership here yet, so it reads across the whole
+-     * installation and discloses the existence and name of accounts belonging
+-     * to other tenants. The only gate is the right to create a member.
++     * Accounts of other companies stay out: this used to read across the whole
++     * installation and disclosed the name, email and phone of other tenants'
++     * users to any company owner.
+      */
+     public function users(Request $request)
+     {
+@@ -64,6 +62,7 @@ class SearchController extends Controller
+ 
+         return response()->json([
+             'users' => User::query()
++                ->whereCompany()
+                 ->whereEmail($request->email)
+                 ->latest()
+                 ->paginate(10),
+diff --git a/app/Domains/Sales/Http/Requests/EstimatesRequest.php b/app/Domains/Sales/Http/Requests/EstimatesRequest.php
+index cff6f6b..a72d4fe 100644
+--- a/app/Domains/Sales/Http/Requests/EstimatesRequest.php
++++ b/app/Domains/Sales/Http/Requests/EstimatesRequest.php
+@@ -8,6 +8,7 @@ use App\Domains\Metadata\Http\Requests\Concerns\ValidatesCustomFields;
+ use App\Domains\Sales\Application\Composition\EstimateAttributes;
+ use App\Domains\Sales\Models\Estimate;
+ use App\Platform\Pdf\Rules\PdfTemplateExists;
++use App\Rules\BelongsToCompany;
+ use Illuminate\Foundation\Http\FormRequest;
+ use Illuminate\Validation\Rule;
+ use Illuminate\Validation\Rules\Unique;
+@@ -38,7 +39,7 @@ class EstimatesRequest extends FormRequest
+         return [
+             'estimate_date' => 'required',
+             'expiry_date' => 'nullable',
+-            'customer_id' => 'required',
++            'customer_id' => ['required', new BelongsToCompany('customers', $this->header('company'))],
+             'estimate_number' => ['required', $this->uniqueNumber()],
+             'exchange_rate' => $this->foreignCurrency() ? 'required' : 'nullable',
+             'discount' => 'numeric|required',
+@@ -53,6 +54,11 @@ class EstimatesRequest extends FormRequest
+             'items.*.name' => 'required',
+             'items.*.quantity' => 'numeric|required',
+             'items.*.price' => 'integer|required',
++            'items.*.item_id' => ['nullable', new BelongsToCompany('items', $this->header('company'))],
++            'items.*.taxes' => ['sometimes', 'array'],
++            'items.*.taxes.*.tax_type_id' => ['nullable', new BelongsToCompany('tax_types', $this->header('company'))],
++            'taxes' => ['sometimes', 'array'],
++            'taxes.*.tax_type_id' => ['nullable', new BelongsToCompany('tax_types', $this->header('company'))],
+             ...$this->customFieldRules(),
+             ...$this->customFieldRules('items.*.custom_fields'),
+         ];
+diff --git a/app/Domains/Sales/Http/Requests/InvoicesRequest.php b/app/Domains/Sales/Http/Requests/InvoicesRequest.php
+index 67e8168..ff4eaea 100644
+--- a/app/Domains/Sales/Http/Requests/InvoicesRequest.php
++++ b/app/Domains/Sales/Http/Requests/InvoicesRequest.php
+@@ -9,6 +9,7 @@ use App\Domains\Sales\Application\Composition\InvoiceAttributes;
+ use App\Domains\Sales\Application\InvoicePaymentLinks;
+ use App\Domains\Sales\Models\Invoice;
+ use App\Platform\Pdf\Rules\PdfTemplateExists;
++use App\Rules\BelongsToCompany;
+ use App\Rules\PaymentLink;
+ use Illuminate\Foundation\Http\FormRequest;
+ use Illuminate\Validation\Rule;
+@@ -40,7 +41,7 @@ class InvoicesRequest extends FormRequest
+         return [
+             'invoice_date' => 'required',
+             'due_date' => 'nullable',
+-            'customer_id' => 'required',
++            'customer_id' => ['required', new BelongsToCompany('customers', $this->header('company'))],
+             'invoice_number' => ['required', $this->uniqueNumber()],
+             'exchange_rate' => $this->foreignCurrency() ? 'required' : 'nullable',
+             'discount' => 'numeric|required',
+@@ -56,6 +57,11 @@ class InvoicesRequest extends FormRequest
+             'items.*.name' => 'required',
+             'items.*.quantity' => 'numeric|required',
+             'items.*.price' => 'numeric|required',
++            'items.*.item_id' => ['nullable', new BelongsToCompany('items', $this->header('company'))],
++            'items.*.taxes' => ['sometimes', 'array'],
++            'items.*.taxes.*.tax_type_id' => ['nullable', new BelongsToCompany('tax_types', $this->header('company'))],
++            'taxes' => ['sometimes', 'array'],
++            'taxes.*.tax_type_id' => ['nullable', new BelongsToCompany('tax_types', $this->header('company'))],
+             ...$this->customFieldRules(),
+             ...$this->customFieldRules('items.*.custom_fields'),
+         ];
+diff --git a/app/Domains/Sales/Http/Requests/RecurringInvoiceRequest.php b/app/Domains/Sales/Http/Requests/RecurringInvoiceRequest.php
+index 898bf7c..8a1c236 100644
+--- a/app/Domains/Sales/Http/Requests/RecurringInvoiceRequest.php
++++ b/app/Domains/Sales/Http/Requests/RecurringInvoiceRequest.php
+@@ -6,6 +6,7 @@ use App\Domains\Accounts\Models\CompanySetting;
+ use App\Domains\Contacts\Models\Customer;
+ use App\Domains\Metadata\Http\Requests\Concerns\ValidatesCustomFields;
+ use App\Domains\Sales\Models\RecurringInvoice;
++use App\Rules\BelongsToCompany;
+ use App\Rules\CronFrequency;
+ use App\Support\DocumentTotals;
+ use App\Support\MoneyConversion;
+@@ -122,13 +123,17 @@ class RecurringInvoiceRequest extends FormRequest
+             'items.*.description' => [
+                 'nullable',
+             ],
++            'items.*.item_id' => ['nullable', new BelongsToCompany('items', $this->header('company'))],
++            'items.*.taxes' => ['sometimes', 'array'],
++            'items.*.taxes.*.tax_type_id' => ['nullable', new BelongsToCompany('tax_types', $this->header('company'))],
++            'taxes' => ['sometimes', 'array'],
++            'taxes.*.tax_type_id' => ['nullable', new BelongsToCompany('tax_types', $this->header('company'))],
+         ];
+ 
+         // A contact billed in some other currency than the company's turns the
+-        // otherwise optional rate into a hard requirement. The contact is
+-        // looked up by bare id, so one belonging to another company answers
+-        // here just the same.
+-        $contact = Customer::find($this->customer_id);
++        // otherwise optional rate into a hard requirement. Only the company's
++        // own contacts count; customer_id refuses any other.
++        $contact = Customer::query()->where('company_id', $this->header('company'))->find($this->customer_id);
+ 
+         if ($contact && $homeCurrency && (string) $contact->currency_id !== $homeCurrency) {
+             $rules['exchange_rate'] = [
+diff --git a/app/Rules/BelongsToCompany.php b/app/Rules/BelongsToCompany.php
+new file mode 100644
+index 0000000..d38f059
+--- /dev/null
++++ b/app/Rules/BelongsToCompany.php
+@@ -0,0 +1,42 @@
++<?php
++
++namespace App\Rules;
++
++use Closure;
++use Illuminate\Contracts\Validation\ValidationRule;
++use Illuminate\Support\Facades\DB;
++
++/**
++ * A reference to a company's own record: a customer, an item, a tax type, a
++ * payment method. A request may only name records of the company it acts in;
++ * otherwise a member of one company could attach, and then read back, another
++ * company's records through a document of their own.
++ *
++ * An empty value (null, an empty string or 0) means no reference and passes,
++ * so whether the field is required stays the business of the other rules.
++ */
++class BelongsToCompany implements ValidationRule
++{
++    public function __construct(
++        private readonly string $table,
++        private readonly int|string|null $companyId,
++    ) {}
++
++    public function validate(string $attribute, mixed $value, Closure $fail): void
++    {
++        if ($value === null || $value === '' || $value === 0 || $value === '0') {
++            return;
++        }
++
++        $found = is_scalar($value)
++            && $this->companyId !== null
++            && DB::table($this->table)
++                ->where('id', $value)
++                ->where('company_id', $this->companyId)
++                ->exists();
++
++        if (! $found) {
++            $fail('The selected :attribute is invalid.');
++        }
++    }
++}
+diff --git a/app/Support/Media/SafeFileName.php b/app/Support/Media/SafeFileName.php
+index ac8a13f..9eaf6aa 100644
+--- a/app/Support/Media/SafeFileName.php
++++ b/app/Support/Media/SafeFileName.php
+@@ -2,6 +2,7 @@
+ 
+ namespace App\Support\Media;
+ 
++use Illuminate\Http\UploadedFile;
+ use Illuminate\Support\Str;
+ 
+ /**
+@@ -11,9 +12,32 @@ use Illuminate\Support\Str;
+  * without dots. Uploads are served from the public disk under this name, and
+  * a name such as `shell.php.jpg` would otherwise reach a web server that runs
+  * any file with `.php` anywhere in its name.
++ *
++ * A browser opens some extensions as a page or a script from the app's own
++ * origin (`evil.html` holding an image header and a `<script>`), so those are
++ * never kept: such a file is stored as `.bin` and downloads instead.
+  */
+ final class SafeFileName
+ {
++    private const ACTIVE_EXTENSIONS = [
++        'htm', 'html', 'xht', 'xhtml', 'shtml', 'svg', 'svgz', 'xml', 'xsl', 'xslt',
++        'js', 'mjs', 'cjs', 'css', 'swf', 'php', 'phtml', 'phar', 'htaccess',
++    ];
++
++    /**
++     * The stored name of a multipart upload: the client's name for the base,
++     * and the extension of what the bytes actually are, which validation has
++     * already held to the accepted types. The client's own extension is never
++     * trusted, since content checks pass `evil.html` that starts like a GIF.
++     */
++    public static function forUpload(UploadedFile $file): string
++    {
++        $base = (string) pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME);
++        $extension = (string) ($file->guessExtension() ?? 'bin');
++
++        return self::from(($base === '' ? 'file' : $base).'.'.$extension);
++    }
++
+     public static function from(string $name): string
+     {
+         $extension = strtolower((string) pathinfo($name, PATHINFO_EXTENSION));
+@@ -25,6 +49,10 @@ final class SafeFileName
+ 
+         $extension = preg_replace('/[^a-z0-9]/', '', $extension);
+ 
++        if (in_array($extension, self::ACTIVE_EXTENSIONS, true) || str_starts_with($extension, 'php')) {
++            $extension = 'bin';
++        }
++
+         return $extension === '' ? $base : $base.'.'.$extension;
+     }
+ }
+diff --git a/tests/Feature/Accounts/CompanyScopedReferencesTest.php b/tests/Feature/Accounts/CompanyScopedReferencesTest.php
+new file mode 100644
+index 0000000..80e9820
+--- /dev/null
++++ b/tests/Feature/Accounts/CompanyScopedReferencesTest.php
+@@ -0,0 +1,177 @@
++<?php
++
++use App\Domains\Accounts\Application\CompanyService;
++use App\Domains\Accounts\Models\Company;
++use App\Domains\Accounts\Models\User;
++use App\Domains\Catalog\Models\Item;
++use App\Domains\Catalog\Models\Unit;
++use App\Domains\Contacts\Models\Customer;
++use App\Domains\Purchases\Models\Expense;
++use App\Domains\Purchases\Models\ExpenseCategory;
++use App\Domains\Receivables\Models\PaymentMethod;
++use App\Domains\Sales\Models\Estimate;
++use App\Domains\Sales\Models\EstimateItem;
++use App\Domains\Sales\Models\Invoice;
++use App\Domains\Sales\Models\InvoiceItem;
++use App\Domains\Taxation\Models\TaxType;
++use App\Support\Media\SafeFileName;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\Storage;
++use Laravel\Sanctum\Sanctum;
++
++use function Pest\Laravel\getJson;
++use function Pest\Laravel\postJson;
++use function Pest\Laravel\putJson;
++
++/**
++ * A request names records by id. Each id has to belong to the company the
++ * request acts in: a customer, category or payment method of another company
++ * would be stored on our document and then shown back to us in full.
++ */
++beforeEach(function () {
++    Artisan::call('db:seed', ['--class' => 'DatabaseSeeder', '--force' => true]);
++    Artisan::call('db:seed', ['--class' => 'DemoSeeder', '--force' => true]);
++
++    $this->user = User::findOrFail(1);
++    $this->mine = $this->user->companies()->firstOrFail();
++    $this->theirs = Company::factory()->create(['owner_id' => User::factory()->create(['role' => 'user'])->id]);
++    app(CompanyService::class)->setupDefaults($this->theirs);
++
++    $this->withHeaders(['company' => $this->mine->id]);
++    Sanctum::actingAs($this->user, ['*']);
++
++    $this->foreignCustomer = Customer::factory()->create(['company_id' => $this->theirs->id, 'email' => 'victim@elsewhere.test']);
++});
++
++test('an invoice cannot be billed to another company\'s customer', function () {
++    $payload = Invoice::factory()->raw([
++        'customer_id' => $this->foreignCustomer->id,
++        'items' => [InvoiceItem::factory()->raw()],
++        'taxes' => [],
++    ]);
++
++    postJson('/api/v1/invoices', $payload)
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors('customer_id')
++        ->assertDontSee('victim@elsewhere.test');
++
++    expect(Invoice::query()->where('customer_id', $this->foreignCustomer->id)->exists())->toBeFalse();
++});
++
++test('an existing invoice cannot be moved to another company\'s customer', function () {
++    $invoice = Invoice::factory()->create(['company_id' => $this->mine->id]);
++    $payload = Invoice::factory()->raw([
++        'customer_id' => $this->foreignCustomer->id,
++        'invoice_number' => $invoice->invoice_number,
++        'items' => [InvoiceItem::factory()->raw()],
++        'taxes' => [],
++    ]);
++
++    putJson("/api/v1/invoices/{$invoice->id}", $payload)
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors('customer_id');
++
++    expect($invoice->fresh()->customer_id)->not->toBe($this->foreignCustomer->id);
++});
++
++test('an estimate cannot be made out to another company\'s customer', function () {
++    $payload = Estimate::factory()->raw([
++        'customer_id' => $this->foreignCustomer->id,
++        'items' => [EstimateItem::factory()->raw()],
++        'taxes' => [],
++    ]);
++
++    postJson('/api/v1/estimates', $payload)
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors('customer_id');
++});
++
++test('document lines and taxes cannot name another company\'s item or tax type', function () {
++    $foreignItem = Item::factory()->create(['company_id' => $this->theirs->id]);
++    $foreignTax = TaxType::factory()->create(['company_id' => $this->theirs->id]);
++
++    $payload = Invoice::factory()->raw([
++        'items' => [InvoiceItem::factory()->raw([
++            'item_id' => $foreignItem->id,
++            'taxes' => [['tax_type_id' => $foreignTax->id, 'amount' => 0, 'percent' => 10, 'name' => 'x', 'compound_tax' => 0]],
++        ])],
++        'taxes' => [['tax_type_id' => $foreignTax->id, 'amount' => 0, 'percent' => 10, 'name' => 'x', 'compound_tax' => 0]],
++    ]);
++
++    postJson('/api/v1/invoices', $payload)
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors(['items.0.item_id', 'items.0.taxes.0.tax_type_id', 'taxes.0.tax_type_id']);
++});
++
++test('an expense cannot name another company\'s customer, category or payment method', function () {
++    $payload = Expense::factory()->raw([
++        'customer_id' => $this->foreignCustomer->id,
++        'expense_category_id' => ExpenseCategory::factory()->create(['company_id' => $this->theirs->id])->id,
++        'payment_method_id' => PaymentMethod::factory()->create(['company_id' => $this->theirs->id])->id,
++    ]);
++
++    postJson('/api/v1/expenses', $payload)
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors(['customer_id', 'expense_category_id', 'payment_method_id']);
++});
++
++test('a payment cannot use another company\'s payment method', function () {
++    $customer = Customer::factory()->create(['company_id' => $this->mine->id]);
++
++    postJson('/api/v1/payments', [
++        'payment_date' => '2026-12-01',
++        'customer_id' => $customer->id,
++        'amount' => 100,
++        'payment_number' => 'PAY-SCOPE-1',
++        'payment_method_id' => PaymentMethod::factory()->create(['company_id' => $this->theirs->id])->id,
++    ])->assertUnprocessable()->assertJsonValidationErrors('payment_method_id');
++});
++
++test('an item cannot use another company\'s unit', function () {
++    postJson('/api/v1/items', [
++        'name' => 'Scoped',
++        'price' => 100,
++        'unit_id' => Unit::factory()->create(['company_id' => $this->theirs->id])->id,
++    ])->assertUnprocessable()->assertJsonValidationErrors('unit_id');
++});
++
++test('the company\'s own records are still accepted', function () {
++    $own = Customer::factory()->create(['company_id' => $this->mine->id]);
++    $payload = Invoice::factory()->raw([
++        'customer_id' => $own->id,
++        'items' => [InvoiceItem::factory()->raw()],
++        'taxes' => [],
++    ]);
++
++    postJson('/api/v1/invoices', $payload)->assertOk()->assertJsonPath('data.customer.id', $own->id);
++});
++
++test('an avatar is stored under the extension of what it is, not the name it was sent with', function () {
++    Storage::fake('public');
++    $gifWithScript = "GIF89a\x01\x00\x01\x00\x00\x00\x00;<script>document.title='x'</script>";
++    // A real file, so its type is read from its bytes as on a live upload.
++    $path = tempnam(sys_get_temp_dir(), 'avatar');
++    file_put_contents($path, $gifWithScript);
++    $upload = new UploadedFile($path, 'evil.html', null, null, true);
++
++    postJson('/api/v1/me/upload-avatar', ['admin_avatar' => $upload])->assertOk();
++
++    $avatar = $this->user->fresh()->getFirstMedia('admin_avatar');
++    expect($avatar)->not->toBeNull()
++        ->and($avatar->file_name)->toEndWith('.gif')
++        ->and($avatar->file_name)->not->toContain('html');
++
++    getJson('/api/v1/me')->assertOk()->assertDontSee('evil.html');
++});
++
++test('names that a browser would run as a page are never kept', function (string $sent, string $stored) {
++    expect(SafeFileName::from($sent))->toBe($stored);
++})->with([
++    ['evil.html', 'evil.bin'],
++    ['evil.HTM', 'evil.bin'],
++    ['image.svg', 'image.bin'],
++    ['shell.php5', 'shell.bin'],
++    ['receipt.pdf', 'receipt.pdf'],
++    ['photo.JPG', 'photo.jpg'],
++]);
+diff --git a/tests/Feature/DomainSpec/ReportingDomainTest.php b/tests/Feature/DomainSpec/ReportingDomainTest.php
+index 44ce8e0..a89cfb5 100644
+--- a/tests/Feature/DomainSpec/ReportingDomainTest.php
++++ b/tests/Feature/DomainSpec/ReportingDomainTest.php
+@@ -117,7 +117,7 @@ it('empties the dashboard recent lists by ability while always returning totals'
+     expect((int) $limited['total_amount_due'])->toBe(1400);
+ });
+ 
+-it('searches users by email across the whole installation', function () {
++it('searches users by email only among the members of the active company', function () {
+     $countryId = DB::table('countries')->value('id');
+     $eur = DB::table('currencies')->where('code', 'EUR')->value('id');
+     $second = postJson('/api/v1/companies', [
+@@ -128,7 +128,8 @@ it('searches users by email across the whole installation', function () {
+         'password' => 'secret123', 'companies' => [['id' => $second['id'], 'role' => 'owner']]])
+         ->assertSuccessful();
+ 
+-    $found = collect(getJson('/api/v1/search/user?email=elsewhere')->assertOk()->json('users.data'))
+-        ->pluck('email');
+-    expect($found)->toContain('foreign@elsewhere.test');
++    expect(getJson('/api/v1/search/user?email=elsewhere')->assertOk()->json('users.data'))->toBe([]);
++
++    $own = collect(getJson('/api/v1/search/user?email=invoiceshelf')->assertOk()->json('users.data'))->pluck('email');
++    expect($own)->not->toBeEmpty()->not->toContain('foreign@elsewhere.test');
+ });

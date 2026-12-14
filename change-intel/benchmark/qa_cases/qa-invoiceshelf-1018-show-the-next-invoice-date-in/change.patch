@@ -1,0 +1,230 @@
+diff --git a/app/Domains/Sales/Models/RecurringInvoice.php b/app/Domains/Sales/Models/RecurringInvoice.php
+index a76c39f..c87a3ae 100644
+--- a/app/Domains/Sales/Models/RecurringInvoice.php
++++ b/app/Domains/Sales/Models/RecurringInvoice.php
+@@ -163,12 +163,19 @@ class RecurringInvoice extends Model implements RecurringSchedule
+     }
+ 
+     /**
+-     * The moment the next invoice is due, written in the company's date format
+-     * and in the language the application is running in.
++     * The day the next invoice is due where the company is, written in the
++     * company's date format and in the language the application is running
++     * in. The column holds a moment in the application's zone (UTC), so a
++     * midnight run east of UTC is stored on the evening before.
+      */
+-    public function getFormattedNextInvoiceAtAttribute()
++    public function getFormattedNextInvoiceAtAttribute(): ?string
+     {
+-        return Carbon::parse($this->next_invoice_at)->translatedFormat($this->companyDateFormat());
++        if (! $this->next_invoice_at) {
++            return null;
++        }
++
++        return Carbon::parse(Cadence::localDate($this->next_invoice_at, $this->scheduleTimeZone()))
++            ->translatedFormat($this->companyDateFormat());
+     }
+ 
+     /**
+diff --git a/resources/scripts/features/company/invoices/components/RecurringFields.vue b/resources/scripts/features/company/invoices/components/RecurringFields.vue
+index a8ba10a..6e8a54e 100644
+--- a/resources/scripts/features/company/invoices/components/RecurringFields.vue
++++ b/resources/scripts/features/company/invoices/components/RecurringFields.vue
+@@ -38,7 +38,7 @@
+         :content-loading="isLoading"
+       >
+         <BaseDatePicker
+-          v-model="recurringInvoiceStore.newRecurringInvoice.next_invoice_at"
++          :model-value="nextInvoiceDate"
+           :content-loading="isLoading"
+           :calendar-button="true"
+           :disabled="true"
+@@ -99,6 +99,8 @@ import RecurrenceFrequencyField from '@/scripts/components/recurrence/Recurrence
+ import RecurrenceLimitFields from '@/scripts/components/recurrence/RecurrenceLimitFields.vue'
+ import RecurrenceStatusSelect from '@/scripts/components/recurrence/RecurrenceStatusSelect.vue'
+ import type { RecurrencePreview } from '@/scripts/api/services/recurrence.service'
++import { useCompanyStore } from '@/scripts/stores/company.store'
++import { scheduleDateIn } from '@/scripts/utils/format-date'
+ 
+ interface Props {
+   isLoading?: boolean
+@@ -115,6 +117,19 @@ const props = withDefaults(defineProps<Props>(), {
+ })
+ 
+ const recurringInvoiceStore = useRecurringInvoiceStore()
++const companyStore = useCompanyStore()
++
++/**
++ * The stored next run is a moment in UTC; the field shows the day it falls
++ * on where the company is, as the schedule's preview does.
++ */
++const nextInvoiceDate = computed(
++  () =>
++    scheduleDateIn(
++      recurringInvoiceStore.newRecurringInvoice.next_invoice_at,
++      companyStore.selectedCompanySettings?.time_zone,
++    ) ?? '',
++)
+ 
+ /** A completed schedule's status is shown, not chosen; raising its limit restarts it. */
+ const isCompleted = computed(
+diff --git a/resources/scripts/features/company/purchases/helpers.ts b/resources/scripts/features/company/purchases/helpers.ts
+index 555be18..3215c22 100644
+--- a/resources/scripts/features/company/purchases/helpers.ts
++++ b/resources/scripts/features/company/purchases/helpers.ts
+@@ -2,6 +2,7 @@ import { isAxiosError } from 'axios'
+ import { translate } from '@/scripts/plugins/i18n'
+ import { useCompanyStore } from '@/scripts/stores/company.store'
+ import { getErrorTranslationKey } from '@/scripts/utils/error-handling'
++import { scheduleDateIn } from '@/scripts/utils/format-date'
+ import type {
+   PurchaseKind,
+   PurchaseRecord,
+@@ -65,23 +66,9 @@ export function recurringAmount(record: PurchaseRecord): {
+   }
+ }
+ /**
+- * The company's calendar date for a stored schedule moment. Next-run times
+- * are kept in the application's zone (UTC), and a run belongs to the day
+- * it falls on where the company is.
++ * The company's calendar date for a stored schedule moment (see
++ * `scheduleDateIn`).
+  */
+ export function scheduleDate(moment?: string | null): string | null {
+-  if (!moment) return null
+-  const date = new Date(`${moment.replace(' ', 'T').slice(0, 19)}Z`)
+-  if (Number.isNaN(date.getTime())) return moment.slice(0, 10)
+-  const timeZone = useCompanyStore().selectedCompanySettings?.time_zone
+-  try {
+-    return new Intl.DateTimeFormat('en-CA', {
+-      timeZone: timeZone || undefined,
+-      year: 'numeric',
+-      month: '2-digit',
+-      day: '2-digit',
+-    }).format(date)
+-  } catch {
+-    return moment.slice(0, 10)
+-  }
++  return scheduleDateIn(moment, useCompanyStore().selectedCompanySettings?.time_zone)
+ }
+diff --git a/resources/scripts/features/company/recurring-invoices/components/RecurringInvoiceBasicFields.vue b/resources/scripts/features/company/recurring-invoices/components/RecurringInvoiceBasicFields.vue
+index 687a459..b16550e 100644
+--- a/resources/scripts/features/company/recurring-invoices/components/RecurringInvoiceBasicFields.vue
++++ b/resources/scripts/features/company/recurring-invoices/components/RecurringInvoiceBasicFields.vue
+@@ -72,7 +72,7 @@
+       required
+     >
+       <BaseDatePicker
+-        v-model="recurringInvoiceStore.newRecurringInvoice.next_invoice_at"
++        :model-value="nextInvoiceDate"
+         :content-loading="isLoading"
+         :calendar-button="true"
+         :disabled="true"
+@@ -110,6 +110,8 @@ import RecurrenceFrequencyField from '@/scripts/components/recurrence/Recurrence
+ import RecurrenceLimitFields from '@/scripts/components/recurrence/RecurrenceLimitFields.vue'
+ import RecurrenceStatusSelect from '@/scripts/components/recurrence/RecurrenceStatusSelect.vue'
+ import type { RecurrencePreview } from '@/scripts/api/services/recurrence.service'
++import { useCompanyStore } from '@/scripts/stores/company.store'
++import { scheduleDateIn } from '@/scripts/utils/format-date'
+ 
+ interface Props {
+   isLoading?: boolean
+@@ -122,6 +124,19 @@ const props = withDefaults(defineProps<Props>(), {
+ })
+ 
+ const recurringInvoiceStore = useRecurringInvoiceStore()
++const companyStore = useCompanyStore()
++
++/**
++ * The stored next run is a moment in UTC; the field shows the day it falls
++ * on where the company is, as the schedule's preview does.
++ */
++const nextInvoiceDate = computed(
++  () =>
++    scheduleDateIn(
++      recurringInvoiceStore.newRecurringInvoice.next_invoice_at,
++      companyStore.selectedCompanySettings?.time_zone,
++    ) ?? '',
++)
+ 
+ /** A completed schedule's status is shown, not chosen; raising its limit restarts it. */
+ const isCompleted = computed(
+diff --git a/resources/scripts/utils/format-date.ts b/resources/scripts/utils/format-date.ts
+index f38abf1..4e1319a 100644
+--- a/resources/scripts/utils/format-date.ts
++++ b/resources/scripts/utils/format-date.ts
+@@ -83,6 +83,35 @@ export function isValidDate(date: Date | string | number): boolean {
+   return parsed !== null && isValid(parsed)
+ }
+ 
++/**
++ * The calendar date (`yyyy-MM-dd`) a stored schedule moment falls on in the
++ * given time zone. Next-run times are kept in the application's zone (UTC),
++ * and a run belongs to the day it falls on where the company is: a midnight
++ * run east of UTC is stored on the evening before.
++ *
++ * @param moment - A stored moment (`2027-01-11 23:00:00` or ISO), read as UTC
++ * @param timeZone - The company's IANA time zone; the browser's when not given
++ * @returns The local date, or null without a moment
++ */
++export function scheduleDateIn(
++  moment: string | null | undefined,
++  timeZone?: string | null
++): string | null {
++  if (!moment) return null
++  const date = new Date(`${moment.replace(' ', 'T').slice(0, 19)}Z`)
++  if (Number.isNaN(date.getTime())) return moment.slice(0, 10)
++  try {
++    return new Intl.DateTimeFormat('en-CA', {
++      timeZone: timeZone || undefined,
++      year: 'numeric',
++      month: '2-digit',
++      day: '2-digit',
++    }).format(date)
++  } catch {
++    return moment.slice(0, 10)
++  }
++}
++
+ /**
+  * Normalize various date input types into a Date object.
+  */
+diff --git a/resources/scripts/utils/index.ts b/resources/scripts/utils/index.ts
+index d4e4d2c..83092c8 100644
+--- a/resources/scripts/utils/index.ts
++++ b/resources/scripts/utils/index.ts
+@@ -9,6 +9,7 @@ export {
+   relativeTime,
+   parseDate,
+   isValidDate,
++  scheduleDateIn,
+   DEFAULT_DATE_FORMAT,
+   DEFAULT_DATETIME_FORMAT,
+ } from './format-date'
+diff --git a/tests/Feature/Recurrence/RecurringInvoiceScheduleTest.php b/tests/Feature/Recurrence/RecurringInvoiceScheduleTest.php
+index da56cd2..169b674 100644
+--- a/tests/Feature/Recurrence/RecurringInvoiceScheduleTest.php
++++ b/tests/Feature/Recurrence/RecurringInvoiceScheduleTest.php
+@@ -124,6 +124,22 @@ test('saving a schedule works out its first run in the company time zone', funct
+     expect($schedule->fresh()->next_invoice_at)->toBe('2026-06-20 22:00:00');
+ });
+ 
++test('a schedule shows its next invoice date as the day where the company is', function () {
++    // Midnight on 1 July in Skopje, stored in UTC on the evening of 30 June.
++    $schedule = scheduledInvoice($this->companyId, ['next_invoice_at' => '2026-06-30 22:00:00']);
++    $unscheduled = scheduledInvoice($this->companyId, ['next_invoice_at' => null]);
++    $format = CompanySetting::getSetting('carbon_date_format', $this->companyId);
++
++    $this->getJson('/api/v1/recurring-invoices/'.$schedule->id)
++        ->assertSuccessful()
++        ->assertJsonPath('data.next_invoice_at', '2026-06-30 22:00:00')
++        ->assertJsonPath('data.formatted_next_invoice_at', Carbon::parse('2026-07-01')->translatedFormat($format));
++
++    $this->getJson('/api/v1/recurring-invoices/'.$unscheduled->id)
++        ->assertSuccessful()
++        ->assertJsonPath('data.formatted_next_invoice_at', null);
++});
++
+ test('editing a schedule keeps its next run, so the period already billed is not billed again', function () {
+     $schedule = scheduledInvoice($this->companyId, ['frequency' => '0 0 1 * *', 'next_invoice_at' => '2026-05-31 22:00:00']);
+     artisan('recurring-invoices:generate')->assertSuccessful();

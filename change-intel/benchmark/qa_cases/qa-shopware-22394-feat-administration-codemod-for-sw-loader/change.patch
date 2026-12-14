@@ -1,0 +1,554 @@
+diff --git a/RELEASE_INFO-6.7.md b/RELEASE_INFO-6.7.md
+index 64360a95..e3da3042 100644
+--- a/RELEASE_INFO-6.7.md
++++ b/RELEASE_INFO-6.7.md
+@@ -612,6 +612,10 @@ Extensions that style or select the old classes inside core components have to u
+ Acceptance tests that wait for `.sw-loader` inside core components return immediately and have to locate `.mt-loader` instead.
+ Jest specs that mount core components and stub or look for `sw-loader` have to use `mt-loader` instead.
+ 
++`composer run admin:code-mods -- --fix -v 6.7 -p YourPlugin` replaces `sw-loader` and `sw-skeleton-bar` in the templates of your extension.
++It adds `:backdrop="false"` to each converted loader, because `mt-loader` shows a backdrop by default.
++`administration:upgrade-extensions --target=6.8` converts `sw-loader` the same way, with the codemod `mt-loader`.
++
+ ### Admin OpenSearch insertion-order sorting in 6.8
+ 
+ With the `v6.8.0.0` and `ENABLE_OPENSEARCH_FOR_ADMIN_API` flags enabled, the product, customer and order Admin OpenSearch indexes include `autoIncrement` for insertion-order sorting.
+diff --git a/src/Administration/Resources/app/administration/code-mods.js b/src/Administration/Resources/app/administration/code-mods.js
+index 335cff19..002c18d7 100644
+--- a/src/Administration/Resources/app/administration/code-mods.js
++++ b/src/Administration/Resources/app/administration/code-mods.js
+@@ -292,10 +292,12 @@ async function lintFiles(filePaths, fix, shopwareVersion) {
+                                     'sw-checkbox-field',
+                                     'sw-number-field',
+                                     'sw-password-field',
++                                    'sw-skeleton-bar',
+                                 ],
+                             }],
+                             'sw-deprecation-rules/no-deprecated-component-usage': ['error'],
+                             'sw-deprecation-rules/no-sw-empty-state-usage': ['error'],
++                            'sw-deprecation-rules/no-sw-loader-usage': ['error'],
+                         };
+                     }
+ 
+@@ -303,6 +305,7 @@ async function lintFiles(filePaths, fix, shopwareVersion) {
+                         'sw-deprecation-rules/no-deprecated-components': 'off',
+                         'sw-deprecation-rules/no-deprecated-component-usage': 'off',
+                         'sw-deprecation-rules/no-sw-empty-state-usage': 'off',
++                        'sw-deprecation-rules/no-sw-loader-usage': 'off',
+                     };
+                 })(),
+                 // Disabled rules
+diff --git a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/index.js b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/index.js
+index c015ccb6..d07948ae 100644
+--- a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/index.js
++++ b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/index.js
+@@ -9,6 +9,7 @@ module.exports = {
+         'no-deprecated-component-usage': require('./no-deprecated-component-usage'),
+         'no-sw-tabs-usage': require('./no-sw-tabs-usage'),
+         'no-sw-empty-state-usage': require('./no-sw-empty-state-usage'),
++        'no-sw-loader-usage': require('./no-sw-loader-usage'),
+         'no-compat-conditions': require('./no-compat-conditions'),
+         'no-empty-listeners': require('./no-empty-listeners'),
+         'no-vue-options-api': require('./no-vue-options-api'),
+diff --git a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-component-usage-checks/mt-loader.check.js b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-component-usage-checks/mt-loader.check.js
+index 28252546..f9ac49c8 100644
+--- a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-component-usage-checks/mt-loader.check.js
++++ b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-component-usage-checks/mt-loader.check.js
+@@ -10,8 +10,8 @@ const handleMtLoader = (context, node) => {
+     }
+ 
+     /**
+-     * The Meteor component has identical functionality to the sw-loader component and
+-     * therefore no migration is needed.
++     * The props of the Meteor component match the ones of the sw-loader component.
++     * Only the backdrop differs, which the rule "no-sw-loader-usage" turns off while it migrates sw-loader.
+      **/
+ }
+ 
+@@ -28,8 +28,8 @@ const mtLoaderValidChecks = [
+ ]
+ const mtLoaderInvalidChecks = [
+     /**
+-     * The Meteor component has identical functionality to the sw-loader component and
+-     * therefore no migration is needed.
++     * The props of the Meteor component match the ones of the sw-loader component.
++     * Only the backdrop differs, which the rule "no-sw-loader-usage" turns off while it migrates sw-loader.
+      **/
+ ];
+ 
+diff --git a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-components.js b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-components.js
+index 9ebf4ad4..77e5a403 100644
+--- a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-components.js
++++ b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-components.js
+@@ -51,7 +51,6 @@ module.exports = {
+                         'sw-text-field',
+                         'sw-number-field',
+                         'sw-url-field',
+-                        'sw-loader',
+                         'sw-tabs',
+                         'sw-datepicker',
+                         'sw-skeleton-bar',
+@@ -143,6 +142,7 @@ module.exports = {
+                         }
+                     });
+ 
++                    // "sw-loader" needs more than a rename, the rule "no-sw-loader-usage" migrates it
+                     const deprecatedComponents = [
+                         'sw-button',
+                         'sw-icon',
+@@ -151,7 +151,6 @@ module.exports = {
+                         'sw-text-field',
+                         'sw-number-field',
+                         'sw-url-field',
+-                        'sw-loader',
+                         'sw-tabs',
+                         'sw-datepicker',
+                         'sw-skeleton-bar',
+diff --git a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-components.spec.js b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-components.spec.js
+index 86c72caa..8b06dd35 100644
+--- a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-components.spec.js
++++ b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-deprecated-components.spec.js
+@@ -57,6 +57,17 @@ tester.run('no-deprecated-components', rule, {
+                 <mt-loader />
+             </template>`
+         },
++        {
++            name: '"sw-loader" is left to the rule "no-sw-loader-usage"',
++            filename: 'test.html.twig',
++            options: [{
++                activatedComponents: ['sw-loader'],
++            }],
++            code: `
++            <template>
++                <sw-loader />
++            </template>`
++        },
+         {
+             name: '"mt-tabs" usage is allowed',
+             filename: 'test.html.twig',
+@@ -430,36 +441,6 @@ tester.run('no-deprecated-components', rule, {
+                 message: '"sw-number-field" is deprecated. Please use "mt-number-field" instead.',
+             }]
+         },
+-        {
+-            name: '"sw-loader" usage is not allowed',
+-            filename: 'test.html.twig',
+-            code: `
+-<template>
+-    <sw-loader />
+-</template>`,
+-            output: `
+-<template>
+-    <!-- TODO Codemod: Converted from sw-loader - please check if everything works correctly -->
+-    <mt-loader />
+-</template>`,
+-            errors: [{
+-                message: '"sw-loader" is deprecated. Please use "mt-loader" instead.',
+-            }]
+-        },
+-        {
+-            name: '"sw-loader" usage is not allowed [disableFix]',
+-            filename: 'test.html.twig',
+-            options: [{
+-                fix: false,
+-            }],
+-            code: `
+-<template>
+-    <sw-loader />
+-</template>`,
+-            errors: [{
+-                message: '"sw-loader" is deprecated. Please use "mt-loader" instead.',
+-            }]
+-        },
+         {
+             name: '"sw-checkbox-field" usage is not allowed',
+             filename: 'test.html.twig',
+diff --git a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-sw-loader-usage.js b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-sw-loader-usage.js
+new file mode 100644
+index 00000000..41c8eab4
+--- /dev/null
++++ b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-sw-loader-usage.js
+@@ -0,0 +1,86 @@
++/**
++ * @sw-package framework
++ *
++ * Migrates the deprecated `sw-loader` component to `mt-loader`.
++ *
++ * `mt-loader` renders a backdrop by default, `sw-loader` never did.
++ * The fix adds `:backdrop="false"`, unless the usage already sets `backdrop`.
++ */
++
++const OLD_COMPONENT = 'sw-loader';
++const NEW_COMPONENT = 'mt-loader';
++const NO_BACKDROP = ':backdrop="false"';
++
++function setsBackdrop(attribute) {
++    if (!attribute.directive) {
++        return attribute.key.name === 'backdrop';
++    }
++
++    return attribute.key.name.name === 'bind' && attribute.key.argument?.name === 'backdrop';
++}
++
++/**
++ * @type {import('eslint').Rule.RuleModule}
++ */
++module.exports = {
++    meta: {
++        type: 'problem',
++        fixable: 'code',
++        docs: {
++            description: `Migrate the deprecated "${OLD_COMPONENT}" to "${NEW_COMPONENT}"`,
++            recommended: true,
++        },
++        messages: {
++            migrate: `"${OLD_COMPONENT}" is deprecated and will be removed in 6.8. Please use "${NEW_COMPONENT}" instead.`,
++        },
++        schema: [],
++    },
++
++    /** @param {import('eslint').Rule.RuleContext} context */
++    create(context) {
++        const sourceCode = context.sourceCode;
++
++        const templateVisitor = {
++            VElement(node) {
++                if (node.name !== OLD_COMPONENT) {
++                    return;
++                }
++
++                context.report({
++                    node: node.startTag,
++                    messageId: 'migrate',
++                    *fix(fixer) {
++                        const { startTag, endTag } = node;
++                        const attributes = startTag.attributes;
++                        const lastAttribute = attributes.at(-1);
++                        const addBackdrop = !attributes.some(setsBackdrop);
++                        const tagNameRange = [startTag.range[0], startTag.range[0] + 1 + OLD_COMPONENT.length];
++                        const indentation = ' '.repeat(node.loc.start.column);
++                        const todo = `<!-- TODO Codemod: Converted from ${OLD_COMPONENT} - please check if everything works correctly -->`;
++                        const backdropAfterName = addBackdrop && !lastAttribute ? ` ${NO_BACKDROP}` : '';
++
++                        yield fixer.replaceTextRange(
++                            tagNameRange,
++                            `${todo}\n${indentation}<${NEW_COMPONENT}${backdropAfterName}`,
++                        );
++
++                        if (addBackdrop && lastAttribute) {
++                            // Keep the layout of the tag: one attribute per line gets the backdrop on its own line
++                            const separator = lastAttribute.loc.start.line === node.loc.start.line
++                                ? ' '
++                                : `\n${sourceCode.lines[lastAttribute.loc.start.line - 1].match(/^\s*/)[0]}`;
++
++                            yield fixer.insertTextAfter(lastAttribute, `${separator}${NO_BACKDROP}`);
++                        }
++
++                        if (endTag) {
++                            yield fixer.replaceText(endTag, `</${NEW_COMPONENT}>`);
++                        }
++                    },
++                });
++            },
++        };
++
++        return sourceCode.parserServices.defineTemplateBodyVisitor(templateVisitor);
++    },
++};
+diff --git a/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-sw-loader-usage.spec.js b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-sw-loader-usage.spec.js
+new file mode 100644
+index 00000000..073f4450
+--- /dev/null
++++ b/src/Administration/Resources/app/administration/eslint-rules/deprecation-rules/no-sw-loader-usage.spec.js
+@@ -0,0 +1,146 @@
++/**
++ * @sw-package framework
++ */
++
++const { RuleTester } = require('eslint');
++const rule = require('./no-sw-loader-usage');
++
++const ruleTester = new RuleTester({
++    languageOptions: {
++        parser: require('vue-eslint-parser'),
++        ecmaVersion: 2021,
++    },
++});
++
++const TODO = '<!-- TODO Codemod: Converted from sw-loader - please check if everything works correctly -->';
++const MIGRATE_MESSAGE = '"sw-loader" is deprecated and will be removed in 6.8. Please use "mt-loader" instead.';
++
++ruleTester.run('no-sw-loader-usage', rule, {
++    valid: [
++        {
++            name: 'allows empty files',
++            filename: 'test.html.twig',
++            code: '',
++        },
++        {
++            name: 'allows mt-loader',
++            filename: 'test.html.twig',
++            code: `
++<template>
++    <mt-loader />
++</template>`,
++        },
++    ],
++    invalid: [
++        {
++            name: 'converts a loader without attributes',
++            filename: 'test.html.twig',
++            code: `
++<template>
++    <sw-loader />
++</template>`,
++            output: `
++<template>
++    ${TODO}
++    <mt-loader :backdrop="false" />
++</template>`,
++            errors: [{ message: MIGRATE_MESSAGE }],
++        },
++        {
++            name: 'adds the backdrop on the tag line when the attributes are there',
++            filename: 'test.html.twig',
++            code: `
++<template>
++    <sw-loader v-if="isLoading" size="20px" />
++</template>`,
++            output: `
++<template>
++    ${TODO}
++    <mt-loader v-if="isLoading" size="20px" :backdrop="false" />
++</template>`,
++            errors: [{ message: MIGRATE_MESSAGE }],
++        },
++        {
++            name: 'adds the backdrop on its own line when the attributes are on their own lines',
++            filename: 'test.html.twig',
++            code: `
++<template>
++    <div>
++        <sw-loader
++            v-if="isLoading"
++            class="sw-select__select-indicator"
++            size="16px"
++        />
++    </div>
++</template>`,
++            output: `
++<template>
++    <div>
++        ${TODO}
++        <mt-loader
++            v-if="isLoading"
++            class="sw-select__select-indicator"
++            size="16px"
++            :backdrop="false"
++        />
++    </div>
++</template>`,
++            errors: [{ message: MIGRATE_MESSAGE }],
++        },
++        {
++            name: 'indents the backdrop like the line of the last attribute',
++            filename: 'test.html.twig',
++            code: `
++<template>
++    <sw-loader v-if="isLoading"
++               size="16px" />
++</template>`,
++            output: `
++<template>
++    ${TODO}
++    <mt-loader v-if="isLoading"
++               size="16px"
++               :backdrop="false" />
++</template>`,
++            errors: [{ message: MIGRATE_MESSAGE }],
++        },
++        {
++            name: 'renames the end tag',
++            filename: 'test.html.twig',
++            code: `
++<template>
++    <sw-loader v-if="isLoading"></sw-loader>
++</template>`,
++            output: `
++<template>
++    ${TODO}
++    <mt-loader v-if="isLoading" :backdrop="false"></mt-loader>
++</template>`,
++            errors: [{ message: MIGRATE_MESSAGE }],
++        },
++        {
++            name: 'keeps a backdrop that is already set',
++            filename: 'test.html.twig',
++            code: `
++<template>
++    <sw-loader :backdrop="hasBackdrop" />
++    <sw-loader v-bind:backdrop="hasBackdrop" />
++    <sw-loader backdrop />
++</template>`,
++            output: `
++<template>
++    ${TODO}
++    <mt-loader :backdrop="hasBackdrop" />
++    ${TODO}
++    <mt-loader v-bind:backdrop="hasBackdrop" />
++    ${TODO}
++    <mt-loader backdrop />
++</template>`,
++            errors: [
++                { message: MIGRATE_MESSAGE },
++                { message: MIGRATE_MESSAGE },
++                { message: MIGRATE_MESSAGE },
++            ],
++        },
++    ],
++});
+diff --git a/src/Administration/Resources/app/administration/eslint.config.ts b/src/Administration/Resources/app/administration/eslint.config.ts
+index a022f79b..7916b481 100644
+--- a/src/Administration/Resources/app/administration/eslint.config.ts
++++ b/src/Administration/Resources/app/administration/eslint.config.ts
+@@ -662,7 +662,6 @@ export default [
+                         'sw-checkbox-field',
+                         'sw-number-field',
+                         'sw-password-field',
+-                        'sw-loader',
+                         'sw-skeleton-bar',
+                     ],
+                 },
+@@ -673,6 +672,7 @@ export default [
+             ],
+             'sw-deprecation-rules/no-sw-tabs-usage': 'error',
+             'sw-deprecation-rules/no-sw-empty-state-usage': 'error',
++            'sw-deprecation-rules/no-sw-loader-usage': 'error',
+             'vue/no-useless-template-attributes': 'error',
+             'vue/no-lone-template': 'error',
+             'vue/max-template-depth': [
+diff --git a/src/Administration/Resources/app/administration/extension-tooling/eslint.mjs b/src/Administration/Resources/app/administration/extension-tooling/eslint.mjs
+index 2e870cd8..33ebb547 100644
+--- a/src/Administration/Resources/app/administration/extension-tooling/eslint.mjs
++++ b/src/Administration/Resources/app/administration/extension-tooling/eslint.mjs
+@@ -257,6 +257,7 @@ export function shopwareAdminExtension(options = {}) {
+                 'sw-deprecation-rules/no-deprecated-components': templateDeprecationSeverity,
+                 'sw-deprecation-rules/no-deprecated-component-usage': templateDeprecationSeverity,
+                 'sw-deprecation-rules/no-sw-empty-state-usage': templateDeprecationSeverity,
++                'sw-deprecation-rules/no-sw-loader-usage': templateDeprecationSeverity,
+             },
+         },
+         // typescript-eslint types `.vue` SFCs only partially — without the Vue
+diff --git a/src/Administration/Resources/app/administration/scripts/extensionTooling/factory-options.spec.ts b/src/Administration/Resources/app/administration/scripts/extensionTooling/factory-options.spec.ts
+index f917765b..5b8e54ef 100644
+--- a/src/Administration/Resources/app/administration/scripts/extensionTooling/factory-options.spec.ts
++++ b/src/Administration/Resources/app/administration/scripts/extensionTooling/factory-options.spec.ts
+@@ -97,6 +97,13 @@ describe('extension-tooling eslint factory host options', () => {
+                 'sw-deprecation-rules/no-sw-empty-state-usage',
+             ),
+         ).toBe('error');
++        expect(
++            ruleSeverity(
++                blocks,
++                'shopware/admin-extension/template-deprecations',
++                'sw-deprecation-rules/no-sw-loader-usage',
++            ),
++        ).toBe('error');
+         expect(ruleSeverity(blocks, 'shopware/admin-extension/i18n-deprecations', 'sw-core-rules/no-tc-translation')).toBe(
+             'error',
+         );
+diff --git a/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade-codemods.ts b/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade-codemods.ts
+index 5f4780aa..f7a223c7 100644
+--- a/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade-codemods.ts
++++ b/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade-codemods.ts
+@@ -117,13 +117,23 @@ export const CODEMODS: Codemod[] = [
+     },
+     {
+         id: 'mt-components-6.8',
+-        title: 'sw-loader & co. → mt-*',
++        title: 'sw-skeleton-bar & co. → mt-*',
+         target: '6.8',
+         optIn: false,
+         group: 'Components',
+         kind: 'eslint',
+         rule: 'sw-deprecation-rules/no-deprecated-components-6-8',
+-        options: { fix: true, activatedComponents: ['sw-loader', 'sw-skeleton-bar', 'sw-progress-bar'] },
++        options: { fix: true, activatedComponents: ['sw-skeleton-bar', 'sw-progress-bar'] },
++        scope: 'template',
++    },
++    {
++        id: 'mt-loader',
++        title: 'sw-loader → mt-loader',
++        target: '6.8',
++        optIn: false,
++        group: 'Components',
++        kind: 'eslint',
++        rule: 'sw-deprecation-rules/no-sw-loader-usage',
+         scope: 'template',
+     },
+     {
+diff --git a/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade.spec/codemods-6-8-templates.fixture.ts b/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade.spec/codemods-6-8-templates.fixture.ts
+index 13bd5711..b3a778ba 100644
+--- a/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade.spec/codemods-6-8-templates.fixture.ts
++++ b/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade.spec/codemods-6-8-templates.fixture.ts
+@@ -9,7 +9,7 @@
+ 
+ /** The extension files, relative to the `src` folder of the fixture plugin, grouped by the registry id of their codemod. */
+ export const TEMPLATE_CODEMOD_FIXTURE: Record<string, string[]> = {
+-    // mt-components-6.8
++    // mt-components-6.8 and mt-loader
+     'component/acme-sync-status/acme-sync-status.html.twig': [
+         '{% block acme_sync_status %}',
+         '<div class="acme-sync-status">',
+diff --git a/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade.spec/codemods-6-8-templates.spec.ts b/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade.spec/codemods-6-8-templates.spec.ts
+index 07677c50..ea82d71b 100644
+--- a/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade.spec/codemods-6-8-templates.spec.ts
++++ b/src/Administration/Resources/app/administration/scripts/extensionTooling/upgrade.spec/codemods-6-8-templates.spec.ts
+@@ -29,17 +29,25 @@ interface TemplateCodemodCase {
+ const CASES: TemplateCodemodCase[] = [
+     {
+         id: 'mt-components-6.8',
+-        behaviour:
+-            'replaces sw-loader, sw-skeleton-bar and sw-progress-bar and adds the max-value of 100 that sw-progress-bar had',
++        behaviour: 'replaces sw-skeleton-bar and sw-progress-bar and adds the max-value of 100 that sw-progress-bar had',
+         writes: {
+             'component/acme-sync-status/acme-sync-status.html.twig': [
+-                '<mt-loader v-if="isLoading" size="40px" />',
+                 '<mt-skeleton-bar v-if="!syncStatus" class="acme-sync-status__skeleton" />',
+                 '<mt-progress-bar :model-value="uploadProgress" :max-value="100" />',
+             ],
+         },
+         manual: [],
+     },
++    {
++        id: 'mt-loader',
++        behaviour: 'replaces sw-loader and turns off the backdrop that mt-loader shows by default',
++        writes: {
++            'component/acme-sync-status/acme-sync-status.html.twig': [
++                '<mt-loader v-if="isLoading" size="40px" :backdrop="false" />',
++            ],
++        },
++        manual: [],
++    },
+     {
+         id: 'mt-tabs',
+         behaviour: 'converts sw-tabs-item children with routes and errors to items and marks sw-tabs with a v-for item',
+@@ -172,7 +180,8 @@ describe('scripts/extensionTooling/upgrade 6.8 template codemods', () => {
+                 CODEMOD_IDS.map((id) => [id, { changes: report(dryRun, id).changes, files: report(dryRun, id).files }]),
+             ),
+         ).toEqual({
+-            'mt-components-6.8': { changes: 5, files: 2 },
++            'mt-components-6.8': { changes: 3, files: 1 },
++            'mt-loader': { changes: 2, files: 2 },
+             'mt-tabs': { changes: 3, files: 2 },
+             'sw-text-editor': { changes: 1, files: 1 },
+             'removed-form-components': { changes: 6, files: 5 },
+@@ -219,7 +228,7 @@ describe('scripts/extensionTooling/upgrade 6.8 template codemods', () => {
+             lines(
+                 '\uFEFF{% block acme_sync_badge %}',
+                 '<!-- TODO Codemod: Converted from sw-loader - please check if everything works correctly -->',
+-                '<mt-loader v-if="isLoading" size="20px" />',
++                '<mt-loader v-if="isLoading" size="20px" :backdrop="false" />',
+                 '{% endblock %}',
+             ),
+         );
