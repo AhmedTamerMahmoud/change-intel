@@ -965,6 +965,8 @@ selection enforced (14.4; GitLab advisory) and the Manual QA section in the PR c
 consider 18, none 17. Second labels by the same separate session at Ahmed Tamer's request: same level on 38 of 42, linear
 weighted kappa 0.846; the 4 disagreements settled from the guide. Never open or tune on it; 20.5 scores it once.
 
+**Plan step 20, the AI model in manual QA (14 Dec):** 20.1 sealed `qa_holdout2` (42 cases, separate session); 20.2 the model may name `required` only with an agreed, quoted R1-R6 hotspot; 20.3 its `required` was right 39% of the time on `qa_dev`, so it is capped at `consider` (dev macro F1 0.715, file hit@3 88%); 20.4 `agent.qa_model` on by default (team decision); **20.5 `qa_holdout2` once, 3 passes: macro F1 0.632 / 0.573 / 0.594 (rules only 0.515), file hit@3 92-96% (rules 56%), required recall 28.6% and required on none 11.8% (both from the rules), any level on none 29-41%.** The model finds where to test on unseen changes; deciding `required` remains weak. No sealed QA set is left.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
