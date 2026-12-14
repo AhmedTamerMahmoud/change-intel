@@ -25,8 +25,8 @@ pipeline (a 672-line workflow copied into each repository, our own scanners, Git
 scans run on a pull request and judges their results; the client keeps its tools and sets its own minimum baseline.
 Replayed on our practice set it chose **99.2% of the needed tests that the sample client's jobs can stand in for** (our own
 catalogue: 98.0%); one needed test, the two-user access test, has no client job to map to. On 150 real pull requests it would
-have skipped **384 of 450 optional job runs**. These savings are prospective: in advisory mode every client job still runs
-until the team switches selection on (section 3.5).
+have skipped **384 of 450 optional job runs**. The team switched selection on (plan step 14.4, 13 Dec; release v0.3.1), so
+from v0.3.1 these savings are real for GitHub clients; GitLab still runs every job (section 3.5).
 
 ## 2. How it works
 
@@ -84,8 +84,8 @@ pull request
 - **Air-gapped clients:** the dependency check reads the client's mirrors and a signed offline advisory pack that we
   publish every week (PyPI + npm); without data the answer is `unknown` and a review, never "safe".
 - **Packaging:** image about 814 MB (it bundles Semgrep for our own deterministic rules; the client keeps its own scanning
-  jobs), non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.3.0** pinned by digest. **Advisory mode:**
-  every client job still runs until the team switches selection on (plan step 14.4).
+  jobs), non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.3.0** pinned by digest. **Job selection** is on from v0.3.1
+  (plan step 14.4); `selection = "advisory"` keeps every client job running.
 
 ## 3. Results
 
@@ -202,14 +202,14 @@ how much would be skipped, not yet that nothing important would be. Switching se
   the model the code around a change was built and measured (step 10): no gain, so it is off.
 - **Hidden-set numbers were measured with case names shown** (section 3.1) and are likely a little high; every hidden set
   is now used, so later changes can only be measured on the practice set.
-- **Prospective savings:** the 74% fewer runner-minutes and the 384 of 450 skipped client jobs are not yet realised: the
-  client design runs in advisory mode.
+- **Savings measured by replay:** the 74% fewer runner-minutes and the 384 of 450 skipped client jobs come from replays
+  (14.2, 14.3); selection is enforced from v0.3.1 and has not yet run on a client's live pull requests.
 - **Runtimes are measured on small projects:** large repositories scan longer, so minutes saved in absolute terms grow
   but the percentage will differ.
 - **Required reviewers** need a public repository or GitHub Enterprise, and a PR's author cannot approve it. The client
   demo has one account, so the approval step itself is not shown live yet.
 - Labels of the newest cases and several steps were done by one person's session and still need a second reviewer.
-- **Client design, advisory mode:** every client job still runs; skipping jobs waits for the team's 14.4 decision. The
+- **Client design:** job selection is enforced from v0.3.1 on GitHub; GitLab stays advisory (every job runs). The
   two-user access test, which is needed in about one change in five on the practice set, has no off-the-shelf client tool
   to stand in for it.
 - **GitHub first** for the client design: the GitLab adapter is built and tested against a simulated GitLab API, not yet on

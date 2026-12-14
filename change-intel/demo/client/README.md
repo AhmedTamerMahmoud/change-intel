@@ -15,8 +15,8 @@ pull request
                               counts only findings the PR introduced (`findings = "new"`)
 ```
 
-**Advisory mode:** choosing among the client's jobs is not switched on yet (change-intel accuracy-plan step 14), so
-every job runs on every pull request; the decision reports the risk and the review requirement.
+**Job selection is on** (change-intel accuracy-plan step 14.4, from v0.3.1): the baseline (tests, Gitleaks) always runs;
+Bandit and OSV-Scanner run when the change calls for them. The decision reports the jobs, the risk and the review.
 
 Files: `.github/workflows/security.yml` (the pipeline), `.change-intel/catalogue.toml` (the client's jobs).
 The app is intentionally small and used only for this demo; do not deploy it.

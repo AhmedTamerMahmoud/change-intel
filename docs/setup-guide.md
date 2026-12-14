@@ -79,15 +79,16 @@ pull request
   -> gate          (our image)   the one required check: every chosen job ran, its result is trusted, no new findings
 ```
 
-**Advisory mode today:** choosing among the client's jobs is accuracy-plan step 14 and is not switched on yet (14.4 is a
-team decision), so `decide` puts every job in `run` and every job runs. The conditions are already the ones enforcement
-will use.
+**Job selection is on** (accuracy-plan step 14.4, team decision 13 Dec 2026, from v0.3.1): `decide` puts the baseline and
+the jobs its rule chooses for the change in `run`; the others are skipped by their condition, and the gate checks every
+chosen job. Any problem runs every job; a job with no categories, triggers or profile always runs. For a trust period,
+`selection = "advisory"` in the catalogue keeps every job running. GitLab stays advisory (no child pipeline yet).
 
 ### 2.1 Steps
 
 1. **Pick and check the image.** Pin a release digest from [engine-image.md, "Releases"](engine-image.md#releases), never
-   `main`. Current: **v0.3.0**,
-   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775`.
+   `main`. Current: **v0.3.1**,
+   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d`.
    Check its signature first:
 
    ```bash

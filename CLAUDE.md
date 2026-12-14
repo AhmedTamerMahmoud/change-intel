@@ -928,6 +928,8 @@ without a new model field (no prompt change, $0); 17.4 gate tests for advise / r
 `holdout5` once, default pair, 3 passes, first hidden set without case names: 98.1 / 9.5 / 0.705 / 95.2 / 97.8, guard 100%;
 pentest required recall 90.5%, required on harmless 0.0%**; rules only 14.3 / 4.8 / 0.358 / 58.9 / 55.0. No sealed set is left.
 
+**Model QA review, exploratory (13 Dec, `Plan step: none`, off by default):** `agent.qa_model` asks the model where a human tester should start; adds only, quotes must be changed lines, the level rises only to what both models agree, at most `consider`. `qa_dev`, default pair, 3 passes: macro F1 0.661 -> 0.71, file hit@3 53.6 -> 75-79%, required precision 80% and required on none 0% kept, any level on none 18.8 -> 22-25%; $0.14. Using it in 19.6 or by default needs a plan change. Details in the plan's progress log.
+
 **Release v0.3.0 (13 Dec, `Plan step: none (packaging)`, PRs #117, #118):** `main` 2b450c6,
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775`, signed; pinned in the examples, docs and demo README. Plan step 17
 complete (pentest hotspots measured on `holdout5`); no interface change.
@@ -941,6 +943,21 @@ then 19.5 tuning on `qa_dev` and 19.6 the sealed set once. $0 of model money.
 
 **Plan step 19.2, manual QA cases (13 Dec, labelling session, $0):** selection rule fixed first (`benchmark/qa_selection.json`), 95 cases from 24 public applications used nowhere else (`benchmark/qa_cases/`): `qa_dev` 60 (required 6, consider 22, none 32), `qa_holdout` 35 (required 6, consider 11, none 18), labelled blind; `validate_qa.py` 0 errors. Required is 12 of 95, short of the guide's goal of about a third (labels not changed to fit). Second labels on `qa_holdout` (13 Dec, a separate Claude session standing in for Ahmed Ibrahim, blind to the first labels and the QA rules): 0 validator errors, same level on 32 of 35, weighted kappa 0.891 (linear); the 3 disagreements are `none` vs `consider`. Waiting for a third person who did not build the rules (Ahmed Ibrahim or Abdelrahman) to settle them in `[labels.qa]` before any engine run.
 
+**Plan step 19.5 (13 Dec, rules only, $0):** `benchmark/score_qa.py`; tuned on `qa_dev` (60 cases, 6 required): required recall
+66.7%, precision 80.0%, required on none 0.0%, any level on none 18.8%, macro F1 0.661, file hit@3 53.6% (targets met: precision and
+required on none). `qa_holdout` (35, second labels in PR #125, 3 disagreements to settle by a person who did not build the rules)
+waits for 19.6.
+
+**Plan step 14.4, job selection enforced (13 Dec, team decision on 14.3's report reported by Ahmed Tamer; for release
+v0.3.1):** client catalogues get `settings.selection`, default `"enforce"`: `decide` runs the baseline and the jobs its rule
+chooses (unchanged from 14.2 / 14.3), the others are skipped by their condition, the gate checks every chosen job. Any
+problem runs every job; a job with no categories, triggers or profile always runs; `"advisory"` keeps every job running.
+GitLab stays advisory (`--advisory` to decide and the gate) until a child pipeline exists. The PR comment lists skipped jobs.
+
+**Release v0.3.1 (14 Dec, `Plan step: none (packaging)`, PRs #126, #127):** `main` 4dfc08e,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d`, signed; pinned in the examples, docs and demo README. Client job
+selection enforced (14.4; GitLab advisory) and the Manual QA section in the PR comment (step 19).
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -953,7 +970,7 @@ then 19.5 tuning on `qa_dev` and 19.6 the sealed set once. $0 of model money.
 
 ## 8. Next steps (13 Dec 2026)
 
-**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.0** is pinned everywhere (section 6).
+**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.1** is pinned everywhere (section 6).
 Current dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%, category F1 0.800, risk within
 one 95.7%, test recall 95.0%, guard 100%. No sealed set is left; only `holdout5` (step 17.5) can give a fresh number.
 OpenRouter key: about $4 left of its $50 limit (13 Dec); a 3-pass dev run costs about $1.4, a 1-pass exploratory run about
@@ -969,8 +986,8 @@ merge only after reading every check green.
 2. **Step 17 done (13 Dec)** (section 6); `holdout5` is used, so no sealed set is left. The benchmark lead still reviews the
    17.1 / 17.5 labels (the six infrastructure R6 cases and the questions in PR #106).
 3. **Step 19 (manual QA):** the labelling-rule sign-off, the QA cases (19.2), then 19.5 and 19.6 (section 6).
-4. **Team decisions waiting:** 14.4 (switch client job selection on; until then every client job runs and the savings in the
-   report are prospective); step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key.
+4. **Team decisions waiting:** step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key. (14.4
+   decided 13 Dec: job selection enforced from v0.3.1.)
 4. **Team reviews** of work one session did for its owner: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1, the image changes of 12-13
    Dec), Ahmed Ibrahim (5.2, the holdout `not_needed_tests` labels, the 13.2 and holdout3 / holdout4 labels, the 14.1 tool
    profiles).

@@ -177,7 +177,17 @@ def test_mode_line_follows_the_decision(tmp_path, monkeypatch):
     a, needs, checks = setup_run(tmp_path, load_fixture("high.json"))
     text = run(tmp_path, a, needs, checks)
     assert "every job in the catalogue runs" not in text and "Would the selection rule" not in text
-    assert "Mode **enforce**: the jobs below run" in text and "| Job | Kind | Why |" in text
+    assert "Mode **enforce**: the jobs chosen for this change run" in text and "| Job | Kind | Why |" in text
+
+
+def test_enforce_mode_lists_skipped_jobs(tmp_path):
+    """Plan step 14.4: a job left out is listed as skipped, never silently missing from the table."""
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"))
+    text = run(tmp_path, a, needs, checks,
+               catalogue=GOOD + '[jobs.snyk]\nresults = "snyk.sarif"\ncategories = ["dependencies"]\n')
+    assert "Mode **enforce**" in text and "every job in the catalogue runs" not in text
+    assert "| `snyk` | optional | skipped: not chosen for this change |" in text
+    assert "| `zap` | optional | always: no categories" in text          # nothing to choose it by: it runs
 
 
 def _post_step(job: str) -> str:

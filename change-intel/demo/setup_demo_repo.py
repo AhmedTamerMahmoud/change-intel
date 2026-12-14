@@ -108,15 +108,15 @@ CLIENT_YAML_PATCH = "m3/06-yaml-import.patch"   # app.py applied as is; its requ
 # OSV lists advisories for flask 3.1.2 and werkzeug 3.1.8 (Dec 2026), which would fail every client PR's OSV job:
 # the client demo starts from the fixed versions (demo/02-dependency-bump's), so only a PR's own change is found.
 CLIENT_REQUIREMENTS = {"flask": "3.1.3", "werkzeug": "3.1.9", "markupsafe": "3.0.4"}
-CLIENT_HEADER = """# The client's own security workflow, with change-intel as the decision maker (advisory mode).
+CLIENT_HEADER = """# The client's own security workflow, with change-intel as the decision maker.
 # Set up from change-intel's ci/github/client-pipeline-example.yml; catalogue: .change-intel/catalogue.toml.
 #
 # The client's jobs are real tools: the app's tests, Gitleaks, Bandit and OSV-Scanner (pinned versions, downloads
 # checked by SHA-256). change-intel adds three jobs: decide, human-review and gate. Branch protection requires only
 # the `change-intel gate` check.
 #
-# ADVISORY MODE: choosing among the client's jobs is change-intel's accuracy-plan step 14 and is not switched on,
-# so decide puts every catalogue job in `run`.
+# Job selection is on (change-intel accuracy-plan step 14.4): decide puts the baseline and the jobs chosen for the
+# change in `run`; the other jobs are skipped by their `if:`.
 
 """
 _JOBS_MARK = "  # ---------------------------------------------------------------------------------------------- the client's jobs"
@@ -298,7 +298,7 @@ def _pin(requirements: str, pins: dict[str, str]) -> str:
 
 def build_client(dest: Path, image: str) -> list[str]:
     """The Notes app with the client's own security jobs (tests, Gitleaks, Bandit, OSV-Scanner) and change-intel's
-    decide / human-review / gate jobs, advisory mode; four PR branches."""
+    decide / human-review / gate jobs, job selection on; four PR branches."""
     if dest.exists() and any(dest.iterdir()):
         raise SystemExit(f"error: {dest} exists and is not empty")
     if not IMAGE_REF.fullmatch(image or ""):
@@ -322,7 +322,7 @@ def build_client(dest: Path, image: str) -> list[str]:
     git(dest, "config", "core.autocrlf", "false")
     git(dest, "add", "-A")
     git(dest, "commit", "-q", "-m",
-        "Notes app with the client's security pipeline and change-intel as decision maker (advisory mode)")
+        "Notes app with the client's security pipeline and change-intel as decision maker")
     branches = []
     for rel in CLIENT_PATCHES:
         branch = f"demo/{Path(rel).stem}"
@@ -376,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="update the engine copy and workflows of an existing --vendor-engine demo repo (one commit "
                          "on its current branch; push it yourself)")
     ap.add_argument("--client", action="store_true",
-                    help="the client's own security jobs with change-intel as decision maker (advisory mode); "
+                    help="the client's own security jobs with change-intel as decision maker; "
                          "needs --engine-image")
     args = ap.parse_args(argv)
     dest = Path(args.dest).resolve()

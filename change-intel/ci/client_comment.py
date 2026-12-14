@@ -9,7 +9,7 @@ Without this the client pipeline writes only job summaries, which nobody sees un
 comment shows, from the same files the gate reads:
 
     risk, human review and why, what the change does to security (the assessment's explanation and evidence)
-    the client's jobs: which run, and which the selection rule would run (advisory mode, plan step 14)
+    the client's jobs: which run and why, and which were skipped (plan step 14.4; advisory mode: which the rule would run)
     change-intel's merge check and dependency check (their reports, rendered as in our own pipeline)
     once the gate job is in `needs`: the gate's table and its result
 
@@ -208,7 +208,8 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
                 "what the selection rule would choose once it is switched on (plan step 14.4).", "",
                 "| Job | Kind | Would the selection rule run it? |", "|---|---|---|"]
     else:            # whatever decide's mode is, never claim that every job runs
-        out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: the jobs below run; baseline jobs always do.", "",
+        out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: the jobs chosen for this change run; baseline "
+                "jobs always do. Skipped jobs still run in the nightly full scan.", "",
                 "| Job | Kind | Why |", "|---|---|---|"]
     for jid in d.run:
         why = d.would_run.get(jid)
@@ -216,6 +217,9 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
                    f"{'baseline' if jid in d.baseline else 'optional'} | "
                    + (f"{'yes: ' + esc(why, 200) if why else 'no (runs anyway)'} |" if advisory
                       else f"{esc(why, 200) if why else ('baseline' if jid in d.baseline else '—')} |"))
+    if not advisory:
+        for jid in [j for j in cat.jobs if j not in d.run]:
+            out.append(f"| {code(cat.jobs[jid].job)} | optional | skipped: not chosen for this change |")
     out.append("")
 
     for item in checks:

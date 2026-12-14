@@ -13,8 +13,10 @@
 #     bypassing the above settings"; in a ruleset, no bypass list): otherwise an admin merges past the gate.
 # The scan steps themselves do not change: the client's tools, licences and runners.
 #
-# ADVISORY MODE: choosing among the client's jobs is accuracy-plan step 14 and is not switched on, so decide puts
-# every catalogue job in `run`. The conditions below are already the ones enforcement will use.
+# JOB SELECTION (accuracy-plan step 14.4, team decision 13 Dec 2026, from release v0.3.1): decide puts the baseline and the jobs its rule chooses for this
+# change in `run`; the other jobs are skipped by their `if:`, and the gate checks every chosen job. Any problem runs
+# every job. `selection = "advisory"` in the catalogue keeps every job running (a trust period; ci/advisory_report.py
+# then shows what enforcement would skip). The nightly full scan (client-nightly-example.yml) still runs every job.
 #
 # Every security job `needs: decide`, so decide has uploaded its artifact before any job that runs the PR's code
 # starts (an artifact name can be uploaded once per run: a later upload under the same name fails).
@@ -36,12 +38,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The engine image, pinned by digest: release v0.3.0, signed with cosign (docs/engine-image.md, "Releases";
+  # The engine image, pinned by digest: release v0.3.1, signed with cosign (docs/engine-image.md, "Releases";
   # verify it before you pin it, and pin a newer release's digest to upgrade). The gate's --require-fingerprints
   # needs v0.2.2 or later, the merge / dependency checks' `--check` v0.2.3 or later,
   # the dependency job's mirrors and offline pack v0.2.4 or later (older images ignore them),
   # the PR comment jobs v0.2.5 or later (older images: no comment); the AST (Semgrep) rules v0.2.7 or later.
-  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775
+  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d
 
 jobs:
   # ---------------------------------------------------------------------------------------------- change-intel
@@ -161,7 +163,7 @@ jobs:
   # change-intel's own checks (optional: delete a job, its `needs` entries and its `--check` line in the gate to leave
   # it out). Rules only, inside the engine image; neither runs the PR's code. Their review rules are the old
   # pipeline's (ci/run_merge.py, ci/run_deps.py): a review they ask for goes to human-review, and the gate reads their
-  # fingerprinted reports. ADVISORY MODE: both run on every pull request.
+  # fingerprinted reports. Both run on every pull request (they are not catalogue jobs).
   change-intel-merge:
     name: change-intel merge-check
     runs-on: ubuntu-latest
