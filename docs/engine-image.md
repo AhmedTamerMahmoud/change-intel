@@ -110,6 +110,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.3.2 | 14 Dec 2026 | ec72c58 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d5d7d8ab047e55de5170535c083efb1e5ff41a3d828f24dfd840d4bbe35ffbf3` |
 | v0.3.1 | 14 Dec 2026 | 4dfc08e | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d` |
 | v0.3.0 | 13 Dec 2026 | 2b450c6 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775` |
 | v0.2.9 | 13 Dec 2026 | f6407c8 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:5a5e58b66848a39407a800c057ea947829ac1553ffc4eb50868f46d99f34eced` |
@@ -191,7 +192,13 @@ v0.3.1: **client job selection is on** (plan step 14.4): `decide` runs the basel
 others are skipped by their condition, and the gate checks every chosen job. Any problem runs every job; a job the rule
 cannot choose always runs; `selection = "advisory"` in the catalogue keeps every job running. GitLab stays advisory (add
 `--advisory` to the decide step, as the example does). Also the **Manual QA** section in the PR comment (plan step 19:
-journeys and scenarios for a human tester, advice only). The GitHub, nightly and GitLab examples pin it.
+journeys and scenarios for a human tester, advice only). The examples pinned it until v0.3.2.
+
+v0.3.2: the AI model in manual QA is on by default (plan step 20): one extra question after the security assessment,
+only when a model runs (about $0.001 per change with the default pair). It only adds to the rules' QA triage, capped at
+`consider`, and every model hotspot must quote a changed line; it changes no risk, test, review or gate result. On the
+sealed `qa_holdout2` the right file is among the first three QA hotspots in 92-96% of the changes that need QA (rules
+only: 56%). `qa_model = false` under `[agent]` in `config.toml` turns it off. The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 

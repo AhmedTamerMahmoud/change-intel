@@ -967,6 +967,10 @@ weighted kappa 0.846; the 4 disagreements settled from the guide. Never open or 
 
 **Plan step 20, the AI model in manual QA (14 Dec):** 20.1 sealed `qa_holdout2` (42 cases, separate session); 20.2 the model may name `required` only with an agreed, quoted R1-R6 hotspot; 20.3 its `required` was right 39% of the time on `qa_dev`, so it is capped at `consider` (dev macro F1 0.715, file hit@3 88%); 20.4 `agent.qa_model` on by default (team decision); **20.5 `qa_holdout2` once, 3 passes: macro F1 0.632 / 0.573 / 0.594 (rules only 0.515), file hit@3 92-96% (rules 56%), required recall 28.6% and required on none 11.8% (both from the rules), any level on none 29-41%.** The model finds where to test on unseen changes; deciding `required` remains weak. No sealed QA set is left.
 
+**Release v0.3.2 (14 Dec, `Plan step: none (packaging)`, PRs #133, #134):** `main` ec72c58,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:d5d7d8ab047e55de5170535c083efb1e5ff41a3d828f24dfd840d4bbe35ffbf3`, signed; pinned in the examples, docs and demo README. The AI
+model in manual QA on by default (plan step 20).
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -979,7 +983,7 @@ weighted kappa 0.846; the 4 disagreements settled from the guide. Never open or 
 
 ## 8. Next steps (13 Dec 2026)
 
-**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.1** is pinned everywhere (section 6).
+**Where we stand:** accuracy plan steps 1-14, 16, 17.2 and 18 are done; release **v0.3.2** is pinned everywhere (section 6).
 Current dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%, category F1 0.800, risk within
 one 95.7%, test recall 95.0%, guard 100%. No sealed set is left; only `holdout5` (step 17.5) can give a fresh number.
 OpenRouter key: about $4 left of its $50 limit (13 Dec); a 3-pass dev run costs about $1.4, a 1-pass exploratory run about
