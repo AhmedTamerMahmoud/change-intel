@@ -1004,7 +1004,8 @@ use `gh pr merge --auto`; merge only after reading every check green.
    (`abdelrahman-eladwy/change-intel-client-demo`) is on v0.3.3. Before the demo: add a **second GitHub account** as a reviewer
    of the `security-review` environment, then turn on `enforce_admins` (plan step 21.4 tests exactly this: approval, a new
    commit after approval, the nightly); re-run demo PR #5 once on v0.3.3 (dry run); close #5 after the demo, never merge it.
-   Running order and expected results: `docs/management-demo.md`, `change-intel/demo/REHEARSAL.md`. The 14 Dec simulation's 8
+   Running order, set-up checklist and expected results: [docs/live-demo-runbook.md](docs/live-demo-runbook.md) (15 Dec; the old
+   24 Nov guides `docs/management-demo.md` and `change-intel/demo/REHEARSAL.md` show the earlier set-up). The 14 Dec simulation's 8
    pull requests are a replayable suite (`live_suite/client_sim/`) and a good script for the demo.
 2. **Team decisions waiting:** step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key; whether the
    manual QA model's extra `consider` alerts on harmless changes (any level on `none` 29-41% on `qa_holdout2`) are acceptable.
