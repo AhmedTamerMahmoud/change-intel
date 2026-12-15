@@ -981,6 +981,9 @@ the client simulation: policy-file review, present-state merge check (21.1), hot
 
 **Day summary, 14 Dec 2026 (PRs #126-#140, about $1.5 of model cost):** step 19 finished (19.5 rules tuned, 19.6 `qa_holdout` once: only the false-alarm targets met); step 20 put the model in manual QA (on by default, capped at `consider`; on a fresh sealed `qa_holdout2` the right file is among the first three QA hotspots in 92-96% of the changes that need QA, `required` stays weak); 14.4 job selection enforced (team decision); a simulated client on the demo repo tested every feature on GitHub (approach and results reviewed by GPT-6.3 Astra, about $0.1) and step 21 fixed what it found; releases **v0.3.1** (job selection, QA section), **v0.3.2** (model QA on) and **v0.3.3** (simulation fixes).
 
+**13.2 dev labels reviewed (15 Dec, a Claude session at the request of GitHub `BRHM1`, $0):** all 66 confirmed, no rescore; two
+reversed practice cases also reverse non-code files (noted, kept). Details in the plan's progress log.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
