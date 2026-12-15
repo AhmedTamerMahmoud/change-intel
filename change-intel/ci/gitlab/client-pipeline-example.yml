@@ -26,8 +26,9 @@
 # CODEOWNERS and a required code-owner approval, or keep the CI configuration in another project
 # (Settings > CI/CD > General pipelines > CI/CD configuration file: `.gitlab-ci.yml@group/ci-config`).
 #
-# ADVISORY MODE: choosing among the client's jobs is accuracy-plan step 14 and is not switched on, so every catalogue
-# job runs. With enforcement, decide will write a child pipeline of the chosen jobs (docs/decision-maker-integration.md).
+# ADVISORY MODE on GitLab: job selection is enforced on GitHub from v0.3.1 (accuracy-plan step 14.4), but this pipeline
+# runs every catalogue job, so the gate checks them all (gitlab_client.py passes --advisory). Skipping jobs here needs a
+# child pipeline of the chosen jobs (docs/decision-maker-integration.md), not built yet.
 #
 # No fingerprints here (unlike GitHub): the gate takes each job's file from that job's own artifacts through the
 # API, and a job cannot change another job's artifacts.
@@ -42,9 +43,9 @@
 # Assumes the Docker executor (the default umask 0000 lets the image's non-root user write in the project folder).
 
 variables:
-  # The engine image, pinned by digest: release v0.2.7. ci/gitlab_client.py needs v0.2.5 or later (older images: the gate
+  # The engine image, pinned by digest: release v0.3.3. ci/gitlab_client.py needs v0.2.5 or later (older images: the gate
   # job fails with "No such file"). docs/engine-image.md, "Releases"; verify the digest with cosign before you pin it.
-  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:b1938590de5d0ee280f0c6444fd0ce3d6b858b807aaf914693a656e051dc2427
+  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88
 
 workflow:
   rules:
@@ -61,6 +62,9 @@ stages: [test]
   variables:
     GIT_DEPTH: "0"
     HOME: /tmp
+  # the runner clones as another user and the image trusts no repository by default: trust this checkout only
+  before_script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
@@ -88,7 +92,7 @@ change-intel-decide:
       # changed lines of the scanned tree (findings = "new"); without them the gate counts every finding
       git -c core.quotePath=false diff -U0 -M --no-color --no-ext-diff "$base" HEAD > "$out/changes.diff"
       python /opt/change-intel/ci/decide.py --catalogue /tmp/ci/catalogue.toml --assessment "$out/assessment.json" \
-        --out "$out/decision.json" --summary "$out/decision.md"
+        --out "$out/decision.json" --summary "$out/decision.md" --advisory   # every job runs here (v0.3.1+)
       cat "$out/decision.md" "$out/summary.md"
   artifacts:
     when: always

@@ -9,7 +9,7 @@ Without this the client pipeline writes only job summaries, which nobody sees un
 comment shows, from the same files the gate reads:
 
     risk, human review and why, what the change does to security (the assessment's explanation and evidence)
-    the client's jobs: which run, and which the selection rule would run (advisory mode, plan step 14)
+    the client's jobs: which run and why, and which were skipped (plan step 14.4; advisory mode: which the rule would run)
     change-intel's merge check and dependency check (their reports, rendered as in our own pipeline)
     once the gate job is in `needs`: the gate's table and its result
 
@@ -87,6 +87,62 @@ def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
     return out + [""]
 
 
+PENTEST_TITLE = {"required": "🎯 **Required**", "consider": "🔍 **Worth considering**"}
+
+
+def render_pentest(mp) -> list[str]:
+    """The "Manual penetration test" section (plan step 17.2): advice only, from the assessment."""
+    if not isinstance(mp, dict) or mp.get("level") not in PENTEST_TITLE:
+        return []
+    out = ["### Manual penetration test", "",
+           f"{PENTEST_TITLE[mp['level']]}: parts of this change that scanners cannot judge. Advice for the pentest "
+           "team; it does not block the merge.", ""]
+    for r in (mp.get("reasons") or [])[:6]:
+        if isinstance(r, dict):
+            out.append(f"- {esc(r.get('why', ''), 300)}")
+    spots = [h for h in mp.get("hotspots") or [] if isinstance(h, dict)][:8]
+    if spots:
+        out += ["", "| Where | Function | Area | What to try |", "|---|---|---|---|"]
+        for h in spots:
+            where = esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "")
+            tries = "<br>".join(esc(t, 120) for t in (h.get("what_to_try") or [])[:4] if isinstance(t, str))
+            out.append(f"| {where} | {code(h['function']) if h.get('function') else '—'} | "
+                       f"{esc(h.get('area') or '—', 40)} | {tries or '—'} |")
+    out.append("")
+    return out
+
+
+QA_TITLE = {"required": "🧪 **Recommended**", "consider": "🔍 **Worth considering**"}
+QA_JOURNEYS = 3
+QA_SCENARIOS = 3
+
+
+def render_manual_qa(mq) -> list[str]:
+    """The "Manual QA" section (plan step 19.4): advice only, from the assessment. At most three journeys with three
+    scenarios each; the full list stays in the assessment."""
+    if not isinstance(mq, dict) or mq.get("level") not in QA_TITLE:
+        return []
+    out = ["### Manual QA", "",
+           f"{QA_TITLE[mq['level']]}: user journeys this change may affect, for a human tester. Advice for the QA team; "
+           "it does not block the merge and does not say the change works.", ""]
+    spots = [h for h in mq.get("hotspots") or [] if isinstance(h, dict)]
+    journeys: dict[str, list[dict]] = {}
+    for h in spots:
+        journeys.setdefault(str(h.get("journey") or "—"), []).append(h)
+    for name, hs in list(journeys.items())[:QA_JOURNEYS]:
+        where = ", ".join(esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "")
+                          + (f" ({code(h['function'])})" if h.get("function") else "") for h in hs[:3])
+        out += [f"**{esc(name, 120)}**: {esc(hs[0].get('why', ''), 200)}", f"Where: {where}", ""]
+        scen = [s for h in hs for s in (h.get("what_to_test") or []) if isinstance(s, dict)][:QA_SCENARIOS]
+        if scen:
+            out += ["| Try | Expect |", "|---|---|"]
+            out += [f"| {esc(s.get('scenario', ''), 200)} | {esc(s.get('expected', ''), 200)} |" for s in scen]
+            out.append("")
+    if len(journeys) > QA_JOURNEYS:
+        out += [f"*{len(journeys) - QA_JOURNEYS} more in the assessment (`manual_qa`).*", ""]
+    return out
+
+
 def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict, *, results_dir=None, changed=None,
            diff_problem: str = "", checks: list[str] | tuple = (), require: bool = False, gate_job: str = "gate",
            decide_job: str = "decide", review_job: str = "human-review", run_url: str = "",
@@ -143,13 +199,17 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
         out.append("Not required by the assessment" + (" (the checks below may still ask for it)." if checks else "."))
     out.append("")
 
+    out += render_pentest(a.get("manual_pentest"))
+    out += render_manual_qa(a.get("manual_qa"))
+
     advisory = d.mode == "advisory"
     if advisory:
         out += ["### Security jobs", "", "Mode **advisory**: every job in the catalogue runs; the last column is "
                 "what the selection rule would choose once it is switched on (plan step 14.4).", "",
                 "| Job | Kind | Would the selection rule run it? |", "|---|---|---|"]
     else:            # whatever decide's mode is, never claim that every job runs
-        out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: the jobs below run; baseline jobs always do.", "",
+        out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: the jobs chosen for this change run; baseline "
+                "jobs always do. Skipped jobs still run in the nightly full scan.", "",
                 "| Job | Kind | Why |", "|---|---|---|"]
     for jid in d.run:
         why = d.would_run.get(jid)
@@ -157,6 +217,9 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
                    f"{'baseline' if jid in d.baseline else 'optional'} | "
                    + (f"{'yes: ' + esc(why, 200) if why else 'no (runs anyway)'} |" if advisory
                       else f"{esc(why, 200) if why else ('baseline' if jid in d.baseline else '—')} |"))
+    if not advisory:
+        for jid in [j for j in cat.jobs if j not in d.run]:
+            out.append(f"| {code(cat.jobs[jid].job)} | optional | skipped: not chosen for this change |")
     out.append("")
 
     for item in checks:

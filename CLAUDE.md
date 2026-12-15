@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 8 Dec 2026.
+Last updated: 14 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -12,7 +12,7 @@ Last updated: 8 Dec 2026.
 >   benchmark or the merge / dependency / fix logic, name the plan step it belongs to. If it belongs to no step,
 >   or to a step whose dependencies are not done, stop and ask the user; do not start it on your own.
 > - Method: tune on `dev` only; the holdout is scored once per milestone (M3 and final both moved to 21 Nov by team agreement; no scoring left after that), never used for tuning;
->   3 repeats per model run; misses found in the live suite, M3 suite, feature pack or demo repo become new dev
+>   3 repeats per model run (a quick exploratory run may use 1 pass, marked as such; never for a decision, a reference or a holdout); misses found in the live suite, M3 suite, feature pack or demo repo become new dev
 >   cases from other projects before anything is changed.
 > - Record each finished item in the plan's progress log and in section 6.
 > - Changing the plan needs the whole team's agreement and its own PR that edits the plan first.
@@ -72,15 +72,15 @@ change-intel/
     depfix.py                 M3: verified dependency upgrade (branch + patch, never merged)
     sources.py, advisory_pack.py  mirrors and the offline advisory pack for the dependency check (roadmap D3)
     config.py                 all settings (override with change-intel/config.toml)
-  rules/                      paths.toml (40 path rules), content.toml (175 regex rules),
-                              semgrep/ (48 rules), check.py (rule runner, also a CLI)
+  rules/                      paths.toml (40 path rules), content.toml (183 regex rules),
+                              semgrep/ (54 AST rules), ast_twins.toml (step 16), check.py (rule runner, also a CLI)
   policy/tests.toml           test catalogue: 3 baseline + 25 added tests, by category, risk and change facts
   policy/measured_minutes.toml  measured runtime per test on GitHub (plan step 5.1; ci/measure/durations.py writes it)
   ci/                         GitHub Actions templates (PR pipeline, nightly depfix, nightly full scan), gate/guard
                               scripts, two-user authz tester, measure/ (runtime measurement)
   Dockerfile, .dockerignore   engine container image (docs/engine-image.md); the PR pipeline's `engine-image` input
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
-  benchmark/                  220 labelled cases, scorer (`--rescore`), labelling guide, not_needed.py (5.2), results/
+  benchmark/                  493 labelled cases (dev 263 + 4 sealed holdouts), scorer (`--rescore`), labelling guide, results/
   feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
   tests/                      engine + rules tests
 ```
@@ -173,10 +173,11 @@ Demo: see `change-intel/demo/README.md`. CI integration: `change-intel/ci/README
 
 ## 5. Benchmark and metrics
 
-220 cases (each a `change.patch` + `case.toml` with labels and source URL; 14 added to dev 20 Nov for plan step 2.5: 2 reversed advisory fixes, 6 planted (3 of them reversed fixes with no advisory id), 6 decoys): 76 real CVE fix commits (6 added 18 Nov, dated Oct-Nov 2026, after model cutoffs; 24 of them reversed fixes that put the hole back, 15 added 20 Nov),
-56 planted risky changes (Juice Shop, NodeGoat, WebGoat, crAPI, DVWA, demo apps), 50 benign real
-commits, 38 decoys (look risky, are safe; 19 benign + 14 decoys added 20 Nov from commits after 1 Nov 2026, plan step 1.3).
-Split: **158 dev / 62 holdout** (31 harmless holdout cases; 15 reversed fixes added to dev 20 Nov, plan step 2.3). (Results before 20 Nov are on 113 dev cases, before 18 Nov on 107.)
+**493 cases on 13 Dec** (each a `change.patch` + `case.toml` with labels and source URL). **dev 263** (135 real CVE fixes or
+reversed fixes, 41 planted, 49 benign, 38 decoys) and four sealed holdouts, every one already scored and never to be tuned on:
+`holdout` 62, `holdout2` 30, `holdout3` 76, `holdout4` 62. History: 220 cases with 158 dev on 20 Nov, 197 dev on 22 Nov (step 7),
+263 dev on 23 Nov (step 13); results before those dates are on the smaller sets. **Model results before 12 Dec showed the model
+the case name** (plan step 18): they are likely a little high; the current dev reference is step 18's.
 Labelling guide: `change-intel/benchmark/README.md`.
 
 | Metric | Target |
@@ -189,10 +190,10 @@ Labelling guide: `change-intel/benchmark/README.md`.
 | Guard invariant | 100% (hard fail) |
 
 **Method rules:** tune only on `dev`. Score `holdout` once per milestone, never tune on what it shows.
-Repeat model runs 3 times. Add new cases with `benchmark/new_case.py` and check them with
+Repeat model runs 3 times (exploratory runs may use 1 pass, marked `1 pass, exploratory`, never for a decision). Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 8 Dec 2026)
+## 6. Status (history, newest at the end; last entry 14 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -883,12 +884,102 @@ OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat
 + dependency check). One pass, a smoke test, not a benchmark; the CI default is unchanged. Details:
 [docs/local-model-demo-trial.md](docs/local-model-demo-trial.md).
 
+**Semgrep in the image, release v0.2.7, plan steps 16-17 (9-10 Dec, PRs #99, #103, #104 and this branch):** v0.1.0-v0.2.6 skipped the
+48 AST rules silently in client pipelines (no Semgrep in the image); v0.2.7 (`main` 594d163,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:b1938590de5d0ee280f0c6444fd0ce3d6b858b807aaf914693a656e051dc2427`, signed, 814 MB,
+one accepted HIGH in Semgrep's bundled `mcp`) includes it and is pinned. Steps 16-17 agreed 9 Dec (PR #103); 16.2 (a text hit its
+AST twin did not confirm stops setting the floor) ships off (`ast_pairing = false`): it never triggered on dev. 16.1 / 16.3 (AST
+rules on the head file, six twins) and 17.2 (`manual_pentest` advice, PR comment section) done. Dev 263, rules only: 43.2 -> 43.8%
+detection, F1 0.612 -> 0.616, 0% false alarms. Default pair, 3 passes: 97.4 / 6.9 / 0.805 / 97.3 / 97.3 (step 13.3: 97.2 / 6.5 /
+0.810 / 97.3 / 97.6), every measure within 1 point, $1.35. Next in step 17: 17.1 labels and 17.5 `holdout5` (Ahmed Ibrahim), 17.3, 17.4.
+
+**Outside review and plan step 18 (12 Dec):** GPT-6.3 Astra reviewed the docs and code ($2.97); 7 bugs it found fixed in PR #105
+(repair retries showed the model an empty previous answer, `check` on a pair asked only the first model, a client-gate KeyError, a
+misleading no-signal explanation, a missing Qwen price, version 0.1.0 -> 0.2.8, the pack's date without a zone). Its main finding:
+every model request started with `Change <case id>`, and benchmark case names name the answer. Step 18 removes the id from all model
+input (PR #107 plan, this branch code). **New dev reference, default pair, 3 passes: 94.1 / 6.9 / 0.800 / 95.7 / 95.0**, same risk
+94.3% (with the name, step 16: 97.4 / 6.9 / 0.805 / 97.3 / 97.3): CVE fixes raised 96.5 -> 92.3%, 8 risky cases lower, none
+higher. All earlier model numbers, holdouts included, were measured with the name shown. Rule change (PR #108): a quick exploratory
+run may use 1 pass; decisions, references and holdouts keep 3.
+
+**Release v0.2.8 (12 Dec, `Plan step: none (packaging)`):** `main` 8973e79,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:4a48e5fd7765d5dc5a78ff3f961a2ff2cb95a5c3d0281ff558a87f740460a3c3`, signed (signature tag in
+the registry); pinned in the GitHub, nightly and GitLab examples, the docs and the demo README. Holds steps 16-17, step 18 (no case id
+to the model), the 12 Dec review fixes, and no global git trust in the image (PR #111: run as the checkout's owner, or trust the one
+path; a GitLab pipeline copied before 12 Dec needs the new `before_script` line). Publishing now only from `main` and `v*` tags.
+
+**Release v0.2.9 (13 Dec, `Plan step: none (packaging)`, PRs #113, #114):** `main` f6407c8,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:5a5e58b66848a39407a800c057ea947829ac1553ffc4eb50868f46d99f34eced`, signed; pinned in the examples, docs and demo README. Refreshed base
+image + `apt-get upgrade`: the 9 fixable Debian HIGH of v0.2.8 are gone; the image build now fails on any fixable HIGH /
+CRITICAL not accepted in `change-intel/.trivyignore.yaml` (reason, owner, end date each; one entry: the `mcp` package Semgrep
+bundles, until 31 Jan 2027).
+
 **Plan step 17.1, pentest labels (10 Dec, Ahmed Ibrahim's step; benchmark lead to review; $0):** every dev case (263) has a
 `[labels.pentest]` table (level, rule, files); guide in `benchmark/README.md`, required by `validate.py`. 94 required, 10
 consider, 159 none; required on 93 of 176 risky cases and 1 of 87 harmless. Open questions in the plan's progress log.
 **Plan step 17.5, sealed `holdout5` (10 Dec, Ahmed Ibrahim's step; benchmark lead to review the labels; $0):** 56 cases from 28
 projects used nowhere else (28 fixes, 7 reversed, 21 harmless), advisories of 24 Nov - 9 Dec 2026, chosen by a rule fixed first
 (`benchmark/holdout5_selection.json`), labelled with `pentest`. **Never run the engine on it before step 17.6, which scores it once.**
+
+**Plan step 17 done (13 Dec, PRs #106 / #117 and this branch):** 17.1 pentest labels on dev and 17.5 sealed `holdout5` (56 cases)
+by BRHM1's session; 17.2 report lines and two triage changes (fact-only rules point at a changed non-code file; R1 from risk low),
+measured by an exact replay on the step 18 run: dev `required` recall 92.6%, precision 74.2%, required on harmless 3.5%; 17.3 met
+without a new model field (no prompt change, $0); 17.4 gate tests for advise / require_signoff on GitHub and GitLab. **17.6
+`holdout5` once, default pair, 3 passes, first hidden set without case names: 98.1 / 9.5 / 0.705 / 95.2 / 97.8, guard 100%;
+pentest required recall 90.5%, required on harmless 0.0%**; rules only 14.3 / 4.8 / 0.358 / 58.9 / 55.0. No sealed set is left.
+
+**Model QA review, exploratory (13 Dec, `Plan step: none`, off by default):** `agent.qa_model` asks the model where a human tester should start; adds only, quotes must be changed lines, the level rises only to what both models agree, at most `consider`. `qa_dev`, default pair, 3 passes: macro F1 0.661 -> 0.71, file hit@3 53.6 -> 75-79%, required precision 80% and required on none 0% kept, any level on none 18.8 -> 22-25%; $0.14. Using it in 19.6 or by default needs a plan change. Details in the plan's progress log.
+
+**Release v0.3.0 (13 Dec, `Plan step: none (packaging)`, PRs #117, #118):** `main` 2b450c6,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:01b342e390027a1deff43964b54aa700ed51e40944ce4a252d203b734ff84775`, signed; pinned in the examples, docs and demo README. Plan step 17
+complete (pentest hotspots measured on `holdout5`); no interface change.
+
+**Plan step 19, manual QA hotspots (13 Dec, management's request, agreed by the team):** does a change need a human QA tester,
+where, and what to check (`manual_qa`: level, journeys, scenarios with expected results), rules only, advisory, reading no
+security output. Built: 19.1 labelling guide (`benchmark/qa_cases/README.md`, waits for a management / QA sign-off), 19.3
+`manual_qa.py` + `policy/manual_qa.toml`, 19.4 the "Manual QA" PR comment section; the five dev measures unchanged. 19.2 (about
+100 blind-labelled ordinary PRs, 60 `qa_dev` / 40 sealed `qa_holdout`) goes to a separate labelling session plus Ahmed Ibrahim;
+then 19.5 tuning on `qa_dev` and 19.6 the sealed set once. $0 of model money.
+
+**Plan step 19.2, manual QA cases (13 Dec, labelling session, $0):** selection rule fixed first (`benchmark/qa_selection.json`), 95 cases from 24 public applications used nowhere else (`benchmark/qa_cases/`): `qa_dev` 60 (required 6, consider 22, none 32), `qa_holdout` 35 (required 6, consider 11, none 18), labelled blind; `validate_qa.py` 0 errors. Required is 12 of 95, short of the guide's goal of about a third (labels not changed to fit). Second labels on `qa_holdout` (13 Dec, a separate Claude session standing in for Ahmed Ibrahim, blind to the first labels and the QA rules): 0 validator errors, same level on 32 of 35, weighted kappa 0.891 (linear); the 3 disagreements are `none` vs `consider`. Waiting for a third person who did not build the rules (Ahmed Ibrahim or Abdelrahman) to settle them in `[labels.qa]` before any engine run.
+
+**Plan step 19.5 (13 Dec, rules only, $0):** `benchmark/score_qa.py`; tuned on `qa_dev` (60 cases, 6 required): required recall
+66.7%, precision 80.0%, required on none 0.0%, any level on none 18.8%, macro F1 0.661, file hit@3 53.6% (targets met: precision and
+required on none). `qa_holdout` (35, second labels in PR #125, 3 disagreements to settle by a person who did not build the rules)
+waits for 19.6.
+
+**Plan step 14.4, job selection enforced (13 Dec, team decision on 14.3's report reported by Ahmed Tamer; for release
+v0.3.1):** client catalogues get `settings.selection`, default `"enforce"`: `decide` runs the baseline and the jobs its rule
+chooses (unchanged from 14.2 / 14.3), the others are skipped by their condition, the gate checks every chosen job. Any
+problem runs every job; a job with no categories, triggers or profile always runs; `"advisory"` keeps every job running.
+GitLab stays advisory (`--advisory` to decide and the gate) until a child pipeline exists. The PR comment lists skipped jobs.
+
+**Release v0.3.1 (14 Dec, `Plan step: none (packaging)`, PRs #126, #127):** `main` 4dfc08e,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d`, signed; pinned in the examples, docs and demo README. Client job
+selection enforced (14.4; GitLab advisory) and the Manual QA section in the PR comment (step 19).
+
+**Plan step 19.6, `qa_holdout` scored once (14 Dec, rules only, $0):** 35 cases (6 required, 13 consider, 16 none): required recall 50.0% (3/6), precision 60.0% (3/5), required on none 6.2%, any level on none 12.5%, macro F1 0.555, file hit@3 42.1%; targets met only for the two false-alarm measures (`qa_dev`: 66.7 / 80.0 / 0.0 / 18.8 / 0.661 / 53.6). Most misses are `consider` changes the rules call none. No sealed QA set is left.
+
+**Plan step 20.1, sealed `qa_holdout2` (14 Dec, separate labelling session, $0):** selection rule committed first
+(`benchmark/qa_selection_holdout2.json`, 19.2's method); 42 cases from 11 public applications used nowhere else: required 7,
+consider 18, none 17. Second labels by the same separate session at Ahmed Tamer's request: same level on 38 of 42, linear
+weighted kappa 0.846; the 4 disagreements settled from the guide. Never open or tune on it; 20.5 scores it once.
+
+**Plan step 20, the AI model in manual QA (14 Dec):** 20.1 sealed `qa_holdout2` (42 cases, separate session); 20.2 the model may name `required` only with an agreed, quoted R1-R6 hotspot; 20.3 its `required` was right 39% of the time on `qa_dev`, so it is capped at `consider` (dev macro F1 0.715, file hit@3 88%); 20.4 `agent.qa_model` on by default (team decision); **20.5 `qa_holdout2` once, 3 passes: macro F1 0.632 / 0.573 / 0.594 (rules only 0.515), file hit@3 92-96% (rules 56%), required recall 28.6% and required on none 11.8% (both from the rules), any level on none 29-41%.** The model finds where to test on unseen changes; deciding `required` remains weak. No sealed QA set is left.
+
+**Release v0.3.2 (14 Dec, `Plan step: none (packaging)`, PRs #133, #134):** `main` ec72c58,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:d5d7d8ab047e55de5170535c083efb1e5ff41a3d828f24dfd840d4bbe35ffbf3`, signed; pinned in the examples, docs and demo README. The AI
+model in manual QA on by default (plan step 20).
+
+**Client simulation and plan step 21 (14 Dec):** a simulated client on the demo repo (disposable `sim/base`, v0.3.2, 8 PRs, expectations first, approach reviewed by Astra) passed job selection, dependency check, gate, comment and the catalogue trust boundary; found three gaps. Fixed: a PR changing the pipeline's own policy files requires review (PR #137, CI security); 21.1 `merge-check --present-state` catches a branch that still uses a name or lacks a control after the base moved (0 findings on the 66 real M3 pairs); 21.2 hotspots name the right function and point where facts fired (pentest file recall 90.5 -> 90.9% on replay; `qa_dev` unchanged); 21.3 the 8 PRs as `live_suite/client_sim/`, rules-only in CI. 21.4 (two-person approval on GitHub) needs a second account.
+
+**Release v0.3.3 (14 Dec, `Plan step: none (packaging)`, PRs #137-#139):** `main` c47801b,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88`, signed; pinned in the examples, docs and demo README. Fixes from
+the client simulation: policy-file review, present-state merge check (21.1), hotspot grounding (21.2).
+
+**Client demo on v0.3.3 (14 Dec, `Plan step: none (demo)`):** demo `main` 63f9f93 (pushed directly: the account is an admin and `enforce_admins` is still off), both workflows pinned to v0.3.3, catalogue and README from the generator (job selection on). The 8 simulation pull requests (#6-#13) closed, their waiting runs cancelled; branches `sim/*` kept; demo PR #5 (YAML import) stays open for the demo. Not yet re-run on v0.3.3.
+
+**Day summary, 14 Dec 2026 (PRs #126-#140, about $1.5 of model cost):** step 19 finished (19.5 rules tuned, 19.6 `qa_holdout` once: only the false-alarm targets met); step 20 put the model in manual QA (on by default, capped at `consider`; on a fresh sealed `qa_holdout2` the right file is among the first three QA hotspots in 92-96% of the changes that need QA, `required` stays weak); 14.4 job selection enforced (team decision); a simulated client on the demo repo tested every feature on GitHub (approach and results reviewed by GPT-6.3 Astra, about $0.1) and step 21 fixed what it found; releases **v0.3.1** (job selection, QA section), **v0.3.2** (model QA on) and **v0.3.3** (simulation fixes).
 
 ## 7. Milestones
 
@@ -898,58 +989,34 @@ projects used nowhere else (28 fixes, 7 reversed, 21 harmless), advisories of 24
 | 19 Nov | M1: change analysis, benchmark v1, first score | Done, exceeded |
 | 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Built and run on the demo repo (19 Nov, rules only + one GLM pass); model holdout scored 16 / 18 Nov |
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
-| 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
+| 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request), report corrected 12 Dec (numbers without case names, all four hidden sets): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
 
-## 8. Next steps (in order, 21 Nov 2026; top of the list updated 3 Dec)
+## 8. Next steps (14 Dec 2026)
 
-**Now (5 Dec; handover: [docs/handover-2026-12-05.md](docs/handover-2026-12-05.md)):** roadmap (PR #74) items 1-2 (M6, D4,
-D3) are done; items 3-7 need plan steps. (1) The team agrees or changes **step 15** (PR #78, F1 + F2) and reviews the roadmap
-PR #74; (2) the team decides **14.4** (enforcement) on the 14.3 report: weak signal from real history, and the two-user access
-test has no client stand-in (a client job for it needs a plan change); (3) Ahmed Ibrahim reviews the 14.1 tool profiles (if a
-profile changes, rerun the 14.2 replay); (4) outside the plan: a second reviewer in the client demo repo (then
-`enforce_admins`; close demo PR #5 after the demo, never merge it), the live demo on unseen PRs (31 Dec), deleting the unsigned
-image `sha-d665a677f9e5`. `main` has no required checks: never use `gh pr merge --auto`; merge only after reading every check green.
-**Added 7 Dec (v0.2.5):** ~~move the client demo to v0.2.5, run `ci/client_doctor.py` on it, show the PR comment on demo PR #5,
-first GitHub run of the nightly scan~~ done 7 Dec (section 6); still to do: fix what the doctor reported in the demo (a second
-reviewer in `security-review`, then `enforce_admins`), first run of the GitLab adapter on a GitLab.com test project (advisory mode).
+**Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 are done; release **v0.3.3** is pinned everywhere and the
+client demo runs it (section 6). Security dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%,
+category F1 0.800, risk within one 95.7%, test recall 95.0%, guard 100%. Manual QA (rules + model): on `qa_holdout2` file hit@3
+92-96%, macro F1 0.57-0.63, `required` recall 28.6% (advice; treat `required` as weak). No sealed set of any kind is left.
+OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
+use `gh pr merge --auto`; merge only after reading every check green.
 
-**The accuracy plan ([docs/accuracy-plan.md](docs/accuracy-plan.md)) is done: steps 1.1-5.2 are on `main`.** It stays
-binding for any further accuracy work (a new step needs a plan change first). The earlier backlog that stood here is
-done or recorded in section 6.
-
-1. **Team reviews** of the steps done by one session for their owners: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1) and Ahmed
-   Ibrahim (5.2, the holdout's `not_needed_tests` labels).
-2. **Nightly full scan** (`ci/github/change-intel-nightly.yml`, PR #26): every catalogue test once a night on the whole
-   default branch, so whatever the per-change selection skipped is checked within a day. Install it in the demo repo.
-3. **Demo rehearsal on the demo repo with the default models (Gemma-4-31B + Qwen3.8-27B, plan steps 8-9)**, step by step in `change-intel/demo/REHEARSAL.md` (needs push access to
-   `abdelrahman-eladwy/change-intel-demo` and its `OPENROUTER_API_KEY` secret; `setup_demo_repo.py --refresh` now installs all
-   three workflows and the app's tests; preview of the 7 open PRs with the model pair on 22 Nov in the runbook: 6 of 7 at the intended risk, all within one): the PR pipeline with the current code, the nightly depfix job (first real run of the
-   `change-intel-project` sandbox user, `CHANGE_INTEL_PROJECT_USER`) and the nightly full scan. Required reviewers need a
-   public repo (or Enterprise), so the approval itself is not shown yet.
-   **Management demo (24 Nov):** a public demo repo, `BRHM1/change-intel-demo` (engine from `main` 3b89e37, all 8 PRs
-   rehearsed on GitHub with the default pair, $0.012, every PR as intended; the approval step works there). Running order,
-   process and expected results: [docs/management-demo.md](docs/management-demo.md).
-4. **Holdout scoring: done** (M3 and final, both 21 Nov; section 6). No holdout scoring is left: later changes can only be
-   measured on dev.
-   Improving the two missed holdout targets (category F1, test recall) needs a new plan step designed on dev only.
-   **Step 12 added (22 Nov, PR #38, merged without a team review; team to review):** risk of fix commits (23.3% of dev CVE-fix runs rated below their label with the default
-   pair, mostly `high` -> `medium`; a guard rule replays to 14.7%), a borderline second question in place of majority
-   voting, an optional access-test net at medium, and a fresh sealed `holdout3` scored once at the end. Details in the plan.
-5. **Final report and setup guide: done 22 Nov** (`docs/final-report.md`, `docs/setup-guide.md`); still to do: the live demo on unseen PRs.
-6. **Client integration: the agent as a decision maker (proposed 1 Dec; built in advisory mode and step 14 agreed 2 Dec):**
-   [docs/decision-maker-integration.md](docs/decision-maker-integration.md). Our container decides which of the
-   **client's own** security jobs run on a PR and judges their results; it ships no scanners. At onboarding we build a
-   client catalogue (each tool, its description, categories and job; known tools from a tool knowledge base) and the
-   client sets the minimum baseline. Per PR: `decide` (our image) -> the client's pipeline runs the chosen jobs (runtime
-   conditions; GitLab: a generated child pipeline) -> platform approval when required -> `gate` (our image, the one
-   required check). Rollout: advisory mode first, `change-intel init` opens the setup PR, then enforcement. Open
-   questions are in the doc's section 10 (first client's CI platform, review outside GitHub, DAST app start, PR #49).
-   The client catalogue, knowledge base and selection over client tools need a plan step first (CLAUDE.md section 1);
-   the commands, adapters and image are packaging.
-   **State 3 Dec:** the gate can count only new findings (image v0.2.0). **State 2 Dec:** `decide`, `client_gate`, the client catalogue and the GitHub adapter are on `main`, image v0.1.0 released,
-   public demo `abdelrahman-eladwy/change-intel-client-demo` (section 6). Next: (a) a second reviewer in the demo repo, to show
-   an approval; (b) plan steps 14.1 (knowledge base, Ahmed Ibrahim to review) and 14.2 (dev replay, targets met) done 3 Dec; 14.3 (advisory replay on 150 real PRs, 1 skipped job found a pre-existing finding) done 3 Dec; next 14.4, the team's enforcement decision; the two-user harness has no client stand-in;
-   (c) GitLab / Azure adapters if a client needs them (packaging); (d) `change-intel init` built for GitHub 3 Dec (`ci/client_init.py`; it drafts, the client opens the PR).
+1. **Live demo on unseen pull requests (31 Dec), the last open milestone.** The client demo
+   (`abdelrahman-eladwy/change-intel-client-demo`) is on v0.3.3. Before the demo: add a **second GitHub account** as a reviewer
+   of the `security-review` environment, then turn on `enforce_admins` (plan step 21.4 tests exactly this: approval, a new
+   commit after approval, the nightly); re-run demo PR #5 once on v0.3.3 (dry run); close #5 after the demo, never merge it.
+   Running order and expected results: `docs/management-demo.md`, `change-intel/demo/REHEARSAL.md`. The 14 Dec simulation's 8
+   pull requests are a replayable suite (`live_suite/client_sim/`) and a good script for the demo.
+2. **Team decisions waiting:** step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key; whether the
+   manual QA model's extra `consider` alerts on harmless changes (any level on `none` 29-41% on `qa_holdout2`) are acceptable.
+3. **Known limits to say out loud:** manual QA's `required` is weak (rules find 2 of 7 on unseen data; the model may not add
+   it); the merge check's present-state rules cover Python (names, write-route controls) and JS / TS imports only; the GitLab
+   adapter has never run on GitLab.com; the dependency check needs the network (or the offline pack).
+4. **Team reviews** of work one session did for its owner: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1, the image changes of 12-13
+   Dec, 14.4 enforcement, step 21), Ahmed Ibrahim (5.2, the holdout `not_needed_tests` labels, the 13.2 and holdout3 / holdout4
+   labels, the 14.1 tool profiles, 17.1 / 17.5 labels, the QA labels of `qa_dev`, `qa_holdout`, `qa_holdout2`).
+5. **Smaller items:** the image's accepted `mcp` finding ends 31 Jan 2027 (`change-intel/.trivyignore.yaml`); delete the unsigned
+   image `sha-d665a677f9e5`; close the superseded draft PR #101 and the stale handover PR #102; delete the demo's `sim/*`
+   branches when nobody needs them.
 
 ## 9. How we work
 

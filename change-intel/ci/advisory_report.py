@@ -4,11 +4,13 @@ whether a skipped job found something (what enforcement would have missed).
     python ci/advisory_report.py --repo OWNER/NAME --catalogue .change-intel/catalogue.toml
                                  [--workflow security.yml] [--limit 100] [--out report.md] [--json report.json]
 
-In advisory mode (accuracy-plan step 14, before 14.4) every job runs on every pull request, and decide records in
+In advisory mode (`selection = "advisory"`, every job runs; the default before plan step 14.4) decide records in
 decision.json what the selection rule *would* have run (`would_run`). So each past run already holds the answer to the
 question 14.4 asks: had the rule been enforced, which jobs would not have run, how much time would that have saved,
 and did any of those jobs find something? 14.3 answered it on a replay of our benchmark; this answers it on the
 client's own pull requests.
+With `selection = "enforce"` (the default since v0.3.1) skipped jobs leave no result, so the report needs the
+advisory runs of a trust period.
 
 Reads, for each pull request run of the workflow (GitHub API through `gh`, read only): the `change-intel-decision`
 artifact (decision.json, changes.diff), each job's `change-intel-result-<id>` artifact and the run's job list

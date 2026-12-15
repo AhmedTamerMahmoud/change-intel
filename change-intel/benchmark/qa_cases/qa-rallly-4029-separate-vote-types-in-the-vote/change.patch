@@ -1,0 +1,250 @@
+diff --git a/apps/web/src/app/[locale]/(space)/(dashboard)/polls/[pollId]/components/poll-results.tsx b/apps/web/src/app/[locale]/(space)/(dashboard)/polls/[pollId]/components/poll-results.tsx
+index c1f7a6c8..6a47570c 100644
+--- a/apps/web/src/app/[locale]/(space)/(dashboard)/polls/[pollId]/components/poll-results.tsx
++++ b/apps/web/src/app/[locale]/(space)/(dashboard)/polls/[pollId]/components/poll-results.tsx
+@@ -17,7 +17,6 @@ import {
+ } from "@rallly/ui/segmented-control";
+ import {
+   StackedProgress,
+-  StackedProgressFill,
+   StackedProgressSegment,
+ } from "@rallly/ui/stacked-progress";
+ import { Tooltip, TooltipContent, TooltipTrigger } from "@rallly/ui/tooltip";
+@@ -451,7 +450,7 @@ function SegmentNames({
+ 
+ /**
+  * Share of respondents available: yes first, then if need be, with the
+- * empty track standing for no. Hovering a segment names who answered that
++ * grey piece standing for no. Hovering a segment names who answered that
+  * way; the counts popover is the accessible route to the same list, so the
+  * bar stays hidden from assistive technology.
+  */
+@@ -468,42 +467,50 @@ export function AvailabilityBar({
+   total: number;
+   participantsById: Map<string, { name: string; image: string | null }>;
+ }) {
+-  const available = yes.length + ifNeedBe.length;
++  const rest = Math.max(total - yes.length - ifNeedBe.length, no.length);
++  const remainder = (
++    <div
++      className="h-full min-w-1 basis-0 rounded-full bg-foreground/10"
++      style={{ flexGrow: rest }}
++    />
++  );
+   return (
+-    <StackedProgress aria-hidden="true" className="flex">
+-      <StackedProgressFill
+-        value={total > 0 ? available / total : 0}
+-        className="shrink-0"
+-      >
+-        {yes.length > 0 ? (
+-          <SegmentNames
+-            ids={yes}
+-            type="yes"
+-            participantsById={participantsById}
+-            segment={
+-              <StackedProgressSegment
+-                value={yes.length / available}
+-                className="bg-green-500"
+-              />
+-            }
+-          />
+-        ) : null}
+-        {ifNeedBe.length > 0 ? (
+-          <SegmentNames
+-            ids={ifNeedBe}
+-            type="ifNeedBe"
+-            participantsById={participantsById}
+-            segment={<StackedProgressSegment className="grow bg-amber-400" />}
+-          />
+-        ) : null}
+-      </StackedProgressFill>
++    <StackedProgress aria-hidden="true" className="flex gap-0.5 bg-transparent">
++      {yes.length > 0 ? (
++        <SegmentNames
++          ids={yes}
++          type="yes"
++          participantsById={participantsById}
++          segment={
++            <StackedProgressSegment
++              className="min-w-1 basis-0 rounded-full bg-green-500"
++              style={{ flexGrow: yes.length }}
++            />
++          }
++        />
++      ) : null}
++      {ifNeedBe.length > 0 ? (
++        <SegmentNames
++          ids={ifNeedBe}
++          type="ifNeedBe"
++          participantsById={participantsById}
++          segment={
++            <StackedProgressSegment
++              className="min-w-1 basis-0 rounded-full bg-amber-400"
++              style={{ flexGrow: ifNeedBe.length }}
++            />
++          }
++        />
++      ) : null}
+       {no.length > 0 ? (
+         <SegmentNames
+           ids={no}
+           type="no"
+           participantsById={participantsById}
+-          segment={<div className="h-full grow" />}
++          segment={remainder}
+         />
++      ) : rest > 0 ? (
++        remainder
+       ) : null}
+     </StackedProgress>
+   );
+diff --git a/apps/web/src/features/poll/components/vote-bar.tsx b/apps/web/src/features/poll/components/vote-bar.tsx
+index 084769d6..8c981ce7 100644
+--- a/apps/web/src/features/poll/components/vote-bar.tsx
++++ b/apps/web/src/features/poll/components/vote-bar.tsx
+@@ -1,13 +1,14 @@
+ import { cn } from "@rallly/ui";
+ import {
+   StackedProgress,
+-  StackedProgressFill,
+   StackedProgressSegment,
+ } from "@rallly/ui/stacked-progress";
+ 
+ /**
+  * Yes and if need be as a share of `total`. Decorative: show it beside
+  * something that names the same answers, such as the list of who said what.
++ * Each piece grows by its count from a zero basis, so the gaps come out of
++ * the track before it is shared and a single vote still shows.
+  */
+ export function VoteBar({
+   yes,
+@@ -20,15 +21,30 @@ export function VoteBar({
+   total: number;
+   className?: string;
+ }) {
++  const rest = total - yes - ifNeedBe;
+   return (
+-    <StackedProgress aria-hidden="true" className={cn("h-1.5", className)}>
+-      <StackedProgressFill value={total > 0 ? (yes + ifNeedBe) / total : 0}>
++    <StackedProgress
++      aria-hidden="true"
++      className={cn("flex h-1.5 gap-0.5 bg-transparent", className)}
++    >
++      {yes > 0 ? (
+         <StackedProgressSegment
+-          value={yes + ifNeedBe > 0 ? yes / (yes + ifNeedBe) : 0}
+-          className="bg-green-500"
++          className="min-w-1 basis-0 rounded-full bg-green-500"
++          style={{ flexGrow: yes }}
+         />
+-        <StackedProgressSegment className="grow bg-amber-400" />
+-      </StackedProgressFill>
++      ) : null}
++      {ifNeedBe > 0 ? (
++        <StackedProgressSegment
++          className="min-w-1 basis-0 rounded-full bg-amber-400"
++          style={{ flexGrow: ifNeedBe }}
++        />
++      ) : null}
++      {rest > 0 ? (
++        <div
++          className="h-full min-w-1 basis-0 rounded-full bg-foreground/10"
++          style={{ flexGrow: rest }}
++        />
++      ) : null}
+     </StackedProgress>
+   );
+ }
+diff --git a/apps/web/src/features/poll/components/vote-summary-progress-bar.tsx b/apps/web/src/features/poll/components/vote-summary-progress-bar.tsx
+index aa48f25c..8aaa1c52 100644
+--- a/apps/web/src/features/poll/components/vote-summary-progress-bar.tsx
++++ b/apps/web/src/features/poll/components/vote-summary-progress-bar.tsx
+@@ -36,28 +36,30 @@ export const VoteSummaryProgressBar = (props: {
+     props.showTentative !== false || props.ifNeedBe.length > 0;
+ 
+   return (
+-    <div className="flex h-1.5 grow overflow-hidden rounded-sm bg-muted">
+-      <Tooltip>
+-        <TooltipTrigger
+-          render={
+-            <div
+-              className="h-full bg-green-500 opacity-75 hover:opacity-100"
+-              style={{
+-                width: `${(props.yes.length / props.total) * 100}%`,
+-              }}
+-            />
+-          }
+-        />
+-        <TooltipContent side="bottom">
+-          <ListNames participantIds={props.yes} />
+-        </TooltipContent>
+-      </Tooltip>
+-      {showTentative ? (
++    <div className="flex h-1.5 grow gap-0.5">
++      {props.yes.length > 0 ? (
+         <Tooltip>
+           <TooltipTrigger
+             render={
+               <div
+-                className="h-full bg-amber-400 opacity-75 hover:opacity-100"
++                className="h-full rounded-sm bg-green-500 opacity-75 hover:opacity-100"
++                style={{
++                  width: `${(props.yes.length / props.total) * 100}%`,
++                }}
++              />
++            }
++          />
++          <TooltipContent side="bottom">
++            <ListNames participantIds={props.yes} />
++          </TooltipContent>
++        </Tooltip>
++      ) : null}
++      {showTentative && props.ifNeedBe.length > 0 ? (
++        <Tooltip>
++          <TooltipTrigger
++            render={
++              <div
++                className="h-full rounded-sm bg-amber-400 opacity-75 hover:opacity-100"
+                 style={{
+                   width: `${(props.ifNeedBe.length / props.total) * 100}%`,
+                 }}
+@@ -69,21 +71,23 @@ export const VoteSummaryProgressBar = (props: {
+           </TooltipContent>
+         </Tooltip>
+       ) : null}
+-      <Tooltip>
+-        <TooltipTrigger
+-          render={
+-            <div
+-              className="h-full bg-gray-500 opacity-75 hover:opacity-100"
+-              style={{
+-                width: `${(props.no.length / props.total) * 100}%`,
+-              }}
+-            />
+-          }
+-        />
+-        <TooltipContent side="bottom">
+-          <ListNames participantIds={props.no} />
+-        </TooltipContent>
+-      </Tooltip>
++      {props.no.length > 0 ? (
++        <Tooltip>
++          <TooltipTrigger
++            render={
++              <div
++                className="h-full rounded-sm bg-gray-500 opacity-75 hover:opacity-100"
++                style={{
++                  width: `${(props.no.length / props.total) * 100}%`,
++                }}
++              />
++            }
++          />
++          <TooltipContent side="bottom">
++            <ListNames participantIds={props.no} />
++          </TooltipContent>
++        </Tooltip>
++      ) : null}
+     </div>
+   );
+ };

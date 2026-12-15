@@ -71,8 +71,8 @@ def deterministic_relevance(signals: list[dict]) -> bool:
 
 def template_explanation(signals: list[dict], risk: str, files: int) -> str:
     if not signals:
-        return (f"No deterministic security signal in {files} changed file(s). "
-                "Only the mandatory baseline scans run.")
+        return (f"No deterministic security signal in {files} changed file(s). The mandatory baseline scans run, "
+                "plus any check the changed file types select (listed under tests).")
     top = sorted(signals, key=lambda s: -risk_rank(s["min_risk"]))[:3]
     parts = []
     for s in top:

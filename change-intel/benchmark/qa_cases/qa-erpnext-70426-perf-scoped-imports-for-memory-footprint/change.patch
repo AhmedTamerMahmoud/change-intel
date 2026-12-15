@@ -1,0 +1,426 @@
+diff --git a/erpnext/accounts/doctype/bank_statement_import/bank_statement_import.py b/erpnext/accounts/doctype/bank_statement_import/bank_statement_import.py
+index 72ac35d3f..72b95d654 100644
+--- a/erpnext/accounts/doctype/bank_statement_import/bank_statement_import.py
++++ b/erpnext/accounts/doctype/bank_statement_import/bank_statement_import.py
+@@ -10,15 +10,12 @@ from datetime import date, datetime
+ 
+ import frappe
+ import mt940
+-import openpyxl
+ from frappe import _
+ from frappe.core.doctype.data_import.data_import import DataImport
+ from frappe.core.doctype.data_import.importer import Importer, ImportFile
+ from frappe.utils.background_jobs import enqueue
+ from frappe.utils.file_manager import get_file, save_file
+ from frappe.utils.xlsxutils import ILLEGAL_CHARACTERS_RE, handle_html
+-from openpyxl.styles import Font
+-from openpyxl.utils import get_column_letter
+ 
+ INVALID_VALUES = ("", None)
+ 
+@@ -366,6 +363,10 @@ def write_files(import_file, data):
+ 
+ def write_xlsx(data, sheet_name, wb=None, column_widths=None, file_path=None):
+ 	"""Write data to Excel file with formatting."""
++	import openpyxl
++	from openpyxl.styles import Font
++	from openpyxl.utils import get_column_letter
++
+ 	# from xlsx utils with changes
+ 	column_widths = column_widths or []
+ 	if wb is None:
+diff --git a/erpnext/accounts/doctype/currency_exchange_settings/currency_exchange_settings.py b/erpnext/accounts/doctype/currency_exchange_settings/currency_exchange_settings.py
+index 10db79fa6..c65f3058d 100644
+--- a/erpnext/accounts/doctype/currency_exchange_settings/currency_exchange_settings.py
++++ b/erpnext/accounts/doctype/currency_exchange_settings/currency_exchange_settings.py
+@@ -5,7 +5,6 @@ from math import isfinite
+ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+ 
+ import frappe
+-import requests
+ from frappe import _
+ from frappe.model.document import Document
+ from frappe.utils import nowdate
+@@ -89,6 +88,8 @@ class CurrencyExchangeSettings(Document):
+ 			self.append("req_params", {"key": "date", "value": "{transaction_date}"})
+ 
+ 	def validate_parameters(self):
++		import requests
++
+ 		params = {}
+ 		for row in self.req_params:
+ 			params[row.key] = row.value.format(
+diff --git a/erpnext/accounts/doctype/financial_report_template/financial_report_validation.py b/erpnext/accounts/doctype/financial_report_template/financial_report_validation.py
+index 7c6f91560..e854fa37f 100644
+--- a/erpnext/accounts/doctype/financial_report_template/financial_report_validation.py
++++ b/erpnext/accounts/doctype/financial_report_template/financial_report_validation.py
+@@ -15,7 +15,6 @@ from frappe import _, is_whitelisted
+ from frappe.database.operator_map import OPERATOR_MAP
+ from frappe.utils import escape_html
+ from frappe.utils.safe_exec import WHITELISTED_SAFE_EVAL_GLOBALS
+-from xlsxwriter.color import Color
+ 
+ FORMULA_FUNCTIONS = {
+ 	"abs": abs,
+@@ -40,6 +39,8 @@ UNSUPPORTED_NODES = (ast.NamedExpr, ast.Lambda)
+ 
+ def is_valid_color(color: str) -> bool:
+ 	"""Hex code (#RGB or #RRGGBB) or a color name that both the report and its Excel export accept."""
++	from xlsxwriter.color import Color
++
+ 	try:
+ 		Color(color)
+ 	except ValueError:
+diff --git a/erpnext/controllers/accounts_controller.py b/erpnext/controllers/accounts_controller.py
+index 83839d67a..f756bdc16 100644
+--- a/erpnext/controllers/accounts_controller.py
++++ b/erpnext/controllers/accounts_controller.py
+@@ -8,7 +8,6 @@ from contextlib import contextmanager
+ 
+ import frappe
+ from frappe import _, bold, qb, throw
+-from frappe.automation.doctype.auto_repeat.auto_repeat import month_map
+ from frappe.contacts.doctype.address.address import get_address_display
+ from frappe.query_builder import DocType
+ from frappe.query_builder.functions import Sum
+@@ -637,6 +636,8 @@ class AccountsController(TransactionBase):
+ 
+ 	def shift_service_dates(self, reference_doc, auto_repeat_doc):
+ 		"""Move item service dates into the new invoice period (used by Auto Repeat)."""
++		from frappe.automation.doctype.auto_repeat.auto_repeat import month_map
++
+ 		if not (self.from_date and self.to_date and reference_doc.from_date and reference_doc.to_date):
+ 			return
+ 
+diff --git a/erpnext/controllers/stock_controller.py b/erpnext/controllers/stock_controller.py
+index fa438351e..a05897bf7 100644
+--- a/erpnext/controllers/stock_controller.py
++++ b/erpnext/controllers/stock_controller.py
+@@ -33,7 +33,6 @@ from erpnext.exceptions import (
+ 	QualityInspectionRejectedError,
+ 	QualityInspectionRequiredError,
+ )
+-from erpnext.projects.doctype.project.project import update_consumed_material_cost
+ from erpnext.setup.doctype.brand.brand import get_brand_defaults
+ from erpnext.setup.doctype.item_group.item_group import get_item_group_defaults
+ from erpnext.stock import get_warehouse_account, get_warehouse_account_map
+@@ -651,6 +650,8 @@ class StockController(AccountsController):
+ 		return StockLedgerService(self).repost_future_sle_and_gle(force, via_landed_cost_voucher)
+ 
+ 	def update_project_consumed_material_cost(self):
++		from erpnext.projects.doctype.project.project import update_consumed_material_cost
++
+ 		projects = {self.get("project"), *(d.get("project") for d in self.get("items"))}
+ 		update_consumed_material_cost(projects - {None, ""})
+ 
+diff --git a/erpnext/crm/frappe_crm_api.py b/erpnext/crm/frappe_crm_api.py
+index fdae0fc49..ed96aad54 100644
+--- a/erpnext/crm/frappe_crm_api.py
++++ b/erpnext/crm/frappe_crm_api.py
+@@ -1,6 +1,5 @@
+ import json
+ 
+-import click
+ import frappe
+ from frappe import _
+ 
+@@ -216,6 +215,8 @@ def is_crm_installed():
+ 
+ 
+ def remove_allowed_users_on_crm_install():
++	import click
++
+ 	try:
+ 		CRMSettings = frappe.get_single("CRM Settings")
+ 
+@@ -230,6 +231,8 @@ def remove_allowed_users_on_crm_install():
+ 
+ 
+ def disable_frappe_crm_data_synchronization_on_crm_uninstall():
++	import click
++
+ 	try:
+ 		CRMSettings = frappe.get_single("CRM Settings")
+ 
+diff --git a/erpnext/edi/doctype/code_list/code_list_import.py b/erpnext/edi/doctype/code_list/code_list_import.py
+index 945d7e264..ff187cba6 100644
+--- a/erpnext/edi/doctype/code_list/code_list_import.py
++++ b/erpnext/edi/doctype/code_list/code_list_import.py
+@@ -3,7 +3,6 @@ from html import unescape
+ from urllib.parse import urlsplit
+ 
+ import frappe
+-import requests
+ from frappe import _
+ from frappe.core.doctype.file.utils import get_safe_file_name
+ from frappe.utils import escape_html
+@@ -97,6 +96,8 @@ def is_local_file_url(file_url: str | None) -> bool:
+ 
+ 
+ def fetch_genericode_from_url(url: str) -> bytes:
++	import requests
++
+ 	response = requests.get(url, timeout=GENERICODE_FETCH_TIMEOUT)
+ 	response.raise_for_status()
+ 	return response.content
+diff --git a/erpnext/edi/doctype/code_list/test_code_list_import.py b/erpnext/edi/doctype/code_list/test_code_list_import.py
+index 4411915f3..c377edae3 100644
+--- a/erpnext/edi/doctype/code_list/test_code_list_import.py
++++ b/erpnext/edi/doctype/code_list/test_code_list_import.py
+@@ -54,7 +54,7 @@ class TestCodeListImport(ERPNextTestSuite):
+ 	def test_import_genericode_rejects_remote_file_url(self):
+ 		with self.upload_context(
+ 			file_name="trusted.xml", file_url="https://example.com/codelists/trusted.xml"
+-		), patch("erpnext.edi.doctype.code_list.code_list_import.requests.get") as mock_get:
++		), patch("requests.get") as mock_get:
+ 			with self.assertRaisesRegex(
+ 				frappe.ValidationError, "Importing Code Lists from remote URLs is not allowed."
+ 			):
+@@ -64,7 +64,7 @@ class TestCodeListImport(ERPNextTestSuite):
+ 
+ 	def test_import_genericode_rejects_file_scheme_url(self):
+ 		with self.upload_context(file_name="trusted.xml", file_url="file:///tmp/trusted.xml"), patch(
+-			"erpnext.edi.doctype.code_list.code_list_import.requests.get"
++			"requests.get"
+ 		) as mock_get:
+ 			with self.assertRaisesRegex(
+ 				frappe.ValidationError, "Importing Code Lists from remote URLs is not allowed."
+@@ -79,7 +79,7 @@ class TestCodeListImport(ERPNextTestSuite):
+ 		response.raise_for_status.return_value = None
+ 
+ 		with patch(
+-			"erpnext.edi.doctype.code_list.code_list_import.requests.get",
++			"requests.get",
+ 			return_value=response,
+ 		) as mock_get:
+ 			import_result = code_list_import.import_genericode_from_url(
+@@ -98,7 +98,7 @@ class TestCodeListImport(ERPNextTestSuite):
+ 
+ 	def test_import_genericode_from_trusted_url_propagates_fetch_errors(self):
+ 		with patch(
+-			"erpnext.edi.doctype.code_list.code_list_import.requests.get",
++			"requests.get",
+ 			side_effect=requests.Timeout,
+ 		):
+ 			with self.assertRaises(requests.Timeout):
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
+index 7ec0b4d64..01e990c3c 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_connector.py
+@@ -2,13 +2,13 @@
+ # For license information, please see license.txt
+ 
+ import frappe
+-import plaid
+ from frappe import _
+-from plaid.errors import APIError, InvalidRequestError, ItemError
+ 
+ 
+ class PlaidConnector:
+ 	def __init__(self, access_token=None):
++		import plaid
++
+ 		self.access_token = access_token
+ 		self.settings = frappe.get_single("Plaid Settings")
+ 		self.products = ["transactions"]
+@@ -55,6 +55,8 @@ class PlaidConnector:
+ 		return args
+ 
+ 	def get_link_token(self, update_mode=False):
++		from plaid.errors import APIError, InvalidRequestError
++
+ 		token_request = self.get_token_request(update_mode)
+ 
+ 		try:
+@@ -69,6 +71,8 @@ class PlaidConnector:
+ 			return response["link_token"]
+ 
+ 	def get_transactions(self, start_date, end_date, account_id=None):
++		from plaid.errors import ItemError
++
+ 		kwargs = dict(access_token=self.access_token, start_date=start_date, end_date=end_date)
+ 		if account_id:
+ 			kwargs.update(dict(account_ids=[account_id]))
+diff --git a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+index b631574ce..d939ef9b1 100644
+--- a/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
++++ b/erpnext/erpnext_integrations/doctype/plaid_settings/plaid_settings.py
+@@ -10,7 +10,6 @@ from frappe.model.document import Document
+ from frappe.model.naming import append_number_if_name_exists
+ from frappe.utils import add_months, formatdate, getdate, sbool, today
+ from frappe.utils.password import get_decrypted_password
+-from plaid.errors import ItemError
+ 
+ from erpnext.erpnext_integrations.doctype.plaid_settings.plaid_connector import PlaidConnector
+ 
+@@ -263,6 +262,8 @@ def sync_transactions(bank, bank_account):
+ 
+ 
+ def get_transactions(bank, bank_account=None, start_date=None, end_date=None):
++	from plaid.errors import ItemError
++
+ 	access_token = None
+ 
+ 	if bank_account:
+diff --git a/erpnext/projects/doctype/project/project.py b/erpnext/projects/doctype/project/project.py
+index f036340cd..949b4ef28 100644
+--- a/erpnext/projects/doctype/project/project.py
++++ b/erpnext/projects/doctype/project/project.py
+@@ -7,7 +7,6 @@ from graphlib import TopologicalSorter
+ import frappe
+ from email_reply_parser import EmailReplyParser
+ from frappe import _, qb
+-from frappe.email.email_body import get_message_id
+ from frappe.model.document import Document
+ from frappe.query_builder import Case
+ from frappe.query_builder.functions import Count, Date, Locate, Lower, Sum, UnixTimestamp
+@@ -768,6 +767,8 @@ def send_project_update_copy(
+ ):
+ 	# Not linked to the Project Update, so its name stays off the timeline
+ 	# (Frappe also matches In-Reply-To by Communication name).
++	from frappe.email.email_body import get_message_id
++
+ 	communication = frappe.get_doc(
+ 		{
+ 			"doctype": "Communication",
+diff --git a/erpnext/regional/report/irs_1099/irs_1099.py b/erpnext/regional/report/irs_1099/irs_1099.py
+index ff1482c7c..3b2f00135 100644
+--- a/erpnext/regional/report/irs_1099/irs_1099.py
++++ b/erpnext/regional/report/irs_1099/irs_1099.py
+@@ -1,18 +1,12 @@
+ # Copyright (c) 2018, Frappe Technologies Pvt. Ltd. and contributors
+ # For license information, please see license.txt
+ 
+-import json
+ 
+ import frappe
+ from frappe import _
+ from frappe.query_builder import Case
+ from frappe.query_builder.functions import Sum
+-from frappe.utils import cstr, nowdate
+-from frappe.utils.data import fmt_money
+-from frappe.utils.jinja import render_template
+-from frappe.utils.pdf import get_pdf
+-from frappe.utils.print_format import read_multi_pdf
+-from pypdf import PdfWriter
++from frappe.utils import nowdate
+ 
+ from erpnext.accounts.utils import get_fiscal_year
+ 
+diff --git a/erpnext/templates/pages/help.py b/erpnext/templates/pages/help.py
+index 86cdd76cf..91e09ea4a 100644
+--- a/erpnext/templates/pages/help.py
++++ b/erpnext/templates/pages/help.py
+@@ -1,7 +1,6 @@
+ import json
+ 
+ import frappe
+-import requests
+ 
+ FORUM_REQUEST_TIMEOUT = 10
+ 
+@@ -31,6 +30,8 @@ def get_context(context):
+ 
+ 
+ def get_forum_posts(s):
++	import requests
++
+ 	try:
+ 		response = requests.get(s.forum_url + "/" + s.get_latest_query, timeout=FORUM_REQUEST_TIMEOUT)
+ 		response.raise_for_status()
+diff --git a/erpnext/templates/pages/search_help.py b/erpnext/templates/pages/search_help.py
+index 8202a44fa..6715970ee 100644
+--- a/erpnext/templates/pages/search_help.py
++++ b/erpnext/templates/pages/search_help.py
+@@ -1,5 +1,4 @@
+ import frappe
+-import requests
+ from frappe import _
+ from frappe.core.utils import html2text
+ from frappe.rate_limiter import rate_limit
+@@ -50,6 +49,8 @@ def get_help_results_sections(text: str):
+ 
+ 
+ def get_response(api, text):
++	import requests
++
+ 	response = requests.get(api.base_url + "/" + api.query_route, data={api.search_term_param_name: text})
+ 
+ 	response.raise_for_status()
+diff --git a/erpnext/utilities/doctype/video/test_video.py b/erpnext/utilities/doctype/video/test_video.py
+index db99ce1b4..bd83230c4 100644
+--- a/erpnext/utilities/doctype/video/test_video.py
++++ b/erpnext/utilities/doctype/video/test_video.py
+@@ -40,7 +40,7 @@ class TestVideo(ERPNextTestSuite):
+ 		frappe.db.set_single_value("Video Settings", {"enable_youtube_tracking": 1, "api_key": "test-key"})
+ 		FakeYouTubeApi.views = {"dQw4w9WgXcQ": 1000, "9bZkp7q1z0E": 7}
+ 		FakeYouTubeApi.fail = False
+-		patcher = patch("erpnext.utilities.doctype.video.video.Api", FakeYouTubeApi)
++		patcher = patch("pyyoutube.Api", FakeYouTubeApi)
+ 		patcher.start()
+ 		self.addCleanup(patcher.stop)
+ 
+diff --git a/erpnext/utilities/doctype/video/video.py b/erpnext/utilities/doctype/video/video.py
+index 602e58fc0..039992d16 100644
+--- a/erpnext/utilities/doctype/video/video.py
++++ b/erpnext/utilities/doctype/video/video.py
+@@ -10,7 +10,6 @@ import frappe
+ from frappe import _
+ from frappe.model.document import Document
+ from frappe.utils import cint, get_datetime, now_datetime, time_diff_in_hours
+-from pyyoutube import Api
+ 
+ YOUTUBE_DOMAINS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+ YOUTUBE_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+@@ -62,6 +61,8 @@ class Video(Document):
+ 			self.youtube_video_id = get_id_from_url(self.url)
+ 
+ 	def set_youtube_statistics(self):
++		from pyyoutube import Api
++
+ 		api_key = frappe.db.get_single_value("Video Settings", "api_key")
+ 
+ 		try:
+@@ -159,6 +160,8 @@ def batch_update_youtube_data():
+ 	frappe.has_permission("Video Settings", "write", throw=True)
+ 
+ 	def get_youtube_statistics(video_ids):
++		from pyyoutube import Api
++
+ 		api_key = frappe.db.get_single_value("Video Settings", "api_key")
+ 		api = Api(api_key=api_key)
+ 		try:
+diff --git a/erpnext/utilities/doctype/video_settings/test_video_settings.py b/erpnext/utilities/doctype/video_settings/test_video_settings.py
+index 023adf547..f3ddbe11e 100644
+--- a/erpnext/utilities/doctype/video_settings/test_video_settings.py
++++ b/erpnext/utilities/doctype/video_settings/test_video_settings.py
+@@ -12,7 +12,7 @@ class TestVideoSettings(ERPNextTestSuite):
+ 		for values in ({"api_key": None, "frequency": "1 hr"}, {"api_key": "test-key", "frequency": None}):
+ 			settings = frappe.get_doc("Video Settings")
+ 			settings.update({"enable_youtube_tracking": 1, **values})
+-			with patch("erpnext.utilities.doctype.video_settings.video_settings.Api"):
++			with patch("pyyoutube.Api"):
+ 				self.assertRaises(frappe.ValidationError, settings.save)
+ 
+ 	def test_removed_frequency_is_saved_as_hourly(self):
+diff --git a/erpnext/utilities/doctype/video_settings/video_settings.py b/erpnext/utilities/doctype/video_settings/video_settings.py
+index 7fd324a3d..12ffd0e3d 100644
+--- a/erpnext/utilities/doctype/video_settings/video_settings.py
++++ b/erpnext/utilities/doctype/video_settings/video_settings.py
+@@ -5,7 +5,6 @@
+ import frappe
+ from frappe import _
+ from frappe.model.document import Document
+-from pyyoutube import Api, PyYouTubeException
+ 
+ 
+ class VideoSettings(Document):
+@@ -45,6 +44,8 @@ class VideoSettings(Document):
+ 
+ 	def validate_youtube_api_key(self):
+ 		if self.enable_youtube_tracking and self.api_key:
++			from pyyoutube import Api
++
+ 			try:
+ 				Api(api_key=self.api_key).get_i18n_languages(parts="snippet")
+ 			except Exception:

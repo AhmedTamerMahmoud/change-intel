@@ -480,7 +480,7 @@ class Assessor:
         if len(sigs) > self.sig_cap:
             sig_text += f"\n- ... {len(sigs) - self.sig_cap} more" + (" not listed" if direct else " (use get_signals)")
         floor = signal_floor(sigs)
-        parts = [f"Change {c.id}: {len(c.files)} file(s) changed."]
+        parts = [f"This change: {len(c.files)} file(s) changed."]   # never the id: in the benchmark it names the case (plan step 18)
         if c.description.strip():
             parts.append("PR title/description:\n" + _untrusted(c.description.strip()[:1500]))
         parts.append("Changed files:\n" + files)
@@ -524,7 +524,7 @@ class Assessor:
 
     def _note(self, i: int, n: int, part: str) -> dict:
         """Read one part of a long diff: a short structured note (what changed, effect, area)."""
-        msg = (f"Change {self.change.id}: part {i + 1} of {n} of the diff (changed lines only).\n"
+        msg = (f"Part {i + 1} of {n} of the diff (changed lines only).\n"
                + _untrusted(part) + "\n\nReply with the JSON object.")
         r = self._structured(NOTE_SYSTEM, [{"role": "user", "content": msg}], note_schema(), f"note_{i + 1}")
         try:

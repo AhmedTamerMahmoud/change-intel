@@ -1,0 +1,55 @@
+diff --git a/app/controllers/devise_overrides/sessions_controller.rb b/app/controllers/devise_overrides/sessions_controller.rb
+index 9c1e2c1..2f081b8 100644
+--- a/app/controllers/devise_overrides/sessions_controller.rb
++++ b/app/controllers/devise_overrides/sessions_controller.rb
+@@ -10,6 +10,7 @@ class DeviseOverrides::SessionsController < DeviseTokenAuth::SessionsController
+   # Mirror that up front so every pre-authentication check in create sees the
+   # same credentials a header-only request would authenticate with.
+   before_action :merge_credential_headers, only: [:create]
++  before_action :reject_non_string_email, only: [:create]
+   before_action :process_sso_auth_token, only: [:create]
+ 
+   def new
+@@ -50,6 +51,10 @@ class DeviseOverrides::SessionsController < DeviseTokenAuth::SessionsController
+     params[:password] ||= request.headers['password'] unless request.headers['password'].nil?
+   end
+ 
++  def reject_non_string_email
++    render_create_error_bad_credentials if params.key?(:email) && !params[:email].is_a?(String)
++  end
++
+   def find_user_for_authentication
+     return nil unless params[:email].present? && params[:password].present?
+ 
+diff --git a/spec/requests/devise_overrides/sessions_controller_spec.rb b/spec/requests/devise_overrides/sessions_controller_spec.rb
+index 03a1ef3..5e391bc 100644
+--- a/spec/requests/devise_overrides/sessions_controller_spec.rb
++++ b/spec/requests/devise_overrides/sessions_controller_spec.rb
+@@ -33,6 +33,27 @@ RSpec.describe 'Session authentication responses', type: :request do
+     expect(Current.user).to be_nil
+   end
+ 
++  it 'returns unauthorized when the email is an array' do
++    post '/auth/sign_in', params: { email: [user.email], password: 'Test@123456' }, as: :json
++
++    expect(response).to have_http_status(:unauthorized)
++    expect(response.parsed_body).not_to have_key('data')
++  end
++
++  it 'returns unauthorized when the email is a hash' do
++    post '/auth/sign_in', params: { email: { address: user.email }, password: 'Test@123456' }, as: :json
++
++    expect(response).to have_http_status(:unauthorized)
++    expect(response.parsed_body).not_to have_key('data')
++  end
++
++  it 'returns unauthorized when the email is null' do
++    post '/auth/sign_in', params: { email: nil, password: 'Test@123456' }, as: :json
++
++    expect(response).to have_http_status(:unauthorized)
++    expect(response.parsed_body).not_to have_key('data')
++  end
++
+   context 'with MFA' do
+     before do
+       skip('Skipping since MFA is not configured in this environment') unless Chatwoot.encryption_configured?

@@ -32,7 +32,7 @@ def run(tmp_path, monkeypatch, replies, focus=("crypto_secrets", "logging_errors
     s.semgrep = False
     s.agent.focus_areas = list(focus)
     s.agent.confirm_fix_label = False
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([], []))
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([], []))
     fake = FakeProvider([{"text": json.dumps(verdict)}] + [{"text": json.dumps(r)} for r in replies])
     fake.direct = True
     a, meta = eng.assess_change(Change.from_text(PATCH, "x"), "fake", s, provider=fake)

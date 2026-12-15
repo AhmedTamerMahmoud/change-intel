@@ -147,8 +147,8 @@ class Change:
     repo: Path | None = None
     head: str | None = None          # git ref to read files from; None = read the checkout on disk
     description: str = ""            # PR title/body (untrusted)
-    # NEW-side files for the model's code context only (plan step 10; the benchmark's fetched files). Rule signals
-    # and Semgrep never read them; without it the context comes from the repository (read_head).
+    # NEW-side files (the benchmark's fetched files): the model's code context (plan step 10) and, where there is no
+    # repository, the AST rules (plan step 16.1, `ast_source`). Text rules never read them.
     context_dir: Path | None = None
 
     # ------------------------------------------------------------------ constructors
@@ -215,6 +215,24 @@ class Change:
             return target.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
+
+    def ast_source(self, f: FilePatch) -> str | None:
+        """The NEW file for the AST rules (plan step 16.1): the repository's head, else the benchmark's fetched file
+        (`context_dir`, checked against the patch when it was fetched), else a file the change adds whole (every
+        line is in the diff). None when no complete version of the file is available."""
+        if not f.new_path:
+            return None
+        if self.repo is not None:
+            return self.read_head(f.new_path)
+        if self.context_dir is not None:
+            t = self.read_context(f.new_path)
+            if t is not None:
+                return t
+        if f.status == "added":
+            body = f.text.split("\n")
+            if any(ln.startswith("@@") for ln in body):
+                return "\n".join(ln[1:] for ln in body if ln.startswith("+") and not ln.startswith("+++ ")) + "\n"
+        return None
 
     def new_side(self, f: FilePatch) -> str:
         """Best available text of the file after the change: the head file, else the diff's + and context lines."""

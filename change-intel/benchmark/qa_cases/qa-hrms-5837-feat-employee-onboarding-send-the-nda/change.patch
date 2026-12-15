@@ -1,0 +1,515 @@
+diff --git a/hrms/hr/doctype/employee_boarding_activity/employee_boarding_activity.json b/hrms/hr/doctype/employee_boarding_activity/employee_boarding_activity.json
+index 491a780..e6d4681 100644
+--- a/hrms/hr/doctype/employee_boarding_activity/employee_boarding_activity.json
++++ b/hrms/hr/doctype/employee_boarding_activity/employee_boarding_activity.json
+@@ -43,7 +43,7 @@
+    "fieldname": "action",
+    "fieldtype": "Select",
+    "label": "Action",
+-   "options": "Manual\nCreate User\nAppointment Letter\nCreate Employee\nSet Roles\nAssign",
++   "options": "Manual\nCreate User\nAppointment Letter\nNDA\nCreate Employee\nSet Roles\nAssign",
+    "read_only": 1
+   },
+   {
+@@ -191,7 +191,7 @@
+  ],
+  "istable": 1,
+  "links": [],
+- "modified": "2026-11-17 10:00:00.000000",
++ "modified": "2026-12-09 12:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "HR",
+  "name": "Employee Boarding Activity",
+diff --git a/hrms/hr/doctype/employee_boarding_activity/employee_boarding_activity.py b/hrms/hr/doctype/employee_boarding_activity/employee_boarding_activity.py
+index c09c9d6..2d64f13 100644
+--- a/hrms/hr/doctype/employee_boarding_activity/employee_boarding_activity.py
++++ b/hrms/hr/doctype/employee_boarding_activity/employee_boarding_activity.py
+@@ -15,7 +15,7 @@ class EmployeeBoardingActivity(Document):
+ 		from frappe.types import DF
+ 
+ 		action: DF.Literal[
+-			"Manual", "Create User", "Appointment Letter", "Create Employee", "Set Roles", "Assign"
++			"Manual", "Create User", "Appointment Letter", "NDA", "Create Employee", "Set Roles", "Assign"
+ 		]
+ 		activity_name: DF.Data
+ 		added_on_onboarding: DF.Check
+diff --git a/hrms/hr/doctype/employee_boarding_template/employee_boarding_template.json b/hrms/hr/doctype/employee_boarding_template/employee_boarding_template.json
+index e246334..f2e86d7 100644
+--- a/hrms/hr/doctype/employee_boarding_template/employee_boarding_template.json
++++ b/hrms/hr/doctype/employee_boarding_template/employee_boarding_template.json
+@@ -17,6 +17,7 @@
+   "employee_grade",
+   "onboarding_tab",
+   "notify_users_by_email",
++  "nda_print_format",
+   "onboarding_activities",
+   "required_documents_tab",
+   "required_documents",
+@@ -79,6 +80,13 @@
+    "fieldtype": "Check",
+    "label": "Email Assignees"
+   },
++  {
++   "fieldname": "nda_print_format",
++   "fieldtype": "Link",
++   "label": "NDA Print Format",
++   "link_filters": "[[\"Print Format\",\"doc_type\",\"=\",\"Employee Onboarding\"],[\"Print Format\",\"disabled\",\"=\",0]]",
++   "options": "Print Format"
++  },
+   {
+    "fieldname": "onboarding_activities",
+    "fieldtype": "Table",
+@@ -111,7 +119,7 @@
+  "icon": "clipboard-list",
+  "link_display_mode": "Search",
+  "links": [],
+- "modified": "2026-11-16 12:20:00.000000",
++ "modified": "2026-12-09 12:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "HR",
+  "name": "Employee Boarding Template",
+diff --git a/hrms/hr/doctype/employee_boarding_template/employee_boarding_template.py b/hrms/hr/doctype/employee_boarding_template/employee_boarding_template.py
+index ef6d49d..d6ca547 100644
+--- a/hrms/hr/doctype/employee_boarding_template/employee_boarding_template.py
++++ b/hrms/hr/doctype/employee_boarding_template/employee_boarding_template.py
+@@ -11,6 +11,7 @@ from hrms.hr.doctype.employee_onboarding.onboarding_activities import (
+ 	add_standard_activities,
+ 	has_standard_activities,
+ 	set_action_defaults,
++	validate_nda_print_format,
+ 	validate_required_for_employee_creation,
+ 	validate_unique_actions,
+ )
+@@ -36,6 +37,7 @@ class EmployeeBoardingTemplate(Document):
+ 		department: DF.Link | None
+ 		designation: DF.Link | None
+ 		employee_grade: DF.Link | None
++		nda_print_format: DF.Link | None
+ 		notify_users_by_email: DF.Check
+ 		offboarding_activities: DF.Table[EmployeeBoardingActivity]
+ 		onboarding_activities: DF.Table[EmployeeBoardingActivity]
+@@ -54,6 +56,8 @@ class EmployeeBoardingTemplate(Document):
+ 			set_action_defaults(row)
+ 		validate_unique_actions(self.onboarding_activities, _("this template"))
+ 		validate_required_for_employee_creation(self.onboarding_activities)
++		if self.nda_print_format:
++			validate_nda_print_format(self.nda_print_format)
+ 		for row in self.offboarding_activities:
+ 			row.update({"action": "Manual", "reference_doctype": None, "depends_on_action": None})
+ 
+diff --git a/hrms/hr/doctype/employee_onboarding/employee_onboarding.json b/hrms/hr/doctype/employee_onboarding/employee_onboarding.json
+index 1ee8bdc..b871138 100644
+--- a/hrms/hr/doctype/employee_onboarding/employee_onboarding.json
++++ b/hrms/hr/doctype/employee_onboarding/employee_onboarding.json
+@@ -33,6 +33,8 @@
+   "roles_set_on",
+   "appointment_letter_section",
+   "appointment_letter_sent_on",
++  "nda_section",
++  "nda_sent_on",
+   "table_for_activity",
+   "activities",
+   "notify_users_by_email",
+@@ -222,6 +224,19 @@
+    "label": "Appointment Letter Sent On",
+    "read_only": 1
+   },
++  {
++   "fieldname": "nda_section",
++   "fieldtype": "Section Break",
++   "hidden": 1,
++   "hide_border": 1,
++   "label": "Non-Disclosure Agreement"
++  },
++  {
++   "fieldname": "nda_sent_on",
++   "fieldtype": "Datetime",
++   "label": "NDA Sent On",
++   "read_only": 1
++  },
+   {
+    "fieldname": "checklist_section",
+    "fieldtype": "Section Break",
+@@ -241,7 +256,7 @@
+  "icon": "user-plus",
+  "is_submittable": 1,
+  "links": [],
+- "modified": "2026-11-17 15:35:40.294957",
++ "modified": "2026-12-09 12:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "HR",
+  "name": "Employee Onboarding",
+diff --git a/hrms/hr/doctype/employee_onboarding/employee_onboarding.py b/hrms/hr/doctype/employee_onboarding/employee_onboarding.py
+index 4380e09..0058825 100644
+--- a/hrms/hr/doctype/employee_onboarding/employee_onboarding.py
++++ b/hrms/hr/doctype/employee_onboarding/employee_onboarding.py
+@@ -18,6 +18,8 @@ from hrms.hr.doctype.employee_onboarding.onboarding_activities import (
+ 	OnboardingActivities,
+ 	get_extra_roles,
+ 	get_role_profiles,
++	is_finished,
++	validate_nda_print_format,
+ 	validate_required_for_employee_creation,
+ )
+ from hrms.hr.doctype.employee_request.employee_request import (
+@@ -73,6 +75,7 @@ class EmployeeOnboarding(OnboardingActivities, Document):
+ 		employee_name: DF.Data
+ 		job_applicant: DF.Link | None
+ 		job_offer: DF.Link
++		nda_sent_on: DF.Datetime | None
+ 		notify_users_by_email: DF.Check
+ 		personal_email: DF.Data | None
+ 		roles_set_on: DF.Datetime | None
+@@ -82,6 +85,7 @@ class EmployeeOnboarding(OnboardingActivities, Document):
+ 	def onload(self):
+ 		self.set_onload("offer_defaults", self.get_offer_defaults())
+ 		self.set_onload("appointment_letter", self.get_appointment_letter())
++		self.set_onload("nda_print_format", self.get_nda_print_format())
+ 		self.set_onload("draft_assignments", self.get_draft_assignments())
+ 		self.set_onload("user_info", self.get_assignee_info())
+ 		self.set_onload("user_access", self.get_user_access())
+@@ -192,6 +196,49 @@ class EmployeeOnboarding(OnboardingActivities, Document):
+ 		self.db_set("roles_set_on", now_datetime())
+ 		self.save_activity_states()
+ 
++	@frappe.whitelist(methods=["POST"])
++	def send_nda(self, print_format: str, recipient: str, subject: str, message: str) -> None:
++		activity = self.get_nda_activity()
++		self.check_activity_permission(activity)
++		self.validate_started()
++		if is_finished(activity):
++			frappe.throw(_("{0} is already finished").format(activity.activity_name))
++		validate_email_address(recipient, throw=True)
++		validate_nda_print_format(print_format)
++
++		frappe.sendmail(
++			recipients=[recipient],
++			subject=subject,
++			message=message,
++			attachments=[
++				frappe.attach_print(
++					self.doctype,
++					self.name,
++					file_name=_("Non-Disclosure Agreement - {0}").format(self.employee_name),
++					print_format=print_format,
++					doc=self,
++				)
++			],
++			reference_doctype=self.doctype,
++			reference_name=self.name,
++		)
++		self.add_comment("Info", _("Sent the NDA to {0}").format(recipient))
++		self.db_set("nda_sent_on", now_datetime())
++		self.save_activity_states()
++
++	def get_nda_activity(self):
++		activity = next((row for row in self.activities if row.action == "NDA"), None)
++		if not activity:
++			frappe.throw(_("Add the Send NDA activity to this onboarding to send an NDA"))
++		return activity
++
++	def get_nda_print_format(self) -> str | None:
++		if not self.employee_boarding_template:
++			return None
++		return frappe.db.get_value(
++			"Employee Boarding Template", self.employee_boarding_template, "nda_print_format"
++		)
++
+ 	def get_user_access(self) -> dict:
+ 		if not self.user:
+ 			return {}
+diff --git a/hrms/hr/doctype/employee_onboarding/onboarding_activities.py b/hrms/hr/doctype/employee_onboarding/onboarding_activities.py
+index 9b121a8..d8b46b0 100644
+--- a/hrms/hr/doctype/employee_onboarding/onboarding_activities.py
++++ b/hrms/hr/doctype/employee_onboarding/onboarding_activities.py
+@@ -77,6 +77,7 @@ STANDARD_ACTIVITIES = [
+ 		"action": "Appointment Letter",
+ 		"depends_on_action": "Create Employee",
+ 	},
++	{"activity_name": "Send NDA", "action": "NDA"},
+ ]
+ 
+ 
+@@ -148,6 +149,8 @@ class OnboardingActivities:
+ 				done = bool(self.user)
+ 			case "Appointment Letter":
+ 				done = bool(self.appointment_letter_sent_on)
++			case "NDA":
++				done = bool(self.nda_sent_on)
+ 			case "Create Employee":
+ 				reference_name = self.employee
+ 				done = bool(self.employee)
+@@ -540,6 +543,15 @@ def validate_unique_actions(rows, where: str) -> None:
+ 		seen.add(key)
+ 
+ 
++def validate_nda_print_format(print_format: str) -> None:
++	details = frappe.db.get_value("Print Format", print_format, ["doc_type", "disabled"], as_dict=True)
++	if not details or details.doc_type != "Employee Onboarding" or details.disabled:
++		frappe.throw(
++			_("Pick an enabled print format for Employee Onboarding to send as the NDA"),
++			title=_("Invalid Print Format"),
++		)
++
++
+ def validate_required_for_employee_creation(rows) -> None:
+ 	for row in rows:
+ 		if not row.required_for_employee_creation:
+diff --git a/hrms/hr/doctype/employee_onboarding/test_employee_onboarding.py b/hrms/hr/doctype/employee_onboarding/test_employee_onboarding.py
+index 550ad53..ca497c8 100644
+--- a/hrms/hr/doctype/employee_onboarding/test_employee_onboarding.py
++++ b/hrms/hr/doctype/employee_onboarding/test_employee_onboarding.py
+@@ -790,6 +790,89 @@ class TestEmployeeOnboarding(HRMSTestSuite):
+ 		self.assertTrue(onboarding.appointment_letter_sent_on)
+ 		self.assertTrue(get_row(onboarding, "Send Appointment Letter").completed)
+ 
++	def test_sending_the_nda_emails_its_print_and_completes_the_row(self):
++		onboarding = create_employee_onboarding(submit=True)
++		print_format = get_nda_print_format()
++
++		with (
++			patch("frappe.attach_print", return_value={"fname": "nda.pdf", "fcontent": b""}) as attach_print,
++			patch("frappe.sendmail") as sendmail,
++		):
++			onboarding.send_nda(print_format, "asha@example.com", "Your NDA", "<p>Please sign it.</p>")
++
++		self.assertEqual(attach_print.call_args.kwargs["print_format"], print_format)
++		email = sendmail.call_args.kwargs
++		self.assertEqual(email["recipients"], ["asha@example.com"])
++		self.assertEqual(email["attachments"], [attach_print.return_value])
++		self.assertEqual(
++			(email["reference_doctype"], email["reference_name"]), (onboarding.doctype, onboarding.name)
++		)
++
++		onboarding.reload()
++		self.assertTrue(onboarding.nda_sent_on)
++		self.assertTrue(get_row(onboarding, "Send NDA").completed)
++		self.assertRaises(
++			frappe.ValidationError,
++			onboarding.send_nda,
++			print_format,
++			"asha@example.com",
++			"Your NDA",
++			"<p>Please sign it.</p>",
++		)
++
++	def test_the_nda_is_sent_only_from_a_started_onboarding(self):
++		onboarding = create_employee_onboarding(submit=False)
++
++		with patch("frappe.sendmail") as sendmail:
++			self.assertRaises(
++				frappe.ValidationError,
++				onboarding.send_nda,
++				get_nda_print_format(),
++				"asha@example.com",
++				"Your NDA",
++				"<p>Please sign it.</p>",
++			)
++		sendmail.assert_not_called()
++
++	def test_the_nda_needs_an_onboarding_print_format(self):
++		onboarding = create_employee_onboarding(submit=True)
++
++		with patch("frappe.sendmail") as sendmail:
++			self.assertRaises(
++				frappe.ValidationError,
++				onboarding.send_nda,
++				"Standard Appointment Letter",
++				"asha@example.com",
++				"Your NDA",
++				"<p>Please sign it.</p>",
++			)
++		sendmail.assert_not_called()
++
++		template = get_test_template()
++		template.nda_print_format = "Standard Appointment Letter"
++		self.assertRaises(frappe.ValidationError, template.save)
++
++	def test_the_template_nda_print_format_loads_with_the_onboarding(self):
++		template = get_test_template()
++		template.nda_print_format = get_nda_print_format()
++		template.save()
++
++		onboarding = create_employee_onboarding(submit=True)
++		onboarding.run_method("onload")
++
++		self.assertEqual(onboarding.get_onload().nda_print_format, template.nda_print_format)
++
++	def test_upgrade_adds_a_disabled_nda_activity_to_templates(self):
++		from hrms.patches.v16_0.add_nda_activity_to_boarding_templates import execute
++
++		template = make_template("_Test NDA Upgrade Template")
++		frappe.db.delete("Employee Boarding Activity", {"parent": template.name, "action": "NDA"})
++
++		execute()
++		template.reload()
++
++		self.assertTrue(get_row(template, "Send NDA", "onboarding_activities").disabled)
++
+ 	def test_an_employee_saved_outside_the_checklist_completes_its_row(self):
+ 		onboarding = create_employee_onboarding(submit=True)
+ 
+@@ -1216,6 +1299,23 @@ def send_letter_email(letter, recipients):
+ 	return communication
+ 
+ 
++def get_nda_print_format():
++	name = "_Test Onboarding NDA"
++	if not frappe.db.exists("Print Format", name):
++		frappe.get_doc(
++			{
++				"doctype": "Print Format",
++				"name": name,
++				"doc_type": "Employee Onboarding",
++				"module": "HR",
++				"custom_format": 1,
++				"print_format_type": "Jinja",
++				"html": "<p>{{ doc.employee_name }} agrees to keep our secrets.</p>",
++			}
++		).insert()
++	return name
++
++
+ def get_row(doc, activity_name, table="activities"):
+ 	return next(row for row in doc.get(table) if row.activity_name == activity_name)
+ 
+diff --git a/hrms/patches.txt b/hrms/patches.txt
+index 9e6df32..b010312 100644
+--- a/hrms/patches.txt
++++ b/hrms/patches.txt
+@@ -75,3 +75,4 @@ hrms.patches.v16_0.add_standard_activities_to_boarding_templates
+ hrms.patches.v16_0.setup_preboarding_candidate
+ hrms.patches.v16_0.ignore_user_permissions_for_default_employee_advance_account
+ hrms.patches.v16_0.show_employee_name_in_links
++hrms.patches.v16_0.add_nda_activity_to_boarding_templates
+diff --git a/hrms/patches/v16_0/add_nda_activity_to_boarding_templates.py b/hrms/patches/v16_0/add_nda_activity_to_boarding_templates.py
+new file mode 100644
+index 0000000..2686168
+--- /dev/null
++++ b/hrms/patches/v16_0/add_nda_activity_to_boarding_templates.py
+@@ -0,0 +1,19 @@
++import frappe
++
++from hrms.hr.doctype.employee_onboarding.onboarding_activities import add_standard_activities
++
++
++def execute():
++	for name in frappe.get_all(
++		"Employee Boarding Activity",
++		filters={"parenttype": "Employee Boarding Template", "parentfield": "onboarding_activities"},
++		pluck="parent",
++		distinct=True,
++	):
++		template = frappe.get_doc("Employee Boarding Template", name)
++		count = len(template.onboarding_activities)
++		add_standard_activities(template, disabled=1)
++		if len(template.onboarding_activities) == count:
++			continue
++		template.flags.ignore_links = template.flags.ignore_mandatory = True
++		template.save(ignore_permissions=True)
+diff --git a/hrms/public/js/onboarding_actions.js b/hrms/public/js/onboarding_actions.js
+index b6d7a9b..d70b97b 100644
+--- a/hrms/public/js/onboarding_actions.js
++++ b/hrms/public/js/onboarding_actions.js
+@@ -30,6 +30,18 @@ const ACTION_HANDLERS = {
+ 			return [{ label, onclick: () => open_letter_dialog(list) }];
+ 		},
+ 	},
++	NDA: {
++		get_value: (list) => {
++			const sent_on = list.frm.doc.nda_sent_on;
++			if (sent_on)
++				return __("Sent on {0}", [frappe.datetime.str_to_user(sent_on, false, true)]);
++			return list.frm.doc.__onload?.nda_print_format;
++		},
++		get_actions: (list, row, state) => {
++			if (!is_open(state) || !list.can_work_on(row)) return [];
++			return [{ label: __("Send"), onclick: () => open_nda_dialog(list) }];
++		},
++	},
+ 	"Create Employee": {
+ 		get_value: (list, row) => row.reference_name,
+ 		get_badge: (list, row, state) => {
+@@ -223,6 +235,82 @@ async function open_letter_dialog(list) {
+ 	}).show();
+ }
+ 
++function open_nda_dialog(list) {
++	const doc = list.frm.doc;
++	const dialog = new frappe.ui.Dialog({
++		title: __("Send NDA"),
++		size: "large",
++		fields: [
++			{
++				fieldname: "print_format",
++				label: __("Print Format"),
++				fieldtype: "Link",
++				options: "Print Format",
++				reqd: 1,
++				default: doc.__onload?.nda_print_format,
++				get_query: () => ({ filters: { doc_type: doc.doctype, disabled: 0 } }),
++				onchange: () => render_preview(),
++			},
++			{
++				fieldname: "recipient",
++				label: __("To"),
++				fieldtype: "Data",
++				options: "Email",
++				reqd: 1,
++				default: doc.company_email || doc.personal_email,
++			},
++			{
++				fieldname: "subject",
++				label: __("Subject"),
++				fieldtype: "Data",
++				reqd: 1,
++				default: __("Non-Disclosure Agreement - {0}", [doc.employee_name]),
++			},
++			{
++				fieldname: "message",
++				label: __("Message"),
++				fieldtype: "Text Editor",
++				reqd: 1,
++				default: get_nda_message(doc),
++			},
++			{ fieldtype: "Section Break", label: __("Preview") },
++			{ fieldname: "preview", fieldtype: "HTML" },
++		],
++		primary_action_label: __("Send"),
++		primary_action: async (values) => {
++			await list.call("send_nda", values);
++			dialog.hide();
++			frappe.show_alert({
++				message: __("NDA sent to {0}", [frappe.utils.escape_html(values.recipient)]),
++				indicator: "green",
++			});
++		},
++	});
++
++	function render_preview() {
++		hrms.print_utils.render_print_html(
++			dialog.fields_dict.preview.$wrapper,
++			doc,
++			dialog.get_value("print_format"),
++		);
++	}
++
++	dialog.show();
++	render_preview();
++}
++
++function get_nda_message(doc) {
++	const escape = frappe.utils.escape_html;
++	return [
++		__("Dear {0},", [escape(doc.employee_name)]),
++		__("Please find attached the non-disclosure agreement with {0}.", [escape(doc.company)]),
++		__("Please sign and return a copy of it."),
++		__("Regards,"),
++	]
++		.map((line) => `<p>${line}</p>`)
++		.join("<p><br></p>");
++}
++
+ async function create_employee(list) {
+ 	await list.save_if_dirty();
+ 	const doc = await frappe.xcall(

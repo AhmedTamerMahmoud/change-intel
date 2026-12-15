@@ -838,7 +838,7 @@ def propose_repair(provider, package: str, old: str, new: str, failure: dict, wt
               else f"Return the unified diff that makes the code work with {new}."))
     messages = [{"role": "user", "content": msg}]
     if rejected:
-        messages += [{"role": "assistant", "content": rejected[0].reply or rejected[0].patch or ""},
+        messages += [{"role": "assistant", "text": rejected[0].reply or rejected[0].patch or ""},
                      {"role": "user", "content": retry_message(rejected[0], rejected[1])}]
     system = REPAIR_SYSTEM.replace(DIFF_FORMAT, WHOLE_FILE_FORMAT) if whole else REPAIR_SYSTEM
     reply = provider.chat(system, messages, [])

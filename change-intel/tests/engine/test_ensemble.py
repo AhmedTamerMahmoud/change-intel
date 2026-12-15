@@ -84,7 +84,7 @@ def pair(tmp_path, monkeypatch):
     s.policy_file = tmp_path / "no-policy.toml"
     s.semgrep = False
     monkeypatch.setattr(eng, "load_catalogue", lambda p: _catalogue())
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([], []))
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([], []))
     made: dict[str, FakeProvider] = {}
 
     def install(replies: dict):

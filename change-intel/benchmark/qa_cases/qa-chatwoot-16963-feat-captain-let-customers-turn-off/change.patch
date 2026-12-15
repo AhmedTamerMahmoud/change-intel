@@ -1,0 +1,420 @@
+diff --git a/app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue b/app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue
+index 4c7ee8d..42755f6 100644
+--- a/app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue
++++ b/app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue
+@@ -3,6 +3,8 @@ import { reactive, computed, watch } from 'vue';
+ import { useI18n } from 'vue-i18n';
+ import { useVuelidate } from '@vuelidate/core';
+ import { required, minLength } from '@vuelidate/validators';
++import { usePolicy } from 'dashboard/composables/usePolicy';
++import { FEATURE_FLAGS } from 'dashboard/featureFlags';
+ 
+ import Avatar from 'dashboard/components-next/avatar/Avatar.vue';
+ import Icon from 'dashboard/components-next/icon/Icon.vue';
+@@ -20,6 +22,11 @@ const props = defineProps({
+ const emit = defineEmits(['submit', 'uploadAvatar', 'deleteAvatar']);
+ 
+ const { t } = useI18n();
++const { isFeatureFlagEnabled } = usePolicy();
++
++const isDocumentAutoSyncAvailable = computed(() =>
++  isFeatureFlagEnabled(FEATURE_FLAGS.CAPTAIN_DOCUMENT_AUTO_SYNC)
++);
+ 
+ const initialState = {
+   name: '',
+@@ -30,6 +37,7 @@ const initialState = {
+     memories: false,
+     citations: false,
+     contactAttributes: false,
++    documentAutoSync: true,
+   },
+ };
+ 
+@@ -63,6 +71,7 @@ const updateStateFromAssistant = assistant => {
+     memories: config.feature_memory || false,
+     citations: config.feature_citation || false,
+     contactAttributes: config.feature_contact_attributes || false,
++    documentAutoSync: config.feature_document_auto_sync ?? true,
+   };
+ };
+ 
+@@ -84,6 +93,7 @@ const handleBasicInfoUpdate = async () => {
+       feature_memory: state.features.memories,
+       feature_citation: state.features.citations,
+       feature_contact_attributes: state.features.contactAttributes,
++      feature_document_auto_sync: state.features.documentAutoSync,
+     },
+   };
+ 
+@@ -172,6 +182,13 @@ watch(
+           <input v-model="state.features.contactAttributes" type="checkbox" />
+           {{ t('CAPTAIN.ASSISTANTS.FORM.FEATURES.ALLOW_CONTACT_ATTRIBUTES') }}
+         </label>
++        <label
++          v-if="isDocumentAutoSyncAvailable"
++          class="flex items-center gap-2"
++        >
++          <input v-model="state.features.documentAutoSync" type="checkbox" />
++          {{ t('CAPTAIN.ASSISTANTS.FORM.FEATURES.ALLOW_DOCUMENT_AUTO_SYNC') }}
++        </label>
+       </div>
+     </div>
+ 
+diff --git a/app/javascript/dashboard/i18n/locale/en/integrations.json b/app/javascript/dashboard/i18n/locale/en/integrations.json
+index b970e99..eba1097 100644
+--- a/app/javascript/dashboard/i18n/locale/en/integrations.json
++++ b/app/javascript/dashboard/i18n/locale/en/integrations.json
+@@ -1140,7 +1140,8 @@
+           "ALLOW_CONVERSATION_FAQS": "Generate FAQs from resolved conversations",
+           "ALLOW_MEMORIES": "Capture key details as memories from customer interactions.",
+           "ALLOW_CITATIONS": "Include source citations in responses",
+-          "ALLOW_CONTACT_ATTRIBUTES": "Allow access to contact information"
++          "ALLOW_CONTACT_ATTRIBUTES": "Allow access to contact information",
++          "ALLOW_DOCUMENT_AUTO_SYNC": "Auto-refresh web pages to keep FAQs up to date"
+         },
+         "AUDIENCE": {
+           "EVERYONE": {
+diff --git a/enterprise/app/controllers/api/v1/accounts/captain/assistants_controller.rb b/enterprise/app/controllers/api/v1/accounts/captain/assistants_controller.rb
+index d856c27..86fe0b6 100644
+--- a/enterprise/app/controllers/api/v1/accounts/captain/assistants_controller.rb
++++ b/enterprise/app/controllers/api/v1/accounts/captain/assistants_controller.rb
+@@ -136,7 +136,7 @@ class Api::V1::Accounts::Captain::AssistantsController < Api::V1::Accounts::Base
+   def assistant_params
+     assistant_config_attributes = [
+       :product_name, :feature_faq, :feature_memory, :feature_citation,
+-      :feature_contact_attributes, :welcome_message, :handoff_message,
++      :feature_contact_attributes, :feature_document_auto_sync, :welcome_message, :handoff_message,
+       :resolution_message, :instructions, :temperature, :auto_resolve_mode,
+       :response_window
+     ]
+diff --git a/enterprise/app/controllers/api/v1/accounts/captain/documents_controller.rb b/enterprise/app/controllers/api/v1/accounts/captain/documents_controller.rb
+index 09a0831..c81dd51 100644
+--- a/enterprise/app/controllers/api/v1/accounts/captain/documents_controller.rb
++++ b/enterprise/app/controllers/api/v1/accounts/captain/documents_controller.rb
+@@ -120,7 +120,8 @@ class Api::V1::Accounts::Captain::DocumentsController < Api::V1::Accounts::BaseC
+     return scope if search_key.blank?
+ 
+     query = "%#{ActiveRecord::Base.sanitize_sql_like(search_key)}%"
+-    scope.where('captain_documents.name ILIKE :query OR captain_documents.external_link ILIKE :query', query: query)
++    documents = Captain::Document.arel_table
++    scope.where(documents[:name].matches(query).or(documents[:external_link].matches(query)))
+   end
+ 
+   def apply_sort(scope, sort)
+@@ -153,7 +154,9 @@ class Api::V1::Accounts::Captain::DocumentsController < Api::V1::Accounts::BaseC
+   def current_sync_interval
+     return @current_sync_interval if defined?(@current_sync_interval)
+ 
+-    @current_sync_interval = Current.account.captain_document_sync_interval
++    # Documents of an assistant with auto-sync turned off are never due, so they must not show as stale.
++    selected_assistant = Current.account.captain_assistants.find_by(id: permitted_params[:assistant_id])
++    @current_sync_interval = Current.account.captain_document_sync_interval unless selected_assistant&.feature_document_auto_sync == false
+   end
+ 
+   def document_params
+diff --git a/enterprise/app/jobs/captain/documents/perform_sync_job.rb b/enterprise/app/jobs/captain/documents/perform_sync_job.rb
+index 007ad6e..7af811f 100644
+--- a/enterprise/app/jobs/captain/documents/perform_sync_job.rb
++++ b/enterprise/app/jobs/captain/documents/perform_sync_job.rb
+@@ -43,10 +43,17 @@ class Captain::Documents::PerformSyncJob < MutexApplicationJob
+   discard_on ActiveJob::DeserializationError
+   discard_on ActiveRecord::RecordNotFound
+ 
+-  def perform(document)
++  # Scheduled syncs wait up to a few days in the queue, so they recheck that auto-sync is still on when they run.
++  # Manual and bulk syncs leave scheduled false and always run.
++  def perform(document, scheduled: false)
+     start_time = Time.current
+     return unless document.syncable?
+ 
++    if scheduled && !document.auto_sync_enabled?
++      log_sync_outcome(document, result: :auto_sync_turned_off)
++      return
++    end
++
+     with_lock(lock_key(document), LOCK_TIMEOUT) do
+       perform_sync(document, start_time)
+     end
+diff --git a/enterprise/app/jobs/captain/documents/schedule_syncs_job.rb b/enterprise/app/jobs/captain/documents/schedule_syncs_job.rb
+index 3f1fd4a..d9b66f4 100644
+--- a/enterprise/app/jobs/captain/documents/schedule_syncs_job.rb
++++ b/enterprise/app/jobs/captain/documents/schedule_syncs_job.rb
+@@ -51,26 +51,24 @@ class Captain::Documents::ScheduleSyncsJob < ApplicationJob
+   def process_due_document(document, interval, result)
+     sync_execution_delay = sync_jitter(interval)
+ 
+-    Captain::Documents::PerformSyncJob.set(queue: :purgable, wait: sync_execution_delay).perform_later(document)
++    Captain::Documents::PerformSyncJob.set(queue: :purgable, wait: sync_execution_delay).perform_later(document, scheduled: true)
+     @remaining_global_capacity -= 1
+     result[:enqueued] += 1
+   end
+ 
+   def due_documents(account, interval)
+-    syncing = Captain::Document.sync_statuses[:syncing]
+-    synced = Captain::Document.sync_statuses[:synced]
+-    failed = Captain::Document.sync_statuses[:failed]
+-    stale_cutoff = SYNC_STALE_TIMEOUT.ago
+     # The scheduler runs at predictable plan windows. Use a wider due window so
+     # jittered executions do not miss the next window just because they finished later.
+     sync_due_before = due_window(interval).ago
+ 
+-    documents = account.captain_documents.syncable.where(status: :available).where(
+-      '(sync_status = ? AND last_synced_at < ?) OR (sync_status = ? AND last_sync_attempted_at < ?) OR ' \
+-      '(sync_status = ? AND last_sync_attempted_at < ?)',
+-      synced, sync_due_before, failed, sync_due_before, syncing, stale_cutoff
+-    )
+-    documents.order(Arel.sql('last_sync_attempted_at ASC NULLS FIRST'), :id)
++    account.captain_documents.syncable
++           .where(status: :available, assistant_id: auto_sync_assistant_ids(account))
++           .due_for_sync(sync_due_before, SYNC_STALE_TIMEOUT.ago)
++           .order(Captain::Document.arel_table[:last_sync_attempted_at].asc.nulls_first, :id)
++  end
++
++  def auto_sync_assistant_ids(account)
++    account.captain_assistants.select(&:feature_document_auto_sync).map(&:id)
+   end
+ 
+   def configured_sync_limit(config_key, default)
+diff --git a/enterprise/app/models/captain/assistant.rb b/enterprise/app/models/captain/assistant.rb
+index 4269418..c386ef1 100644
+--- a/enterprise/app/models/captain/assistant.rb
++++ b/enterprise/app/models/captain/assistant.rb
+@@ -55,7 +55,8 @@ class Captain::Assistant < ApplicationRecord
+                                     dependent: :nullify, inverse_of: :ai_assignee
+ 
+   store_accessor :config, :temperature, :feature_faq, :feature_memory, :feature_contact_attributes, :product_name,
+-                 :auto_resolve_mode, :auto_resolve_after, :send_inactivity_resolution_message, :response_window
++                 :auto_resolve_mode, :auto_resolve_after, :send_inactivity_resolution_message, :response_window,
++                 :feature_document_auto_sync
+ 
+   before_validation :set_default_auto_resolve_mode, on: :create
+   before_validation :normalize_auto_resolve_after
+@@ -67,6 +68,7 @@ class Captain::Assistant < ApplicationRecord
+   validate :validate_response_window
+   validates :auto_resolve_mode, inclusion: { in: AUTO_RESOLVE_MODES }
+   validates :send_inactivity_resolution_message, inclusion: { in: [true, false] }
++  validates :feature_document_auto_sync, inclusion: { in: [true, false] }
+   validates :auto_resolve_after,
+             numericality: {
+               only_integer: true,
+@@ -127,6 +129,11 @@ class Captain::Assistant < ApplicationRecord
+     send_inactivity_resolution_message
+   end
+ 
++  # The account's plan decides whether auto-sync is available; this is the customer's own choice per assistant.
++  def feature_document_auto_sync
++    config.fetch('feature_document_auto_sync', true)
++  end
++
+   def push_event_data
+     assistant_event_data
+   end
+diff --git a/enterprise/app/models/captain/document.rb b/enterprise/app/models/captain/document.rb
+index a2b80c9..1988634 100644
+--- a/enterprise/app/models/captain/document.rb
++++ b/enterprise/app/models/captain/document.rb
+@@ -66,12 +66,19 @@ class Captain::Document < ApplicationRecord
+ 
+   scope :for_account, ->(account_id) { where(account_id: account_id) }
+   scope :for_assistant, ->(assistant_id) { where(assistant_id: assistant_id) }
+-  scope :syncable, -> { where("external_link NOT LIKE 'PDF:%' AND external_link NOT LIKE 'MARKDOWN:%' AND external_link NOT LIKE '%.pdf'") }
+-  scope :pdf_documents, -> { where("external_link LIKE 'PDF:%' OR external_link LIKE '%.pdf'") }
++  # The third argument of the Arel LIKE helpers makes the match case-sensitive (LIKE, not ILIKE).
++  scope :syncable, -> { where.not(arel_table[:external_link].matches_any(['PDF:%', 'MARKDOWN:%', '%.pdf'], nil, true)) }
++  scope :pdf_documents, -> { where(arel_table[:external_link].matches_any(['PDF:%', '%.pdf'], nil, true)) }
+   scope :sync_in_progress, -> { sync_syncing.where(arel_table[:last_sync_attempted_at].gteq(SYNC_STALE_TIMEOUT.ago)) }
+   scope :stale, lambda { |stale_before|
+     sync_failed.or(sync_synced.where(arel_table[:last_synced_at].lt(stale_before)))
+   }
++  # Documents the scheduler should sync again: synced or failed before due_before, or stuck syncing since stuck_before.
++  scope :due_for_sync, lambda { |due_before, stuck_before|
++    sync_synced.where(arel_table[:last_synced_at].lt(due_before))
++               .or(sync_failed.where(arel_table[:last_sync_attempted_at].lt(due_before)))
++               .or(sync_syncing.where(arel_table[:last_sync_attempted_at].lt(stuck_before)))
++  }
+   scope :synced_since, lambda { |time|
+     sync_synced.where(arel_table[:last_synced_at].gteq(time))
+   }
+@@ -129,6 +136,10 @@ class Captain::Document < ApplicationRecord
+     !file_document?
+   end
+ 
++  def auto_sync_enabled?
++    account.feature_enabled?('captain_document_auto_sync') && assistant.feature_document_auto_sync
++  end
++
+   def sync_stale?
+     sync_syncing? && (last_sync_attempted_at.blank? || last_sync_attempted_at < SYNC_STALE_TIMEOUT.ago)
+   end
+diff --git a/spec/enterprise/controllers/api/v1/accounts/captain/assistants_controller_spec.rb b/spec/enterprise/controllers/api/v1/accounts/captain/assistants_controller_spec.rb
+index a6d4f5a..4a2ef9b 100644
+--- a/spec/enterprise/controllers/api/v1/accounts/captain/assistants_controller_spec.rb
++++ b/spec/enterprise/controllers/api/v1/accounts/captain/assistants_controller_spec.rb
+@@ -215,6 +215,19 @@ RSpec.describe 'Api::V1::Accounts::Captain::Assistants', type: :request do
+         expect(json_response[:guardrails]).to eq(['Updated guardrail'])
+       end
+ 
++      it 'lets the admin turn off document auto-sync' do
++        expect(assistant.feature_document_auto_sync).to be(true)
++
++        patch "/api/v1/accounts/#{account.id}/captain/assistants/#{assistant.id}",
++              params: { assistant: { config: { feature_document_auto_sync: false } } },
++              headers: admin.create_new_auth_token,
++              as: :json
++
++        expect(response).to have_http_status(:success)
++        expect(json_response[:config][:feature_document_auto_sync]).to be(false)
++        expect(assistant.reload.feature_document_auto_sync).to be(false)
++      end
++
+       it 'updates only response_guidelines when only that is provided' do
+         assistant.update!(response_guidelines: ['Original guideline'], guardrails: ['Original guardrail'])
+         original_name = assistant.name
+diff --git a/spec/enterprise/controllers/api/v1/accounts/captain/documents_controller_spec.rb b/spec/enterprise/controllers/api/v1/accounts/captain/documents_controller_spec.rb
+index cd0cccc..0953db8 100644
+--- a/spec/enterprise/controllers/api/v1/accounts/captain/documents_controller_spec.rb
++++ b/spec/enterprise/controllers/api/v1/accounts/captain/documents_controller_spec.rb
+@@ -245,6 +245,30 @@ RSpec.describe 'Api::V1::Accounts::Captain::Documents', type: :request do
+     end
+   end
+ 
++  describe 'GET /api/v1/accounts/:account_id/captain/documents sync interval' do
++    before do
++      InstallationConfig.find_or_initialize_by(name: 'CAPTAIN_DOCUMENT_AUTO_SYNC_INTERVALS').update!(value: { startups: 168 }.to_json)
++    end
++
++    it 'returns the plan sync interval for an assistant that auto-syncs' do
++      get "/api/v1/accounts/#{account.id}/captain/documents",
++          params: { assistant_id: assistant.id },
++          headers: agent.create_new_auth_token, as: :json
++
++      expect(json_response[:meta][:sync_interval_hours]).to eq(168)
++    end
++
++    it 'leaves out the sync interval when the assistant has turned off auto-sync' do
++      assistant.update!(feature_document_auto_sync: false)
++
++      get "/api/v1/accounts/#{account.id}/captain/documents",
++          params: { assistant_id: assistant.id },
++          headers: agent.create_new_auth_token, as: :json
++
++      expect(json_response[:meta]).not_to have_key(:sync_interval_hours)
++    end
++  end
++
+   describe 'GET /api/v1/accounts/:account_id/captain/documents/:id' do
+     context 'when it is an un-authenticated user' do
+       before do
+diff --git a/spec/enterprise/jobs/captain/documents/perform_sync_job_spec.rb b/spec/enterprise/jobs/captain/documents/perform_sync_job_spec.rb
+index 6d9974a..d223019 100644
+--- a/spec/enterprise/jobs/captain/documents/perform_sync_job_spec.rb
++++ b/spec/enterprise/jobs/captain/documents/perform_sync_job_spec.rb
+@@ -25,6 +25,34 @@ RSpec.describe Captain::Documents::PerformSyncJob, type: :job do
+     allow(Captain::Documents::SinglePageFetcher).to receive(:new).and_return(fetcher)
+   end
+ 
++  context 'when auto-sync is turned off after the sync was scheduled' do
++    before do
++      account.enable_features!('captain_document_auto_sync')
++      assistant.update!(feature_document_auto_sync: false)
++    end
++
++    it 'skips the scheduled sync' do
++      job = described_class.new
++      stub_lock(job)
++      stub_page_fetch
++
++      job.perform(document, scheduled: true)
++
++      expect(Captain::Documents::SinglePageFetcher).not_to have_received(:new)
++      expect(document.reload.content).not_to eq('Updated content')
++    end
++
++    it 'still runs a manual sync' do
++      job = described_class.new
++      stub_lock(job)
++      stub_page_fetch
++
++      job.perform(document)
++
++      expect(document.reload.content).to eq('Updated content')
++    end
++  end
++
+   it 'syncs the document content' do
+     travel_to Time.zone.local(2026, 5, 18, 10, 0, 0) do
+       job = described_class.new
+diff --git a/spec/enterprise/jobs/captain/documents/schedule_syncs_job_spec.rb b/spec/enterprise/jobs/captain/documents/schedule_syncs_job_spec.rb
+index 3a241d0..5b5f888 100644
+--- a/spec/enterprise/jobs/captain/documents/schedule_syncs_job_spec.rb
++++ b/spec/enterprise/jobs/captain/documents/schedule_syncs_job_spec.rb
+@@ -24,7 +24,7 @@ RSpec.describe Captain::Documents::ScheduleSyncsJob, type: :job do
+   end
+ 
+   def sync_job_for(document)
+-    have_enqueued_job(Captain::Documents::PerformSyncJob).with(document)
++    have_enqueued_job(Captain::Documents::PerformSyncJob).with(document, scheduled: true)
+   end
+ 
+   context 'when the account has not enabled auto-sync' do
+@@ -38,6 +38,21 @@ RSpec.describe Captain::Documents::ScheduleSyncsJob, type: :job do
+     end
+   end
+ 
++  context 'when an assistant has turned off document auto-sync' do
++    it 'skips that assistant and keeps syncing the others' do
++      paused_assistant = create(:captain_assistant, account: account, config: { feature_document_auto_sync: false })
++      paused_document = create(:captain_document, assistant: paused_assistant, account: account, status: :available)
++      active_document = create(:captain_document, assistant: assistant, account: account, status: :available)
++      [paused_document, active_document].each do |document|
++        document.update!(sync_status: :synced, last_synced_at: 8.days.ago, last_sync_attempted_at: 8.days.ago)
++      end
++      clear_enqueued_jobs
++
++      expect { described_class.new.perform }.to sync_job_for(active_document)
++      expect(Captain::Documents::PerformSyncJob).not_to have_been_enqueued.with(paused_document, scheduled: true)
++    end
++  end
++
+   context 'when the account plan has no sync cadence' do
+     let(:account) { create(:account, custom_attributes: { plan_name: 'hacker' }) }
+ 
+@@ -63,8 +78,8 @@ RSpec.describe Captain::Documents::ScheduleSyncsJob, type: :job do
+ 
+       described_class.new.perform('enterprise')
+ 
+-      expect(Captain::Documents::PerformSyncJob).to have_been_enqueued.with(enterprise_document)
+-      expect(Captain::Documents::PerformSyncJob).not_to have_been_enqueued.with(business_document)
++      expect(Captain::Documents::PerformSyncJob).to have_been_enqueued.with(enterprise_document, scheduled: true)
++      expect(Captain::Documents::PerformSyncJob).not_to have_been_enqueued.with(business_document, scheduled: true)
+     end
+   end
+ 
+@@ -115,7 +130,7 @@ RSpec.describe Captain::Documents::ScheduleSyncsJob, type: :job do
+         job.perform
+ 
+         expect(Captain::Documents::PerformSyncJob)
+-          .to have_been_enqueued.with(document).at(30.minutes.from_now)
++          .to have_been_enqueued.with(document, scheduled: true).at(30.minutes.from_now)
+       end
+     end
+   end
+@@ -160,7 +175,7 @@ RSpec.describe Captain::Documents::ScheduleSyncsJob, type: :job do
+ 
+         expect { job.perform }
+           .to have_enqueued_job(Captain::Documents::PerformSyncJob)
+-          .with(document)
++          .with(document, scheduled: true)
+           .on_queue('purgable')
+           .at(2.hours.from_now)
+       end
+@@ -201,7 +216,7 @@ RSpec.describe Captain::Documents::ScheduleSyncsJob, type: :job do
+       expect { described_class.new.perform }
+         .to sync_job_for(backfilled_document)
+         .and sync_job_for(oldest_document)
+-      expect(Captain::Documents::PerformSyncJob).not_to have_been_enqueued.with(newest_document)
++      expect(Captain::Documents::PerformSyncJob).not_to have_been_enqueued.with(newest_document, scheduled: true)
+     end
+   end
+ 

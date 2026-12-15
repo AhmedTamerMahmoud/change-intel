@@ -1,0 +1,278 @@
+diff --git a/composer.json b/composer.json
+index acfbf717..6c0b427d 100644
+--- a/composer.json
++++ b/composer.json
+@@ -93,6 +93,7 @@
+         "nikic/php-parser": "^5.7",
+         "nyholm/psr7": "^1.8.2",
+         "nyholm/psr7-server": "^1.1.0",
++        "omnipay/common": "^3.5",
+         "omnipay/stripe": "^3.2.0",
+         "openemr/mustache": "^2.15.2",
+         "openemr/oe-cqm-parsers": "^7.0.4",
+diff --git a/interface/patient_file/front_payment.php b/interface/patient_file/front_payment.php
+index 5ed732f3..af4e2825 100644
+--- a/interface/patient_file/front_payment.php
++++ b/interface/patient_file/front_payment.php
+@@ -732,7 +732,7 @@ function toencounter(enc, datestr, topframe) {
+ 
+ <script>
+     var chargeMsg = <?php echo xlj('Payment was successfully authorized and charged. Thank You.'); ?>;
+-    var publicKey = <?php echo json_encode($cryptoGen->decryptFromDatabase(OEGlobalsBag::getInstance()->getString('gateway_public_key'))); ?>;
++    var [publicKey, stripeAppVersion] = <?php echo json_encode([$cryptoGen->decryptFromDatabase(OEGlobalsBag::getInstance()->getString('gateway_public_key')), \OpenEMR\Billing\StripeAppInfoClient::openemrVersion()]); ?>;
+ $(function() {
+     $('#openPayModal').on('show.bs.modal', function () {
+         // The amount charged is the amount the save records: the prepayment when Pre Pay is
+@@ -1842,7 +1842,7 @@ function make_insurance() {
+                 const waitValidate = async (state = false) => {
+                     return await validate(state);
+                 }
+-                const stripe = Stripe(publicKey);
++                const stripe = Stripe(publicKey); stripe.registerAppInfo({name: 'OpenEMR', version: stripeAppVersion, url: 'https://www.open-emr.org'});
+                 const elements = stripe.elements();
+                 const style = {
+                     base: {
+diff --git a/interface/patient_file/front_payment_cc.php b/interface/patient_file/front_payment_cc.php
+index 29fad6b2..c6fc0c00 100644
+--- a/interface/patient_file/front_payment_cc.php
++++ b/interface/patient_file/front_payment_cc.php
+@@ -17,11 +17,19 @@ $pid = $session->get('pid', 0);
+ 
+ use OpenEMR\BC\ServiceContainer;
+ use OpenEMR\Billing\PaymentGateway;
++use OpenEMR\Billing\StripeAppInfoClient;
+ use OpenEMR\Core\OEGlobalsBag;
+ use Stripe\PaymentIntent;
+ use Stripe\Stripe;
+ use Stripe\Terminal\ConnectionToken;
+ 
++// Identify OpenEMR to Stripe on every SDK call below (terminal and payment-intent modes).
++Stripe::setAppInfo(
++    'OpenEMR',
++    StripeAppInfoClient::openemrVersion(),
++    'https://www.open-emr.org'
++);
++
+ if ($_POST['mode'] == 'AuthorizeNet') {
+     $form_pid = $_POST['form_pid'];
+     $pay = new PaymentGateway("AuthorizeNetApi_Api");
+diff --git a/portal/portal_payment.php b/portal/portal_payment.php
+index 2c4aec00..9adb0213 100644
+--- a/portal/portal_payment.php
++++ b/portal/portal_payment.php
+@@ -643,7 +643,7 @@ if ($alertmsg === '' && ($isSave || $isReceipt)) {
+                 xl('Until then you will continue to see payment details here.') . "\n" . xl('Thank You.');
+             echo json_encode($amsg);
+         ?>;
+-        var publicKey = <?php echo json_encode($gatewayPublicKey); ?>;
++        var [publicKey, stripeAppVersion] = <?php echo json_encode([$gatewayPublicKey, \OpenEMR\Billing\StripeAppInfoClient::openemrVersion()]); ?>;
+ 
+         function isPrepaymentAmount(value) {
+             return /^\d+(\.\d{1,2})?$/.test(value);
+diff --git a/portal/portal_payment.stripe.js b/portal/portal_payment.stripe.js
+index c29632c5..74c63f9f 100644
+--- a/portal/portal_payment.stripe.js
++++ b/portal/portal_payment.stripe.js
+@@ -1,4 +1,12 @@
++/**
++ * Client-side Stripe card tokenization for the patient portal payment page.
++ *
++ * @package   OpenEMR
++ * @link      https://www.open-emr.org
++ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
++ */
+ const stripe = Stripe(publicKey);
++stripe.registerAppInfo({name: 'OpenEMR', version: stripeAppVersion, url: 'https://www.open-emr.org'});
+ const elements = stripe.elements();// Custom styling can be passed to options when creating an Element.
+ const style = {
+     base: {
+diff --git a/src/Billing/PaymentGateway.php b/src/Billing/PaymentGateway.php
+index b87da70e..66ad13bd 100644
+--- a/src/Billing/PaymentGateway.php
++++ b/src/Billing/PaymentGateway.php
+@@ -13,6 +13,7 @@
+ namespace OpenEMR\Billing;
+ 
+ use Omnipay\Common\CreditCard;
++use Omnipay\Common\Http\PsrClient;
+ use Omnipay\Common\Message\ResponseInterface;
+ use Omnipay\Omnipay;
+ use OpenEMR\BC\ServiceContainer;
+@@ -139,7 +140,8 @@ class PaymentGateway
+         }
+         if (stripos((string) $which, "stripe") !== false) {
+             $gatewayName = 'Stripe';
+-            $this->gateway = Omnipay::create($gatewayName);
++            $version = StripeAppInfoClient::openemrVersion();
++            $this->gateway = Omnipay::create($gatewayName, new StripeAppInfoClient(new PsrClient(), $version));
+             $this->gateway->setApiKey($this->apiKey);
+         } else {
+             $gatewayName = 'AuthorizeNetApi_Api';
+diff --git a/src/Billing/StripeAppInfoClient.php b/src/Billing/StripeAppInfoClient.php
+new file mode 100644
+index 00000000..5b5f681f
+--- /dev/null
++++ b/src/Billing/StripeAppInfoClient.php
+@@ -0,0 +1,85 @@
++<?php
++
++/**
++ * Adds OpenEMR application identification to Omnipay Stripe requests.
++ *
++ * omnipay/stripe builds its own HTTP headers and does not use stripe-php,
++ * so Stripe::setAppInfo() never reaches these requests. This client wraps
++ * the Omnipay HTTP client and adds the two headers stripe-php builds from
++ * setAppInfo(), so Stripe can identify OpenEMR on Omnipay calls too.
++ *
++ * @package   OpenEMR
++ * @link      https://www.open-emr.org
++ * @author    Steve-Wiig <322563348+Steve-Wiig@users.noreply.github.com>
++ * @copyright Copyright (c) 2026 Steve-Wiig
++ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
++ */
++
++declare(strict_types=1);
++
++namespace OpenEMR\Billing;
++
++use Omnipay\Common\Http\ClientInterface;
++use OpenEMR\Core\OEGlobalsBag;
++use Psr\Http\Message\ResponseInterface;
++use Psr\Http\Message\StreamInterface;
++use Psr\Http\Message\UriInterface;
++
++final readonly class StripeAppInfoClient implements ClientInterface
++{
++    public function __construct(
++        private ClientInterface $inner,
++        private string $version,
++    ) {
++    }
++
++    /**
++     * The OpenEMR version string sent to Stripe as the application version.
++     *
++     * Built from the published version globals rather than VersionFile::load(),
++     * which re-evaluates version.php and mints a fresh cache-buster in dev.
++     */
++    public static function openemrVersion(): string
++    {
++        $bag = OEGlobalsBag::getInstance();
++        return $bag->getString('v_major') . '.'
++            . $bag->getString('v_minor') . '.'
++            . $bag->getString('v_patch') . $bag->getString('v_tag');
++    }
++
++    /**
++     * @param string                                $method
++     * @param string|UriInterface                   $uri
++     * @param array<mixed>                          $headers
++     * @param resource|string|StreamInterface|null  $body
++     * @param string                                $protocolVersion
++     * @return ResponseInterface
++     */
++    public function request($method, $uri, array $headers = [], $body = null, $protocolVersion = '1.1'): ResponseInterface
++    {
++        $appAgent = 'OpenEMR/' . $this->version . ' (https://www.open-emr.org)';
++        $existing = '';
++        foreach ($headers as $name => $value) {
++            if (!is_string($name) || strtolower($name) !== 'user-agent') {
++                continue;
++            }
++            if (is_string($value)) {
++                $existing = $value;
++            } elseif (is_array($value)) {
++                $first = $value[0] ?? '';
++                $existing = is_string($first) ? $first : '';
++            }
++            unset($headers[$name]);
++        }
++        $headers['User-Agent'] = $existing === '' ? $appAgent : $existing . ' ' . $appAgent;
++        $headers['X-Stripe-Client-User-Agent'] = json_encode([
++            'application' => [
++                'name' => 'OpenEMR',
++                'version' => $this->version,
++                'url' => 'https://www.open-emr.org',
++            ],
++        ], JSON_THROW_ON_ERROR);
++
++        return $this->inner->request($method, $uri, $headers, $body, $protocolVersion);
++    }
++}
+diff --git a/tests/Tests/Isolated/Billing/StripeAppInfoClientTest.php b/tests/Tests/Isolated/Billing/StripeAppInfoClientTest.php
+new file mode 100644
+index 00000000..b5a6e873
+--- /dev/null
++++ b/tests/Tests/Isolated/Billing/StripeAppInfoClientTest.php
+@@ -0,0 +1,71 @@
++<?php
++
++/**
++ * Stripe identifies OpenEMR from the app-info headers on each request.
++ *
++ * @package   OpenEMR
++ * @link      https://www.open-emr.org
++ * @author    Steve-Wiig <322563348+Steve-Wiig@users.noreply.github.com>
++ * @copyright Copyright (c) 2026 Steve-Wiig
++ * @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
++ */
++
++declare(strict_types=1);
++
++namespace OpenEMR\Tests\Isolated\Billing;
++
++use Omnipay\Common\Http\ClientInterface;
++use OpenEMR\Billing\StripeAppInfoClient;
++use PHPUnit\Framework\Attributes\Test;
++use PHPUnit\Framework\TestCase;
++use Psr\Http\Message\ResponseInterface;
++
++final class StripeAppInfoClientTest extends TestCase
++{
++    private const VERSION = '8.7.0-dev';
++    private const AGENT = 'OpenEMR/8.7.0-dev (https://www.open-emr.org)';
++
++    /** @var array<mixed> */
++    private array $captured = [];
++
++    #[Test]
++    public function addsBothIdentificationHeaders(): void
++    {
++        $client = new StripeAppInfoClient($this->recordingClient(), self::VERSION);
++        $client->request('POST', 'https://api.stripe.com/v1/charges', ['Stripe-Version' => '2020-08-27'], 'amount=100');
++
++        $this->assertSame(self::AGENT, $this->captured['User-Agent']);
++        $this->assertSame('2020-08-27', $this->captured['Stripe-Version']);
++        $clientUa = $this->captured['X-Stripe-Client-User-Agent'];
++        $this->assertIsString($clientUa);
++        $decoded = json_decode($clientUa, true, 512, JSON_THROW_ON_ERROR);
++        $this->assertIsArray($decoded);
++        $this->assertSame([
++            'name' => 'OpenEMR',
++            'version' => self::VERSION,
++            'url' => 'https://www.open-emr.org',
++        ], $decoded['application']);
++    }
++
++    #[Test]
++    public function appendsToAnExistingUserAgentRegardlessOfCase(): void
++    {
++        $client = new StripeAppInfoClient($this->recordingClient(), self::VERSION);
++        $client->request('POST', 'https://api.stripe.com/v1/charges', ['user-agent' => 'Omnipay/3.0']);
++
++        $this->assertSame('Omnipay/3.0 ' . self::AGENT, $this->captured['User-Agent']);
++        $this->assertArrayNotHasKey('user-agent', $this->captured);
++    }
++
++    private function recordingClient(): ClientInterface
++    {
++        $inner = $this->createMock(ClientInterface::class);
++        $inner->expects($this->once())
++            ->method('request')
++            ->willReturnCallback(function ($method, $uri, array $headers = [], $body = null, $protocolVersion = '1.1'): ResponseInterface {
++                $this->captured = $headers;
++                return $this->createMock(ResponseInterface::class);
++            });
++        return $inner;
++    }
++}

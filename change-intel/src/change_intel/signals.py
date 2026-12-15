@@ -11,12 +11,14 @@ The deterministic floor = the highest min_risk over all signals ("none" if there
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
@@ -61,7 +63,7 @@ def semgrep_skip(change: Change, rules_dir: Path) -> str | None:
         return "semgrep rules not found"
     if not shutil.which("semgrep"):
         return "semgrep not installed"
-    if change.repo is None:
+    if change.repo is None and change.context_dir is None and not any(f.status == "added" for f in change.files):
         return "semgrep skipped (no repository checkout)"
     return None
 
@@ -79,23 +81,29 @@ def ast_rules_state(change: Change, rules_dir: Path, use_semgrep: bool, notes: l
     return "no repository checkout" if skip.startswith("semgrep skipped") else skip.removeprefix("semgrep ")
 
 
-def semgrep_signals(change: Change, rules_dir: Path, timeout: int = 300) -> tuple[list[dict], str | None]:
-    """(signals, note). note explains a skip or an error; None when Semgrep ran."""
+def semgrep_signals(change: Change, rules_dir: Path, timeout: int = 300,
+                    parsed: set[str] | None = None) -> tuple[list[dict], str | None]:
+    """(signals, note). note explains a skip or an error; None when Semgrep ran. When `parsed` is given, it receives
+    the changed files Semgrep scanned with no error of any kind (plan step 16.2: only those can leave a text hit
+    unconfirmed)."""
     skip = semgrep_skip(change, rules_dir)
     if skip:
         return [], skip
     cfg, exe = rules_dir / "semgrep", shutil.which("semgrep")
-    targets = [f for f in change.files if f.new_path and f.added_lines and not f.binary]
+    excluded = _default_excludes(rules_dir)
+    targets = [f for f in change.files if f.new_path and f.added_lines and not f.binary and not excluded(f.new_path)]
     if not targets:
         return [], None
     out: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="change-intel-sg-") as tmp:
         root = Path(tmp)
-        written = []
+        written, unparsable = [], set()
         for f in targets:
-            text = change.read_head(f.new_path)
+            text = change.ast_source(f)
             if text is None:
                 continue
+            if f.new_path.endswith(".py") and not _parses_as_python(text):
+                unparsable.add(f.new_path)       # Semgrep recovers from syntax errors silently: check it ourselves
             dest = (root / f.new_path).resolve()
             if not dest.is_relative_to(root.resolve()):
                 continue
@@ -117,10 +125,14 @@ def semgrep_signals(change: Change, rules_dir: Path, timeout: int = 300) -> tupl
         except json.JSONDecodeError:
             return [], f"semgrep failed: exit {r.returncode}: {r.stderr[-300:]}"
     by_path = {f.new_path: f for f in targets}
+    if parsed is not None:
+        bad = {_rel(e.get("path")) for e in data.get("errors") or [] if isinstance(e, dict)}
+        if any(isinstance(e, dict) and not e.get("path") for e in data.get("errors") or []):
+            bad = set(by_path)                      # an error without a file: trust no file's parse
+        scanned = {_rel(x) for x in ((data.get("paths") or {}).get("scanned") or [])}
+        parsed.update(p for p in scanned if p in by_path and p not in bad and p not in unparsable)
     for res in data.get("results", []):
-        path = str(res.get("path", "")).replace("\\", "/")
-        while path.startswith("./"):
-            path = path[2:]
+        path = _rel(res.get("path"))
         f = by_path.get(path)
         start = int(res.get("start", {}).get("line") or 0)
         end = int(res.get("end", {}).get("line") or start)
@@ -135,7 +147,65 @@ def semgrep_signals(change: Change, rules_dir: Path, timeout: int = 300) -> tupl
     return out, None
 
 
-def collect(change: Change, rules_dir: Path, use_semgrep: bool = True) -> tuple[list[dict], list[str]]:
+def _default_excludes(rules_dir: Path):
+    """The text rules' default excludes (tests, docs, vendored and generated code: content.toml [defaults]) for the
+    AST rules too. Semgrep skips test folders only when it scans a directory; it is given files here."""
+    try:
+        mod, _rules = _load(rules_dir)
+        globs = tomllib.loads((rules_dir / "content.toml").read_text(encoding="utf-8")).get("defaults", {}).get(
+            "exclude", [])
+    except (RulesUnavailable, OSError, tomllib.TOMLDecodeError):
+        return lambda path: False
+    return lambda path: mod.path_matches(path, globs)
+
+
+def _parses_as_python(text: str) -> bool:
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return True
+
+
+def _rel(path: object) -> str:
+    p = str(path or "").replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def load_twins(rules_dir: Path) -> dict[str, list[str]]:
+    """Plan step 16.2: text (content) rule id -> the AST (Semgrep) rules that confirm it (`rules/ast_twins.toml`)."""
+    f = rules_dir / "ast_twins.toml"
+    if not f.is_file():
+        return {}
+    data = tomllib.loads(f.read_text(encoding="utf-8"))
+    return {str(k): [str(x) for x in v] for k, v in (data.get("twins") or {}).items() if isinstance(v, list)}
+
+
+def pair_with_ast(signals: list[dict], ast: list[dict], parsed: set[str], twins: dict[str, list[str]]) -> None:
+    """Plan step 16.2, in place. A content signal whose rule has AST twins:
+    - a twin fired in the same file: confirmed (`ast_confirmed` names it); counts as before;
+    - no twin fired and Semgrep parsed that file cleanly: `ast_unconfirmed` (also a hint): it keeps its tests and
+      its area as unconfirmed, but no longer sets the floor;
+    - Semgrep did not run or could not parse the file: unchanged, the text hit counts in full."""
+    fired: dict[str, set[str]] = {}
+    for a in ast:
+        fired.setdefault(a.get("file", ""), set()).add(a.get("id", ""))
+    for s in signals:
+        tw = twins.get(s.get("id", "")) if s.get("source") == "content" else None
+        if not tw:
+            continue
+        hit = sorted(set(tw) & fired.get(s.get("file", ""), set()))
+        if hit:
+            s["ast_confirmed"] = hit[0]
+        elif s.get("file") in parsed:
+            s["ast_unconfirmed"] = True
+            s["hint"] = True
+
+
+def collect(change: Change, rules_dir: Path, use_semgrep: bool = True,
+            ast_pairing: bool = False) -> tuple[list[dict], list[str]]:
     """All signals for a change, plus notes about anything that could not run."""
     notes: list[str] = []
     try:
@@ -144,7 +214,10 @@ def collect(change: Change, rules_dir: Path, use_semgrep: bool = True) -> tuple[
         signals = []
         notes.append(str(exc))
     if use_semgrep:
-        sg, note = semgrep_signals(change, rules_dir)
+        parsed: set[str] = set()
+        sg, note = semgrep_signals(change, rules_dir, parsed=parsed)
+        if note is None and ast_pairing:              # plan step 16.2: off by default (agreed 9 Dec)
+            pair_with_ast(signals, sg, parsed, load_twins(rules_dir))
         signals += sg
         if note and not note.startswith(("semgrep not installed", "semgrep skipped")):
             notes.append(note)
@@ -152,4 +225,7 @@ def collect(change: Change, rules_dir: Path, use_semgrep: bool = True) -> tuple[
 
 
 def floor(signals: list[dict]) -> str:
-    return max_risk(*(s["min_risk"] for s in signals)) if signals else "none"
+    """The deterministic floor: the highest min_risk of the signals, except text hits the AST rules looked at and
+    did not confirm (plan step 16.2, `ast_unconfirmed`)."""
+    risks = [s["min_risk"] for s in signals if not s.get("ast_unconfirmed")]
+    return max_risk(*risks) if risks else "none"

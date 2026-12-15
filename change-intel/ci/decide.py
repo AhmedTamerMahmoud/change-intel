@@ -11,10 +11,13 @@ Reads the client catalogue (ci/client_catalogue.py, from the base branch) and th
     review  true / false: the human-review job must approve
     risk    the effective risk level
 
-**Advisory mode only.** Choosing among the client's jobs is accuracy-plan step 14 and may not be enforced before
-14.4, so every job in the catalogue runs; the decision reports the risk, the review requirement and, as `would_run`,
-the jobs the selection rule (`choose`) would have run (measured in step 14.2: benchmark/replay_step14.py). The gate
-(ci/client_gate.py) re-derives this decision itself and never trusts these outputs.
+**Selection (accuracy-plan step 14, enforced since 14.4: team decision 13 Dec 2026, release v0.3.1).** In mode
+`enforce` (the catalogue's `settings.selection`, the default) `run` is the baseline plus the jobs the selection rule
+(`choose`, measured in step 14.2: benchmark/replay_step14.py; 14.3 on real history) picks; the other jobs are
+skipped by their workflow condition. Fail safe: with no usable assessment, or any problem, every job runs; an optional
+job with no categories, triggers or profile (nothing the rule could choose it by) always runs. In mode `advisory`
+every job runs and `would_run` only reports the choice. The gate (ci/client_gate.py) re-derives this decision itself
+and never trusts these outputs; a full scan of the default branch (ci/client_nightly.py) runs every job each night.
 
 Exit 0 when the decision is sound, 1 when the catalogue or the assessment has problems (the outputs are still
 written, failing safe: every job runs and review is required; the gate then fails because decide failed).
@@ -33,7 +36,7 @@ from ci_common import (category_names, effective_risk, load_assessment, risk_ran
                        unconfirmed_names, write_github_output)
 from client_catalogue import ClientCatalogue, load  # noqa: E402
 
-MODE = "advisory"
+MODES = ("enforce", "advisory")
 
 
 @dataclass
@@ -100,9 +103,18 @@ def stands_in_for(cat: ClientCatalogue) -> dict[str, set[str]]:
             for jid, j in cat.jobs.items()}
 
 
-def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: list[str]) -> Decision:
-    """Every catalogue job runs (advisory mode, plan step 14). Review is required when the assessment asks for it,
-    when its risk is at or above the client's review_risk, or when anything is wrong (fail safe)."""
+def selectable(cat: ClientCatalogue, sif: dict[str, set[str]]) -> set[str]:
+    """Optional jobs the rule can choose: with categories, triggers or a profile that stands in for our tests."""
+    return {j for j in cat.optional if cat.jobs[j].categories or cat.jobs[j].triggers or sif.get(j)}
+
+
+def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: list[str],
+           mode: str | None = None) -> Decision:
+    """The jobs to run (plan step 14): enforce mode (the catalogue's default) runs the baseline and the chosen jobs,
+    advisory mode every job. Every job runs on any problem. `mode` overrides the catalogue (the GitLab adapter passes
+    "advisory"). Review is required when the assessment asks for it, when its risk is at or above the client's
+    review_risk, or when anything is wrong (fail safe)."""
+    mode = mode if mode in MODES else (cat.selection if cat.selection in MODES else "advisory")
     problems = [f"catalogue: {e}" for e in cat.errors] + [f"assessment: {p}" for p in assessment_problems]
     a = assessment if isinstance(assessment, dict) else {}
     risk = effective_risk(a) if a else "critical"
@@ -113,21 +125,41 @@ def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: l
         reasons.append("the assessment requires human review")
     if risk_rank(risk) >= risk_rank(cat.review_risk):
         reasons.append(f"risk {risk} is at or above the review level {cat.review_risk}")
-    run = [b for b in cat.baseline if b in cat.jobs] + [j for j in cat.jobs if j not in cat.baseline]
-    would = choose(cat, a, stands_in_for(cat)) if not problems else {j: "problems: every job" for j in run}
-    return Decision(MODE, run, list(cat.baseline), risk, bool(reasons), reasons, problems, would)
+    facts = a.get("facts") if isinstance(a.get("facts"), dict) else {}
+    if "policy.changed" in (facts.get("flags") or []):
+        where = ", ".join(str(p) for p in ((facts.get("files") or {}).get("policy") or [])[:5]) or "a policy file"
+        reasons.append(f"the pull request changes the pipeline's own policy ({where}): an owner must approve")
+    mp = a.get("manual_pentest")
+    if cat.pentest == "require_signoff" and isinstance(mp, dict) and mp.get("level") == "required":
+        reasons.append("a manual penetration test is required: a pentester signs off in the review step")
+    every = [b for b in cat.baseline if b in cat.jobs] + [j for j in cat.jobs if j not in cat.baseline]
+    if problems or not a:
+        would = {j: "problems: every job" if problems else "no assessment: every job" for j in every}
+    else:
+        sif = stands_in_for(cat)
+        would = choose(cat, a, sif)
+        for j in cat.optional:
+            if j not in would and j not in selectable(cat, sif):
+                would[j] = "always: no categories, triggers or profile to choose it by"
+    run = every if mode == "advisory" else [j for j in every if j in would]
+    return Decision(mode, run, list(cat.baseline), risk, bool(reasons), reasons, problems, would)
 
 
 def render(d: Decision, cat: ClientCatalogue) -> str:
+    advisory = d.mode == "advisory"
+    note = ("every security job runs; the last column is what the selection rule would choose" if advisory
+            else "only the chosen security jobs run; the baseline always does")
     lines = ["## Change-intel decision", "",
              f"Risk **{d.risk}** · human review **{'required' if d.review_required else 'not required'}** · "
-             f"mode **{d.mode}** (every security job runs; choosing among them is not switched on)", "",
-             "| Job | Kind | Would the selection rule run it? |", "|---|---|---|"]
-    for jid in d.run:
+             f"mode **{d.mode}** ({note})", "",
+             f"| Job | Kind | {'Would the selection rule run it?' if advisory else 'Runs?'} |", "|---|---|---|"]
+    for jid in [b for b in cat.baseline if b in cat.jobs] + [j for j in cat.jobs if j not in cat.baseline]:
         why = d.would_run.get(jid)
-        lines.append(f"| `{cat.jobs[jid].job if jid in cat.jobs else jid}` | "
-                     f"{'baseline' if jid in d.baseline else 'optional'} | "
-                     f"{'yes: ' + why if why else 'no (runs anyway: advisory mode)'} |")
+        if advisory:
+            cell = "yes: " + why if why else "no (runs anyway: advisory mode)"
+        else:
+            cell = "yes: " + why if jid in d.run else "skipped: not chosen for this change"
+        lines.append(f"| `{cat.jobs[jid].job}` | {'baseline' if jid in d.baseline else 'optional'} | {cell} |")
     lines.append("")
     lines += [f"- review: {r}" for r in d.review_reasons]
     lines += [f"- ❌ {p}" for p in d.problems]
@@ -136,17 +168,19 @@ def render(d: Decision, cat: ClientCatalogue) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     safe_console()
-    ap = argparse.ArgumentParser(description="Decide which client security jobs run (advisory mode)")
+    ap = argparse.ArgumentParser(description="Decide which client security jobs run")
     ap.add_argument("--catalogue", required=True)
     ap.add_argument("--assessment", required=True)
     ap.add_argument("--out")
     ap.add_argument("--summary")
     ap.add_argument("--github-output")
+    ap.add_argument("--advisory", action="store_true",
+                    help="every job runs whatever settings.selection says (a pipeline that cannot skip jobs: GitLab)")
     args = ap.parse_args(argv)
 
     cat = load(args.catalogue)
     assessment, a_problems = load_assessment(args.assessment)
-    d = decide(cat, assessment, a_problems)
+    d = decide(cat, assessment, a_problems, "advisory" if args.advisory else None)
     text = render(d, cat)
     print(text)
     if args.out:

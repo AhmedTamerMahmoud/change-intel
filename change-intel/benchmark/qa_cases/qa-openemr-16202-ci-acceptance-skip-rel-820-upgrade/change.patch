@@ -1,0 +1,307 @@
+diff --git a/.github/scripts/detect-acceptance-mode.sh b/.github/scripts/detect-acceptance-mode.sh
+index e1454937..3ceedcbb 100755
+--- a/.github/scripts/detect-acceptance-mode.sh
++++ b/.github/scripts/detect-acceptance-mode.sh
+@@ -51,6 +51,9 @@
+ #   build_locally=<true|false>
+ #   to_version=<X.Y.Z>
+ #   from_version=<X.Y.Z>
++#   run_upgrade=<true|false>   false only for the rel-820 case in
++#                              emit_run_upgrade (openemr/openemr#15930);
++#                              drops the upgrade matrix cells.
+ #   expected_version=<X.Y.Z>   version the running artifact will
+ #                              self-report post-install/post-upgrade.
+ #                              Equals to_version on the shipped-tarball
+@@ -400,6 +403,54 @@ emit_from_version() {
+     fi
+     echo "from_version=${candidate}" >> "${GITHUB_OUTPUT}"
+     echo "==> resolved from_version=${candidate}"
++    local derived=false
++    [[ -z "${DISPATCH_FROM_VERSION}" ]] && derived=true
++    emit_run_upgrade "${candidate}" "${derived}"
++}
++
++# emit_run_upgrade <from_version> <derived> — writes run_upgrade=<bool>,
++# which acceptance-package.yml uses to keep or drop the upgrade and
++# wizard-upgrade matrix cells.
++#
++# Always true except for ONE known case: the 8.2.x line (rel-820) with
++# an auto-derived from_version of 8.0.0. rel-820's upgrade files offer
++# 7.0.4, 8.0.0, 8.1.0 and 8.1.1; 8.1.x never shipped, so the newest
++# shipped choice is 8.0.0. But 8.0.0 predates automated releases and
++# has no v8_0_0 GitHub Release to download (only v8_0_0_2 and
++# v8_0_0_3), so those cells could only 404. See openemr/openemr#15930
++# (G58 in docs/release-mechanism-gaps.md).
++#
++# Deliberately an exact (line, from_version) match, not "skip when the
++# tarball is missing": on every other line a missing from-tarball is a
++# real problem and the upgrade cells must still run and fail loudly.
++# An explicit DISPATCH_FROM_VERSION is never skipped either -- the
++# operator asked for that upgrade. rel-800 does not carry
++# acceptance-package.yml, so it never reaches this.
++REL820_LINE="8.2"
++REL820_UNDOWNLOADABLE_FROM="8.0.0"
++emit_run_upgrade() {
++    local from_version="$1"
++    local derived="$2"
++    local run_upgrade=true
++    if [[ "${derived}" == "true" && "${from_version}" == "${REL820_UNDOWNLOADABLE_FROM}" ]]; then
++        local tree_version
++        # Same SC2310 pattern as emit_expected_version: read_tree_version
++        # emits its own ::error:: and returns 1, which we propagate.
++        # shellcheck disable=SC2310
++        if ! tree_version=$(read_tree_version); then
++            exit 1
++        fi
++        if [[ "${tree_version%.*}" == "${REL820_LINE}" ]]; then
++            run_upgrade=false
++            local msg="Skipping the upgrade and wizard-upgrade cells on the ${REL820_LINE}.x line: the derived from_version ${from_version} has no GitHub Release tarball (openemr/openemr#15930)."
++            echo "::notice::${msg}"
++            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
++                echo "${msg}" >> "${GITHUB_STEP_SUMMARY}"
++            fi
++        fi
++    fi
++    echo "run_upgrade=${run_upgrade}" >> "${GITHUB_OUTPUT}"
++    echo "==> resolved run_upgrade=${run_upgrade}"
+ }
+ 
+ # Phase 7c workflow_call gate — caller (build-release.yml)
+diff --git a/.github/workflows/acceptance-package.yml b/.github/workflows/acceptance-package.yml
+index 19501011..0cf64c46 100644
+--- a/.github/workflows/acceptance-package.yml
++++ b/.github/workflows/acceptance-package.yml
+@@ -211,6 +211,11 @@ jobs:
+       # checkout's version.php value instead of the label — otherwise
+       # they can never pass. See openemr/openemr#13753.
+       expected_version: ${{ steps.decide.outputs.expected_version }}
++      # false only on rel-820 (8.2.x) when from_version auto-derives to
++      # 8.0.0, which has no GitHub Release tarball; drops the upgrade
++      # and wizard-upgrade cells. See emit_run_upgrade in
++      # detect-acceptance-mode.sh and openemr/openemr#15930.
++      run_upgrade: ${{ steps.decide.outputs.run_upgrade }}
+     steps:
+     - uses: actions/checkout@v7
+       with:
+@@ -374,10 +379,12 @@ jobs:
+         #     fresh-install × [tar, zip] + wizard-install × [tar, zip] = 4
+         #   expanded (dispatch, build_locally, or workflow_call gate):
+         #     above 4 + upgrade × [tar, zip] + wizard-upgrade × [tar, zip] = 8
++        #     unless detect-mode says run_upgrade=false (rel-820 only,
++        #     openemr/openemr#15930), which keeps the default 4
+         # All 4 scenarios now cover both formats (Phase 3.6 slice 2 added
+         # upgrade-package.sh --to-local-zip alongside boot-package.sh's
+         # --local-zip).
+-        include: ${{ (github.event_name == 'workflow_dispatch' || inputs.caller_tarball_artifact != '' || inputs.caller_zip_artifact != '' || needs.detect-mode.outputs.build_locally == 'true') && fromJson('[{"scenario":"fresh-install","format":"tar"},{"scenario":"fresh-install","format":"zip"},{"scenario":"wizard-install","format":"tar"},{"scenario":"wizard-install","format":"zip"},{"scenario":"upgrade","format":"tar"},{"scenario":"upgrade","format":"zip"},{"scenario":"wizard-upgrade","format":"tar"},{"scenario":"wizard-upgrade","format":"zip"}]') || fromJson('[{"scenario":"fresh-install","format":"tar"},{"scenario":"fresh-install","format":"zip"},{"scenario":"wizard-install","format":"tar"},{"scenario":"wizard-install","format":"zip"}]') }}
++        include: ${{ (github.event_name == 'workflow_dispatch' || inputs.caller_tarball_artifact != '' || inputs.caller_zip_artifact != '' || needs.detect-mode.outputs.build_locally == 'true') && needs.detect-mode.outputs.run_upgrade != 'false' && fromJson('[{"scenario":"fresh-install","format":"tar"},{"scenario":"fresh-install","format":"zip"},{"scenario":"wizard-install","format":"tar"},{"scenario":"wizard-install","format":"zip"},{"scenario":"upgrade","format":"tar"},{"scenario":"upgrade","format":"zip"},{"scenario":"wizard-upgrade","format":"tar"},{"scenario":"wizard-upgrade","format":"zip"}]') || fromJson('[{"scenario":"fresh-install","format":"tar"},{"scenario":"fresh-install","format":"zip"},{"scenario":"wizard-install","format":"tar"},{"scenario":"wizard-install","format":"zip"}]') }}
+     env:
+       # detect-mode's from_version output already honors the operator
+       # override (inputs.from_version), else derives from the checkout's
+diff --git a/docs/RELEASE_PROCESS.md b/docs/RELEASE_PROCESS.md
+index d1d5aa62..dd88520c 100644
+--- a/docs/RELEASE_PROCESS.md
++++ b/docs/RELEASE_PROCESS.md
+@@ -82,7 +82,7 @@ DORA's original "four keys" were expanded in 2024 to five metrics, and MTTR was
+ | 8.4.0 | 2026-09-13 | rel-840 | ~26 | ~3 | ~2h from first fail to publish | **Yes** — root-cause `ACCEPTANCE_EXPECTED_VERSION` bug + 2 recovery-path bugs surfaced during recovery (3 code fixes) + Docker Hub 502 + `release-amendment.yml` peter-evans timeouts | No (8.4.1 shipped 2026-09-20 as routine patch-cycle backports + fixes, not primarily 8.4.0-regression rework) | [G35](release-mechanism-gaps.md#g35--first-ship-of-840-surfaced-3-latent-acceptance-recovery-bugs-in-cascade--discovered-2026-09-13-all-shipped-2026-09-13) |
+ | 8.4.1 | 2026-09-20 | rel-840 | ~7 | ~3 (patch-prep merged 2026-09-17 → ship 2026-09-20; cut→ship not meaningful for a patch — rel-840 was cut 2026-09-10 for 8.4.0) | ~2h20min from first fail to final publish (06:26 G45 publish crash → 07:43 GH Release published via re-run → 08:22 G46 docker cascade cancel → 08:44 docker tags published via `docker-acceptance-only` recovery → 08:47 docs merged) | **Yes** — 4 gaps identified during the 8.4.1 release cycle: G43 dry-run acceptance-gate skip (caught + shipped 2026-09-19, day before ship), G44 patch-prep row-template `gate_with_acceptance` omission (caught during finalize-diff review + shipped 2026-09-20 pre-ship), G45 preflight script missing from byte-identical manifest (publish job exit 127 mid-ship + shipped 2026-09-20), G46 acceptance-docker concurrency-race cancelled docker publish (recovered via `docker-acceptance-only.yml` + shipped 2026-09-20). First patch-cadence exercise of the automated ship pipeline. | No (no 8.4.2 shipped before 8.5.0 shipped 2026-10-27) | [G43](release-mechanism-gaps.md#g43--build-releaseyml-acceptance-gate-was-tied-to-dry_run-so-ship-release-dry-run-silently-skipped-the-acceptance-matrix--shipped-2026-09-19) / [G44](release-mechanism-gaps.md#g44--patchprepreleasetargetsmutator-row-template-omitted-gate_with_acceptance-true-every-patch-cycle-docker-publish-would-silently-skip-acceptance--shipped-2026-09-20) / [G45](release-mechanism-gaps.md#g45--assert-inputs-nonemptysh-g37-preflight-not-in-byte-identical-manifest-841-publish-crashed-exit-127--shipped-2026-09-20) / [G46](release-mechanism-gaps.md#g46--acceptance-dockeryml-concurrency-group-collision-cancelled-841-docker-publish-mid-ship--shipped-2026-09-20) |
+ | 8.5.0 | 2026-10-27 | rel-850 | 37 (since 8.4.1 on 2026-09-20) | 2 (rel-850 cut 2026-10-25 → ship 2026-10-27) | n/a (no cascade; dry-run preflight blocks on rehearsal dispatches are excluded from this metric per DORA's "deployment, not rehearsal" scoping — see the dry-run mergeability-UNKNOWN note in the Ship-time Cascade column, which cleared on re-dispatch ~10 min later and never applied to the real ship dispatch) | **No** — 3 gaps identified during the 8.5.0 release cycle (all OPEN, deferred to post-8.5.0 per openemr/openemr#14875): G53 branch-cut master-side upgrade-sql stub silently defeats Phase 7c version-row assertion, G54 recovery-path-smoketest `smoketest-docker` locate race against GitHub `run_name` resolution, G55 `ChangelogMutator` SystemClock-driven date drift between rel-branch and master. **None required recovery to publish — first automated ship with no ship-time cascade.** Also surfaced one transient GHA mergeability-UNKNOWN race on the ship-release dry-run preflight (cleared on re-dispatch); not gap-filed since the recovery is just re-dispatching. | No (no 8.5.1 shipped before 8.6.0 shipped 2026-12-09) | [G53](release-mechanism-gaps.md#g53--branch-cut-master-side-upgrade-sql-stub-silently-defeats-phase-7c-version-row-assertion-on-master-docker-build-releases-upgrade-cell--open--discovered-2026-10-27-deferred-to-post-850) / [G54](release-mechanism-gaps.md#g54--recovery-path-smoketestymls-smoketest-docker-locate-step-races-against-github-run_name-resolution-failing-even-when-the-dispatched-canary-run-succeeds--open--discovered-2026-10-27-deferred-to-post-850) / [G55](release-mechanism-gaps.md#g55--changelogmutator-systemclock-driven-dates-can-leave-rel-branch-and-master-with-different--xyz---yyyy-mm-dd-dates-when-conductor-force-push-and-finalize-post-tag-re-run-straddle-a-utc-day-boundary--open--discovered-2026-10-28-deferred-to-post-850) |
+-| 8.6.0 | 2026-12-09 | rel-860 | 43 (since 8.5.0 on 2026-10-27) | 2 (rel-860 cut 2026-12-07 → ship 2026-12-09) | n/a (no cascade) | **No** — 2 gaps identified during the 8.6.0 cycle, both before the cut and neither a ship-time blocker: G57 (DCR 201 change missed an acceptance assertion; master's nightly docker build failed 2026-11-26 → 12-06 with the orchestrator green throughout; fixed pre-cut by openemr/openemr#15887 + openemr/openemr#15892, detection gap open as openemr/openemr#15932) and G58 (rel-820 build-tarball upgrade cells 404 on a nonexistent `v8_0_0` GitHub Release; open as openemr/openemr#15930). Two rehearsal-time items were not gap-filed: the first `dry-run` dispatch blocked on the Conductor still being a draft (expected — undraft before rehearsing), and one arm64 docker acceptance cell on the release-prep PR failed on an Ubuntu `ports.ubuntu.com` mirror 404 and passed on re-run. **Second consecutive routine minor with no ship-time cascade.** | TBD (closes when 8.6.1 or 8.7.0 ships) | [G57](release-mechanism-gaps.md#g57--dcr-status-change-15449-missed-an-acceptance-assertion-masters-nightly-docker-build-failed-for-11-days-and-froze-devnext860-and-the-orchestrator-stayed-green-the-whole-time--behavior-shipped-2026-12-06-via-openemropenemr15887--openemropenemr15892-detection-gap-closed-by-the-docker-tag-freshnessyml-monitor-openemropenemr15932) / [G58](release-mechanism-gaps.md#g58--rel-820-build-tarball-upgrade-cells-404-on-a-nonexistent-v8_0_0-github-release--open-as-openemropenemr15930--deferred-to-post-860) |
++| 8.6.0 | 2026-12-09 | rel-860 | 43 (since 8.5.0 on 2026-10-27) | 2 (rel-860 cut 2026-12-07 → ship 2026-12-09) | n/a (no cascade) | **No** — 2 gaps identified during the 8.6.0 cycle, both before the cut and neither a ship-time blocker: G57 (DCR 201 change missed an acceptance assertion; master's nightly docker build failed 2026-11-26 → 12-06 with the orchestrator green throughout; fixed pre-cut by openemr/openemr#15887 + openemr/openemr#15892, detection gap open as openemr/openemr#15932) and G58 (rel-820 build-tarball upgrade cells 404 on a nonexistent `v8_0_0` GitHub Release; open as openemr/openemr#15930). Two rehearsal-time items were not gap-filed: the first `dry-run` dispatch blocked on the Conductor still being a draft (expected — undraft before rehearsing), and one arm64 docker acceptance cell on the release-prep PR failed on an Ubuntu `ports.ubuntu.com` mirror 404 and passed on re-run. **Second consecutive routine minor with no ship-time cascade.** | TBD (closes when 8.6.1 or 8.7.0 ships) | [G57](release-mechanism-gaps.md#g57--dcr-status-change-15449-missed-an-acceptance-assertion-masters-nightly-docker-build-failed-for-11-days-and-froze-devnext860-and-the-orchestrator-stayed-green-the-whole-time--behavior-shipped-2026-12-06-via-openemropenemr15887--openemropenemr15892-detection-gap-closed-by-the-docker-tag-freshnessyml-monitor-openemropenemr15932) / [G58](release-mechanism-gaps.md#g58--rel-820-build-tarball-upgrade-cells-404-on-a-nonexistent-v8_0_0-github-release--fixed-by-a-rel-820-only-upgrade-skip-openemropenemr15930) |
+ 
+ **Baseline observations (from the five automated ships so far):**
+ 
+diff --git a/docs/release-mechanism-gaps.md b/docs/release-mechanism-gaps.md
+index 3f133630..cae5c535 100644
+--- a/docs/release-mechanism-gaps.md
++++ b/docs/release-mechanism-gaps.md
+@@ -3598,9 +3598,9 @@ It was found by hand on 2026-12-06 while preparing the rel-860 cut. The same ass
+ - **An intentional behavior change needs a version-gated acceptance assertion, landed in two steps.** First accept both values on the new version, then pin it once `next` is republished. Documented in `artifact-acceptance-testing-plan.md` under "Product bugs frozen into from_tag images".
+ - **A fan-out that doesn't wait is not a signal.** A green orchestrator run means "dispatched", not "published". The `docker-tag-freshness.yml` monitor (#15932) now checks each tag's push time on Docker Hub daily; for an immediate check, operators still look at the child `docker-build-release.yml` run. This is the same detection class as G49, where tags froze for 13 days and were also found by noticing tags not moving.
+ 
+-### G58 — rel-820 build-tarball upgrade cells 404 on a nonexistent `v8_0_0` GitHub Release  *(OPEN as openemr/openemr#15930 — deferred to post-8.6.0)*
++### G58 — rel-820 build-tarball upgrade cells 404 on a nonexistent `v8_0_0` GitHub Release  *(fixed by a rel-820-only upgrade skip, openemr/openemr#15930)*
+ 
+-**STATUS: OPEN.** It has been worked around twice by admin-merging the affected byte-identical sync PR.
++**STATUS: FIXED (openemr/openemr#15930).** Before the fix it was worked around twice by admin-merging the affected byte-identical sync PR.
+ 
+ **Symptom:** whenever a byte-identical sync PR carries `tools/release/` changes to rel-820, package acceptance switches to build-tarball mode and all four upgrade cells (`upgrade`, `wizard-upgrade` × tar/zip) fail at "Boot tarball artifact (from_version)":
+ 
+@@ -3613,12 +3613,11 @@ Seen on 2026-10-19 (run 39312818888, admin-merged as openemr/openemr#14713) and
+ 
+ **Root cause:** `derive_from_version` in `.github/scripts/detect-acceptance-mode.sh` intersects the "from" versions of rel-820's `sql/*-to-*_upgrade.sql` files (`7.0.0` … `8.1.1`) with the FINAL entries in `website-openemr/data/releases.json` and takes the highest. 8.1.0 and 8.1.1 never shipped, so the highest shipped match is `8.0.0`. The script assumes "FINAL in the manifest" means "tarball on GitHub Releases", but 8.0.0 predates automated releases and has no `v8_0_0` GitHub Release (only `v8_0_0_2` and `v8_0_0_3` exist).
+ 
+-**Fix options:** see openemr/openemr#15930. The recommended fix is to pick an upgrade-from version only when its GitHub Release tarball exists, and to skip the upgrade cells with a visible step-summary notice when none qualifies. It needs guardrails, because the same script drives release-prep's pre-publish tarball gate:
+-- skip only on a definite 404 and fail loudly on any other error;
+-- leave 8.2.0+ rows unchanged, covered by BATS negative-wall cases;
+-- confirm `All Checks Passed` treats skipped cells as passing.
++**Fix:** `detect-acceptance-mode.sh` now emits `run_upgrade`, and `acceptance-package.yml` drops the upgrade and wizard-upgrade cells when it is `false`. It is `false` only for the exact known case: a checkout whose `version.php` is on the 8.2.x line with an auto-derived `from_version` of `8.0.0`. The step logs a `::notice::` and writes the reason to the step summary.
+ 
+-Dropping rel-820 from `release-targets.yml` would make the fix moot.
++The skip is deliberately not "skip when the from-tarball is missing". On every other line a missing from-tarball is a real problem, so the upgrade cells still run and fail loudly. An explicit `from_version` dispatch input is never skipped either. BATS regression cases pin `run_upgrade=true` for the real master, rel-860, rel-850, rel-840 and rel-830 shapes, for an 8.2.x patch cycle that derives `8.2.0`, and for a derived `8.0.0` on any other line. rel-800 does not carry `acceptance-package.yml`, so it is not affected. A general fallback (pick the newest from-version that has a GitHub Release) was rejected because it would turn a missing tarball into a quiet change of what gets tested.
++
++Removing rel-820 from `release-targets.yml` would make the guard dead code; delete it then.
+ 
+ **Timing / impact on 8.6.0 ship:** none. It only affects rel-820 PRs that touch `tools/release/`.
+ 
+diff --git a/tests/bats/ci-scripts/detect-acceptance-mode/detect.bats b/tests/bats/ci-scripts/detect-acceptance-mode/detect.bats
+index 1531b70d..dd916b93 100644
+--- a/tests/bats/ci-scripts/detect-acceptance-mode/detect.bats
++++ b/tests/bats/ci-scripts/detect-acceptance-mode/detect.bats
+@@ -19,6 +19,9 @@
+ #   - emit_expected_version + read_tree_version (openemr/openemr#13753):
+ #     build_locally=true reads version.php; build_locally=false mirrors
+ #     to_version; missing/malformed version.php fails loud
++#   - emit_run_upgrade (openemr/openemr#15930): only rel-820 (8.2.x
++#     tree + auto-derived from 8.0.0) drops the upgrade cells; every
++#     other line keeps them (regression wall)
+ #
+ # What's NOT covered
+ #   - actual GitHub Actions expression rendering — the tests set the
+@@ -697,3 +700,147 @@ PHP
+     [[ ${status} -eq 1 ]]
+     [[ "${output}" == *"::error::resolved from_version '8.2' does not match required X.Y.Z"* ]]
+ }
++
++# --- run_upgrade: rel-820-only upgrade skip (openemr/openemr#15930) ---
++#
++# 8.0.0 is FINAL in the shipped manifest but has no v8_0_0 GitHub
++# Release tarball, so rel-820's derived from_version (8.0.0) can only
++# 404. The skip is keyed on that exact (8.2.x tree, derived 8.0.0)
++# pair. Every other line must keep the upgrade cells so a missing
++# from-tarball there still fails loudly.
++
++# FINAL versions from website-openemr's releases.json (2026-12) that
++# matter to the sql fixtures below. 8.1.0 and 8.1.1 never shipped.
++REAL_SHIPPED=$'7.0.3\n7.0.4\n8.0.0\n8.2.0\n8.3.0\n8.4.0\n8.4.1\n8.5.0\n8.6.0'
++
++# Puts the test on the build-tarball path (a tools/release/ push) with
++# auto-derived from_version -- the path where rel-820 used to 404.
++build_tarball_push_with_derived_from() {
++    export EVENT_NAME="push"
++    export PUSH_REF="refs/heads/some-branch"
++    export PUSH_BEFORE_SHA="aaa"
++    export PUSH_HEAD_SHA="bbb"
++    export MOCK_GIT_DIFF_OUTPUT="tools/release/foo.php"
++    export DISPATCH_FROM_VERSION=""
++    export MOCK_SHIPPED_VERSIONS="${REAL_SHIPPED}"
++}
++
++@test "run_upgrade: rel-820 (8.2.0 tree, derived from 8.0.0) -> run_upgrade=false with a notice" {
++    seed_version_php 8 2 0
++    seed_sql_upgrade_fixtures 7_0_4-to-8_0_0 8_0_0-to-8_1_0 8_1_0-to-8_1_1 8_1_1-to-8_2_0
++    build_tarball_push_with_derived_from
++    export GITHUB_STEP_SUMMARY="${CWD}/step_summary"
++    run bash "${DETECT_ACCEPTANCE_MODE_SCRIPT}"
++    [[ ${status} -eq 0 ]]
++    local emitted
++    emitted="$(read_output)"
++    [[ "${emitted}" == *"build_locally=true"* ]]
++    [[ "${emitted}" == *"from_version=8.0.0"* ]]
++    [[ "${emitted}" == *"run_upgrade=false"* ]]
++    [[ "${emitted}" != *"run_upgrade=true"* ]]
++    [[ "${output}" == *"::notice::Skipping the upgrade and wizard-upgrade cells on the 8.2.x line"* ]]
++    grep -q 'openemr/openemr#15930' "${GITHUB_STEP_SUMMARY}"
++}
++
++@test "run_upgrade: a later 8.2.x patch tree (8.2.3) on rel-820 still skips" {
++    seed_version_php 8 2 3
++    seed_sql_upgrade_fixtures 7_0_4-to-8_0_0 8_0_0-to-8_1_0 8_1_0-to-8_1_1 8_1_1-to-8_2_0
++    build_tarball_push_with_derived_from
++    run bash "${DETECT_ACCEPTANCE_MODE_SCRIPT}"
++    [[ ${status} -eq 0 ]]
++    [[ "$(read_output)" == *"run_upgrade=false"* ]]
++}
++
++@test "run_upgrade regression: every other release line keeps the upgrade cells" {
++    # Real per-branch shapes (version.php + newest sql hops, 2026-12).
++    # Each row: <label> <major> <minor> <patch> <expected from> <sql hops...>
++    local rows=(
++        "master 8 7 0 8.6.0 8_4_1-to-8_5_0 8_5_0-to-8_6_0 8_6_0-to-8_7_0"
++        "rel-860 8 6 0 8.5.0 8_4_0-to-8_4_1 8_4_1-to-8_5_0 8_5_0-to-8_6_0"
++        "rel-850 8 5 0 8.4.1 8_3_0-to-8_4_0 8_4_0-to-8_4_1 8_4_1-to-8_5_0"
++        "rel-840 8 4 1 8.4.0 8_2_0-to-8_3_0 8_3_0-to-8_4_0 8_4_0-to-8_4_1"
++        "rel-830 8 3 0 8.2.0 8_0_0-to-8_1_0 8_1_0-to-8_1_1 8_1_1-to-8_2_0 8_2_0-to-8_3_0"
++    )
++    local row label major minor patch want hops emitted
++    for row in "${rows[@]}"; do
++        read -r label major minor patch want hops <<< "${row}"
++        rm -rf sql
++        : > "${GITHUB_OUTPUT}"
++        seed_version_php "${major}" "${minor}" "${patch}"
++        # shellcheck disable=SC2086
++        seed_sql_upgrade_fixtures ${hops}
++        build_tarball_push_with_derived_from
++        run bash "${DETECT_ACCEPTANCE_MODE_SCRIPT}"
++        [[ ${status} -eq 0 ]] || { echo "${label}: exit ${status}: ${output}"; return 1; }
++        emitted="$(read_output)"
++        [[ "${emitted}" == *"from_version=${want}"* ]] || { echo "${label}: ${emitted}"; return 1; }
++        [[ "${emitted}" == *"run_upgrade=true"* ]] || { echo "${label}: ${emitted}"; return 1; }
++        [[ "${output}" != *"Skipping the upgrade"* ]] || { echo "${label}: skipped"; return 1; }
++    done
++}
++
++@test "run_upgrade regression: 8.2.x tree whose derived from is not 8.0.0 keeps the upgrade cells" {
++    # e.g. an 8.2.1 patch cycle: 8_2_0-to-8_2_1 makes 8.2.0 (which has
++    # a GitHub Release) the derived from_version.
++    seed_version_php 8 2 1
++    seed_sql_upgrade_fixtures 7_0_4-to-8_0_0 8_0_0-to-8_1_0 8_1_0-to-8_1_1 8_1_1-to-8_2_0 8_2_0-to-8_2_1
++    build_tarball_push_with_derived_from
++    run bash "${DETECT_ACCEPTANCE_MODE_SCRIPT}"
++    [[ ${status} -eq 0 ]]
++    local emitted
++    emitted="$(read_output)"
++    [[ "${emitted}" == *"from_version=8.2.0"* ]]
++    [[ "${emitted}" == *"run_upgrade=true"* ]]
++}
++
++@test "run_upgrade regression: derived from 8.0.0 on a non-8.2 tree keeps the upgrade cells (fails loud downstream)" {
++    # 8.3.0 and 8.20.0 trees (8.20 must not prefix-match 8.2) where
++    # the manifest lacks 8.2.0, so the derivation lands on 8.0.0.
++    local v
++    for v in "8 3 0" "8 20 0"; do
++        rm -rf sql
++        : > "${GITHUB_OUTPUT}"
++        # shellcheck disable=SC2086
++        seed_version_php ${v}
++        seed_sql_upgrade_fixtures 7_0_4-to-8_0_0 8_0_0-to-8_1_0 8_1_1-to-8_2_0 8_2_0-to-8_3_0
++        build_tarball_push_with_derived_from
++        export MOCK_SHIPPED_VERSIONS=$'7.0.4\n8.0.0'
++        run bash "${DETECT_ACCEPTANCE_MODE_SCRIPT}"
++        [[ ${status} -eq 0 ]] || { echo "${v}: exit ${status}"; return 1; }
++        [[ "$(read_output)" == *"from_version=8.0.0"* ]] || { echo "${v}: wrong from"; return 1; }
++        [[ "$(read_output)" == *"run_upgrade=true"* ]] || { echo "${v}: skipped"; return 1; }
++    done
++}
++
++@test "run_upgrade regression: explicit DISPATCH_FROM_VERSION=8.0.0 on an 8.2 tree is never skipped" {
++    seed_version_php 8 2 0
++    export EVENT_NAME="workflow_dispatch"
++    export DISPATCH_BUILD_LOCALLY="true"
++    export DISPATCH_FROM_VERSION="8.0.0"
++    run bash "${DETECT_ACCEPTANCE_MODE_SCRIPT}"
++    [[ ${status} -eq 0 ]]
++    [[ "$(read_output)" == *"run_upgrade=true"* ]]
++    [[ "${output}" != *"Skipping the upgrade"* ]]
++}
++
++@test "run_upgrade: every successful emit path writes exactly one run_upgrade" {
++    # Default setup (explicit DISPATCH_FROM_VERSION=8.2.0) on the
++    # schedule path and the build-tarball push path.
++    export EVENT_NAME="schedule"
++    run bash "${DETECT_ACCEPTANCE_MODE_SCRIPT}"
++    [[ ${status} -eq 0 ]]
++    [[ $(grep -c '^run_upgrade=' "${GITHUB_OUTPUT}") -eq 1 ]]
++    grep -qx 'run_upgrade=true' "${GITHUB_OUTPUT}"
++}
++
++@test "run_upgrade: derived from 8.0.0 with unreadable version.php -> exit 1, no silent skip" {
++    rm -f version.php
++    seed_sql_upgrade_fixtures 7_0_4-to-8_0_0 8_0_0-to-8_1_0 8_1_0-to-8_1_1 8_1_1-to-8_2_0
++    export EVENT_NAME="schedule"
++    export DISPATCH_FROM_VERSION=""
++    export MOCK_SHIPPED_VERSIONS="${REAL_SHIPPED}"
++    run bash "${DETECT_ACCEPTANCE_MODE_SCRIPT}"
++    [[ ${status} -eq 1 ]]
++    [[ "${output}" == *"::error::read_tree_version"* ]]
++    [[ "$(read_output)" != *"run_upgrade="* ]]
++}

@@ -1,0 +1,210 @@
+diff --git a/saleor/graphql/attribute/dataloaders/assigned_attributes.py b/saleor/graphql/attribute/dataloaders/assigned_attributes.py
+index b112b52..7deef18 100644
+--- a/saleor/graphql/attribute/dataloaders/assigned_attributes.py
++++ b/saleor/graphql/attribute/dataloaders/assigned_attributes.py
+@@ -136,6 +136,7 @@ class AttributeByProductIdAndAttributeSlugLoader(
+         product_ids = [product_id for product_id, _ in keys]
+         attribute_slugs = [attribute_slug for _, attribute_slug in keys]
+ 
++        @allow_writer_in_context(self.context)
+         def with_attributes_and_products(
+             data: tuple[list[product_models.Product], list[Attribute]],
+         ):
+@@ -199,6 +200,7 @@ class AttributeByProductVariantIdAndAttributeSlugLoader(
+         variant_ids = [variant_id for variant_id, _ in keys]
+         attribute_slugs = [attribute_slug for _, attribute_slug in keys]
+ 
++        @allow_writer_in_context(self.context)
+         def with_attributes_and_products(
+             data: tuple[list[product_models.Product], list[Attribute]],
+         ):
+@@ -471,6 +473,7 @@ class AttributeByPageIdAndAttributeSlugLoader(
+         page_ids = [page_id for page_id, _ in keys]
+         attribute_slugs = [attribute_slug for _, attribute_slug in keys]
+ 
++        @allow_writer_in_context(self.context)
+         def with_pages_and_attributes(
+             data: tuple[list[page_models.Page], list[Attribute]],
+         ):
+diff --git a/saleor/graphql/page/tests/mutations/test_page_update.py b/saleor/graphql/page/tests/mutations/test_page_update.py
+index 648135d..c12ebe1 100644
+--- a/saleor/graphql/page/tests/mutations/test_page_update.py
++++ b/saleor/graphql/page/tests/mutations/test_page_update.py
+@@ -2086,3 +2086,54 @@ def test_page_update_reference_attribute_sets_search_index_dirty_in_product(
+     assert "extra" in updated_search_vector
+     # Verify search index dirty flag is reset
+     assert product.search_index_dirty is False
++
++
++PAGE_UPDATE_WITH_ASSIGNED_ATTRIBUTE_MUTATION = """
++mutation updatePage($id: ID!, $title: String!, $attrSlug: String!) {
++  pageUpdate(id: $id, input: { title: $title }) {
++    page {
++      assignedAttribute(slug: $attrSlug) {
++        attribute {
++          slug
++        }
++        ... on AssignedSingleChoiceAttribute {
++          value {
++            slug
++          }
++        }
++      }
++    }
++    errors {
++      field
++      message
++    }
++  }
++}
++"""
++
++
++def test_update_page_returns_assigned_attribute(
++    staff_api_client, page, size_page_attribute, permission_manage_pages
++):
++    # given
++    expected_value = size_page_attribute.values.get(slug="10")
++    variables = {
++        "id": graphene.Node.to_global_id("Page", page.pk),
++        "title": "New title",
++        "attrSlug": size_page_attribute.slug,
++    }
++
++    # when
++    response = staff_api_client.post_graphql(
++        PAGE_UPDATE_WITH_ASSIGNED_ATTRIBUTE_MUTATION,
++        variables,
++        permissions=[permission_manage_pages],
++    )
++
++    # then
++    content = get_graphql_content(response)
++    data = content["data"]["pageUpdate"]
++    assert data["errors"] == []
++    assigned_attribute = data["page"]["assignedAttribute"]
++    assert assigned_attribute["attribute"]["slug"] == size_page_attribute.slug
++    assert assigned_attribute["value"]["slug"] == expected_value.slug
+diff --git a/saleor/graphql/product/tests/mutations/test_product_update.py b/saleor/graphql/product/tests/mutations/test_product_update.py
+index b7c75bd..e9039f8 100644
+--- a/saleor/graphql/product/tests/mutations/test_product_update.py
++++ b/saleor/graphql/product/tests/mutations/test_product_update.py
+@@ -3908,3 +3908,55 @@ def test_update_product_with_non_unique_external_reference(
+     assert error["field"] == "externalReference"
+     assert error["code"] == ProductErrorCode.UNIQUE.name
+     assert error["message"] == "Product with this External reference already exists."
++
++
++PRODUCT_UPDATE_WITH_ASSIGNED_ATTRIBUTE_MUTATION = """
++mutation updateProduct($id: ID!, $name: String!, $attrSlug: String!) {
++  productUpdate(id: $id, input: { name: $name }) {
++    product {
++      assignedAttribute(slug: $attrSlug) {
++        attribute {
++          slug
++        }
++        ... on AssignedSingleChoiceAttribute {
++          value {
++            slug
++          }
++        }
++      }
++    }
++    errors {
++      field
++      message
++    }
++  }
++}
++"""
++
++
++def test_update_product_returns_assigned_attribute(
++    staff_api_client, product, permission_manage_products
++):
++    # given
++    product_attribute = product.product_type.product_attributes.get()
++    expected_value = product.attributevalues.get().value
++    variables = {
++        "id": graphene.Node.to_global_id("Product", product.pk),
++        "name": "New name",
++        "attrSlug": product_attribute.slug,
++    }
++
++    # when
++    response = staff_api_client.post_graphql(
++        PRODUCT_UPDATE_WITH_ASSIGNED_ATTRIBUTE_MUTATION,
++        variables,
++        permissions=[permission_manage_products],
++    )
++
++    # then
++    content = get_graphql_content(response)
++    data = content["data"]["productUpdate"]
++    assert data["errors"] == []
++    assigned_attribute = data["product"]["assignedAttribute"]
++    assert assigned_attribute["attribute"]["slug"] == product_attribute.slug
++    assert assigned_attribute["value"]["slug"] == expected_value.slug
+diff --git a/saleor/graphql/product/tests/mutations/test_product_variant_update.py b/saleor/graphql/product/tests/mutations/test_product_variant_update.py
+index e95688d..31db0ec 100644
+--- a/saleor/graphql/product/tests/mutations/test_product_variant_update.py
++++ b/saleor/graphql/product/tests/mutations/test_product_variant_update.py
+@@ -4124,3 +4124,58 @@ def test_update_product_variant_data_and_metadata_changed_legacy_webhook_off(
+     assert variant.sku == new_sku
+     product_variant_updated_mock.assert_called_once_with(variant)
+     product_variant_metadata_updated_mock.assert_called_once_with(variant)
++
++
++PRODUCT_VARIANT_UPDATE_WITH_ASSIGNED_ATTRIBUTE_MUTATION = """
++mutation updateVariant($id: ID!, $sku: String!, $attrSlug: String!) {
++  productVariantUpdate(id: $id, input: { sku: $sku }) {
++    productVariant {
++      assignedAttribute(slug: $attrSlug) {
++        attribute {
++          slug
++        }
++        ... on AssignedSingleChoiceAttribute {
++          value {
++            slug
++          }
++        }
++      }
++    }
++    errors {
++      field
++      message
++    }
++  }
++}
++"""
++
++
++def test_update_variant_returns_assigned_attribute(
++    staff_api_client, variant, permission_manage_products
++):
++    # given
++    variant_attribute = variant.product.product_type.variant_attributes.get()
++    expected_value = variant_attribute.values.first()
++    associate_attribute_values_to_instance(
++        variant, {variant_attribute.pk: [expected_value]}
++    )
++    variables = {
++        "id": graphene.Node.to_global_id("ProductVariant", variant.pk),
++        "sku": "new-sku",
++        "attrSlug": variant_attribute.slug,
++    }
++
++    # when
++    response = staff_api_client.post_graphql(
++        PRODUCT_VARIANT_UPDATE_WITH_ASSIGNED_ATTRIBUTE_MUTATION,
++        variables,
++        permissions=[permission_manage_products],
++    )
++
++    # then
++    content = get_graphql_content(response)
++    data = content["data"]["productVariantUpdate"]
++    assert data["errors"] == []
++    assigned_attribute = data["productVariant"]["assignedAttribute"]
++    assert assigned_attribute["attribute"]["slug"] == variant_attribute.slug
++    assert assigned_attribute["value"]["slug"] == expected_value.slug

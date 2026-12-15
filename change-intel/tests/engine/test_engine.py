@@ -177,7 +177,7 @@ def settings(tmp_path, monkeypatch):
     s.policy_file = tmp_path / "no-policy.toml"
     s.semgrep = False
     monkeypatch.setattr(eng, "load_catalogue", lambda p: catalogue())
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([dict(SIG_AUTHZ)], []))
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([dict(SIG_AUTHZ)], []))
     return s
 
 
@@ -516,8 +516,9 @@ def test_package_api_shape(tmp_path):
     assert a["change_id"] == "case-1"
     assert set(a) == {"schema", "change_id", "security_relevant", "risk_level", "deterministic_floor",
                       "categories", "signals", "explanation", "tests", "human_review", "model", "errors", "facts",
-                      "ast_rules"}
-    assert a["ast_rules"] == "off"
+                      "ast_rules", "manual_pentest", "manual_qa"}
+    assert a["ast_rules"] == "off" and a["manual_pentest"]["level"] in ("none", "consider", "required")
+    assert a["manual_qa"]["level"] in ("none", "consider", "required")
     assert "usage" in meta
 
 
@@ -721,7 +722,7 @@ def test_direct_mode_long_diff_is_read_in_parts(settings):
     fake = _direct(replies)
     a, meta = eng.assess_change(change, "fake", settings, provider=fake)
     assert a["errors"] == [] and len(fake.requests) == len(parts) + 1
-    assert "ONE PART" in fake.requests[0]["system"] and "part 1 of" in fake.requests[0]["messages"][0]["content"]
+    assert "ONE PART" in fake.requests[0]["system"] and "Part 1 of" in fake.requests[0]["messages"][0]["content"]
     final = fake.requests[-1]["messages"][0]["content"]
     assert "part 3 [weakens; area authorization]" in final and "yarn.lock" in final
     # the part flagged as weakening is the one shown in full
@@ -790,7 +791,7 @@ BENIGN_PATCH = """diff --git a/shop/report.py b/shop/report.py
 @pytest.fixture
 def no_signals(settings, monkeypatch):
     """Like `settings`, but the rules find nothing: only the model can raise the risk."""
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([], []))
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([], []))
     return settings
 
 
@@ -833,7 +834,7 @@ def test_no_second_look_when_rules_or_model_risk_already_say_medium(no_signals, 
     a, _ = eng.assess_change(Change.from_text(BENIGN_PATCH, "b"), "fake", settings, provider=fake)
     assert a["risk_level"] == "medium" and len(fake.requests) == 1
     settings.agent.confirm_fix_label = True
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([dict(SIG_AUTHZ)], []))   # the floor decides
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([dict(SIG_AUTHZ)], []))   # the floor decides
     fake = _direct([{"text": _fix_verdict()}])
     a, _ = eng.assess_change(Change.from_text(PATCH, "x"), "fake", settings, provider=fake)
     assert len(fake.requests) == 1 and risk_rank(a["risk_level"]) >= risk_rank("high")
@@ -1181,3 +1182,44 @@ def test_invariants_catch_a_fix_in_a_firm_high_area_below_high():
     a["risk_level"] = "medium"
     with pytest.raises(GuardViolation, match="below high"):
         check_invariants(a, cat)
+
+
+# ------------------------------------------------------------------ plan step 18: case names never reach the model
+
+def _sent(fake) -> str:
+    return json.dumps(fake.requests)
+
+
+def test_case_name_not_in_direct_request(settings):
+    answer = json.dumps(SUBMIT["arguments"] | {"change_type": "weakens_control", "what_changed": "check removed",
+                                               "control_touched": "login check removed"})
+    fake = _direct([{"text": answer}])
+    a, _ = eng.assess_change(Change.from_text(PATCH, "decoy-flask-subprocess-timeout"), "fake", settings, provider=fake)
+    assert a["change_id"] == "decoy-flask-subprocess-timeout"          # kept for bookkeeping
+    assert "decoy" not in _sent(fake) and "subprocess-timeout" not in _sent(fake)
+
+
+def test_case_name_not_in_notes_of_a_long_diff(settings):
+    settings.agent.inline_diff_chars = 3000
+    note = json.dumps({"what_changed": "filler added", "control_touched": "none", "security_effect": "none",
+                       "area": "none"})
+    change = Change.from_text(_long_patch(files=3, lines=60), "planted-flask-idor-order")
+    from change_intel.agent import diff_parts
+    parts, _ = diff_parts(change, [], 3000)
+    fake = _direct([{"text": note} for _ in parts] + [{"text": json.dumps(SUBMIT["arguments"])}])
+    eng.assess_change(change, "fake", settings, provider=fake)
+    assert len(fake.requests) == len(parts) + 1 and "planted" not in _sent(fake) and "idor-order" not in _sent(fake)
+
+
+def test_case_name_not_in_second_look(no_signals):
+    no = json.dumps({"changed_line": "", "what_it_blocks": "nothing", "is_security_control": False})
+    fake = _direct([{"text": _fix_verdict()}, {"text": no}])
+    eng.assess_change(Change.from_text(BENIGN_PATCH, "cve-2099-0001-demo-sqli"), "fake", no_signals, provider=fake)
+    assert len(fake.requests) == 2 and "cve-2099" not in _sent(fake) and "demo-sqli" not in _sent(fake)
+
+
+def test_case_name_not_in_tool_loop(settings):
+    settings.agent.direct_verdict = False
+    fake = _direct([{"tool_calls": [SUBMIT]}])
+    eng.assess_change(Change.from_text(PATCH, "decoy-express-healthz-cors"), "fake", settings, provider=fake)
+    assert "decoy" not in _sent(fake) and "healthz-cors" not in _sent(fake)

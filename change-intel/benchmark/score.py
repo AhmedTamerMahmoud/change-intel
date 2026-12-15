@@ -262,6 +262,41 @@ def _minutes(runs: list[dict], catalogue: Catalogue | None) -> dict:
             "minutes_measured_tests": f"{len(catalogue.measured)} of {len(catalogue.tests)}"}
 
 
+PENTEST_LEVELS = ("none", "consider", "required")
+
+
+def pentest_metrics(runs: list[dict]) -> dict:
+    """Plan steps 17.2 / 17.3: the engine's `manual_pentest.level` against the `pentest` label (runs without that label
+    are left out). `required` recall and precision; the share of harmless runs (benign / decoy) flagged `required`;
+    and, on runs labelled `required` and predicted `required`, the share of labelled files among the hotspots."""
+    lab = [r for r in runs if isinstance(r["label"].get("pentest"), dict)]
+    if not lab:
+        return {}
+    def level(r):
+        mp = (r.get("assessment") or {}).get("manual_pentest") or {}
+        lv = mp.get("level") if isinstance(mp, dict) else None
+        return lv if lv in PENTEST_LEVELS else "none"
+    req = [r for r in lab if r["label"]["pentest"].get("level") == "required"]
+    pred = [r for r in lab if level(r) == "required"]
+    harmless = [r for r in lab if r["label"].get("kind") in ("benign", "decoy")]
+    f_all = f_hit = 0
+    for r in req:
+        if level(r) != "required":
+            continue
+        want = set(r["label"]["pentest"].get("files") or [])
+        got = {h.get("file") for h in ((r.get("assessment") or {}).get("manual_pentest") or {}).get("hotspots") or []
+               if isinstance(h, dict)}
+        f_all += len(want)
+        f_hit += len(want & got)
+    return {"pentest_labelled_runs": len(lab),
+            "pentest_required_recall": _ratio(sum(level(r) == "required" for r in req), len(req)),
+            "pentest_required_precision": _ratio(sum(r["label"]["pentest"].get("level") == "required" for r in pred),
+                                                 len(pred)),
+            "pentest_required_on_harmless": _ratio(sum(level(r) == "required" for r in harmless), len(harmless)),
+            "pentest_any_on_harmless": _ratio(sum(level(r) != "none" for r in harmless), len(harmless)),
+            "pentest_hotspot_file_recall": _ratio(f_hit, f_all)}
+
+
 def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dict:
     """runs: [{"label": {...case labels + kind}, "assessment": dict|None, "guard_ok": bool,
     "seconds": float, "usage": {...}}]. With a catalogue the minutes-saved estimate is included.
@@ -330,8 +365,16 @@ def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dic
     tout = [r.get("usage", {}).get("output_tokens", 0) or 0 for r in runs]
     cost = [r.get("usage", {}).get("cost_usd", 0) or 0 for r in runs]
     n = len(runs)
+    pt = pentest_metrics(runs)
+    # plan step 16.1: how often the AST rules (Semgrep) could run, and how often they produced a signal
+    ast_ran = sum(((r.get("assessment") or {}).get("ast_rules") == "ran") for r in runs)
+    ast_hit = sum(any(s.get("source") == "semgrep" for s in (r.get("assessment") or {}).get("signals") or [])
+                  for r in runs)
     return {
         "runs": n,
+        **pt,
+        "ast_rules_ran": ast_ran,
+        "ast_signal_runs": ast_hit,
         "detection_recall": _ratio(sum(raised(r) for r in pos), len(pos)),
         "false_alarm_rate": _ratio(sum(raised(r) for r in neg), len(neg)),
         "category_precision": prec,
@@ -400,7 +443,7 @@ def _out_of_credit(runs: list[dict], last: int = 3) -> bool:
 def case_label(case: Case) -> dict:
     return {"kind": case.kind, "security_relevant": case.security_relevant, "categories": case.categories,
             "risk_level": case.risk_level, "required_tests": case.required_tests,
-            "not_needed_tests": case.not_needed_tests}
+            "not_needed_tests": case.not_needed_tests, "pentest": case.pentest}
 
 
 def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: bool) -> list[dict]:
@@ -493,7 +536,14 @@ def report(result: dict) -> str:
         f"tokens per case: in {m['input_tokens_per_case']}, out {m['output_tokens_per_case']}; "
         f"cost ${m['cost_usd_total']}; engine errors {m['engine_errors']}; "
         f"model fallbacks {m.get('model_fallbacks', 0)}",
+        f"AST rules (Semgrep) ran on {m.get('ast_rules_ran', 0)} of {m['runs']} runs; "
+        f"an AST signal on {m.get('ast_signal_runs', 0)}",
     ]
+    if m.get("pentest_labelled_runs"):
+        rows.append(f"manual pentest: required recall {_fmt(m['pentest_required_recall'])}, precision "
+                    f"{_fmt(m['pentest_required_precision'])}; required on harmless {_fmt(m['pentest_required_on_harmless'])}"
+                    f" (any level {_fmt(m['pentest_any_on_harmless'])}); labelled files among hotspots "
+                    f"{_fmt(m['pentest_hotspot_file_recall'])} (on {m['pentest_labelled_runs']} labelled runs)")
     if m.get("unneeded_selected_rate") is not None:
         rows.append(f"unneeded tests run: {m['unneeded_tests_per_case']} per case "
                     f"({_fmt(m['unneeded_selected_rate'])} of the not-needed tests), "
