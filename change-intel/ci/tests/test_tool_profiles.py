@@ -134,3 +134,21 @@ def test_profiles_ship_in_the_engine_image():
     dockerfile = (PROJECT_DIR / "Dockerfile").read_text(encoding="utf-8")
     assert "policy" in dockerfile and tool_profiles.DEFAULT_PROFILES.parent.name == "policy"
     assert CI_DIR.name == "ci"
+
+
+def test_14_1_review_mappings(kb):
+    """14.1 review (15 Dec): mappings the first version missed, each from the tool's own documentation."""
+    # the Dockerfile and Kubernetes questions are answered by the general IaC scanners too
+    for pid in ("checkov", "trivy-config", "kics"):
+        assert {"container_trivy_hadolint", "iac_kube_linter"} <= set(kb[pid].stands_in_for), pid
+    # SQL built from strings is a data_access rule in each language linter
+    for pid in ("bandit", "gosec", "spotbugs-findsecbugs"):
+        assert "data_access" in kb[pid].categories, pid
+    # every image scanner reacts to what changes the image: the Dockerfile and the dependencies
+    for pid in ("trivy-image", "grype", "snyk-container"):
+        assert {"dockerfile", "deps.changed"} <= set(kb[pid].triggers), pid
+        assert "dependencies" in kb[pid].categories, pid
+    # a lock-file-only change is still a dependency change for the dependency review action
+    assert "deps.changed" in kb["github-dependency-review"].triggers
+    assert "compose" in kb["kics"].triggers
+    assert "ci_cd_pipeline" in kb["checkov"].categories
