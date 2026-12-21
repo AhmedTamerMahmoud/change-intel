@@ -458,6 +458,44 @@ accuracy work: `Plan step: none (CI security)`.
 
 Budget: 21.2's 3 `qa_dev` passes about $0.2, 21.3's model run about $0.5; about $1 in all.
 
+## Step 22: Job selection by what a tool can find (proposed 21 Dec by plan change, at Ahmed Tamer's request; agreed by the team 21 Dec; about $2)
+
+**Status:** agreed by the team (reported by Ahmed Tamer, 21 Dec). 22.1-22.4 before the 31 Dec demo for Bandit and Semgrep
+only; 22.5 after it.
+
+Why. In a live demo a one-letter edit (`/api/` -> `/apis/`) started Bandit. Reproduced on the client demo (v0.3.3 code):
+- With the demo's hand-written catalogue a variable rename, a comment edit and a reformatting already skip Bandit. The path
+  edit also changed `request.path.startswith("/api/")` inside `login_required`; the AI pair called that a `medium`
+  authentication change, so Bandit ran by category. The verdict was wrong (anonymous users are refused either way, with a
+  redirect instead of a 401), and no Bandit rule could report anything about it.
+- With a catalogue made from our ready profiles, any edit to a Python file, a comment included, starts Bandit, Semgrep and
+  CodeQL through `lang:python`. On the step 18 dev runs (263 cases x 3) with 8 profile jobs, 1611 of 2605 optional picks
+  (62%) come from a language trigger alone; no label says the job was needed for 993 of them (unclear, not proven useless).
+
+The question changes from "which file type / which security area?" to **"can this change make this job report something new?"**
+Exploratory check (21 Dec, not a decision): Bandit before and after 488 first-parent commits touching non-test Python in
+netbox and Netflix dispatch: 30 (6%) introduce a new finding, 5 of them medium or higher. Only 1 is a comment / format /
+docstring edit and 7 change only strings, so detecting "no-op" edits saves almost nothing. A hand-written filter ("does a
+changed line touch anything Bandit's rules look at?"), written before seeing the results, skips 197 of 488 (40%) and misses
+0 of 30; 0 of 30 still allows a miss rate of about 10% (one-sided 95%). Three outside models (GPT-6.3 Astra, Claude Fable 5.2,
+Gemini 3.1 Pro) proposed the same question independently; two of them then reviewed the draft ("go with changes", taken in
+below), $0.45 in all.
+
+**Rules kept:** the AI may only add jobs and raise risk; only the deterministic rules get narrower. Risk, categories and human
+review keep their meaning. Every error, an unknown tool or an unreadable file runs the job. No skip is called "proven": each is
+"measured", with its bound. The nightly full scan still runs every job.
+
+| Step | What | Target | Depends on | Owner |
+|---|---|---|---|---|
+| 22.1 | **Oracle:** run the pinned tool on the changed files before and after each commit of public projects; a positive is a finding (rule + normalised code) the commit introduces, moved code excluded. Projects and commits fixed first in a committed selection file, split by project into `tune` and `sealed` (sealed: not run before 22.5; at least one project that is not Python, for Semgrep). netbox and dispatch are tuning data. Changed-file runs are valid only for file-local rules: check on a sample against whole-repository runs | same result on a re-run; the changed-file result equals the whole-repository result on the sample; positives per tool and severity reported (about 150 are needed for a 2% bound; with fewer, state the bound reached) | - | Ahmed Tamer |
+| 22.2 | **Tool contracts** in the profiles for Bandit and Semgrep, generated from the tool's own rules: scope (language: a condition, no longer a trigger), what a changed line must contain for a rule to fire, and what always runs the job (tool config or version change, suppression comments, custom rules, a file that does not parse). A tool without a contract behaves as today | on `tune`: no medium or higher finding missed, every missed low finding listed; at least 30% fewer runs; unit tests for each always-run condition | 22.1 | Ahmed Tamer |
+| 22.3 | **AI over-rating:** the model states what is refused or allowed before and after, and an area it names adds a job only when it also names a changed line and what that job would find (checked in code; for a contracted tool, against the contract) | security dev reference (step 18) not worse by more than 1 point on any measure, 3 passes; planted access regressions still raised (false-downgrade check); the `/apis/` edit not rated `medium` for authentication | 22.2 | Ahmed Tamer |
+| 22.4 | **Shadow mode:** `decide` still runs what it runs today and shows "would skip, because ..." per job in the PR comment and `decision.json`; a finding of a would-skip job is reported as a miss | shown on the client demo; the gate's result is unchanged | 22.2 | Ahmed Tamer |
+| 22.5 | **Sealed projects once, then enforcement:** frozen contracts; report missed findings per positive and per skip, by tool and severity, with intervals, and runner-minutes saved | no medium or higher finding missed; team decision to enforce; after that, one miss puts the tool back to always-run | 22.1-22.4 | Ahmed Ibrahim (scoring), team |
+
+Limits known now: Bandit and Semgrep take 0.2-0.3 minutes, so the gain is mostly credibility; the time is in ZAP and the image
+scan, a later phase that needs its own oracle. CodeQL (whole-program) keeps running as today.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
