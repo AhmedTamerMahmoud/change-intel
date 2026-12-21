@@ -232,6 +232,12 @@ rules find 2 of the 7 changes that truly require one, and the model may not add 
 no QA still get at least `consider` (29-41% on `qa_holdout2`, of which 29% comes from the rules alone). Files: `benchmark/results/20261213-step19.5_*`, `20261214-step19.6_*`,
 `20261214-step20.5_*` (hidden sets), `20261214-step21.2_*` (current practice-set reference).
 
+Read with care: the QA labels were made by Claude sessions, not by QA practitioners. On `qa_holdout2` both labels came from
+the same session, which had seen its first labels, so the agreement (kappa 0.846) is likely higher than two independent
+labellers would reach; the 3 disagreements on `qa_holdout` were settled by a separate session, not by a person. The
+`qa_holdout2` numbers were measured before the 21.2 hotspot fixes (function names, fact locations), which only improved
+where hotspots point; the dev reference above includes them.
+
 ## 4. Honest limits
 
 - **Area naming** misses the 0.80 target on four of five hidden sets (0.68-0.79) and is 0.800 on the practice set. Showing
