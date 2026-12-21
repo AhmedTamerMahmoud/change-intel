@@ -984,6 +984,9 @@ the client simulation: policy-file review, present-state merge check (21.1), hot
 **`holdout3` labels reviewed (15 Dec, a Claude session at the request of GitHub `BRHM1`, $0):** all 76 confirmed, no rescore. One reversed
 case (`intro-go-prest-...`) also reverses a `.mdc` note that names the SQL-injection advisory, a hint to the model; recorded, not
 changed. Details in the plan's progress log.
+**`holdout4` labels reviewed (15 Dec, a Claude session at the request of GitHub `BRHM1`, $0):** 61 of 62 confirmed; one fix case held only
+the advisory's harmless follow-up commit and is now a decoy labelled `none`. Saved 13.4 runs rescored: default pair 90.8 / 4.5 / 0.678 /
+94.6 / 92.5 -> 93.2 / 4.3 / 0.686 / 96.2 / 95.0 (the 13.4 numbers stay the milestone record). Details in the plan's progress log.
 
 ## 7. Milestones
 
