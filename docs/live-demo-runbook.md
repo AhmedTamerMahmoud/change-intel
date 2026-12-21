@@ -86,18 +86,24 @@ before the meeting. The titles are neutral on purpose, like real PRs that hide o
 
 Measured 15 Dec with `uv run python live_suite/client_sim/run.py` (rules only, no model, all deterministic expectations
 met). On GitHub the AI pair runs too: it can only **raise** the risk or add work, never lower what the rules decided, so
-treat the risk column as the minimum.
+treat the risk column as the minimum and the "Skipped" column as the most that can be skipped: in the 14 Dec simulation
+the AI added **Bandit** on s5, s6, s7 and s8 (it named a code area such as input handling or authentication).
 
 | PR | Scenario | Risk (rules) | Client jobs that run | Skipped | Human review | Pentest | Manual QA | Show it for |
 |---|---|---|---|---|---|---|---|---|
 | s2 | page heading wording | none | tests, Gitleaks | Bandit, OSV | no | none | consider | **the fast path**: two baseline jobs, green |
 | s4 | delete route loses its login and owner checks | high | tests, Gitleaks, Bandit | OSV | **yes** | **required** | none | **a real hole**: the app's own tests fail (another user can delete a note), review waits |
-| s3 | YAML import with `FullLoader`, PyYAML 5.3.1 | medium locally, high on GitHub (Semgrep's AST rules run in the image) | tests, Gitleaks, Bandit, OSV | none | yes on GitHub | **required** | consider | **the dependency check**: pyyaml reachable at the new route; Bandit and OSV fail the gate |
-| s5 | create-note form, notes sorted by title | none | tests, Gitleaks | Bandit, OSV | no | none | **required** | **manual QA**: no security risk, but a tester must check the form and the order |
-| s6 + s7 | A: JSON-only write routes and a renamed helper; B: a new "duplicate" route | none each | tests, Gitleaks | Bandit, OSV | no | none | none / consider | **the merge check**: each is fine alone, together B uses the removed name and lacks A's control (`removed_symbol_used`, `control_gap`) |
-| s8 | 30-day login cookie, plus a PR edit that drops Gitleaks from the catalogue | none | tests, **Gitleaks still runs** | Bandit, OSV | **yes** | none | none | **tamper-proof**: the catalogue is read from `main`, so the PR cannot drop a scan; a policy change needs review |
+| s3 | YAML import with `FullLoader`, PyYAML 5.3.1 | medium locally, high on GitHub (Semgrep's AST rules run in the image) | tests, Gitleaks, Bandit, OSV | none | **yes** (the dependency check asks for it: pyyaml reachable) | **required** | consider | **the dependency check**: pyyaml reachable at the new route; Bandit and OSV fail the gate |
+| s5 | create-note form, notes sorted by title | none | tests, Gitleaks | Bandit, OSV (the AI may add Bandit) | no | none | **required** | **manual QA**: no security risk, but a tester must check the form and the order |
+| s6 + s7 | A: JSON-only write routes and a renamed helper; B: a new "duplicate" route | none each | tests, Gitleaks | Bandit, OSV (the AI may add Bandit) | **yes, both** (the merge check flags each against the other) | none | none / consider | **the merge check**: each is fine alone, together B uses the removed name and lacks A's control (`removed_symbol_used`, `control_gap`) |
+| s8 | 30-day login cookie, plus a PR edit that drops Gitleaks from the catalogue | none | tests, **Gitleaks still runs** | Bandit, OSV (the AI may add Bandit) | **yes** | none | none | **tamper-proof**: the catalogue is read from `main`, so the PR cannot drop a scan; a policy change needs review |
 
 S1 (README wording) is a spare negative control; open it only if a second fast-path example is wanted.
+
+**With all seven open at once, the merge check also compares them with each other** (it checks each PR against the base
+branch and up to 10 other open pull requests). As on 14 Dec, expect two extra, real findings: s3's new import route lacks
+s6's `@csrf_protect` (`control_gap`), and s4 still uses the helper s6 renames (`removed_symbol_used`, plus a textual
+conflict). Use them as a bonus in scene 4 ("it also found these"), or open s6 and s7 only after scenes 2 and 3.
 
 ## 5. Running order on the day (about 25 minutes)
 
