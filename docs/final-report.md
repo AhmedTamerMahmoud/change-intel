@@ -3,7 +3,8 @@
 AppSec AI Hackathon 2026 · team: Abdelrahman Eladwy (lead, DevSecOps), Ahmed Tamer (agent and model), Ahmed Ibrahim
 (benchmark and detection) · report date 22 Nov 2026 (brought forward from 31 Dec) · updated 6 Dec 2026 for the
 client design · **updated 12 Dec 2026** after an outside review: current numbers measured without benchmark case names
-(plan step 18), all four hidden sets in one table, corrected claims
+(plan step 18), all four hidden sets in one table, corrected claims · **updated 15 Dec 2026**: manual QA hotspots
+(plan steps 19-20, section 3.6)
 
 ## 1. The problem and our answer
 
@@ -27,6 +28,11 @@ Replayed on our practice set it chose **99.2% of the needed tests that the sampl
 catalogue: 98.0%); one needed test, the two-user access test, has no client job to map to. On 150 real pull requests it would
 have skipped **384 of 450 optional job runs**. The team switched selection on (plan step 14.4, 13 Dec; release v0.3.1), so
 from v0.3.1 these savings are real for GitHub clients; GitLab still runs every job (section 3.5).
+
+At management's request the agent also says whether a change needs a **human QA tester**, and where to start (steps
+19-20, advice only). On 42 unseen ordinary pull requests, the right file was among its first three hotspots in
+**92-96%** of the changes that need QA testing; deciding when QA is truly *required* is still weak (2 of 7 found), so
+treat that level as a hint (section 3.6).
 
 ## 2. How it works
 
@@ -57,6 +63,10 @@ Around the assessment, in the same pipeline:
   `consider`, `required`), why, and where (file, line, function, what to try), shown in the PR comment; advice only unless
   a client sets `pentest = "require_signoff"`, which makes a `required` one need the review. On `holdout5`: 90.5% of the
   changes labelled `required` flagged, none of the harmless ones.
+- **Manual QA hotspots (plan steps 19-20):** for each pull request, whether a human QA tester should look at it (`none`,
+  `consider`, `required`), the user journeys it touches and scenarios with expected results, in a "Manual QA" section of
+  the PR comment. Rules first; the model may add hotspots and raise the level to `consider`, never to `required`. Advice
+  only: no risk, test or gate changes.
 - **Prompt-injection defence:** diff, file and PR text are wrapped as untrusted data; private files (`.git/config`, `.env`)
   are withheld from the model, and a planted canary secret never reached a model in any feature-pack run.
 
@@ -200,6 +210,34 @@ Rules fixed before any run; no model was tuned on these results.
 The real-history result is a weak signal: CodeQL and OSV-Scanner found nothing new on any of the 150 PRs, so it shows
 how much would be skipped, not yet that nothing important would be. Switching selection on (14.4) is a team decision.
 
+### 3.6 Manual QA hotspots (plan steps 19-20)
+
+Ordinary feature and bug-fix pull requests from 35 public applications used nowhere else, labelled blind by a separate
+session with a guide the team signed off (19.1), second labels on both hidden sets. Practice set `qa_dev` (60 cases, 6
+`required`); hidden sets `qa_holdout` (35, 6 `required`, rules only) and `qa_holdout2` (42, 7 `required`), each scored once.
+
+| | Target | `qa_dev`, rules only | `qa_dev`, rules + model (3 passes) | `qa_holdout`, rules only | `qa_holdout2`, rules only | **`qa_holdout2`, rules + model (3 passes)** |
+|---|---|---|---|---|---|---|
+| Right file among the first three hotspots | ≥ 85% | 53.6% | 85.7-89.3% | 42.1% | 56.0% (14/25) | **92.0-96.0%** |
+| Three-level macro F1 | ≥ 0.70 | 0.661 | 0.706-0.719 | 0.555 | 0.515 | **0.573-0.632** |
+| `required` found | ≥ 85% | 66.7% | 66.7% | 50.0% (3/6) | 28.6% (2/7) | **28.6% (2/7)** |
+| `required` right when named | ≥ 75% | 80.0% | 80.0% | 60.0% | 33.3% (2/6) | **33.3%** |
+| `required` on changes that need no QA | ≤ 10% | 0.0% | 0.0% | 6.2% | 11.8% (2/17) | **11.8%** |
+| Any level on changes that need no QA | ≤ 15% | 18.8% | 34.4% | 12.5% | 29.4% | **29.4-41.2%** |
+
+What it shows: the model is good at **where** to test (the right file in the first three hotspots for 92-96% of unseen
+changes that need QA, up from 56% with rules alone), but deciding **whether** a change needs a QA tester stays weak: the
+rules find 2 of the 7 changes that truly require one, and the model may not add `required` (on the practice set its
+`required` was right only 39% of the time, so it is capped at `consider`). And about a third of the changes that need
+no QA still get at least `consider` (29-41% on `qa_holdout2`, of which 29% comes from the rules alone). Files: `benchmark/results/20261213-step19.5_*`, `20261214-step19.6_*`,
+`20261214-step20.5_*` (hidden sets), `20261214-step21.2_*` (current practice-set reference).
+
+Read with care: the QA labels were made by Claude sessions, not by QA practitioners. On `qa_holdout2` both labels came from
+the same session, which had seen its first labels, so the agreement (kappa 0.846) is likely higher than two independent
+labellers would reach; the 3 disagreements on `qa_holdout` were settled by a separate session, not by a person. The
+`qa_holdout2` numbers were measured before the 21.2 hotspot fixes (function names, fact locations), which only improved
+where hotspots point; the dev reference above includes them.
+
 ## 4. Honest limits
 
 - **Area naming** misses the 0.80 target on four of five hidden sets (0.68-0.79) and is 0.800 on the practice set. Showing
@@ -220,6 +258,8 @@ how much would be skipped, not yet that nothing important would be. Switching se
   GitLab.com; Azure DevOps and Jenkins are not built.
 - **The nightly dependency fixes still install and test the project inside our container** (Python and Node only).
   Plan step 15, proposed, moves that into the client's own CI.
+- **Manual QA** points at the right code but is weak at deciding when testing is *required* (2 of 7 on `qa_holdout2`)
+  and flags about a third of changes that need no QA as `consider`; both QA hidden sets are now used.
 - **The offline pack's age is shown, not enforced**, and the merge check reads Python and JS / TS only.
 
 ## 5. Rules we kept
@@ -244,5 +284,6 @@ how much would be skipped, not yet that nothing important would be. Switching se
 | Demo runbook | `change-intel/demo/REHEARSAL.md` |
 | Client design | [docs/decision-maker-integration.md](decision-maker-integration.md), `change-intel/ci/README.md` ("The client's own security jobs") |
 | Engine image and releases | [docs/engine-image.md](engine-image.md) ("Releases") |
+| Manual QA results | `benchmark/results/20261214-step20.5_*` (`qa_holdout2`), `20261214-step19.6_*` (`qa_holdout`), `20261214-step21.2_*` (practice set); guide `change-intel/benchmark/qa_cases/README.md` |
 | Client selection results | `benchmark/results/20261203-step14.2_client-replay.json`, `20261203-step14.3_advisory-replay.json` |
 | Latest handover (3-5 Dec) | [docs/handover-2026-12-05.md](handover-2026-12-05.md) |
