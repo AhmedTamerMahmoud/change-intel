@@ -126,6 +126,10 @@ Read with care:
   likely a little high. No hidden set is left to re-score.
 - The original holdout was scored three times at agreed milestones (M3, final, model switch; GLM-4.7 on 21 Nov: 93.5% /
   3.2% / 0.741 / 95.2% / 86.4%); nothing was tuned on it, but it is no longer fresh.
+- **`holdout4` label review (15 Dec):** one of its 32 fix cases held only a harmless follow-up commit (the advisory's real
+  fix is another commit), so it is now a look-alike labelled `none`; the AI had rated it `none` in all 3 runs. The saved
+  runs rescored on the corrected labels (no new run): 93.2% / 4.3% / 0.686 / 96.2% / 95.0%. The table keeps the
+  milestone numbers. The other 61 labels were confirmed.
 - `holdout2` is small (6 harmless cases), has no look-alikes and came from commits the live suite had already used.
 - `holdout3` and `holdout4` come from projects used nowhere else in the benchmark, with advisories published after the
   models' release (1 Oct - 22 Nov 2026).
