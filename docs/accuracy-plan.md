@@ -474,10 +474,11 @@ Why. In a live demo a one-letter edit (`/api/` -> `/apis/`) started Bandit. Repr
 
 The question changes from "which file type / which security area?" to **"can this change make this job report something new?"**
 Exploratory check (21 Dec, not a decision): Bandit before and after 488 first-parent commits touching non-test Python in
-netbox and Netflix dispatch: 30 (6%) introduce a new finding, 5 of them medium or higher. Only 1 is a comment / format /
-docstring edit and 7 change only strings, so detecting "no-op" edits saves almost nothing. A hand-written filter ("does a
-changed line touch anything Bandit's rules look at?"), written before seeing the results, skips 197 of 488 (40%) and misses
-0 of 30; 0 of 30 still allows a miss rate of about 10% (one-sided 95%). Three outside models (GPT-6.3 Astra, Claude Fable 5.2,
+netbox and Netflix dispatch: 9 (2%) introduce a new finding, 5 of them medium or higher (first reported as 30: 21 were
+`assert`s in dispatch's test folder, which the check should have left out; 22.1 leaves tests out). Only 1 is a comment /
+format / docstring edit and 7 change only strings, so detecting "no-op" edits saves almost nothing. A hand-written filter
+("does a changed line touch anything Bandit's rules look at?"), written before seeing the results, skips 197 of 488 (40%)
+and misses 0 of 9, far too few to judge it: a miss rate up to 28% would fit (one-sided 95%). Three outside models (GPT-6.3 Astra, Claude Fable 5.2,
 Gemini 3.1 Pro) proposed the same question independently; two of them then reviewed the draft ("go with changes", taken in
 below), $0.45 in all.
 
