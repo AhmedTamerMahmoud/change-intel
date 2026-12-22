@@ -115,6 +115,21 @@ jobs:
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
             "$CHANGE_INTEL_IMAGE" assess --repo . --base "$BASE" --head HEAD --model "$model" "${config[@]}" \
             --out "$RUNNER_TEMP/ci/assessment.json" --summary "$RUNNER_TEMP/ci/summary.md"
+      # Trial (accuracy-plan step 22.4): which chosen jobs could not have found anything new? Shown in the summary and the
+      # comment, never used to skip a job, and the gate does not read it. Needs an engine image with ci/shadow.py.
+      - name: Job selection trial (information only)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if ! docker run --rm --entrypoint test "$CHANGE_INTEL_IMAGE" -f /opt/change-intel/ci/shadow.py; then
+            echo "::notice::the engine image has no ci/shadow.py (older release): no job selection trial"
+            exit 0
+          fi
+          docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
+            --entrypoint python "$CHANGE_INTEL_IMAGE" /opt/change-intel/ci/shadow.py \
+            --catalogue "$RUNNER_TEMP/ci/catalogue.toml" --repo . --base "$BASE" --head HEAD \
+            --out "$RUNNER_TEMP/ci/shadow.json"
       - name: Decide
         id: decide
         run: |
@@ -148,7 +163,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/ci"
           files=""
-          for f in assessment.json changes.diff; do
+          for f in assessment.json changes.diff shadow.json; do
             if [ -f "$f" ]; then files="$files $f=$(sha256sum "$f" | cut -d' ' -f1)"; fi
           done
           echo "files=${files# }" >> "$GITHUB_OUTPUT"

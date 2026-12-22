@@ -34,10 +34,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import load_assessment, safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load  # noqa: E402
-from client_gate import check_handover, evaluate, file_untrusted  # noqa: E402
+from client_gate import (HANDOVER_OUTPUT, check_handover, evaluate, file_untrusted, job_outputs,  # noqa: E402
+                         parse_handover)
 from client_results import load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
 from render_comment import MAX_CHARS, RISK_ICON, esc, esc_block  # noqa: E402
+import shadow  # noqa: E402
 
 MARKER = "<!-- change-intel:client-pr-comment -->"
 CHECK_KINDS = {"merge.json": "merge", "dependencies.json": "deps"}
@@ -84,6 +86,32 @@ def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
         pass                                    # an odd report: fall back to the review line alone
     out = [f"### {title}", "", "Review required." if r["review_required"] else "Nothing that needs review."]
     out += [f"- {esc(x, 300)}" for x in reasons]
+    return out + [""]
+
+
+def render_shadow(cat: ClientCatalogue, d, answers: dict[str, dict], rows: list[tuple] | None, changed) -> list[str]:
+    """The "Job selection trial" section (plan step 22.4): for each chosen job with a tool contract, whether it could have
+    found something new, and once the job has finished, whether that was right. Information only."""
+    shown = {j: a for j, a in answers.items() if j in d.run and j in cat.optional}
+    if not shown:
+        return []
+    out = ["### Job selection trial", "", "Could this change make the job report something new? Nothing is skipped because of "
+           "this answer yet, and the gate does not use it.", "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
+    by_id = {r[0]: r for r in rows or []}
+    for jid, a in shown.items():
+        row, job = by_id.get(jid), cat.jobs[jid]
+        if row is None:
+            found = "⏳"
+        elif not isinstance(row[4], int) or row[3] == "error":
+            found = f"not known ({esc(row[3], 40)})"
+        elif not (cat.counts_new_only(job) and changed is not None):
+            found = f"{row[4]} (old and new are not told apart)" if row[4] else "nothing"
+        elif row[4] and a["would"] == "skip":
+            found = f"⚠️ **{row[4]} new: a miss**, skipping would have been wrong"
+        else:
+            found = f"{row[4]} new" if row[4] else "nothing new"
+        out.append(f"| {code(job.job)} | {'⏭️ would skip' if a['would'] == 'skip' else '▶️ would run'} | "
+                   f"{esc('; '.join(a['reasons']), 300)} | {found} |")
     return out + [""]
 
 
@@ -146,7 +174,7 @@ def render_manual_qa(mq) -> list[str]:
 def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict, *, results_dir=None, changed=None,
            diff_problem: str = "", checks: list[str] | tuple = (), require: bool = False, gate_job: str = "gate",
            decide_job: str = "decide", review_job: str = "human-review", run_url: str = "",
-           review_environment: str = "security-review") -> str:
+           review_environment: str = "security-review", shadow_answers: dict[str, dict] | None = None) -> str:
     d = decide(cat, assessment, a_problems)
     a = assessment if isinstance(assessment, dict) else {}
     icon = RISK_ICON.get(d.risk, "⚪")
@@ -227,6 +255,8 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
         if job.strip() and path_s:
             out += render_check(job.strip(), Path(path_s), needs, require)
 
+    trial = len(out)
+    rows = None
     if final and results_dir is not None:
         problems, rows = evaluate(cat, assessment, a_problems, results_dir, needs, changed=changed,
                                   decide_job=decide_job, review_job=review_job, require_fingerprints=require,
@@ -240,6 +270,7 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
             out += [f"Every finding counts: the changed lines are unknown ({esc(diff_problem, 200)}).", ""]
         out += [f"- ❌ {esc(p, 300)}" for p in problems[:20]] or ["- ✅ all required checks passed"]
         out.append("")
+    out[trial:trial] = render_shadow(cat, d, shadow_answers or {}, rows, changed)
 
     foot = "<sub>change-intel decides and explains; the gate re-checks everything itself. Baseline jobs always run."
     if run_url and re.fullmatch(r"https://[A-Za-z0-9._/-]+", run_url):
@@ -281,10 +312,12 @@ def main(argv: list[str] | None = None) -> int:
     assessment, a_problems, changed, diff_problem, _tampered, _fp = check_handover(
         args.assessment, args.diff, assessment, a_problems, changed, diff_problem, needs, args.decide_job,
         args.require_fingerprints)
+    handover = parse_handover(job_outputs(needs, args.decide_job).get(HANDOVER_OUTPUT))
+    answers = shadow.read(args.assessment, handover if _fp else None) if assessment else {}
     text = render(cat, assessment, a_problems, needs, results_dir=args.results, changed=changed,
                   diff_problem=diff_problem, checks=args.check, require=args.require_fingerprints,
                   gate_job=args.gate_job, decide_job=args.decide_job, review_job=args.review_job,
-                  run_url=args.run_url, review_environment=args.review_environment)
+                  run_url=args.run_url, review_environment=args.review_environment, shadow_answers=answers)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
     else:

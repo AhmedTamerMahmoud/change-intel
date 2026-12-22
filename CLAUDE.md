@@ -996,6 +996,10 @@ over 6 public projects (5 more sealed for 22.5): 106 of 2828 commits make Bandit
 22.2 tool contracts (`tool_contracts.py`, not yet used by `decide`): Bandit would skip 47.6% of runs and miss 0 of 106, Semgrep 27.7% and 0 of
 217 (Python-only commits 41.7%; the 30% target is missed because of JavaScript). Tuning data: 22.5 gives the honest number.
 
+**Plan step 22.4, shadow mode (22 Dec, information only, $0):** `ci/shadow.py` says per chosen job whether its tool contract would skip it, in
+`decision.json` and the PR comment, next to what the job really found (a would-skip job's new finding = a miss). What runs and the gate's
+result are unchanged. Bandit only for now; shown on the client demo once an engine image with it is released.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
