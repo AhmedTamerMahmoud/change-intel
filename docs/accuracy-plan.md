@@ -462,6 +462,16 @@ Budget: 21.2's 3 `qa_dev` passes about $0.2, 21.3's model run about $0.5; about 
 
 **Status:** agreed by the team (reported by Ahmed Tamer, 21 Dec). 22.1-22.4 before the 31 Dec demo for Bandit and Semgrep
 only; 22.5 after it.
+**Plan change, 22 Dec** (the deadline moved forward; at Ahmed Tamer's request): 22.5 runs now, before 22.3. The two do not touch each
+other: 22.3 is about the AI's risk rating, 22.5 scores the tool contracts, which use no AI. Fixed before the sealed run:
+- **Frozen:** `policy/contracts/bandit.json` (SHA-256 `894c8e87cd69...`), the Semgrep contract generated from the pinned public rules
+  (`4c71b11c45f9...`, not in the repository because of its licence) and `src/change_intel/tool_contracts.py` (`d618576741158...`).
+- **Once:** the five sealed projects, both tools, 1200 commits each, as `selection.toml` has them. A crash may be resumed; nothing in
+  the frozen files changes after the first result, and a failed tool is not tuned and scored again on these projects.
+- **Decision rule, per tool:** any missed medium or higher finding = not enforced. None = the team may enforce it. Missed low
+  findings are listed for that decision. The bound is reported whatever it is.
+- **Enforcement:** a skip needs a "would skip" answer from a contract; baseline jobs are never skipped; no answer, an error, a
+  timeout or a file that cannot be read runs the job. Off until the team decides on the result, with a catalogue setting to turn it off.
 
 Why. In a live demo a one-letter edit (`/api/` -> `/apis/`) started Bandit. Reproduced on the client demo (v0.3.3 code):
 - With the demo's hand-written catalogue a variable rename, a comment edit and a reformatting already skip Bandit. The path
@@ -492,7 +502,7 @@ review keep their meaning. Every error, an unknown tool or an unreadable file ru
 | 22.2 | **Tool contracts** in the profiles for Bandit and Semgrep, generated from the tool's own rules: scope (language: a condition, no longer a trigger), what a changed line must contain for a rule to fire, and what always runs the job (tool config or version change, suppression comments, custom rules, a file that does not parse). A tool without a contract behaves as today | on `tune`: no medium or higher finding missed, every missed low finding listed; at least 30% fewer runs; unit tests for each always-run condition | 22.1 | Ahmed Tamer |
 | 22.3 | **AI over-rating:** the model states what is refused or allowed before and after, and an area it names adds a job only when it also names a changed line and what that job would find (checked in code; for a contracted tool, against the contract) | security dev reference (step 18) not worse by more than 1 point on any measure, 3 passes; planted access regressions still raised (false-downgrade check); the `/apis/` edit not rated `medium` for authentication | 22.2 | Ahmed Tamer |
 | 22.4 | **Shadow mode:** `decide` still runs what it runs today and shows "would skip, because ..." per job in the PR comment and `decision.json`; a finding of a would-skip job is reported as a miss | shown on the client demo; the gate's result is unchanged | 22.2 | Ahmed Tamer |
-| 22.5 | **Sealed projects once, then enforcement:** frozen contracts; report missed findings per positive and per skip, by tool and severity, with intervals, and runner-minutes saved | no medium or higher finding missed; team decision to enforce; after that, one miss puts the tool back to always-run | 22.1-22.4 | Ahmed Ibrahim (scoring), team |
+| 22.5 | **Sealed projects once, then enforcement:** frozen contracts; report missed findings per positive and per skip, by tool and severity, with intervals, and runner-minutes saved | no medium or higher finding missed; team decision to enforce; after that, one miss puts the tool back to always-run | scoring: 22.1, 22.2; enforcement: also 22.4 (changed 22 Dec, was 22.1-22.4) | Ahmed Ibrahim (scoring), team |
 
 Limits known now: Bandit and Semgrep take 0.2-0.3 minutes, so the gain is mostly credibility; the time is in ZAP and the image
 scan, a later phase that needs its own oracle. CodeQL (whole-program) keeps running as today.
