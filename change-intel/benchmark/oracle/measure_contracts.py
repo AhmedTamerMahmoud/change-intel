@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
               f"{n['missed']} of {n['positives']} (medium+ {n['missed_medium']} of {n['medium']})  95% bound "
               f"{'-' if bound is None else format(bound, '.1%')}")
     if a.json:
-        a.json.write_text(json.dumps({"plan_step": "22.2", "oracle": a.oracle.name, "total": {k: dict(v) for k, v in total.items()},
+        a.json.write_text(json.dumps({"plan_step": "22.5" if "sealed" in a.oracle.name else "22.2", "oracle": a.oracle.name, "total": {k: dict(v) for k, v in total.items()},
                                       "projects": report}, indent=1) + "\n", encoding="utf-8")
     return 0
 
