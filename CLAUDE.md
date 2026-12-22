@@ -193,7 +193,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times (exploratory runs may use 1 pass, marked `1 pass, exploratory`, never for a decision). Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 14 Dec 2026)
+## 6. Status (history, newest at the end; last entry 22 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -990,6 +990,11 @@ changed. Details in the plan's progress log.
 **`holdout4` labels reviewed (15 Dec, a Claude session at the request of GitHub `BRHM1`, $0):** 61 of 62 confirmed; one fix case held only
 the advisory's harmless follow-up commit and is now a decoy labelled `none`. Saved 13.4 runs rescored: default pair 90.8 / 4.5 / 0.678 /
 94.6 / 92.5 -> 93.2 / 4.3 / 0.686 / 96.2 / 95.0 (the 13.4 numbers stay the milestone record). Details in the plan's progress log.
+
+**Plan step 22.1-22.2, job selection by what a tool can find (22 Dec, rules only, $0; details in the plan's progress log):** 22.1 an oracle
+over 6 public projects (5 more sealed for 22.5): 106 of 2828 commits make Bandit report something new (3.7%), 217 of 4215 for Semgrep (5.1%).
+22.2 tool contracts (`tool_contracts.py`, not yet used by `decide`): Bandit would skip 47.6% of runs and miss 0 of 106, Semgrep 27.7% and 0 of
+217 (Python-only commits 41.7%; the 30% target is missed because of JavaScript). Tuning data: 22.5 gives the honest number.
 
 ## 7. Milestones
 
