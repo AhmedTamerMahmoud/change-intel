@@ -34,12 +34,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import load_assessment, safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load  # noqa: E402
-from client_gate import (HANDOVER_OUTPUT, check_handover, evaluate, file_untrusted, job_outputs,  # noqa: E402
-                         parse_handover)
+from client_gate import check_handover, evaluate, file_untrusted, trusted_answers  # noqa: E402
 from client_results import load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
 from render_comment import MAX_CHARS, RISK_ICON, esc, esc_block  # noqa: E402
-import shadow  # noqa: E402
 
 MARKER = "<!-- change-intel:client-pr-comment -->"
 CHECK_KINDS = {"merge.json": "merge", "dependencies.json": "deps"}
@@ -89,14 +87,15 @@ def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
     return out + [""]
 
 
-def render_shadow(cat: ClientCatalogue, d, answers: dict[str, dict], rows: list[tuple] | None, changed) -> list[str]:
+def render_shadow(cat: ClientCatalogue, d, rows: list[tuple] | None, changed) -> list[str]:
     """The "Job selection trial" section (plan step 22.4): for each chosen job with a tool contract, whether it could have
     found something new, and once the job has finished, whether that was right. Information only."""
-    shown = {j: a for j, a in answers.items() if j in d.run and j in cat.optional}
+    shown = {j: a for j, a in d.shadow.items() if j in d.run}
     if not shown:
         return []
-    out = ["### Job selection trial", "", "Could this change make the job report something new? Nothing is skipped because of "
-           "this answer yet, and the gate does not use it.", "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
+    note = "A job that could not is skipped (table above)." if cat.contracts == "skip" else \
+        "Nothing is skipped because of this answer yet, and the gate does not use it."
+    out = ["### Job selection trial", "", "Could this change make the job report something new? " + note, "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
     by_id = {r[0]: r for r in rows or []}
     for jid, a in shown.items():
         row, job = by_id.get(jid), cat.jobs[jid]
@@ -175,7 +174,7 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
            diff_problem: str = "", checks: list[str] | tuple = (), require: bool = False, gate_job: str = "gate",
            decide_job: str = "decide", review_job: str = "human-review", run_url: str = "",
            review_environment: str = "security-review", shadow_answers: dict[str, dict] | None = None) -> str:
-    d = decide(cat, assessment, a_problems)
+    d = decide(cat, assessment, a_problems, None, shadow_answers)
     a = assessment if isinstance(assessment, dict) else {}
     icon = RISK_ICON.get(d.risk, "⚪")
     gate_state = job_state(needs, gate_job)
@@ -247,7 +246,9 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
                       else f"{esc(why, 200) if why else ('baseline' if jid in d.baseline else '—')} |"))
     if not advisory:
         for jid in [j for j in cat.jobs if j not in d.run]:
-            out.append(f"| {code(cat.jobs[jid].job)} | optional | skipped: not chosen for this change |")
+            why = f"skipped: could not find anything new ({esc(d.skipped[jid], 200)})" if jid in d.skipped else \
+                "skipped: not chosen for this change"
+            out.append(f"| {code(cat.jobs[jid].job)} | optional | {why} |")
     out.append("")
 
     for item in checks:
@@ -260,7 +261,7 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
     if final and results_dir is not None:
         problems, rows = evaluate(cat, assessment, a_problems, results_dir, needs, changed=changed,
                                   decide_job=decide_job, review_job=review_job, require_fingerprints=require,
-                                  checks=list(checks))
+                                  checks=list(checks), answers=shadow_answers)
         out += ["### Gate", "", "| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
         for _jid, job, kind, status, _f, ok, shown in rows:
             out.append(f"| {code(job)} | {esc(kind, 30)} | {esc(status, 40)} | {esc(shown, 40)} | "
@@ -270,7 +271,7 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
             out += [f"Every finding counts: the changed lines are unknown ({esc(diff_problem, 200)}).", ""]
         out += [f"- ❌ {esc(p, 300)}" for p in problems[:20]] or ["- ✅ all required checks passed"]
         out.append("")
-    out[trial:trial] = render_shadow(cat, d, shadow_answers or {}, rows, changed)
+    out[trial:trial] = render_shadow(cat, d, rows, changed)
 
     foot = "<sub>change-intel decides and explains; the gate re-checks everything itself. Baseline jobs always run."
     if run_url and re.fullmatch(r"https://[A-Za-z0-9._/-]+", run_url):
@@ -312,8 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     assessment, a_problems, changed, diff_problem, _tampered, _fp = check_handover(
         args.assessment, args.diff, assessment, a_problems, changed, diff_problem, needs, args.decide_job,
         args.require_fingerprints)
-    handover = parse_handover(job_outputs(needs, args.decide_job).get(HANDOVER_OUTPUT))
-    answers = shadow.read(args.assessment, handover if _fp else None) if assessment else {}
+    answers = trusted_answers(args.assessment, needs, args.decide_job) if assessment else {}
     text = render(cat, assessment, a_problems, needs, results_dir=args.results, changed=changed,
                   diff_problem=diff_problem, checks=args.check, require=args.require_fingerprints,
                   gate_job=args.gate_job, decide_job=args.decide_job, review_job=args.review_job,

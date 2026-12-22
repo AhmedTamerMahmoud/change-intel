@@ -20,7 +20,10 @@ every job runs and `would_run` only reports the choice. The gate (ci/client_gate
 and never trusts these outputs; a full scan of the default branch (ci/client_nightly.py) runs every job each night.
 
 **Shadow mode (step 22.4):** when ci/shadow.py left a `shadow.json` next to the assessment, decision.json and the summary
-also say which chosen jobs could not have found anything new. It never changes `run`, `review` or `risk`.
+also say which chosen jobs could not have found anything new. By default it never changes `run`; it never changes `review` or
+`risk`. With `settings.contracts = "skip"` (step 22.5, off unless the client's catalogue says so) such a job is left out of `run`,
+but only an optional job that counts new findings only: old findings would still fail a job that counts them all. The gate
+re-derives the same skips from the fingerprinted shadow.json, so a missing or replaced file makes it expect the job.
 
 Exit 0 when the decision is sound, 1 when the catalogue or the assessment has problems (the outputs are still
 written, failing safe: every job runs and review is required; the gate then fails because decide failed).
@@ -55,7 +58,8 @@ class Decision:
     problems: list[str] = field(default_factory=list)
     would_run: dict[str, str] = field(default_factory=dict)   # selection rule's choice: job id -> reason
     schema: int = 1
-    shadow: dict[str, dict] = field(default_factory=dict)     # ci/shadow.py's answers for chosen jobs (information only)
+    shadow: dict[str, dict] = field(default_factory=dict)     # ci/shadow.py's answers for the jobs the rule chose
+    skipped: dict[str, str] = field(default_factory=dict)     # chosen, but left out by settings.contracts = "skip": why
 
 
 ENGINE_PICKS = ("model:", "safety net:")    # tests.added entries the model or a guard net chose, not a rule match
@@ -115,11 +119,11 @@ def selectable(cat: ClientCatalogue, sif: dict[str, set[str]]) -> set[str]:
 
 
 def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: list[str],
-           mode: str | None = None) -> Decision:
+           mode: str | None = None, answers: dict[str, dict] | None = None) -> Decision:
     """The jobs to run (plan step 14): enforce mode (the catalogue's default) runs the baseline and the chosen jobs,
     advisory mode every job. Every job runs on any problem. `mode` overrides the catalogue (the GitLab adapter passes
     "advisory"). Review is required when the assessment asks for it, when its risk is at or above the client's
-    review_risk, or when anything is wrong (fail safe)."""
+    review_risk, or when anything is wrong (fail safe). `answers`: ci/shadow.py's, from a file the caller trusts."""
     mode = mode if mode in MODES else (cat.selection if cat.selection in MODES else "advisory")
     problems = [f"catalogue: {e}" for e in cat.errors] + [f"assessment: {p}" for p in assessment_problems]
     a = assessment if isinstance(assessment, dict) else {}
@@ -147,8 +151,16 @@ def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: l
         for j in cat.optional:
             if j not in would and j not in selectable(cat, sif):
                 would[j] = "always: no categories, triggers or profile to choose it by"
+    asked = {j: s for j, s in (answers or {}).items() if j in would and j in cat.optional}
+    skipped: dict[str, str] = {}
+    if cat.contracts == "skip" and mode == "enforce" and a and not problems:
+        for j, s in asked.items():
+            if s.get("would") == "skip" and cat.counts_new_only(cat.jobs[j]):
+                skipped[j] = "; ".join(s["reasons"])
+                del would[j]
     run = every if mode == "advisory" else [j for j in every if j in would]
-    return Decision(mode, run, list(cat.baseline), risk, bool(reasons), reasons, problems, would)
+    return Decision(mode, run, list(cat.baseline), risk, bool(reasons), reasons, problems, would, shadow=asked,
+                    skipped=skipped)
 
 
 def render(d: Decision, cat: ClientCatalogue) -> str:
@@ -164,13 +176,16 @@ def render(d: Decision, cat: ClientCatalogue) -> str:
         if advisory:
             cell = "yes: " + why if why else "no (runs anyway: advisory mode)"
         else:
-            cell = "yes: " + why if jid in d.run else "skipped: not chosen for this change"
+            cell = "yes: " + why if jid in d.run else \
+                f"skipped: could not find anything new ({esc(d.skipped[jid], 200)})" if jid in d.skipped else \
+                "skipped: not chosen for this change"
         lines.append(f"| `{cat.jobs[jid].job}` | {'baseline' if jid in d.baseline else 'optional'} | {cell} |")
     lines.append("")
     lines += [f"- review: {r}" for r in d.review_reasons]
     lines += [f"- ❌ {p}" for p in d.problems]
     if d.shadow:
-        lines += ["", "Trial (nothing is skipped because of it): could this change make the job report something new?", ""]
+        lines += ["", ("" if cat.contracts == "skip" else "Trial (nothing is skipped because of it): ")
+                  + "Could this change make the job report something new?", ""]
         for jid, s in d.shadow.items():
             lines.append(f"- `{cat.jobs[jid].job}`: would {s['would']}, because {esc('; '.join(s['reasons']), 300)}")
     return "\n".join(lines) + "\n"
@@ -190,8 +205,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cat = load(args.catalogue)
     assessment, a_problems = load_assessment(args.assessment)
-    d = decide(cat, assessment, a_problems, "advisory" if args.advisory else None)
-    d.shadow = {j: s for j, s in shadow.read(args.assessment).items() if j in d.run and j in cat.optional}
+    d = decide(cat, assessment, a_problems, "advisory" if args.advisory else None, shadow.read(args.assessment))
     text = render(d, cat)
     print(text)
     if args.out:

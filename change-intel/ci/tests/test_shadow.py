@@ -30,6 +30,9 @@ format = "exit"
 [jobs.bandit]
 profile = "bandit"
 results = "bandit.sarif"
+triggers = []
+min_risk = "none"
+categories = ["authentication", "authorization", "input_handling", "crypto_secrets"]
 [jobs.osv]
 profile = "osv-scanner"
 results = "osv.sarif"
@@ -130,9 +133,7 @@ def write(tmp_path: Path, would: str, findings: int = 0) -> tuple[Path, dict, di
 
 def comment(tmp_path, d, needs) -> str:
     c = tmp_path / "catalogue.toml"
-    c.write_text(CATALOGUE.replace('results = "bandit.sarif"', 'results = "bandit.sarif"\ntriggers = []\nmin_risk = "none"\n'
-                                   'categories = ["authentication", "authorization", "input_handling", "crypto_secrets"]'),
-                 encoding="utf-8")
+    c.write_text(CATALOGUE, encoding="utf-8")
     out = tmp_path / "comment.md"
     assert client_comment.main(["--catalogue", str(c), "--assessment", str(d / "assessment.json"), "--needs-json",
                                 json.dumps(needs), "--results", str(tmp_path), "--diff", str(d / "changes.diff"),
@@ -184,7 +185,72 @@ def test_the_decision_and_the_gate_are_the_same_with_and_without_the_trial(tmp_p
     assert with_trial[:3] == without[:3]
     chosen = with_trial[3].pop("shadow")
     assert without[3].pop("shadow") == {} and with_trial[3] == without[3]
-    assert set(chosen) <= set(with_trial[3]["run"])
+    assert set(chosen) == {"bandit"} and "bandit" in with_trial[3]["run"]
+
+
+SKIP = CATALOGUE.replace('findings = "new"\n', 'findings = "new"\ncontracts = "skip"\n', 1)
+
+
+def both(tmp_path, d, needs, catalogue: str) -> tuple[dict, int]:
+    c, out = tmp_path / "catalogue.toml", tmp_path / "decision.json"
+    c.write_text(catalogue, encoding="utf-8")
+    decide.main(["--catalogue", str(c), "--assessment", str(d / "assessment.json"), "--out", str(out)])
+    gate = client_gate.main(["--catalogue", str(c), "--assessment", str(d / "assessment.json"), "--results", str(tmp_path),
+                             "--diff", str(d / "changes.diff"), "--require-fingerprints", "--needs-json", json.dumps(needs)])
+    return json.loads(out.read_text(encoding="utf-8")), gate
+
+
+def test_contracts_skip_leaves_the_job_out_and_the_gate_accepts_it(tmp_path):
+    d, needs, _ = write(tmp_path, "skip")
+    needs["bandit"] = {"result": "skipped"}
+    dec, gate = both(tmp_path, d, needs, SKIP)
+    assert "bandit" not in dec["run"] and "tests" in dec["run"] and dec["skipped"]["bandit"] and gate == 0
+    assert both(tmp_path, d, needs, CATALOGUE)[1] == 1              # the default: the gate still wants the job
+
+
+@pytest.mark.parametrize("damage", ["replaced", "missing", "no fingerprint", "decide says run"])
+def test_a_skip_the_gate_cannot_confirm_fails(tmp_path, damage):
+    d, needs, _ = write(tmp_path, "run" if damage in ("replaced", "decide says run") else "skip")
+    needs["bandit"] = {"result": "skipped"}
+    s = d / "shadow.json"
+    if damage == "replaced":
+        s.write_text(s.read_text(encoding="utf-8").replace('"run"', '"skip"'), encoding="utf-8")
+    elif damage == "missing":
+        s.unlink()
+    elif damage == "no fingerprint":
+        o = needs["decide"]["outputs"]
+        o["handover"] = " ".join(t for t in o["handover"].split() if not t.startswith("shadow.json"))
+    assert both(tmp_path, d, needs, SKIP)[1] == 1
+
+
+@pytest.mark.parametrize("change", [
+    ('baseline = ["tests"]', 'baseline = ["tests", "bandit"]'),                       # never a baseline job
+    ('findings = "new"\n', 'findings = "all"\n'),                                     # old findings count too
+    ('contracts = "skip"', 'contracts = "skip"\nselection = "advisory"')])           # every job runs
+def test_what_contracts_may_never_skip(tmp_path, change):
+    d, needs, _ = write(tmp_path, "skip")
+    dec, _gate = both(tmp_path, d, needs, SKIP.replace(*change, 1))
+    assert "bandit" in dec["run"] and not dec["skipped"]
+
+
+def test_problems_run_every_job_whatever_the_contract_says(tmp_path):
+    d, needs, _ = write(tmp_path, "skip")
+    (d / "assessment.json").write_text("{", encoding="utf-8")
+    dec, gate = both(tmp_path, d, needs, SKIP)
+    assert set(dec["run"]) == {"tests", "bandit", "osv"} and not dec["skipped"] and gate == 1
+
+
+def test_an_unknown_contracts_setting_is_an_error():
+    c = client_catalogue.parse(tomllib.loads(SKIP.replace('"skip"', '"always"')))
+    assert c.contracts == "show" and any("contracts" in e for e in c.errors)
+
+
+def test_the_comment_names_the_skipped_job(tmp_path):
+    d, needs, a = write(tmp_path, "skip")
+    needs["bandit"] = {"result": "skipped"}
+    c = client_catalogue.parse(tomllib.loads(SKIP))
+    text = client_comment.render(c, a, [], needs, shadow_answers=shadow.read(d / "assessment.json"))
+    assert "could not find anything new" in text and "@team" not in text
 
 
 def test_the_example_workflow_runs_the_trial_before_decide_and_cannot_fail_on_it():
