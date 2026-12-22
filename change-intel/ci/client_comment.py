@@ -93,7 +93,7 @@ def render_shadow(cat: ClientCatalogue, d, rows: list[tuple] | None, changed) ->
     shown = {j: a for j, a in d.shadow.items() if j in d.run}
     if not shown:
         return []
-    note = "A job that could not is skipped (table above)." if cat.contracts == "skip" else \
+    note = "A job that could not is not chosen (table above)." if cat.contracts == "choose" else \
         "Nothing is skipped because of this answer yet, and the gate does not use it."
     out = ["### Job selection trial", "", "Could this change make the job report something new? " + note, "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
     by_id = {r[0]: r for r in rows or []}
@@ -246,7 +246,7 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
                       else f"{esc(why, 200) if why else ('baseline' if jid in d.baseline else '—')} |"))
     if not advisory:
         for jid in [j for j in cat.jobs if j not in d.run]:
-            why = f"skipped: could not find anything new ({esc(d.skipped[jid], 200)})" if jid in d.skipped else \
+            why = f"not chosen: this change cannot make it report anything new ({esc(d.skipped[jid], 200)})" if jid in d.skipped else \
                 "skipped: not chosen for this change"
             out.append(f"| {code(cat.jobs[jid].job)} | optional | {why} |")
     out.append("")

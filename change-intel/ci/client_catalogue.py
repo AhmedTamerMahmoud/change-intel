@@ -17,8 +17,8 @@ always read from the base branch, never from the pull request):
                                                  # (plan step 17.4)
     selection        = "enforce"                 # "enforce" (default since v0.3.1, plan step 14.4): only the chosen
                                                  # jobs run; "advisory": every job runs, the choice is only reported
-    contracts        = "show"                    # "show" (default): only report which chosen jobs could not find anything
-                                                 # new (ci/shadow.py); "skip": also skip them (plan step 22.5). For jobs
+    contracts        = "show"                    # "show" (default): only report which jobs could find something new in
+                                                 # this change (ci/shadow.py); "choose": choose by it (plan step 22.5). For jobs
                                                  # with findings = "new" whose tool runs its own rules, no custom ones
 
     [jobs.snyk]
@@ -60,7 +60,7 @@ FORMATS = ("sarif", "junit", "exit")
 FINDINGS = ("all", "new")
 PENTEST = ("advise", "require_signoff")
 SELECTION = ("enforce", "advisory")
-CONTRACTS = ("show", "skip")
+CONTRACTS = ("show", "choose")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 JOB_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")     # a GitHub Actions job id
 RESULT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")         # one file name, no folders
