@@ -19,6 +19,9 @@ job with no categories, triggers or profile (nothing the rule could choose it by
 every job runs and `would_run` only reports the choice. The gate (ci/client_gate.py) re-derives this decision itself
 and never trusts these outputs; a full scan of the default branch (ci/client_nightly.py) runs every job each night.
 
+**Shadow mode (step 22.4):** when ci/shadow.py left a `shadow.json` next to the assessment, decision.json and the summary
+also say which chosen jobs could not have found anything new. It never changes `run`, `review` or `risk`.
+
 Exit 0 when the decision is sound, 1 when the catalogue or the assessment has problems (the outputs are still
 written, failing safe: every job runs and review is required; the gate then fails because decide failed).
 """
@@ -35,6 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import (category_names, effective_risk, load_assessment, risk_rank, safe_console,  # noqa: E402
                        unconfirmed_names, write_github_output)
 from client_catalogue import ClientCatalogue, load  # noqa: E402
+from render_comment import esc  # noqa: E402
+import shadow  # noqa: E402
 
 MODES = ("enforce", "advisory")
 
@@ -50,6 +55,7 @@ class Decision:
     problems: list[str] = field(default_factory=list)
     would_run: dict[str, str] = field(default_factory=dict)   # selection rule's choice: job id -> reason
     schema: int = 1
+    shadow: dict[str, dict] = field(default_factory=dict)     # ci/shadow.py's answers for chosen jobs (information only)
 
 
 ENGINE_PICKS = ("model:", "safety net:")    # tests.added entries the model or a guard net chose, not a rule match
@@ -163,6 +169,10 @@ def render(d: Decision, cat: ClientCatalogue) -> str:
     lines.append("")
     lines += [f"- review: {r}" for r in d.review_reasons]
     lines += [f"- ❌ {p}" for p in d.problems]
+    if d.shadow:
+        lines += ["", "Trial (nothing is skipped because of it): could this change make the job report something new?", ""]
+        for jid, s in d.shadow.items():
+            lines.append(f"- `{cat.jobs[jid].job}`: would {s['would']}, because {esc('; '.join(s['reasons']), 300)}")
     return "\n".join(lines) + "\n"
 
 
@@ -181,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     cat = load(args.catalogue)
     assessment, a_problems = load_assessment(args.assessment)
     d = decide(cat, assessment, a_problems, "advisory" if args.advisory else None)
+    d.shadow = {j: s for j, s in shadow.read(args.assessment).items() if j in d.run and j in cat.optional}
     text = render(d, cat)
     print(text)
     if args.out:

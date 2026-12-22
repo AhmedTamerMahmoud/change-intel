@@ -23,9 +23,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .config import POLICY_FILE
-
-CONTRACTS_DIR = POLICY_FILE.parent / "contracts"
+CONTRACTS_DIR = Path(__file__).resolve().parents[2] / "policy" / "contracts"     # no engine import: ci/shadow.py loads this file alone
 JS_EXT = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 SUPPRESS = re.compile(r"nosec|nosem(?:grep)?\b|\bnoqa\b|semgrep-disable", re.I)
 CONFIG_FILES = {
