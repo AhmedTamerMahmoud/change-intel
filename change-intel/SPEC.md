@@ -102,6 +102,11 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
             "files": {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": []}}
 }
 ```
+**Proven no-effect changes (plan step 22.3, `effect.py`):** with a repository, when every changed file is a modified Python file
+whose old and new code are the same apart from the form of a refusal (a 401 / 403 or a login redirect), the model's own claim is
+withdrawn before the guard: risk at most `low`, no model area or suggested test. Decided in code, never by a model; the floor and
+everything the rules found stay. The withdrawn verdict is in the meta file (`withdrawn_verdict`).
+
 `change_type` (optional, added 15 Nov): what the model says the change does to security:
 `weakens_control | security_fix | security_neutral | not_security`. Present only when the model answered.
 `weakens_control` and `security_fix` set `risk_level` to at least `medium` (a security fix must be reviewed
