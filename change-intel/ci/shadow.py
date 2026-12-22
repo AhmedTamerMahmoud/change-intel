@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import multiprocessing
 import subprocess
@@ -24,7 +25,6 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "src"))
 from ci_common import safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load  # noqa: E402
 
@@ -32,6 +32,18 @@ NAME = "shadow.json"
 MAX_FILES = 1000
 MAX_BYTES = 1_000_000          # one side of one file
 UNREADABLE = "\0"              # tool_contracts: "this file cannot be read", so the tool runs
+
+
+def contracts_module():
+    """tool_contracts.py loaded by itself: importing the engine package would need its dependencies (httpx, ...)."""
+    name = "change_intel_tool_contracts"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().parents[1] / "src" / "change_intel" / "tool_contracts.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module              # dataclasses look their module up there
+        spec.loader.exec_module(module)
+    return sys.modules[name]
 
 
 def git(repo: str, *args: str, data: bytes | None = None) -> bytes:
@@ -72,7 +84,7 @@ def changed_files(repo: str, base: str, head: str) -> list[tuple[str, str | None
 
 
 def _ask(conn, tool: str, folder: str | None, files: list) -> None:
-    from change_intel import tool_contracts
+    tool_contracts = contracts_module()
     a = tool_contracts.could_report(tool_contracts.load(tool, Path(folder) if folder else None), files)
     conn.send(("run" if a.run else "skip", a.reasons))
 
@@ -95,7 +107,7 @@ def ask(tool: str, folder: str | None, files: list, limit: float) -> tuple[str, 
 
 
 def shadow(cat: ClientCatalogue, repo: str, base: str, head: str, limit: float = 30, folder: str | None = None) -> dict:
-    from change_intel import tool_contracts
+    tool_contracts = contracts_module()
     jobs, files, problem = {}, None, ""
     for jid in cat.optional:                                      # the baseline always runs: nothing to ask
         tool = cat.jobs[jid].profile
