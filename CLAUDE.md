@@ -1008,7 +1008,8 @@ login holes stay `high` 15/15. Narrow: 24 of 2828 real commits; the dev false-al
 
 **Plan step 22.5, tool contracts scored once on 5 sealed projects (22 Dec, $0):** Bandit missed 0 of 157 new findings and was not needed on 41.7% of 2363
 commits; Semgrep 0 of 263 and 23.6% of 3864 (below the 30% target). Both pass the plan's decision rule. `settings.contracts = "choose"` lets
-`decide` choose a job only when the change could make its tool report something new; the default stays `"show"` until the team decides.
+`decide` choose a job only when the change could make its tool report something new. Team decision (27 Dec, reported by Ahmed Tamer): use it,
+starting with Bandit on the client demo after the next release (v0.3.4 does not have it); the default stays `"show"`. The 22.3 method is accepted.
 
 ## 7. Milestones
 
