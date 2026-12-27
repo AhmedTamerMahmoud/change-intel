@@ -25,6 +25,7 @@ schema = 1
 [settings]
 baseline = ["tests"]
 findings = "new"
+contracts = "show"
 [jobs.tests]
 format = "exit"
 [jobs.bandit]
@@ -188,7 +189,8 @@ def test_the_decision_and_the_gate_are_the_same_with_and_without_the_trial(tmp_p
     assert set(chosen) == {"bandit"} and "bandit" in with_trial[3]["run"]
 
 
-SKIP = CATALOGUE.replace('findings = "new"\n', 'findings = "new"\ncontracts = "choose"\n', 1)
+SKIP = CATALOGUE.replace('"show"', '"choose"', 1)
+DEFAULT = CATALOGUE.replace('contracts = "show"\n', "", 1)
 
 
 def both(tmp_path, d, needs, catalogue: str) -> tuple[dict, int]:
@@ -200,12 +202,13 @@ def both(tmp_path, d, needs, catalogue: str) -> tuple[dict, int]:
     return json.loads(out.read_text(encoding="utf-8")), gate
 
 
-def test_contracts_choose_leaves_the_job_out_and_the_gate_accepts_it(tmp_path):
+@pytest.mark.parametrize("catalogue", [SKIP, DEFAULT])
+def test_contracts_choose_leaves_the_job_out_and_the_gate_accepts_it(tmp_path, catalogue):
     d, needs, _ = write(tmp_path, "skip")
     needs["bandit"] = {"result": "skipped"}
-    dec, gate = both(tmp_path, d, needs, SKIP)
+    dec, gate = both(tmp_path, d, needs, catalogue)
     assert "bandit" not in dec["run"] and "tests" in dec["run"] and dec["skipped"]["bandit"] and gate == 0
-    assert both(tmp_path, d, needs, CATALOGUE)[1] == 1              # the default: the gate still wants the job
+    assert both(tmp_path, d, needs, CATALOGUE)[1] == 1              # "show": the gate still wants the job
 
 
 @pytest.mark.parametrize("damage", ["replaced", "missing", "no fingerprint", "decide says run"])
@@ -263,7 +266,7 @@ def test_the_example_workflow_runs_the_trial_before_decide_and_cannot_fail_on_it
     wf = yaml.safe_load((CI_DIR / "github" / "client-pipeline-example.yml").read_text(encoding="utf-8"))
     steps = wf["jobs"]["decide"]["steps"]
     names = [s.get("name", "") for s in steps]
-    i = next(k for k, n in enumerate(names) if n.startswith("Job selection trial"))
+    i = next(k for k, n in enumerate(names) if n.startswith("What each job could find"))
     assert names[i + 1] == "Decide" and steps[i]["continue-on-error"] is True
     assert "OPENROUTER" not in json.dumps(steps[i]) and "--network none" in steps[i]["run"]
     assert "shadow.json" in next(s for s in steps if s.get("id") == "fingerprint")["run"]

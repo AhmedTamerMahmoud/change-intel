@@ -20,8 +20,7 @@ every job runs and `would_run` only reports the choice. The gate (ci/client_gate
 and never trusts these outputs; a full scan of the default branch (ci/client_nightly.py) runs every job each night.
 
 **Shadow mode (step 22.4):** when ci/shadow.py left a `shadow.json` next to the assessment, decision.json and the summary
-also say which chosen jobs could not have found anything new. By default it never changes `run`; it never changes `review` or
-`risk`. With `settings.contracts = "choose"` (step 22.5, off unless the client's catalogue says so) such a job is not chosen,
+also say which chosen jobs could not have found anything new. It never changes `review` or `risk`. With `settings.contracts = "choose"` (step 22.5, the default; `"show"` turns it off) such a job is not chosen,
 but only an optional job that counts new findings only: old findings would still fail a job that counts them all. The gate
 re-derives the same skips from the fingerprinted shadow.json, so a missing or replaced file makes it expect the job.
 
@@ -186,7 +185,7 @@ def render(d: Decision, cat: ClientCatalogue) -> str:
     lines += [f"- review: {r}" for r in d.review_reasons]
     lines += [f"- ❌ {p}" for p in d.problems]
     if d.shadow:
-        lines += ["", ("" if cat.contracts == "choose" else "Trial (nothing is skipped because of it): ")
+        lines += ["", ("" if cat.contracts == "choose" and not advisory else "Trial (nothing is skipped because of it): ")
                   + "Could this change make the job report something new?", ""]
         for jid, s in d.shadow.items():
             lines.append(f"- `{cat.jobs[jid].job}`: would {s['would']}, because {esc('; '.join(s['reasons']), 300)}")

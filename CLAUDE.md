@@ -1007,9 +1007,9 @@ form of a refusal, which withdraws the model's own claim (never the rules' floor
 login holes stay `high` 15/15. Narrow: 24 of 2828 real commits; the dev false-alarm rate (6.9%) is unchanged.
 
 **Plan step 22.5, tool contracts scored once on 5 sealed projects (22 Dec, $0):** Bandit missed 0 of 157 new findings and was not needed on 41.7% of 2363
-commits; Semgrep 0 of 263 and 23.6% of 3864 (below the 30% target). Both pass the plan's decision rule. `settings.contracts = "choose"` lets
-`decide` choose a job only when the change could make its tool report something new. Team decision (27 Dec, reported by Ahmed Tamer): use it,
-starting with Bandit on the client demo after the next release (v0.3.4 does not have it); the default stays `"show"`. The 22.3 method is accepted.
+commits; Semgrep 0 of 263 and 23.6% of 3864 (below the 30% target). Both pass the plan's decision rule. `decide` now
+chooses a job only when the change could make its tool report something new (team decision 27 Dec, reported by Ahmed Tamer; on by default at Ahmed
+Tamer's request, `settings.contracts = "show"` turns it off; Bandit only so far). First release after v0.3.4. The 22.3 method is accepted.
 
 ## 7. Milestones
 

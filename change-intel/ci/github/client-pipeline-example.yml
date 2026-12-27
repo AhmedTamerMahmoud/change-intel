@@ -115,14 +115,15 @@ jobs:
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
             "$CHANGE_INTEL_IMAGE" assess --repo . --base "$BASE" --head HEAD --model "$model" "${config[@]}" \
             --out "$RUNNER_TEMP/ci/assessment.json" --summary "$RUNNER_TEMP/ci/summary.md"
-      # Trial (accuracy-plan step 22.4): which chosen jobs could not have found anything new? Shown in the summary and the
-      # comment, never used to skip a job, and the gate does not read it. Needs an engine image with ci/shadow.py.
-      - name: Job selection trial (information only)
+      # Accuracy-plan steps 22.4 / 22.5: could this change make each job report something new? Decide chooses by the answer
+      # (settings.contracts in the catalogue, "show" turns that off); without an answer the job is chosen as before.
+      # Needs an engine image with ci/shadow.py.
+      - name: What each job could find in this change
         continue-on-error: true
         run: |
           set -euo pipefail
           if ! docker run --rm --entrypoint test "$CHANGE_INTEL_IMAGE" -f /opt/change-intel/ci/shadow.py; then
-            echo "::notice::the engine image has no ci/shadow.py (older release): no job selection trial"
+            echo "::notice::the engine image has no ci/shadow.py (older release): jobs are chosen without asking what they could find"
             exit 0
           fi
           docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \

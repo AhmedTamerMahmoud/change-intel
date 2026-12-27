@@ -88,14 +88,15 @@ def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
 
 
 def render_shadow(cat: ClientCatalogue, d, rows: list[tuple] | None, changed) -> list[str]:
-    """The "Job selection trial" section (plan step 22.4): for each chosen job with a tool contract, whether it could have
-    found something new, and once the job has finished, whether that was right. Information only."""
+    """Plan steps 22.4 / 22.5: for each job that runs and has a tool contract, whether it could find something new, and once
+    it has finished, whether that was right. Titled a trial when the answer is information only."""
     shown = {j: a for j, a in d.shadow.items() if j in d.run}
     if not shown:
         return []
-    note = "A job that could not is not chosen (table above)." if cat.contracts == "choose" else \
+    used = cat.contracts == "choose" and d.mode == "enforce"
+    note = "An optional job that could not, and that counts only new findings, is not chosen (table above)." if used else \
         "Nothing is skipped because of this answer yet, and the gate does not use it."
-    out = ["### Job selection trial", "", "Could this change make the job report something new? " + note, "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
+    out = ["### What the chosen jobs could find" if used else "### Job selection trial", "", "Could this change make the job report something new? " + note, "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
     by_id = {r[0]: r for r in rows or []}
     for jid, a in shown.items():
         row, job = by_id.get(jid), cat.jobs[jid]
