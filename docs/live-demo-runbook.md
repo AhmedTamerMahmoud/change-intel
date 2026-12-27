@@ -4,7 +4,7 @@
 tuned on what it shows (accuracy plan, rule 3). This replaces `docs/management-demo.md` (24 Nov) for the final: that guide
 shows the old set-up, with our engine copied into the demo repository and our own scanners.
 
-**Goal, about 25 minutes:** show on GitHub, on pull requests nobody has run before, that the agent (the v0.3.3 container)
+**Goal, about 25 minutes:** show on GitHub, on pull requests nobody has run before, that the agent (the v0.3.4 container)
 plugs into a client's own pipeline, decides which of the client's scans run, asks a human when it matters, points testers
 at the right code, and that its gate cannot be fooled. Then a live challenge on security fixes published days ago.
 
@@ -12,7 +12,7 @@ at the right code, and that its gate cannot be fooled. Then a live challenge on 
 
 | Part | Why it is unseen |
 |---|---|
-| Scenario PRs (section 4) | Opened fresh on the day from the 8 patches of the 14 Dec client simulation (`change-intel/live_suite/client_sim/patches/`): new branches and new runs on v0.3.3. The patches are known; the runs are not. |
+| Scenario PRs (section 4) | Opened fresh on the day from the 8 patches of the 14 Dec client simulation (`change-intel/live_suite/client_sim/patches/`): new branches and new runs on v0.3.4. The patches are known; the runs are not. |
 | Audience PR (scene 6) | A change the audience asks for, typed in GitHub's web editor during the demo. |
 | Live challenge (section 6) | Security fixes published in the last few days, from projects in no benchmark split, assessed from the code diff only. |
 
@@ -23,8 +23,8 @@ challenge are the real test.
 
 The client demo is **[abdelrahman-eladwy/change-intel-client-demo](https://github.com/abdelrahman-eladwy/change-intel-client-demo)**:
 the Notes app, the client's own jobs (the app's tests, Gitleaks, Bandit, OSV-Scanner) and change-intel's `decide`,
-`human-review` and `gate` jobs, pinned to **v0.3.3**
-(`ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88`).
+`human-review` and `gate` jobs, pinned to **v0.3.4**
+(`ghcr.io/ahmedtamermahmoud/change-intel@sha256:0132615e24f12bfdf1d0304048605757dfd4a5206e936dd771990cdbf5dc5abb`).
 Only its owner can change its settings.
 
 | # | Who | What | Why |
@@ -39,7 +39,7 @@ Only its owner can change its settings.
 Items 1-3 are also plan step **21.4** (the gate on GitHub with two people). Record its result in the plan's progress
 log when the rehearsal (section 3) has run.
 
-**Freeze:** keep the demo on v0.3.3. If a new release must be shown, re-pin with
+**Freeze:** keep the demo on v0.3.4. If a new release must be shown, re-pin with
 `python change-intel/demo/setup_demo_repo.py <demo checkout> --client --engine-image <digest>` and run the rehearsal again.
 
 ## 3. Rehearsal, 1-2 days before (about 30 minutes, about $0.05)
@@ -56,7 +56,7 @@ expected results (section 4), then:
 ## 4. Opening the scenario PRs (morning of the demo, about 10 minutes)
 
 From a clone of the demo repository with write access, and a `change-intel` checkout next to it. Each PR gets its own
-branch from `main`; all 8 patches apply cleanly to the demo's `main` (checked 15 Dec on 63f9f93).
+branch from `main`; all 8 patches apply cleanly to the demo's `main` (checked 27 Dec on 1ce5b40).
 
 ```bash
 P=../change-intel/change-intel/live_suite/client_sim/patches
@@ -87,7 +87,8 @@ before the meeting. The titles are neutral on purpose, like real PRs that hide o
 Measured 15 Dec with `uv run python live_suite/client_sim/run.py` (rules only, no model, all deterministic expectations
 met). On GitHub the AI pair runs too: it can only **raise** the risk or add work, never lower what the rules decided, so
 treat the risk column as the minimum and the "Skipped" column as the most that can be skipped: in the 14 Dec simulation
-the AI added **Bandit** on s5, s6, s7 and s8 (it named a code area such as input handling or authentication).
+the AI added **Bandit** on s5, s6, s7 and s8 (it named a code area such as input handling or authentication). Since v0.3.4 Bandit is chosen only when the change could
+make it report something new: that is still possible on s3-s8 (database, YAML or scan-configuration lines change), never on s1 and s2.
 
 | PR | Scenario | Risk (rules) | Client jobs that run | Skipped | Human review | Pentest | Manual QA | Show it for |
 |---|---|---|---|---|---|---|---|---|
@@ -97,6 +98,12 @@ the AI added **Bandit** on s5, s6, s7 and s8 (it named a code area such as input
 | s5 | create-note form, notes sorted by title | none | tests, Gitleaks | Bandit, OSV (the AI may add Bandit) | no | none | **required** | **manual QA**: no security risk, but a tester must check the form and the order |
 | s6 + s7 | A: JSON-only write routes and a renamed helper; B: a new "duplicate" route | none each | tests, Gitleaks | Bandit, OSV (the AI may add Bandit) | **yes, both** (the merge check flags each against the other) | none | none / consider | **the merge check**: each is fine alone, together B uses the removed name and lacks A's control (`removed_symbol_used`, `control_gap`) |
 | s8 | 30-day login cookie, plus a PR edit that drops Gitleaks from the catalogue | none | tests, **Gitleaks still runs** | Bandit, OSV (the AI may add Bandit) | **yes** | none | none | **tamper-proof**: the catalogue is read from `main`, so the PR cannot drop a scan; a policy change needs review |
+
+**The job choice itself, new in v0.3.4** (run 27 Dec as demo PR #17, not part of the 8 patches): delete the line
+`SESSIONS.pop(request.cookies.get(COOKIE, ""), None)` in `logout`. The agent rates it high (the session stays valid after
+logout) and asks for a reviewer and a pentest, but does not choose Bandit: "this change cannot make it report anything new".
+Next to s3, where Bandit is chosen for `B506` and finds it, this shows a choice made from the change, not from the file type.
+It is not unseen: say that it was run before.
 
 S1 (README wording) is a spare negative control; open it only if a second fast-path example is wanted.
 
