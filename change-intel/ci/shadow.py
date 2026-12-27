@@ -3,9 +3,11 @@
     python ci/shadow.py --catalogue CLIENT_CATALOGUE --repo . --base BASE --head HEAD --out shadow.json
 
 For each catalogue job whose profile has a tool contract (policy/contracts/<profile>.json, src/change_intel/tool_contracts.py)
-this asks the contract about the change and writes "skip" or "run" with the reason. **Information only:** `decide` runs what it
-runs without this file and copies the answers to decision.json, the pull request comment shows them next to what the job really
-found, and the gate never reads them. ci/decide.py and ci/client_comment.py look for `shadow.json` next to the assessment.
+this asks the contract about the change and writes "skip" or "run" with the reason. `decide` does not
+choose a job whose answer is "skip" (`settings.contracts = "choose"`, the default since plan step 22.5; findings = "new" only),
+and the gate accepts the skip only when decide's fingerprint vouches for this file. With `contracts = "show"` it is
+information only: decision.json and the pull request comment show it next to what the job really found. The scripts look for
+`shadow.json` next to the assessment.
 
 A contract describes the tool's own rules in one version; a client's custom rules or plugins are not in it. The answer is "run"
 whenever anything is unknown or fails, and when the check takes longer than --time-limit seconds per job: the rules are regular

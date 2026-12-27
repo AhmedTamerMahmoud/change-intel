@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import ensemble
+from . import effect, ensemble
 from .agent import ask_borderline, assess_with_model, is_borderline
 from .change import Change
 from .config import Settings, load_settings
@@ -84,6 +84,9 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
         member_verdicts = [verdict] if not n else [v for _n, v, _e, _m, _c in results]
         if s.agent.borderline_question and is_borderline(verdict, member_verdicts):
             _borderline(provider, n, change, signals, catalogue, s, facts, verdict, meta)
+    withdrawn = None
+    if verdict is not None and verdict["risk_level"] != "none" and effect.nothing_differs(change):       # plan step 22.3: proven in code, no model asked
+        withdrawn, verdict = verdict, effect.withdraw(verdict)
     assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
                                        files_changed=len(change.files), facts=facts,
                                        min_model_confidence=s.agent.min_model_category_confidence)
@@ -99,6 +102,8 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
         assessment["manual_qa"] = mq
     meta["guard"] = guard_notes
     meta["model_verdict"] = verdict
+    if withdrawn is not None:
+        meta["withdrawn_verdict"] = withdrawn
     meta["seconds"] = round(time.monotonic() - t0, 2)
     return assessment, meta
 

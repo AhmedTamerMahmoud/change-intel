@@ -64,6 +64,7 @@ change-intel/
     facts.py                  change facts: languages, dependency changes, Docker/IaC/CI files
     guard.py                  builds the final assessment, asserts the invariants
     policy.py                 reads the test catalogue
+    effect.py                 proof in code that a change alters only the form of a refusal (plan step 22.3)
     engine.py, cli.py         library API and `change-intel assess | merge-check | depfix | check`
     merge_check.py            M3: logic bugs that appear only when two branches are merged
     merge_js.py               JS / TS routes, controls and signatures for the merge check (plan step 3.1)
@@ -999,6 +1000,16 @@ over 6 public projects (5 more sealed for 22.5): 106 of 2828 commits make Bandit
 **Plan step 22.4, shadow mode (22 Dec, information only, $0):** `ci/shadow.py` says per chosen job whether its tool contract would skip it, in
 `decision.json` and the PR comment, next to what the job really found (a would-skip job's new finding = a miss). What runs and the gate's
 result are unchanged. Bandit only for now; shown on the client demo once an engine image with it is released.
+
+**Plan step 22.3, AI over-rating (22 Dec, $0.41):** asking the models "does any outcome differ" was measured on dev and dropped (it
+withdrew 8 real CVE fixes and 7 false alarms over 3 passes). Kept: `effect.py`, a proof in code that a Python change alters only the
+form of a refusal, which withdraws the model's own claim (never the rules' floor). The `/apis/` edit: `medium` -> `low` 3/3; 5 planted
+login holes stay `high` 15/15. Narrow: 24 of 2828 real commits; the dev false-alarm rate (6.9%) is unchanged.
+
+**Plan step 22.5, tool contracts scored once on 5 sealed projects (22 Dec, $0):** Bandit missed 0 of 157 new findings and was not needed on 41.7% of 2363
+commits; Semgrep 0 of 263 and 23.6% of 3864 (below the 30% target). Both pass the plan's decision rule. `decide` now
+chooses a job only when the change could make its tool report something new (team decision 27 Dec, reported by Ahmed Tamer; on by default at Ahmed
+Tamer's request, `settings.contracts = "show"` turns it off; Bandit only so far). First release after v0.3.4. The 22.3 method is accepted.
 
 ## 7. Milestones
 

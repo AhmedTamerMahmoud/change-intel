@@ -17,6 +17,10 @@ always read from the base branch, never from the pull request):
                                                  # (plan step 17.4)
     selection        = "enforce"                 # "enforce" (default since v0.3.1, plan step 14.4): only the chosen
                                                  # jobs run; "advisory": every job runs, the choice is only reported
+    contracts        = "choose"                  # "choose" (default, plan step 22.5): choose an optional job only when this
+                                                 # change could make it report something new (ci/shadow.py); "show": only
+                                                 # report that. Counts for jobs with findings = "new" and a tool contract;
+                                                 # set "show" when that tool runs custom rules or plugins
 
     [jobs.snyk]
     profile    = "snyk-open-source" # optional: defaults for format, categories, min_risk and triggers from the tool
@@ -57,6 +61,7 @@ FORMATS = ("sarif", "junit", "exit")
 FINDINGS = ("all", "new")
 PENTEST = ("advise", "require_signoff")
 SELECTION = ("enforce", "advisory")
+CONTRACTS = ("show", "choose")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 JOB_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,99}$")     # a GitHub Actions job id
 RESULT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")         # one file name, no folders
@@ -87,6 +92,7 @@ class ClientCatalogue:
     errors: list[str] = field(default_factory=list)
     pentest: str = "advise"
     selection: str = "enforce"
+    contracts: str = "choose"
 
     @property
     def optional(self) -> list[str]:
@@ -207,7 +213,11 @@ def parse(data: dict, path: str = "", profiles: dict | None = None) -> ClientCat
     if sel not in SELECTION:
         errors.append(f"settings.selection must be one of {list(SELECTION)}, got {sel!r}")
         sel = "advisory"
-    return ClientCatalogue(baseline, jobs, fof, rr, fnd, path, errors, pt, sel)
+    con = settings.get("contracts", "choose")
+    if con not in CONTRACTS:
+        errors.append(f"settings.contracts must be one of {list(CONTRACTS)}, got {con!r}")
+        con = "show"
+    return ClientCatalogue(baseline, jobs, fof, rr, fnd, path, errors, pt, sel, con)
 
 
 def load(path: str | Path, profiles: dict | None = None) -> ClientCatalogue:

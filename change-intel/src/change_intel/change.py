@@ -150,6 +150,7 @@ class Change:
     # NEW-side files (the benchmark's fetched files): the model's code context (plan step 10) and, where there is no
     # repository, the AST rules (plan step 16.1, `ast_source`). Text rules never read them.
     context_dir: Path | None = None
+    base: str | None = None          # the revision the diff starts from (the merge base); None = not known
 
     # ------------------------------------------------------------------ constructors
     @classmethod
@@ -159,7 +160,9 @@ class Change:
         r = _git(repo, "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
                  f"{base}...{head}")
         text = r.stdout.decode("utf-8", "replace")
-        return cls(change_id or f"{base[:12]}..{head[:12]}", text, split_diff(text), Path(repo), head, description)
+        mb = _git(repo, "merge-base", base, head, check=False).stdout.decode("ascii", "replace").strip()
+        return cls(change_id or f"{base[:12]}..{head[:12]}", text, split_diff(text), Path(repo), head, description,
+                   base=mb or None)
 
     @classmethod
     def from_diff(cls, patch: str | Path, repo: str | Path | None = None, change_id: str | None = None,
@@ -198,6 +201,13 @@ class Change:
             return target.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
+
+    def read_base(self, path: str) -> str | None:
+        """The file's text before the change (None if unavailable). For comparisons in code, never shown to a model."""
+        if self.repo is None or not self.base or path.startswith("-") or ".." in path.split("/"):
+            return None
+        r = _git(self.repo, "show", f"{self.base}:{path}", check=False)
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
 
     def read_context(self, path: str) -> str | None:
         """The NEW version of a changed file for the model's code context: from `context_dir` when set, else the
