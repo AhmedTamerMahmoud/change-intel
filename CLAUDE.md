@@ -1014,7 +1014,12 @@ Tamer's request, `settings.contracts = "show"` turns it off; Bandit only so far)
 **Release v0.3.4 (27 Dec, `Plan step: none (packaging)`, PRs #153, #155):** `main` b56c88a,
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0132615e24f12bfdf1d0304048605757dfd4a5206e936dd771990cdbf5dc5abb`, signed; pinned in the examples, docs and demo README. Plan step
 22: Bandit chosen by what the change could make it find (22.5), shown in the PR comment (22.4), and 22.3. A pipeline copied before it needs the
-example's new step (docs/engine-image.md). The client demo is still on v0.3.3.
+example's new step (docs/engine-image.md).
+
+**Client demo on v0.3.4 (27 Dec, `Plan step: none (demo)`):** demo `main` 1ce5b40 (pushed directly; `enforce_admins` still off). Trial PRs #14-#17, one run
+each: #17 (logout keeps the session alive) high, review required, **Bandit not chosen because it could not report anything new**; #16 (YAML import)
+critical, Bandit chosen and fails; #14 (the `/apis/` edit) low, no Bandit, the app's own test fails; #15 (`SameSite=Strict`) medium, gate passes.
+Nightly clean. Details in the plan's progress log. The simulation's s8 patch was redone for the new catalogue. Close #5 and #14-#17, never merge.
 
 ## 7. Milestones
 
@@ -1026,9 +1031,9 @@ example's new step (docs/engine-image.md). The client demo is still on v0.3.3.
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
 | 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request), report corrected 12 Dec (numbers without case names, all four hidden sets): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
 
-## 8. Next steps (14 Dec 2026)
+## 8. Next steps (27 Dec 2026)
 
-**Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 are done; release **v0.3.3** is pinned everywhere and the
+**Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 and 22 are done; release **v0.3.4** is pinned everywhere and the
 client demo runs it (section 6). Security dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%,
 category F1 0.800, risk within one 95.7%, test recall 95.0%, guard 100%. Manual QA (rules + model): on `qa_holdout2` file hit@3
 92-96%, macro F1 0.57-0.63, `required` recall 28.6% (advice; treat `required` as weak). No sealed set of any kind is left.
@@ -1036,9 +1041,9 @@ OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the te
 use `gh pr merge --auto`; merge only after reading every check green.
 
 1. **Live demo on unseen pull requests (31 Dec), the last open milestone.** The client demo
-   (`abdelrahman-eladwy/change-intel-client-demo`) is on v0.3.3. Before the demo: add a **second GitHub account** as a reviewer
+   (`abdelrahman-eladwy/change-intel-client-demo`) is on v0.3.4. Before the demo: add a **second GitHub account** as a reviewer
    of the `security-review` environment, then turn on `enforce_admins` (plan step 21.4 tests exactly this: approval, a new
-   commit after approval, the nightly); re-run demo PR #5 once on v0.3.3 (dry run); close #5 after the demo, never merge it.
+   commit after approval, the nightly); close #5 and the trial PRs #14-#17, never merge them.
    Running order, set-up checklist and expected results: [docs/live-demo-runbook.md](docs/live-demo-runbook.md) (15 Dec; the old
    24 Nov guides `docs/management-demo.md` and `change-intel/demo/REHEARSAL.md` show the earlier set-up). The 14 Dec simulation's 8
    pull requests are a replayable suite (`live_suite/client_sim/`) and a good script for the demo.
