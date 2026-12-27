@@ -110,6 +110,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.3.4 | 27 Dec 2026 | b56c88a | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0132615e24f12bfdf1d0304048605757dfd4a5206e936dd771990cdbf5dc5abb` |
 | v0.3.3 | 14 Dec 2026 | c47801b | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88` |
 | v0.3.2 | 14 Dec 2026 | ec72c58 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d5d7d8ab047e55de5170535c083efb1e5ff41a3d828f24dfd840d4bbe35ffbf3` |
 | v0.3.1 | 14 Dec 2026 | 4dfc08e | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:e7093726091d25700d50d18ede379dd4c318ee0c7b6536248e5f8ee318b1420d` |
@@ -205,8 +206,16 @@ v0.3.3: fixes from the 14 Dec client simulation. A pull request that changes the
 catalogue, a CI workflow, CODEOWNERS) requires human review whatever its risk. The merge check against the base branch
 now also checks the head alone (plan step 21.1): a new line using a name that no longer exists, or a new write route
 missing a control the other write routes have, after another pull request merged first. Pentest and QA hotspots name
-the right function and point where a fact fired (21.2). Pipelines need no change. The GitHub, nightly and GitLab
-examples pin it.
+the right function and point where a fact fired (21.2). Pipelines need no change. The examples pinned it until v0.3.4.
+
+v0.3.4: **a job is chosen by what the change could make it find** (plan steps 22.2, 22.4, 22.5). For an optional job with
+`profile = "bandit"` and `findings = "new"`, `decide` asks whether the change could make Bandit report something new, chooses
+it only then, and gives the reason; the PR comment shows it next to what the job found. On by default;
+`settings.contracts = "show"` turns it off, and a client whose Bandit runs custom rules or plugins must do that. Every
+other job is chosen as before. **A GitHub pipeline copied before v0.3.4 needs the new step "What each job could find in this
+change" and `shadow.json` in the fingerprint step** (copy both from the example); without them Bandit is chosen as before.
+GitLab: not wired. Also, the model's claim is withdrawn when code proves that a Python change alters only the form of a
+refusal (22.3). The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 
