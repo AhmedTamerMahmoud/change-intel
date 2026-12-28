@@ -80,8 +80,10 @@ class Pack:
     def age_days(self, now: datetime | None = None) -> float | None:
         try:
             t = datetime.fromisoformat(self.built.replace("Z", "+00:00"))
-        except ValueError:
+        except (ValueError, TypeError, AttributeError):
             return None
+        if t.tzinfo is None:                 # a time without a zone: the pack writes UTC
+            t = t.replace(tzinfo=timezone.utc)
         return ((now or datetime.now(timezone.utc)) - t).total_seconds() / 86400
 
     def describe(self) -> str:

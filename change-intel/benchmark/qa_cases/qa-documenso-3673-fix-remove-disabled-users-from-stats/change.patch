@@ -1,0 +1,87 @@
+diff --git a/apps/openpage-api/lib/growth/get-signer-conversion.ts b/apps/openpage-api/lib/growth/get-signer-conversion.ts
+index 464ae26..8f297bb 100644
+--- a/apps/openpage-api/lib/growth/get-signer-conversion.ts
++++ b/apps/openpage-api/lib/growth/get-signer-conversion.ts
+@@ -16,6 +16,7 @@ export const getSignerConversionMonthly = async (type: 'count' | 'cumulative' =
+         .over((ob) => ob.orderBy(fn('DATE_TRUNC', [sql.lit('MONTH'), 'User.createdAt']) as any))
+         .as('cume_count'),
+     ])
++    .where('User.disabled', '=', false)
+     .where('Recipient.signedAt', 'is not', null)
+     .where('Recipient.signedAt', '<', (eb) => eb.ref('User.createdAt'))
+     .groupBy(({ fn }) => fn('DATE_TRUNC', [sql.lit('MONTH'), 'User.createdAt']))
+diff --git a/apps/openpage-api/lib/growth/get-user-monthly-growth.ts b/apps/openpage-api/lib/growth/get-user-monthly-growth.ts
+index 696266d..45d92d5 100644
+--- a/apps/openpage-api/lib/growth/get-user-monthly-growth.ts
++++ b/apps/openpage-api/lib/growth/get-user-monthly-growth.ts
+@@ -15,6 +15,7 @@ export const getUserMonthlyGrowth = async (type: 'count' | 'cumulative' = 'count
+         .over((ob) => ob.orderBy(fn('DATE_TRUNC', [sql.lit('MONTH'), 'User.createdAt']) as any))
+         .as('cume_count'),
+     ])
++    .where('User.disabled', '=', false)
+     .groupBy('month')
+     .orderBy('month', 'desc');
+ 
+diff --git a/packages/lib/server-only/admin/get-users-stats.ts b/packages/lib/server-only/admin/get-users-stats.ts
+index b129478..ddcc227 100644
+--- a/packages/lib/server-only/admin/get-users-stats.ts
++++ b/packages/lib/server-only/admin/get-users-stats.ts
+@@ -3,7 +3,11 @@ import { SubscriptionStatus, UserSecurityAuditLogType } from '@documenso/prisma/
+ import { DateTime } from 'luxon';
+ 
+ export const getUsersCount = async () => {
+-  return await prisma.user.count();
++  return await prisma.user.count({
++    where: {
++      disabled: false,
++    },
++  });
+ };
+ 
+ export const getOrganisationsWithSubscriptionsCount = async () => {
+@@ -37,7 +41,9 @@ export const getUserWithSignedDocumentMonthlyGrowth = async () => {
+       FROM "Envelope"
+       INNER JOIN "Team" ON "Envelope"."teamId" = "Team"."id"
+       INNER JOIN "Organisation" ON "Team"."organisationId" = "Organisation"."id"
++      INNER JOIN "User" ON "Envelope"."userId" = "User"."id"
+       WHERE "Envelope"."type" = 'DOCUMENT'::"EnvelopeType"
++        AND "User"."disabled" = false
+       GROUP BY "month"
+       ORDER BY "month" DESC
+       LIMIT 12
+@@ -59,18 +65,20 @@ export type GetMonthlyActiveUsersResult = Array<{
+ export const getMonthlyActiveUsers = async () => {
+   const qb = kyselyPrisma.$kysely
+     .selectFrom('UserSecurityAuditLog')
++    .innerJoin('User', 'User.id', 'UserSecurityAuditLog.userId')
+     .select(({ fn }) => [
+       fn<Date>('DATE_TRUNC', [sql.lit('MONTH'), 'UserSecurityAuditLog.createdAt']).as('month'),
+-      fn.count('userId').distinct().as('count'),
++      fn.count('UserSecurityAuditLog.userId').distinct().as('count'),
+       fn
+-        .sum(fn.count('userId').distinct())
++        .sum(fn.count('UserSecurityAuditLog.userId').distinct())
+         .over((ob) =>
+           // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/consistent-type-assertions
+           ob.orderBy(fn('DATE_TRUNC', [sql.lit('MONTH'), 'UserSecurityAuditLog.createdAt']) as any),
+         )
+         .as('cume_count'),
+     ])
+-    .where(() => sql`type = ${UserSecurityAuditLogType.SIGN_IN}::"UserSecurityAuditLogType"`)
++    .where(() => sql`"UserSecurityAuditLog"."type" = ${UserSecurityAuditLogType.SIGN_IN}::"UserSecurityAuditLogType"`)
++    .where('User.disabled', '=', false)
+     .groupBy(({ fn }) => fn('DATE_TRUNC', [sql.lit('MONTH'), 'UserSecurityAuditLog.createdAt']))
+     .orderBy('month', 'desc')
+     .limit(12);
+diff --git a/packages/lib/server-only/user/get-signer-conversion.ts b/packages/lib/server-only/user/get-signer-conversion.ts
+index 81c88fc..4e8e13a 100644
+--- a/packages/lib/server-only/user/get-signer-conversion.ts
++++ b/packages/lib/server-only/user/get-signer-conversion.ts
+@@ -14,6 +14,7 @@ export const getSignerConversionMonthly = async () => {
+         .over((ob) => ob.orderBy(fn('DATE_TRUNC', [sql.lit('MONTH'), 'User.createdAt']) as any))
+         .as('cume_count'),
+     ])
++    .where('User.disabled', '=', false)
+     .where('Recipient.signedAt', 'is not', null)
+     .where('Recipient.signedAt', '<', (eb) => eb.ref('User.createdAt'))
+     .groupBy(({ fn }) => fn('DATE_TRUNC', [sql.lit('MONTH'), 'User.createdAt']))

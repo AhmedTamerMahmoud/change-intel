@@ -1,0 +1,504 @@
+diff --git a/packages/nc-gui/assets/nc-icons-v2/funnel-chart.svg b/packages/nc-gui/assets/nc-icons-v2/funnel-chart.svg
+new file mode 100644
+index 00000000..ce6d58bb
+--- /dev/null
++++ b/packages/nc-gui/assets/nc-icons-v2/funnel-chart.svg
+@@ -0,0 +1,5 @@
++<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
++<rect x="1.33334" y="1.33325" width="13.3333" height="3" rx="1" stroke="currentColor" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
++<rect x="3.66666" y="6.5" width="8.66667" height="3" rx="1" stroke="currentColor" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
++<rect x="6" y="11.6666" width="4" height="3" rx="1" stroke="currentColor" stroke-width="1.33" stroke-linecap="round" stroke-linejoin="round"/>
++</svg>
+diff --git a/packages/nc-gui/lang/en.json b/packages/nc-gui/lang/en.json
+index 5ffd3c3f..9c6c91b0 100644
+--- a/packages/nc-gui/lang/en.json
++++ b/packages/nc-gui/lang/en.json
+@@ -17,6 +17,7 @@
+       "donut_chart": "Donut Chart",
+       "scatter_plot": "Scatter Plot",
+       "treemap_chart": "Treemap Chart",
++      "funnel_chart": "Funnel Chart",
+       "donut": "Donut"
+     }
+   },
+@@ -2656,6 +2657,19 @@
+     "showRecordCountInLegend": "Show record count in legend",
+     "showPercentageOnChart": "Show percentage on chart",
+     "showValuesOnChart": "Show values on chart",
++    "showConversionOnChart": "Show conversion on chart",
++    "funnelStages": "Stages",
++    "funnelStageField": "Stage field",
++    "funnelPopulation": "Stage includes",
++    "funnelPopulationCurrent": "In stage now",
++    "funnelPopulationReached": "Reached stage",
++    "funnelPopulationCurrentShort": "Current",
++    "funnelPopulationReachedShort": "Reached",
++    "funnelStageNoValues": "No values",
++    "funnelRecordCount": "{count} record | {count} records",
++    "funnelConversionFromPrevious": "From previous stage",
++    "funnelConversionTo": "Conversion to {stage}",
++    "funnelNoSingleSelectField": "Add a single select field with options — its options become the stages",
+     "interfacePivotRows": "Rows",
+     "interfacePivotColumns": "Columns",
+     "interfacePivotSort": {
+@@ -2716,6 +2730,7 @@
+       "pieChartDesc": "Share of a whole per category",
+       "donutChartDesc": "Share of a whole with a center cutout",
+       "treemapDesc": "Proportions as size-scaled tiles",
++      "funnelChartDesc": "Drop-off between ordered stages",
+       "gaugeDesc": "Progress of a metric against ranges",
+       "scatterPlotDesc": "Correlate two numeric fields",
+       "iframeDesc": "Embed an external page by URL",
+@@ -7747,6 +7762,10 @@
+     "workflowButtonTriggerFieldReadOnly": "The Button field connected to this trigger can only be changed from the field's settings",
+     "workflowTriggerEditorsOnly": "Only editors and above can trigger manual workflows",
+     "chartIncludeOthers": "Combine categories beyond the limit into a single Others category instead of dropping them.",
++    "funnelConversionNeedsReached": "Conversion shows only when Stage includes is set to Reached stage.",
++    "funnelStageField": "Stages are the options of a single select field, in the order the field lists them. Unchecked options and their records are left out, so Reached totals do not count them. Uncheck an outcome such as Lost: with Reached stage, its records would count as having reached every stage before it.",
++    "funnelPopulation": "Which records each stage counts or sums. In stage now: records whose stage field holds that stage now. Reached stage: also records that have moved past it. Conversion between stages shows for Reached stage only.",
++    "funnelSummarySum": "Only sum: conversion between stages compares additive values.",
+     "sideLabelsNeedSingleFieldRows": "Not available while a row holds more than one field.",
+     "showFieldInView": "Show this field in the current view.",
+     "hideFieldInView": "Hide this field in the current view.",
+diff --git a/packages/nc-gui/utils/dashboardUtils.ts b/packages/nc-gui/utils/dashboardUtils.ts
+index f7cb04b1..e61d0de9 100644
+--- a/packages/nc-gui/utils/dashboardUtils.ts
++++ b/packages/nc-gui/utils/dashboardUtils.ts
+@@ -6,6 +6,7 @@ export const chartIconMap = {
+   [ChartTypes.PIE]: 'ncChartPie',
+   [ChartTypes.DONUT]: 'ncChartDonut',
+   [ChartTypes.SCATTER]: 'ncChartScatterPlot',
++  [ChartTypes.FUNNEL]: 'ncFunnelChart',
+ }
+ 
+ export const textIconMap = {
+diff --git a/packages/nc-gui/utils/iconUtils.ts b/packages/nc-gui/utils/iconUtils.ts
+index 6e80ac7b..a864709d 100644
+--- a/packages/nc-gui/utils/iconUtils.ts
++++ b/packages/nc-gui/utils/iconUtils.ts
+@@ -419,6 +419,7 @@ import NcBarChart2Icon from '~icons/nc-icons-v2/bar-chart-2.svg'
+ import NcDonutChartIcon from '~icons/nc-icons-v2/donut-chart.svg'
+ import NcScatterChartIcon from '~icons/nc-icons-v2/scatter-chart.svg'
+ import NcTreemapChartIcon from '~icons/nc-icons-v2/treemap-chart.svg'
++import NcFunnelChartIcon from '~icons/nc-icons-v2/funnel-chart.svg'
+ import NcGitPullRequestIcon from '~icons/nc-icons-v2/git-pull-request.svg'
+ import NcMinimizeIcon from '~icons/nc-icons-v2/minimize.svg'
+ import NcMinusSquareIcon from '~icons/nc-icons-v2/minus-square.svg'
+@@ -1595,6 +1596,7 @@ export const iconMap = {
+   'ncDonutChart': NcDonutChartIcon,
+   'ncScatterChart': NcScatterChartIcon,
+   'ncTreemapChart': NcTreemapChartIcon,
++  'ncFunnelChart': NcFunnelChartIcon,
+   'ncGitPullRequest': NcGitPullRequestIcon,
+   'ncMinimize': NcMinimizeIcon,
+   'ncMinusSquare': NcMinusSquareIcon,
+diff --git a/packages/nocodb-sdk/src/lib/dashboard/charts.ts b/packages/nocodb-sdk/src/lib/dashboard/charts.ts
+index 80a89b74..f2cc2528 100644
+--- a/packages/nocodb-sdk/src/lib/dashboard/charts.ts
++++ b/packages/nocodb-sdk/src/lib/dashboard/charts.ts
+@@ -1,5 +1,9 @@
+ import { WidgetDataSourceTypes } from './';
+-import { type AllAggregations } from '~/lib/aggregationHelper';
++import UITypes from '~/lib/UITypes';
++import {
++  type AllAggregations,
++  type NumericalAggregations,
++} from '~/lib/aggregationHelper';
+ 
+ export enum ChartTypes {
+   BAR = 'bar',
+@@ -8,6 +12,7 @@ export enum ChartTypes {
+   DONUT = 'donut',
+   SCATTER = 'scatter',
+   TREEMAP = 'treemap',
++  FUNNEL = 'funnel',
+ }
+ 
+ interface BaseChartConfig {
+@@ -219,6 +224,72 @@ export interface TreemapChartConfig extends BaseChartConfig {
+   appearance: TreemapChartAppearanceConfig;
+ }
+ 
++/**
++ * Which records a funnel stage counts:
++ * - `current`: records whose stage field holds this stage now.
++ * - `reached`: records at this stage or any later one
++ */
++export type FunnelPopulation = 'current' | 'reached';
++
++/** A funnel saved without a population counts `reached`: only then are the ratios between stages conversions. */
++export const DEFAULT_FUNNEL_POPULATION: FunnelPopulation = 'reached';
++
++/** The population a funnel's data block counts — the one place the default is applied. */
++export function funnelPopulationOf(data?: {
++  population?: FunnelPopulation | null;
++}): FunnelPopulation {
++  return data?.population ?? DEFAULT_FUNNEL_POPULATION;
++}
++
++export interface FunnelChartDataConfig {
++  /**
++   * Stages are the options of this SingleSelect field, in the field's option
++   * order. Records with an empty stage are in no stage, so they aren't counted.
++   */
++  category: {
++    column_id: string;
++    /**
++     * Option titles left out of the funnel, e.g. "Lost". By title, like pie's
++     * `customColorSchema` labels: a renamed option is no longer excluded.
++     */
++    excludedStages?: string[];
++  };
++  value:
++    | {
++        type: 'count';
++      }
++    | {
++        type: 'summary';
++        column_id: string;
++        /** Sum only: conversion between stages needs an additive value. */
++        aggregation: NumericalAggregations.Sum;
++      };
++  /** Absent = `reached`. */
++  population?: FunnelPopulation;
++}
++
++export interface FunnelChartAppearanceConfig {
++  size: 'small' | 'medium' | 'large';
++  showValueInChart: boolean;
++  showConversionInChart: boolean;
++  colorSchema:
++    | 'default'
++    | 'classic'
++    | 'vibrant'
++    | 'pastel'
++    | 'earth'
++    | 'monoBlue'
++    | 'custom';
++}
++
++export interface FunnelChartConfig extends BaseChartConfig {
++  chartType: ChartTypes.FUNNEL;
++  dataSource?: WidgetDataSourceTypes;
++  data: FunnelChartDataConfig;
++  permissions: ChartPermissionConfig;
++  appearance: FunnelChartAppearanceConfig;
++}
++
+ export type ChartWidgetConfig<T extends ChartTypes = ChartTypes> =
+   T extends ChartTypes.PIE
+     ? PieChartConfig
+@@ -232,8 +303,149 @@ export type ChartWidgetConfig<T extends ChartTypes = ChartTypes> =
+     ? ScatterPlotConfig
+     : T extends ChartTypes.TREEMAP
+     ? TreemapChartConfig
++    : T extends ChartTypes.FUNNEL
++    ? FunnelChartConfig
+     : never;
+ 
++// ────────────────────────────────────────────────────────────────────────────
++// Funnel stages — shared so the API response and every renderer agree on what
++// "unknown", "reached" and "conversion" mean.
++// ────────────────────────────────────────────────────────────────────────────
++
++/** One stage's aggregate from the query. Stages with no records have no row. */
++export interface FunnelStageAggregate {
++  stage: string;
++  /** Null when the stage's records had no value to aggregate. */
++  value: number | null;
++  count: number;
++}
++
++export interface FunnelStage {
++  name: string;
++  /**
++   * Null = unknown: the stage has records but none holds a value to sum. A
++   * stage with no records is 0.
++   */
++  value: number | null;
++  /** Records this stage's value covers, per the population. */
++  count: number;
++  /** value ÷ the previous stage's value. Null for the first stage, a `current` funnel, an unknown either side, or a previous of 0 or less. */
++  conversion_from_previous: number | null;
++  /** The stage option's colour, as the SingleSelect field shows it. Set by the widget data API. */
++  color?: string | null;
++}
++
++/** A funnel's stages are a SingleSelect's options — no other field can be its stage field. */
++export function isFunnelStageColumn(column: { uidt?: string | null }) {
++  return column.uidt === UITypes.SingleSelect;
++}
++
++/** A SingleSelect with at least one option — one a funnel can draw stages from. */
++export function hasFunnelStages(column: {
++  uidt?: string | null;
++  colOptions?: unknown;
++}) {
++  return (
++    isFunnelStageColumn(column) &&
++    ((column.colOptions as { options?: unknown[] } | undefined)?.options
++      ?.length ?? 0) > 0
++  );
++}
++
++/** The stage field a new funnel defaults to: the first SingleSelect with options, else the first SingleSelect. */
++export function defaultFunnelStageColumn<
++  T extends { uidt?: string | null; colOptions?: unknown }
++>(columns: T[] = []): T | undefined {
++  return columns.find(hasFunnelStages) ?? columns.find(isFunnelStageColumn);
++}
++
++function funnelRatio(value: number | null, base: number | null) {
++  // A ratio against a zero or negative base has no meaning as a conversion
++  if (value === null || base === null || base <= 0) return null;
++
++  return value / base;
++}
++
++/**
++ * Index aggregates by the stage they belong to. Exact title first; else a
++ * case-insensitive match — MySQL and MSSQL group with case-insensitive
++ * collations, so a row can come back spelled differently from its option.
++ */
++function aggregatesByStage(
++  stages: string[],
++  aggregates: FunnelStageAggregate[]
++): Map<string, FunnelStageAggregate> {
++  const byStage = new Map<string, FunnelStageAggregate>();
++  const unmatched: FunnelStageAggregate[] = [];
++  const titles = new Set(stages);
++
++  for (const agg of aggregates) {
++    if (titles.has(agg.stage)) byStage.set(agg.stage, agg);
++    else unmatched.push(agg);
++  }
++
++  for (const agg of unmatched) {
++    const stage = stages.find(
++      (title) =>
++        !byStage.has(title) &&
++        title.toLowerCase() === `${agg.stage ?? ''}`.toLowerCase()
++    );
++    if (stage) byStage.set(stage, agg);
++  }
++
++  return byStage;
++}
++
++/**
++ * Order the aggregates into `stages` (the funnel order), count a stage with no
++ * records as 0, accumulate for `reached`, and add the conversions. An aggregate for
++ * a title not in `stages` is ignored.
++ */
++export function buildFunnelStages(
++  stages: string[],
++  aggregates: FunnelStageAggregate[],
++  population: FunnelPopulation
++): FunnelStage[] {
++  const byStage = aggregatesByStage(stages, aggregates);
++
++  const current = stages.map((stage) => ({
++    name: stage,
++    // No row = no records, which is a real 0; a row with a null value stays unknown
++    value: byStage.has(stage) ? byStage.get(stage)!.value : 0,
++    count: byStage.get(stage)?.count ?? 0,
++  }));
++
++  let values = current;
++
++  if (population === 'reached') {
++    // Walk from the last stage: each stage adds everything past it. Unknowns
++    // add nothing, and a stage stays unknown only if nothing from it on is known.
++    let runningValue: number | null = null;
++    let runningCount = 0;
++
++    values = current
++      .slice()
++      .reverse()
++      .map((stage) => {
++        if (stage.value !== null)
++          runningValue = (runningValue ?? 0) + stage.value;
++        runningCount += stage.count;
++
++        return { ...stage, value: runningValue, count: runningCount };
++      })
++      .reverse();
++  }
++
++  // In `current` the ratio between stages is not a conversion, so none is returned
++  return values.map((stage, index) => ({
++    ...stage,
++    conversion_from_previous:
++      index === 0 || population !== 'reached'
++        ? null
++        : funnelRatio(stage.value, values[index - 1].value),
++  }));
++}
++
+ // ────────────────────────────────────────────────────────────────────────────
+ // Y-axis field helpers — shared so the pane and the renderer read `fields` the
+ // same way. Absent keys fall back to the pre-secondary-axis behaviour.
+diff --git a/packages/nocodb-sdk/src/lib/dashboard/index.ts b/packages/nocodb-sdk/src/lib/dashboard/index.ts
+index 3e0bbb17..240f4c56 100644
+--- a/packages/nocodb-sdk/src/lib/dashboard/index.ts
++++ b/packages/nocodb-sdk/src/lib/dashboard/index.ts
+@@ -62,6 +62,7 @@ export const WidgetChartLabelMap = {
+   [ChartTypes.DONUT]: 'Donut Chart',
+   [ChartTypes.SCATTER]: 'Scatter Plot',
+   [ChartTypes.TREEMAP]: 'Treemap',
++  [ChartTypes.FUNNEL]: 'Funnel Chart',
+   [WidgetTypes.TABLE]: 'Table',
+   [WidgetTypes.METRIC]: 'Metric',
+   [WidgetTypes.GAUGE]: 'Gauge',
+diff --git a/packages/nocodb-sdk/src/lib/dashboard/widgetUtils.ts b/packages/nocodb-sdk/src/lib/dashboard/widgetUtils.ts
+index 8cc03ae2..6d9a9905 100644
+--- a/packages/nocodb-sdk/src/lib/dashboard/widgetUtils.ts
++++ b/packages/nocodb-sdk/src/lib/dashboard/widgetUtils.ts
+@@ -5,6 +5,7 @@ import {
+   WidgetType,
+   WidgetTypes,
+ } from '.';
++import { DEFAULT_FUNNEL_POPULATION, defaultFunnelStageColumn } from './charts';
+ import { ColumnType } from '~/lib/Api';
+ import UITypes from '~/lib/UITypes';
+ import { isSystemColumn } from '~/lib/helperFunctions';
+@@ -333,6 +334,32 @@ const getDefaultChartConfig = (
+         },
+       };
+ 
++    case ChartTypes.FUNNEL:
++      return {
++        ...baseConfig,
++        chartType: ChartTypes.FUNNEL,
++        data: {
++          category: {
++            column_id: defaultFunnelStageColumn(columns)?.id ?? '',
++            excludedStages: [],
++          },
++          value: {
++            type: 'count' as const,
++          },
++          population: DEFAULT_FUNNEL_POPULATION,
++        },
++        appearance: {
++          size: 'medium' as const,
++          showValueInChart: true,
++          showConversionInChart: true,
++          colorSchema: 'default' as const,
++        },
++        permissions: {
++          allowUserToPrint: true,
++          allowUsersToViewRecords: false,
++        },
++      };
++
+     default:
+       return {
+         ...baseConfig,
+diff --git a/packages/nocodb/src/schema/swagger-v3-validation-patch.json b/packages/nocodb/src/schema/swagger-v3-validation-patch.json
+index 4d26b0d5..649bc85c 100644
+--- a/packages/nocodb/src/schema/swagger-v3-validation-patch.json
++++ b/packages/nocodb/src/schema/swagger-v3-validation-patch.json
+@@ -173,7 +173,8 @@
+                     { "$ref": "#/components/schemas/WidgetOptionsDonutChart" },
+                     { "$ref": "#/components/schemas/WidgetOptionsBarChart" },
+                     { "$ref": "#/components/schemas/WidgetOptionsLineChart" },
+-                    { "$ref": "#/components/schemas/WidgetOptionsScatter" }
++                    { "$ref": "#/components/schemas/WidgetOptionsScatter" },
++                    { "$ref": "#/components/schemas/WidgetOptionsFunnel" }
+                   ]
+                 }
+               }
+diff --git a/packages/nocodb/src/schema/swagger-v3.json b/packages/nocodb/src/schema/swagger-v3.json
+index 4e7102ab..13175d30 100644
+--- a/packages/nocodb/src/schema/swagger-v3.json
++++ b/packages/nocodb/src/schema/swagger-v3.json
+@@ -18532,6 +18532,51 @@
+         },
+         "required": ["chart_type"]
+       },
++      "WidgetOptionsFunnel": {
++        "type": "object",
++        "description": "Options for a funnel chart widget (type=chart, chart_type=funnel). One stage per option of a SingleSelect field, in the field's option order. In the widget data each stage carries `value` (0 for a stage with no records; null when its records have nothing to sum), `count`, `color` (the stage option's colour) and `conversion_from_previous` (a ratio, null for the first stage, for a `current` funnel, when either side is unknown, or when the previous value is 0 or less).",
++        "properties": {
++          "chart_type": { "type": "string", "enum": ["funnel"] },
++          "data_source": { "type": "string", "enum": ["table", "view", "filter"] },
++          "data": {
++            "type": "object",
++            "properties": {
++              "category": {
++                "type": "object",
++                "properties": {
++                  "field_id": { "type": "string", "description": "SingleSelect field whose options are the stages. Records with an empty stage are not counted." },
++                  "excluded_stages": { "type": "array", "items": { "type": "string" }, "description": "Option titles left out of the funnel, e.g. \"Lost\"." }
++                },
++                "required": ["field_id"]
++              },
++              "value": {
++                "type": "object",
++                "properties": {
++                  "type": { "type": "string", "enum": ["count", "summary"] },
++                  "field_id": { "type": "string", "description": "Numeric field to sum. Required when type is 'summary'." },
++                  "aggregation": { "type": "string", "enum": ["sum"], "description": "Required when type is 'summary'. Only 'sum': conversion between stages needs an additive value." }
++                },
++                "required": ["type"]
++              },
++              "population": {
++                "type": "string",
++                "enum": ["current", "reached"],
++                "description": "Which records a stage counts. 'reached' (default): records at this stage or any later one. 'current': records whose stage field holds this stage now."
++              }
++            }
++          },
++          "appearance": {
++            "type": "object",
++            "properties": {
++              "size": { "type": "string", "enum": ["small", "medium", "large"] },
++              "show_value_in_chart": { "type": "boolean" },
++              "show_conversion_in_chart": { "type": "boolean" },
++              "color_schema": { "type": "string", "enum": ["default", "classic", "vibrant", "pastel", "earth", "monoBlue", "custom"] }
++            }
++          }
++        },
++        "required": ["chart_type"]
++      },
+       "WidgetOptionsText": {
+         "type": "object",
+         "description": "Options for a text widget (type=text). Formatting is nested inside appearance.",
+@@ -18601,7 +18646,7 @@
+             "description": "Type of the widget. `gauge`, `table` and `pivot` widgets are returned here but cannot yet be created or updated through this API — create them in the dashboard editor."
+           },
+           "options": {
+-            "description": "Widget configuration. Structure depends on widget type. The branches below cover `metric`, `text`, `iframe` and `chart` with `chart_type` pie, donut, bar, line or scatter. A `gauge`, `table` or `pivot` widget, or a chart with `chart_type: treemap`, is returned with an options shape that is not modelled here yet and matches the open branch instead.",
++            "description": "Widget configuration. Structure depends on widget type. The branches below cover `metric`, `text`, `iframe` and `chart` with `chart_type` pie, donut, bar, line, scatter or funnel. A `gauge`, `table` or `pivot` widget, or a chart with `chart_type: treemap`, is returned with an options shape that is not modelled here yet and matches the open branch instead.",
+             "anyOf": [
+               { "$ref": "#/components/schemas/WidgetOptionsMetric" },
+               { "$ref": "#/components/schemas/WidgetOptionsPieChart" },
+@@ -18609,6 +18654,7 @@
+               { "$ref": "#/components/schemas/WidgetOptionsBarChart" },
+               { "$ref": "#/components/schemas/WidgetOptionsLineChart" },
+               { "$ref": "#/components/schemas/WidgetOptionsScatter" },
++              { "$ref": "#/components/schemas/WidgetOptionsFunnel" },
+               { "$ref": "#/components/schemas/WidgetOptionsText" },
+               { "$ref": "#/components/schemas/WidgetOptionsIframe" },
+               { "type": "object", "description": "Options for a widget type whose shape is not modelled above." }
+@@ -18750,6 +18796,9 @@
+               },
+               {
+                 "$ref": "#/components/schemas/WidgetOptionsScatter"
++              },
++              {
++                "$ref": "#/components/schemas/WidgetOptionsFunnel"
+               }
+             ]
+           },
+@@ -18832,6 +18881,9 @@
+               },
+               {
+                 "$ref": "#/components/schemas/WidgetOptionsScatter"
++              },
++              {
++                "$ref": "#/components/schemas/WidgetOptionsFunnel"
+               }
+             ]
+           },

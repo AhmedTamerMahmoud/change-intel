@@ -1,0 +1,76 @@
+diff --git a/apps/web/src/app/[locale]/invite/[urlId]/components/organizer-access-link.tsx b/apps/web/src/app/[locale]/invite/[urlId]/components/organizer-access-link.tsx
+index ef7c7fb4..d2180460 100644
+--- a/apps/web/src/app/[locale]/invite/[urlId]/components/organizer-access-link.tsx
++++ b/apps/web/src/app/[locale]/invite/[urlId]/components/organizer-access-link.tsx
+@@ -1,3 +1,6 @@
++"use client";
++
++import { posthog } from "@rallly/posthog/client";
+ import { Link } from "@/components/link";
+ import { Trans } from "@/i18n/client";
+ 
+@@ -11,6 +14,11 @@ export function OrganizerAccessLink({ pollId }: { pollId: string }) {
+     <Link
+       className="text-muted-foreground text-xs hover:text-foreground"
+       href={`/login?redirectTo=${encodeURIComponent(`/invite/${pollId}`)}`}
++      onClick={() => {
++        posthog?.capture("poll_vote:organizer_access_click", {
++          poll_id: pollId,
++        });
++      }}
+     >
+       <Trans
+         i18nKey="inviteOrganizerGetAccess"
+diff --git a/apps/web/src/features/poll/components/create-poll.tsx b/apps/web/src/features/poll/components/create-poll.tsx
+index 28857d51..33f916db 100644
+--- a/apps/web/src/features/poll/components/create-poll.tsx
++++ b/apps/web/src/features/poll/components/create-poll.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import { posthog } from "@rallly/posthog/client";
+ import { buttonVariants, cn } from "@rallly/ui";
+ import { badgeVariants } from "@rallly/ui/badge";
+ import { Button } from "@rallly/ui/button";
+@@ -369,6 +370,7 @@ export const CreatePoll = ({
+           onSubmit={form.handleSubmit(async (formData) => {
+             // Guests give a recovery email first; the dialog creates the poll.
+             if (!isLoggedIn) {
++              posthog?.capture("poll_creation:recovery_email_dialog_open");
+               recoveryEmailDialog.trigger();
+               return;
+             }
+diff --git a/apps/web/src/features/poll/components/recovery-email-dialog.tsx b/apps/web/src/features/poll/components/recovery-email-dialog.tsx
+index 20e2e9a7..f27e6272 100644
+--- a/apps/web/src/features/poll/components/recovery-email-dialog.tsx
++++ b/apps/web/src/features/poll/components/recovery-email-dialog.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { posthog } from "@rallly/posthog/client";
+ import { Button } from "@rallly/ui/button";
+ import type { DialogProps } from "@rallly/ui/dialog";
+ import {
+@@ -132,6 +133,11 @@ export function RecoveryEmailDialog({
+                       <Link
+                         className="text-link"
+                         href={`/login?redirectTo=${encodeURIComponent("/new")}`}
++                        onClick={() => {
++                          posthog?.capture(
++                            "poll_creation:recovery_email_dialog_login_click",
++                          );
++                        }}
+                       />
+                     ),
+                   }}
+diff --git a/apps/web/src/trpc/routers/polls.ts b/apps/web/src/trpc/routers/polls.ts
+index ecb5505d..8694b4b0 100644
+--- a/apps/web/src/trpc/routers/polls.ts
++++ b/apps/web/src/trpc/routers/polls.ts
+@@ -372,6 +372,7 @@ export const polls = router({
+           hideScores: poll.hideScores,
+           requireParticipantEmail: poll.requireParticipantEmail,
+           isGuest: ctx.user.isGuest,
++          hasRecoveryEmail: !!poll.recoveryEmail,
+         },
+         groups: {
+           poll: poll.id,

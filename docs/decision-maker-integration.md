@@ -23,8 +23,9 @@ pipelines. They do not want ours next to them.
 
 **The agent decides which of the client's own security jobs run on a pull request. It does not run the scanners.**
 
-- Our container image holds the engine only (about 250 MB: rules, the AI pair, the guard, merge check, dependency
-  reachability, gate). No scanner is shipped for the client's pipeline.
+- Our container image holds the engine only (about 175 MB to download since v0.2.7: rules, the AI pair, the guard,
+  merge check, dependency reachability, gate, and Semgrep for the engine's own AST rules). No scanner is shipped for the
+  client's pipeline.
 - At onboarding we build a **client catalogue**: each of the client's tools, its description, the categories it covers
   and the job that runs it. Well-known tools come from our **tool knowledge base**, so most entries are a few lines.
 - The **client sets the minimum baseline**: the jobs that always run whatever the agent says.
@@ -200,7 +201,9 @@ the default branch (nightly or on push), not to the PR. JUnit and exit-code jobs
 
 ## 8. Rollout per client
 
-1. **Advisory mode first**: add only `decide`. It comments which jobs it would run and skip; every scan keeps running.
+1. **Advisory mode first (optional)**: `selection = "advisory"` in the catalogue. `decide` comments which jobs it would run
+   and skip; every scan keeps running. Enforcement (`selection = "enforce"`, the default since v0.3.1, plan step 14.4)
+   is a one-line change after it.
    A few weeks of this on real PRs is the client's trust period and our accuracy check on their code (we have no sealed
    test set left).
 2. **`change-intel init`**: reads the client's workflow files, drafts the catalogue from the knowledge base and opens one

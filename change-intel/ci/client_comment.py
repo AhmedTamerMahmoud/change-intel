@@ -9,7 +9,7 @@ Without this the client pipeline writes only job summaries, which nobody sees un
 comment shows, from the same files the gate reads:
 
     risk, human review and why, what the change does to security (the assessment's explanation and evidence)
-    the client's jobs: which run, and which the selection rule would run (advisory mode, plan step 14)
+    the client's jobs: which run and why, and which were skipped (plan step 14.4; advisory mode: which the rule would run)
     change-intel's merge check and dependency check (their reports, rendered as in our own pipeline)
     once the gate job is in `needs`: the gate's table and its result
 
@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import load_assessment, safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load  # noqa: E402
-from client_gate import check_handover, evaluate, file_untrusted  # noqa: E402
+from client_gate import check_handover, evaluate, file_untrusted, trusted_answers  # noqa: E402
 from client_results import load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
 from render_comment import MAX_CHARS, RISK_ICON, esc, esc_block  # noqa: E402
@@ -87,11 +87,95 @@ def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
     return out + [""]
 
 
+def render_shadow(cat: ClientCatalogue, d, rows: list[tuple] | None, changed) -> list[str]:
+    """Plan steps 22.4 / 22.5: for each job that runs and has a tool contract, whether it could find something new, and once
+    it has finished, whether that was right. Titled a trial when the answer is information only."""
+    shown = {j: a for j, a in d.shadow.items() if j in d.run}
+    if not shown:
+        return []
+    used = cat.contracts == "choose" and d.mode == "enforce"
+    note = "An optional job that could not, and that counts only new findings, is not chosen (table above)." if used else \
+        "Nothing is skipped because of this answer yet, and the gate does not use it."
+    out = ["### What the chosen jobs could find" if used else "### Job selection trial", "", "Could this change make the job report something new? " + note, "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
+    by_id = {r[0]: r for r in rows or []}
+    for jid, a in shown.items():
+        row, job = by_id.get(jid), cat.jobs[jid]
+        if row is None:
+            found = "⏳"
+        elif not isinstance(row[4], int) or row[3] == "error":
+            found = f"not known ({esc(row[3], 40)})"
+        elif not (cat.counts_new_only(job) and changed is not None):
+            found = f"{row[4]} (old and new are not told apart)" if row[4] else "nothing"
+        elif row[4] and a["would"] == "skip":
+            found = f"⚠️ **{row[4]} new: a miss**, skipping would have been wrong"
+        else:
+            found = f"{row[4]} new" if row[4] else "nothing new"
+        out.append(f"| {code(job.job)} | {'⏭️ would skip' if a['would'] == 'skip' else '▶️ would run'} | "
+                   f"{esc('; '.join(a['reasons']), 300)} | {found} |")
+    return out + [""]
+
+
+PENTEST_TITLE = {"required": "🎯 **Required**", "consider": "🔍 **Worth considering**"}
+
+
+def render_pentest(mp) -> list[str]:
+    """The "Manual penetration test" section (plan step 17.2): advice only, from the assessment."""
+    if not isinstance(mp, dict) or mp.get("level") not in PENTEST_TITLE:
+        return []
+    out = ["### Manual penetration test", "",
+           f"{PENTEST_TITLE[mp['level']]}: parts of this change that scanners cannot judge. Advice for the pentest "
+           "team; it does not block the merge.", ""]
+    for r in (mp.get("reasons") or [])[:6]:
+        if isinstance(r, dict):
+            out.append(f"- {esc(r.get('why', ''), 300)}")
+    spots = [h for h in mp.get("hotspots") or [] if isinstance(h, dict)][:8]
+    if spots:
+        out += ["", "| Where | Function | Area | What to try |", "|---|---|---|---|"]
+        for h in spots:
+            where = esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "")
+            tries = "<br>".join(esc(t, 120) for t in (h.get("what_to_try") or [])[:4] if isinstance(t, str))
+            out.append(f"| {where} | {code(h['function']) if h.get('function') else '—'} | "
+                       f"{esc(h.get('area') or '—', 40)} | {tries or '—'} |")
+    out.append("")
+    return out
+
+
+QA_TITLE = {"required": "🧪 **Recommended**", "consider": "🔍 **Worth considering**"}
+QA_JOURNEYS = 3
+QA_SCENARIOS = 3
+
+
+def render_manual_qa(mq) -> list[str]:
+    """The "Manual QA" section (plan step 19.4): advice only, from the assessment. At most three journeys with three
+    scenarios each; the full list stays in the assessment."""
+    if not isinstance(mq, dict) or mq.get("level") not in QA_TITLE:
+        return []
+    out = ["### Manual QA", "",
+           f"{QA_TITLE[mq['level']]}: user journeys this change may affect, for a human tester. Advice for the QA team; "
+           "it does not block the merge and does not say the change works.", ""]
+    spots = [h for h in mq.get("hotspots") or [] if isinstance(h, dict)]
+    journeys: dict[str, list[dict]] = {}
+    for h in spots:
+        journeys.setdefault(str(h.get("journey") or "—"), []).append(h)
+    for name, hs in list(journeys.items())[:QA_JOURNEYS]:
+        where = ", ".join(esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "")
+                          + (f" ({code(h['function'])})" if h.get("function") else "") for h in hs[:3])
+        out += [f"**{esc(name, 120)}**: {esc(hs[0].get('why', ''), 200)}", f"Where: {where}", ""]
+        scen = [s for h in hs for s in (h.get("what_to_test") or []) if isinstance(s, dict)][:QA_SCENARIOS]
+        if scen:
+            out += ["| Try | Expect |", "|---|---|"]
+            out += [f"| {esc(s.get('scenario', ''), 200)} | {esc(s.get('expected', ''), 200)} |" for s in scen]
+            out.append("")
+    if len(journeys) > QA_JOURNEYS:
+        out += [f"*{len(journeys) - QA_JOURNEYS} more in the assessment (`manual_qa`).*", ""]
+    return out
+
+
 def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict, *, results_dir=None, changed=None,
            diff_problem: str = "", checks: list[str] | tuple = (), require: bool = False, gate_job: str = "gate",
            decide_job: str = "decide", review_job: str = "human-review", run_url: str = "",
-           review_environment: str = "security-review") -> str:
-    d = decide(cat, assessment, a_problems)
+           review_environment: str = "security-review", shadow_answers: dict[str, dict] | None = None) -> str:
+    d = decide(cat, assessment, a_problems, None, shadow_answers)
     a = assessment if isinstance(assessment, dict) else {}
     icon = RISK_ICON.get(d.risk, "⚪")
     gate_state = job_state(needs, gate_job)
@@ -116,6 +200,10 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
         out += ["**Gate:** ⏳ waiting for the security jobs" + (" and a reviewer" if d.review_required else "")
                 + "; this comment is updated when it finishes.", ""]
 
+    ast = a.get("ast_rules")
+    if isinstance(ast, str) and ast not in ("ran", "off"):
+        out += ["> [!NOTE]", f"> The AST rules (Semgrep) did not run ({esc(ast, 60)}): only the text rules set "
+                "the minimum risk.", ""]
     if a.get("explanation"):
         out += ["### What this change does to security", "", esc_block(a.get("explanation"), 2000), ""]
     cats = [c for c in a.get("categories") or [] if isinstance(c, dict)]
@@ -139,13 +227,17 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
         out.append("Not required by the assessment" + (" (the checks below may still ask for it)." if checks else "."))
     out.append("")
 
+    out += render_pentest(a.get("manual_pentest"))
+    out += render_manual_qa(a.get("manual_qa"))
+
     advisory = d.mode == "advisory"
     if advisory:
         out += ["### Security jobs", "", "Mode **advisory**: every job in the catalogue runs; the last column is "
                 "what the selection rule would choose once it is switched on (plan step 14.4).", "",
                 "| Job | Kind | Would the selection rule run it? |", "|---|---|---|"]
     else:            # whatever decide's mode is, never claim that every job runs
-        out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: the jobs below run; baseline jobs always do.", "",
+        out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: the jobs chosen for this change run; baseline "
+                "jobs always do. Skipped jobs still run in the nightly full scan.", "",
                 "| Job | Kind | Why |", "|---|---|---|"]
     for jid in d.run:
         why = d.would_run.get(jid)
@@ -153,6 +245,11 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
                    f"{'baseline' if jid in d.baseline else 'optional'} | "
                    + (f"{'yes: ' + esc(why, 200) if why else 'no (runs anyway)'} |" if advisory
                       else f"{esc(why, 200) if why else ('baseline' if jid in d.baseline else '—')} |"))
+    if not advisory:
+        for jid in [j for j in cat.jobs if j not in d.run]:
+            why = f"not chosen: this change cannot make it report anything new ({esc(d.skipped[jid], 200)})" if jid in d.skipped else \
+                "skipped: not chosen for this change"
+            out.append(f"| {code(cat.jobs[jid].job)} | optional | {why} |")
     out.append("")
 
     for item in checks:
@@ -160,10 +257,12 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
         if job.strip() and path_s:
             out += render_check(job.strip(), Path(path_s), needs, require)
 
+    trial = len(out)
+    rows = None
     if final and results_dir is not None:
         problems, rows = evaluate(cat, assessment, a_problems, results_dir, needs, changed=changed,
                                   decide_job=decide_job, review_job=review_job, require_fingerprints=require,
-                                  checks=list(checks))
+                                  checks=list(checks), answers=shadow_answers)
         out += ["### Gate", "", "| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
         for _jid, job, kind, status, _f, ok, shown in rows:
             out.append(f"| {code(job)} | {esc(kind, 30)} | {esc(status, 40)} | {esc(shown, 40)} | "
@@ -173,6 +272,7 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
             out += [f"Every finding counts: the changed lines are unknown ({esc(diff_problem, 200)}).", ""]
         out += [f"- ❌ {esc(p, 300)}" for p in problems[:20]] or ["- ✅ all required checks passed"]
         out.append("")
+    out[trial:trial] = render_shadow(cat, d, rows, changed)
 
     foot = "<sub>change-intel decides and explains; the gate re-checks everything itself. Baseline jobs always run."
     if run_url and re.fullmatch(r"https://[A-Za-z0-9._/-]+", run_url):
@@ -214,10 +314,11 @@ def main(argv: list[str] | None = None) -> int:
     assessment, a_problems, changed, diff_problem, _tampered, _fp = check_handover(
         args.assessment, args.diff, assessment, a_problems, changed, diff_problem, needs, args.decide_job,
         args.require_fingerprints)
+    answers = trusted_answers(args.assessment, needs, args.decide_job) if assessment else {}
     text = render(cat, assessment, a_problems, needs, results_dir=args.results, changed=changed,
                   diff_problem=diff_problem, checks=args.check, require=args.require_fingerprints,
                   gate_job=args.gate_job, decide_job=args.decide_job, review_job=args.review_job,
-                  run_url=args.run_url, review_environment=args.review_environment)
+                  run_url=args.run_url, review_environment=args.review_environment, shadow_answers=answers)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
     else:

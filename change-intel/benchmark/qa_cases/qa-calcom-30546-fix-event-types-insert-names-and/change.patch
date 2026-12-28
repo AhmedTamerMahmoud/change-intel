@@ -1,0 +1,129 @@
+diff --git a/packages/features/eventtypes/lib/eventNaming.test.ts b/packages/features/eventtypes/lib/eventNaming.test.ts
+index 60289c8..e57600d 100644
+--- a/packages/features/eventtypes/lib/eventNaming.test.ts
++++ b/packages/features/eventtypes/lib/eventNaming.test.ts
+@@ -354,6 +354,50 @@ describe("event tests", () => {
+ 
+       expect(result).toBe("location: unknownNonsense");
+     });
++
++    it("should template every {Location} in the event name", () => {
++      const result = event.getEventName({
++        attendeeName: "example attendee",
++        eventType: "example event type",
++        host: "example host",
++        location: "unknownNonsense",
++        eventName: "{Location} call ({Location})",
++        eventDuration: 15,
++        t: vi.fn(() => "foo") as TFunction,
++      });
++
++      expect(result).toBe("unknownNonsense call (unknownNonsense)");
++    });
++
++    it("should insert names containing $ patterns literally", () => {
++      const result = event.getEventName({
++        attendeeName: "Cash$$Flow",
++        eventType: "Pricing $' review",
++        host: "A$&B",
++        eventName: "{Event type title} with {Scheduler} and {HOST}",
++        eventDuration: 15,
++        t: vi.fn(() => "foo") as TFunction,
++      });
++
++      expect(result).toBe("Pricing $' review with Cash$$Flow and A$&B");
++    });
++
++    it("should insert booking field answers containing $ patterns literally", () => {
++      const result = event.getEventName({
++        attendeeName: "example attendee",
++        eventType: "example event type",
++        host: "example host",
++        eventName: "Intro: {company} - {budget}",
++        eventDuration: 15,
++        bookingFields: {
++          company: "A$&B Corp",
++          budget: "$$5k, paid $' later",
++        },
++        t: vi.fn(() => "foo") as TFunction,
++      });
++
++      expect(result).toBe("Intro: A$&B Corp - $$5k, paid $' later");
++    });
+   });
+ 
+   it("should support templating of event duration", () => {
+diff --git a/packages/features/eventtypes/lib/eventNaming.ts b/packages/features/eventtypes/lib/eventNaming.ts
+index 40adea4..f643532 100644
+--- a/packages/features/eventtypes/lib/eventNaming.ts
++++ b/packages/features/eventtypes/lib/eventNaming.ts
+@@ -16,6 +16,14 @@ function parseName(name: z.infer<typeof nameObjectSchema> | string | undefined)
+   else return "Nameless";
+ }
+ 
++// A string passed to String.replace/replaceAll is not inserted as-is: "$&", "$`", "$'" and
++// "$$" are substitution patterns. Names and booking answers can contain them, so values are
++// passed through a replacer function, which is always inserted literally.
++const literal =
++  (value: string): (() => string) =>
++  () =>
++    value;
++
+ export type EventNameObjectType = {
+   attendeeName: z.infer<typeof nameObjectSchema> | string;
+   eventType: string;
+@@ -49,31 +57,33 @@ export function getEventName(eventNameObj: EventNameObjectType, forAttendeeView
+     if (eventLocationType) {
+       locationString = eventLocationType.label;
+     }
+-    eventName = eventName.replace("{Location}", locationString);
+-    eventName = eventName.replace("{LOCATION}", locationString);
++    eventName = eventName.replaceAll("{Location}", literal(locationString));
++    eventName = eventName.replaceAll("{LOCATION}", literal(locationString));
+   }
+ 
+   let dynamicEventName = eventName
+     // Need this for compatibility with older event names
+-    .replaceAll("{Event type title}", eventNameObj.eventType)
+-    .replaceAll("{Scheduler}", attendeeName)
+-    .replaceAll("{Organiser}", eventNameObj.host)
+-    .replaceAll("{Organiser first name}", eventNameObj.host.split(" ")[0])
+-    .replaceAll("{USER}", attendeeName)
+-    .replaceAll("{ATTENDEE}", attendeeName)
+-    .replaceAll("{HOST}", eventNameObj.host)
+-    .replaceAll("{HOST/ATTENDEE}", forAttendeeView ? eventNameObj.host : attendeeName)
++    .replaceAll("{Event type title}", literal(eventNameObj.eventType))
++    .replaceAll("{Scheduler}", literal(attendeeName))
++    .replaceAll("{Organiser}", literal(eventNameObj.host))
++    .replaceAll("{Organiser first name}", literal(eventNameObj.host.split(" ")[0]))
++    .replaceAll("{USER}", literal(attendeeName))
++    .replaceAll("{ATTENDEE}", literal(attendeeName))
++    .replaceAll("{HOST}", literal(eventNameObj.host))
++    .replaceAll("{HOST/ATTENDEE}", literal(forAttendeeView ? eventNameObj.host : attendeeName))
+     .replaceAll("{Event duration}", `${String(eventNameObj.eventDuration)} mins`)
+     .replaceAll(
+       "{Scheduler first name}",
+-      attendeeName === eventNameObj.t("scheduler") ? "{Scheduler first name}" : attendeeName.split(" ")[0]
++      literal(
++        attendeeName === eventNameObj.t("scheduler") ? "{Scheduler first name}" : attendeeName.split(" ")[0]
++      )
+     );
+ 
+   const { bookingFields } = eventNameObj || {};
+   const { name } = bookingFields || {};
+ 
+   if (name && typeof name === "object" && !Array.isArray(name) && typeof name.lastName === "string") {
+-    dynamicEventName = dynamicEventName.replaceAll("{Scheduler last name}", name.lastName.toString());
++    dynamicEventName = dynamicEventName.replaceAll("{Scheduler last name}", literal(name.lastName.toString()));
+   }
+ 
+   const customInputvariables = dynamicEventName.match(/\{(.+?)}/g)?.map((variable) => {
+@@ -103,7 +113,7 @@ export function getEventName(eventNameObj: EventNameObjectType, forAttendeeView
+         fieldValue = bookingFieldValue.toString();
+       }
+ 
+-      dynamicEventName = dynamicEventName.replace(`{${variable}}`, fieldValue || "");
++      dynamicEventName = dynamicEventName.replace(`{${variable}}`, literal(fieldValue || ""));
+     } else {
+       dynamicEventName = dynamicEventName.replace(`{${variable}}`, "");
+     }

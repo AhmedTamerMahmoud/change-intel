@@ -1,0 +1,252 @@
+From 74299ffb635744354e7056242c4cd84d5479a120
+Subject: Release v4.3.1
+
+diff --git a/.github/scripts/build-release-zip.sh b/.github/scripts/build-release-zip.sh
+new file mode 100755
+index 0000000..ddb5c11
+--- /dev/null
++++ b/.github/scripts/build-release-zip.sh
+@@ -0,0 +1,63 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++VERSION="${VERSION:?VERSION is required}"
++SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
++STAGE_NAME="tastyigniter-${VERSION}"
++STAGING="$(mktemp -d)/${STAGE_NAME}"
++ARCHIVE="${ROOT}/${STAGE_NAME}.zip"
++
++cd "${ROOT}"
++
++export COMPOSER_PROCESS_TIMEOUT=0
++
++echo "==> Installing production dependencies..."
++composer update \
++  --no-dev \
++  --optimize-autoloader \
++  --no-interaction \
++  --prefer-dist \
++  --no-scripts
++
++echo "==> Publishing assets..."
++cp .env.example .env
++php artisan key:generate --force
++php artisan vendor:publish --tag=laravel-assets --ansi --force
++php artisan package:discover --ansi
++rm -f .env
++
++echo "==> Staging release tree..."
++mkdir -p "${STAGING}"
++rsync -a \
++  --exclude '.git/' \
++  --exclude '.github/' \
++  --exclude 'tests/' \
++  --exclude 'node_modules/' \
++  --exclude 'composer-dev.json' \
++  --exclude 'composer-dev.lock' \
++  --exclude 'auth.json' \
++  --exclude '.env' \
++  --exclude 'phpunit.xml' \
++  --exclude 'phpunit.xml.dist' \
++  --exclude '.phpunit.result.cache' \
++  --exclude 'storage/logs/' \
++  --filter '+ storage/framework/cache/.gitignore' \
++  --filter '+ storage/framework/cache/data/' \
++  --filter '+ storage/framework/cache/data/.gitignore' \
++  --filter '- storage/framework/cache/data/**' \
++  --filter '- storage/framework/cache/*' \
++  --filter '+ storage/framework/sessions/.gitignore' \
++  --filter '- storage/framework/sessions/**' \
++  --filter '+ storage/framework/views/.gitignore' \
++  --filter '- storage/framework/views/**' \
++  --exclude 'storage/temp/' \
++  --exclude 'storage/debugbar/' \
++  --exclude 'storage/clockwork/' \
++  "${ROOT}/" "${STAGING}/"
++
++echo "==> Creating ${ARCHIVE}..."
++rm -f "${ARCHIVE}"
++(cd "$(dirname "${STAGING}")" && zip -rq "${ARCHIVE}" "${STAGE_NAME}")
++
++echo "==> Done: ${ARCHIVE}"
+diff --git a/.github/workflows/pipeline.yml b/.github/workflows/pipeline.yml
+index 18498ce..e20be19 100644
+--- a/.github/workflows/pipeline.yml
++++ b/.github/workflows/pipeline.yml
+@@ -8,7 +8,7 @@ jobs:
+     runs-on: ubuntu-latest
+     strategy:
+       matrix:
+-        php-version: [ 8.3, 8.4 ]
++        php-version: [ 8.3, 8.4, 8.5 ]
+     steps:
+       - name: Checkout code
+         uses: actions/checkout@v4
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+new file mode 100644
+index 0000000..e81ce24
+--- /dev/null
++++ b/.github/workflows/release.yml
+@@ -0,0 +1,47 @@
++name: Release
++
++on:
++  push:
++    tags:
++      - 'v*.*.*'
++  workflow_dispatch:
++    inputs:
++      version:
++        description: 'Release version (e.g. 4.2.5, without v prefix)'
++        required: true
++        type: string
++
++jobs:
++  release:
++    name: Build release ZIP
++    runs-on: ubuntu-latest
++    permissions:
++      contents: write
++    steps:
++      - name: Checkout code
++        uses: actions/checkout@v4
++
++      - name: Setup PHP
++        uses: shivammathur/setup-php@v2
++        with:
++          php-version: '8.3'
++          extensions: dom, curl, xml, mbstring, zip, pdo, bcmath, gd
++          tools: composer:v2
++          coverage: none
++
++      - name: Build release ZIP
++        run: |
++          if [ "${{ github.event_name }}" = "push" ]; then
++            export VERSION="${GITHUB_REF_NAME#v}"
++          else
++            export VERSION="${{ inputs.version }}"
++          fi
++          bash .github/scripts/build-release-zip.sh
++
++      - name: Upload release
++        uses: softprops/action-gh-release@v2
++        with:
++          tag_name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
++          name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
++          files: tastyigniter-*.zip
++          generate_release_notes: true
+diff --git a/.nginx.conf b/.nginx.conf
+old mode 100644
+new mode 100755
+index 1184099..b909fd9
+--- a/.nginx.conf
++++ b/.nginx.conf
+@@ -1,19 +1,61 @@
+ ## Pass requests that don't refer directly to files in the filesystem to index.php
+-location / { try_files $uri $uri/ /index.php?$query_string; }
++location / {
++    try_files $uri $uri/ /index.php?$query_string;
++}
+ 
+ ## Pass the PHP scripts to FastCGI server
+ location ~ ^/index.php {
+-## Write your FPM configuration here
++    ## Write your FPM configuration here
+ }
+ 
+ ## Whitelist
+ location ~ ^/favicon\.ico { try_files $uri /index.php; }
+ location ~ ^/sitemap\.xml { try_files $uri /index.php; }
+ 
+-## Block all .dotfiles except well-known
+-location ~ /\.(?!well-known).* { deny all; }
++## Block all dotfiles except well-known (site-wide)
++location ~ /\.(?!well-known).* {
++    deny all;
++}
++
++## ---------------------------------------------------------------------------
++## Media storage hardening (uploads + attachments)
++## ---------------------------------------------------------------------------
++
++## Block script-like extensions anywhere under /storage/media/
++location ~ ^/storage/media/.*\.(php|php\d*|phtml|phar|cgi|pl|py|asp|aspx|sh)$ {
++    deny all;
++}
++
++## Block dotfiles inside media dirs (.htaccess, .env, etc.)
++location ~ ^/storage/media/.*/\. {
++    deny all;
++}
++
++## Uploads: static only, no directory listing, no PHP fallback
++location ^~ /storage/media/uploads/ {
++    autoindex off;
++    try_files $uri =404;
++}
++
++## Attachments: static only, no directory listing, no PHP fallback
++location ^~ /storage/media/attachments/ {
++    autoindex off;
++    try_files $uri =404;
++}
++
++## Catch-all for other /storage/media/ paths (thumbs, etc.)
++location ^~ /storage/media/ {
++    autoindex off;
++    try_files $uri =404;
++}
++
++## ---------------------------------------------------------------------------
+ 
+-### Let nginx return 404 if static file does not exists
+-location ~ ^/media { try_files $uri 404; }
++### Let nginx return 404 if static file does not exist
++location ~ ^/media {
++    try_files $uri 404;
++}
+ 
+-location ~ ^/themes/.*/assets { try_files $uri 404; }
++location ~ ^/themes/.*/assets {
++    try_files $uri 404;
++}
+diff --git a/config/database.php b/config/database.php
+index 9efec25..a5f6c82 100644
+--- a/config/database.php
++++ b/config/database.php
+@@ -1,6 +1,7 @@
+ <?php
+ 
+ use Illuminate\Support\Str;
++use Pdo\Mysql;
+ 
+ return [
+ 
+@@ -59,7 +60,7 @@ return [
+             'strict' => false,
+             'engine' => null,
+             'options' => extension_loaded('pdo_mysql') ? array_filter([
+-                PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
++                Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+             ]) : [],
+         ],
+ 
+diff --git a/public/.htaccess b/public/.htaccess
+old mode 100644
+new mode 100755
+index 3aec5e2..3125ca7
+--- a/public/.htaccess
++++ b/public/.htaccess
+@@ -5,6 +5,11 @@
+ 
+     RewriteEngine On
+ 
++    # Block script execution in media storage directories
++    RewriteCond %{REQUEST_URI} ^/storage/media/ [NC]
++    RewriteCond %{REQUEST_URI} \.(php|php\d*|phtml|phar|cgi|pl|py|asp|aspx|sh)$ [NC]
++    RewriteRule ^ - [F,L]
++
+     # Handle Authorization Header
+     RewriteCond %{HTTP:Authorization} .
+     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]

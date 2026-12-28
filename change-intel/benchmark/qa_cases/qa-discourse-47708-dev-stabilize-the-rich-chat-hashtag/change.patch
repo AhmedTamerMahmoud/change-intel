@@ -1,0 +1,123 @@
+diff --git a/plugins/chat/spec/system/chat_composer_rich_editor_spec.rb b/plugins/chat/spec/system/chat_composer_rich_editor_spec.rb
+index 973518a8..5dd287dd 100644
+--- a/plugins/chat/spec/system/chat_composer_rich_editor_spec.rb
++++ b/plugins/chat/spec/system/chat_composer_rich_editor_spec.rb
+@@ -370,50 +370,6 @@ RSpec.describe "Chat composer rich editor" do
+     expect(page).to have_css(".autocomplete.ac-user", text: other_user.username)
+   end
+ 
+-  it "doesn't suggest hashtags inside a link" do
+-    Fabricate(:category, name: "Gizmos", slug: "gizmos")
+-    chat_page.visit_channel(channel_1)
+-
+-    place_caret_in = ->(linked) { page.execute_script(<<~JS, linked) }
+-      const linked = arguments[0];
+-      const editor = Discourse.lookup("service:chat-channel-composer").editor;
+-      const view = editor.textManipulation?.view ?? editor.view;
+-      const { schema } = view.state;
+-      const marks = linked ? [schema.marks.link.create({ href: "https://example.com" })] : [];
+-      const paragraph = schema.nodes.paragraph.create(null, [
+-        schema.text("see "),
+-        schema.text("docs here", marks),
+-      ]);
+-      let tr = view.state.tr.replaceWith(0, view.state.doc.content.size, paragraph);
+-      tr = tr.setSelection(view.state.selection.constructor.near(tr.doc.resolve(9)));
+-      view.dispatch(tr);
+-      view.focus();
+-    JS
+-
+-    place_caret_in.call(false)
+-    channel_page.composer.input.send_keys(" #giz")
+-    expect(page).to have_css(".hashtag-autocomplete")
+-
+-    channel_page.composer.input.send_keys(:escape)
+-    expect(page).to have_no_css(".hashtag-autocomplete")
+-    place_caret_in.call(true)
+-    channel_page.composer.input.send_keys(" #giz")
+-    expect(channel_page.composer).to have_value("see [docs #giz here](https://example.com)")
+-
+-    # a bounded wait, since absence alone passes before the search returns
+-    shown_in_link = page.evaluate_async_script(<<~JS)
+-      const done = arguments[0];
+-      const started = Date.now();
+-      const poll = () => {
+-        if (document.querySelector(".hashtag-autocomplete")) return done(true);
+-        if (Date.now() - started > 2000) return done(false);
+-        setTimeout(poll, 50);
+-      };
+-      poll();
+-    JS
+-    expect(shown_in_link).to eq(false)
+-  end
+-
+   it "uploads a pasted embedded image as an attachment" do
+     chat_page.visit_channel(channel_1)
+     expect(channel_page.composer).to have_rich_editor
+diff --git a/plugins/chat/test/javascripts/components/chat-composer-hashtag-autocomplete-test.gjs b/plugins/chat/test/javascripts/components/chat-composer-hashtag-autocomplete-test.gjs
+new file mode 100644
+index 00000000..bb11ed0d
+--- /dev/null
++++ b/plugins/chat/test/javascripts/components/chat-composer-hashtag-autocomplete-test.gjs
+@@ -0,0 +1,62 @@
++import { render, triggerEvent, waitFor } from "@ember/test-helpers";
++import { module, test } from "qunit";
++import DMenus from "discourse/float-kit/components/d-menus";
++import { USER_OPTION_COMPOSITION_MODES } from "discourse/lib/constants";
++import { setupRenderingTest } from "discourse/tests/helpers/component-test";
++import pretender, { response } from "discourse/tests/helpers/create-pretender";
++import ChatComposerChannel from "discourse/plugins/chat/discourse/components/chat/composer/channel";
++import ChatFabricators from "discourse/plugins/chat/discourse/lib/fabricators";
++
++module(
++  "Integration | Component | ChatComposer | hashtag autocomplete",
++  function (hooks) {
++    setupRenderingTest(hooks);
++
++    test("suggests hashtags only outside links", async function (assert) {
++      this.siteSettings.chat_enabled = true;
++      this.siteSettings.enable_composer_picker_and_rich_chat = true;
++      this.currentUser.set(
++        "user_option.composition_mode",
++        USER_OPTION_COMPOSITION_MODES.rich
++      );
++      this.site.hashtag_configurations = { "chat-composer": ["category"] };
++      this.channel = new ChatFabricators(this.owner).channel();
++      this.channel.resetDraft(this.currentUser);
++      this.channel.draft.message =
++        "[docs #giz here](https://example.com) and read #giz more";
++
++      const category = {
++        id: 123,
++        text: "Gizmos",
++        ref: "gizmos",
++        relative_url: "/c/gizmos/123",
++        type: "category",
++        style_type: "square",
++        colors: ["0088CC"],
++      };
++      pretender.get("/hashtags", () => response({ category: [] }));
++      pretender.get("/hashtags/search.json", ({ queryParams }) =>
++        response({ results: queryParams.term === "giz" ? [category] : [] })
++      );
++
++      await render(
++        <template>
++          <ChatComposerChannel @channel={{this.channel}} />
++          <DMenus />
++        </template>
++      );
++
++      const input = await waitFor(".chat-composer__input.ProseMirror");
++      const editor = this.owner.lookup("service:chat-channel-composer").editor;
++
++      assert.dom(".chat-composer__input a").hasText("docs #giz here");
++      editor.selectText(1 + "docs #giz".length, 0);
++      await triggerEvent(input, "keyup", { key: "z" });
++      assert.dom(".hashtag-autocomplete").doesNotExist();
++
++      editor.selectText(1 + "docs #giz here and read #giz".length, 0);
++      await triggerEvent(input, "keyup", { key: "z" });
++      assert.dom(".hashtag-autocomplete__link").hasText(category.text);
++    });
++  }
++);

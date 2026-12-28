@@ -1,0 +1,431 @@
+From 9b420733fc2ef7607e3287405ebaad144c90775e
+Subject: Merge commit from fork
+
+diff --git a/internal/check/check.go b/internal/check/check.go
+index 892546a..8e59d55 100644
+--- a/internal/check/check.go
++++ b/internal/check/check.go
+@@ -357,6 +357,9 @@ func (r *Resolver) executeStrategy(ctx context.Context, selector planner.Selecto
+ 	res, err := fn()
+ 	duration := time.Since(start)
+ 	span.SetAttributes(attribute.Int64("strategy_duration_ms", duration.Milliseconds()))
++	if err == nil {
++		err = ctx.Err()
++	}
+ 	if err != nil {
+ 		// penalize plans that timeout from the upstream context
+ 		if errors.Is(err, context.DeadlineExceeded) {
+diff --git a/internal/graph/cached_resolver.go b/internal/graph/cached_resolver.go
+index 38fd5b5..7fe0687 100644
+--- a/internal/graph/cached_resolver.go
++++ b/internal/graph/cached_resolver.go
+@@ -197,6 +197,10 @@ func (c *CachedCheckResolver) ResolveCheck(
+ 		return resp, nil
+ 	}
+ 
++	if ctx.Err() != nil {
++		return resp, nil
++	}
++
+ 	clonedResp := resp.clone()
+ 
+ 	c.cache.Set(cacheKey, &CheckResponseCacheEntry{LastModified: time.Now(), CheckResponse: clonedResp}, storage.JitteredTTL(c.cacheTTL, c.jitterPercentage))
+diff --git a/internal/graph/check.go b/internal/graph/check.go
+index a983c90..560c348 100644
+--- a/internal/graph/check.go
++++ b/internal/graph/check.go
+@@ -171,7 +171,7 @@ func union(ctx context.Context, concurrencyLimit int, handlers ...CheckHandlerFu
+ 	for _, handler := range handlers {
+ 		h := handler
+ 		pool.Go(func(ctx context.Context) error {
+-			concurrency.TrySendThroughChannel(cancellableCtx, runHandler(ctx, h), out)
++			out <- runHandler(ctx, h)
+ 			return nil
+ 		})
+ 	}
+@@ -191,9 +191,8 @@ func union(ctx context.Context, concurrencyLimit int, handlers ...CheckHandlerFu
+ 
+ 		case outcome, ok := <-out:
+ 			if !ok {
+-				break
++				return nil, fmt.Errorf("%w: reducer outcome channel closed before all handlers reported", openfgaErrors.ErrUnknown)
+ 			}
+-
+ 			if outcome.err != nil {
+ 				finalErr = outcome.err
+ 				continue // Continue to see if we find an 'Allowed: true'
+@@ -237,7 +236,7 @@ func intersection(ctx context.Context, concurrencyLimit int, handlers ...CheckHa
+ 	for _, handler := range handlers {
+ 		h := handler // Capture loop variable for the goroutine
+ 		pool.Go(func(ctx context.Context) error {
+-			concurrency.TrySendThroughChannel(cancellableCtx, runHandler(ctx, h), out)
++			out <- runHandler(ctx, h)
+ 			return nil
+ 		})
+ 	}
+@@ -259,9 +258,8 @@ func intersection(ctx context.Context, concurrencyLimit int, handlers ...CheckHa
+ 
+ 		case outcome, ok := <-out:
+ 			if !ok {
+-				break
++				return nil, fmt.Errorf("%w: reducer outcome channel closed before all handlers reported", openfgaErrors.ErrUnknown)
+ 			}
+-
+ 			if outcome.err != nil {
+ 				// Store the first error we see, but don't exit yet.
+ 				// A definitive 'false' result from another handler can override this.
+@@ -633,6 +631,9 @@ func (c *LocalChecker) profiledCheckHandler(keyPlan planner.Selector, strategy *
+ 	return func(ctx context.Context) (*ResolveCheckResponse, error) {
+ 		start := time.Now()
+ 		res, err := resolver(ctx)
++		if err == nil {
++			err = ctx.Err()
++		}
+ 		if err != nil {
+ 			// penalize plans that timeout from the upstream context
+ 			if errors.Is(err, context.DeadlineExceeded) {
+diff --git a/internal/graph/recursive_resolver.go b/internal/graph/recursive_resolver.go
+index d3416fb..4570f58 100644
+--- a/internal/graph/recursive_resolver.go
++++ b/internal/graph/recursive_resolver.go
+@@ -103,7 +103,10 @@ func (c *LocalChecker) recursiveFastPath(ctx context.Context, req *ResolveCheckR
+ 		return nil, ctx.Err()
+ 	case objectToUsersetMessage, ok := <-objectToUsersetMessageChan:
+ 		if !ok {
+-			return res, ctx.Err()
++			if ctx.Err() != nil {
++				return nil, ctx.Err()
++			}
++			return res, nil
+ 		}
+ 		if objectToUsersetMessage.err != nil {
+ 			return nil, objectToUsersetMessage.err
+@@ -130,8 +133,11 @@ func (c *LocalChecker) recursiveFastPath(ctx context.Context, req *ResolveCheckR
+ 			if !ok {
+ 				userToUsersetDone = true
+ 				userToUsersetMessageChan = nil
++				if ctx.Err() != nil {
++					return nil, ctx.Err()
++				}
+ 				if usersetFromUser.Size() == 0 {
+-					return res, ctx.Err()
++					return res, nil
+ 				}
+ 				break
+ 			}
+@@ -147,6 +153,9 @@ func (c *LocalChecker) recursiveFastPath(ctx context.Context, req *ResolveCheckR
+ 				// usersetFromObject must not be empty because we would have caught it earlier.
+ 				objectToUsersetDone = true
+ 				objectToUsersetMessageChan = nil
++				if ctx.Err() != nil {
++					return nil, ctx.Err()
++				}
+ 				break
+ 			}
+ 			if objectToUsersetMessage.err != nil {
+diff --git a/internal/graph/weight_two_resolver.go b/internal/graph/weight_two_resolver.go
+index b944515..fc7cde2 100644
+--- a/internal/graph/weight_two_resolver.go
++++ b/internal/graph/weight_two_resolver.go
+@@ -135,7 +135,10 @@ func (c *LocalChecker) weight2(ctx context.Context, leftChans []<-chan *iterator
+ 		return nil, ctx.Err()
+ 	case r, ok := <-rightChan:
+ 		if !ok {
+-			return res, ctx.Err()
++			if ctx.Err() != nil {
++				return nil, ctx.Err()
++			}
++			return res, nil
+ 		}
+ 		if r.err != nil {
+ 			return nil, r.err
+@@ -155,10 +158,11 @@ ConsumerLoop:
+ 			if !ok {
+ 				leftOpen = false
+ 				leftChan = nil
++				if ctx.Err() != nil {
++					lastErr = ctx.Err()
++					break ConsumerLoop
++				}
+ 				if leftSet.Size() == 0 {
+-					if ctx.Err() != nil {
+-						lastErr = ctx.Err()
+-					}
+ 					break ConsumerLoop
+ 				}
+ 				break
+@@ -171,11 +175,10 @@ ConsumerLoop:
+ 				t, err := msg.Iter.Next(ctx)
+ 				if err != nil {
+ 					msg.Iter.Stop()
+-					if storage.IterIsDoneOrCancelled(err) {
+-						break
++					if !errors.Is(err, storage.ErrIteratorDone) {
++						lastErr = err
+ 					}
+-					lastErr = err
+-					continue
++					break
+ 				}
+ 				if processUsersetMessage(t, leftSet, rightSet) {
+ 					msg.Iter.Stop()
+@@ -188,6 +191,10 @@ ConsumerLoop:
+ 			if !ok {
+ 				rightOpen = false
+ 				rightChan = nil
++				if ctx.Err() != nil {
++					lastErr = ctx.Err()
++					break ConsumerLoop
++				}
+ 				break
+ 			}
+ 			if msg.err != nil {
+@@ -201,7 +208,10 @@ ConsumerLoop:
+ 			}
+ 		}
+ 	}
+-	return res, lastErr
++	if lastErr != nil {
++		return nil, lastErr
++	}
++	return res, nil
+ }
+ 
+ // member: [user, user:*]
+@@ -304,10 +314,6 @@ func fastPathUnion(ctx context.Context, streams *iterator.Streams, outChan chan<
+ 	batch := make([]string, 0)
+ 
+ 	defer func() {
+-		// flush
+-		if len(batch) > 0 {
+-			concurrency.TrySendThroughChannel(ctx, &iterator.Msg{Iter: storage.NewStaticIterator[string](batch)}, outChan)
+-		}
+ 		close(outChan)
+ 		streams.Stop()
+ 	}()
+@@ -333,7 +339,7 @@ func fastPathUnion(ctx context.Context, streams *iterator.Streams, outChan chan<
+ 		for idx, stream := range iterStreams {
+ 			v, err := stream.Head(ctx)
+ 			if err != nil {
+-				if storage.IterIsDoneOrCancelled(err) {
++				if errors.Is(err, storage.ErrIteratorDone) {
+ 					allIters = false
+ 					// we need to ensure we have all iterators at all times
+ 					break
+@@ -370,16 +376,16 @@ func fastPathUnion(ctx context.Context, streams *iterator.Streams, outChan chan<
+ 			return
+ 		}
+ 	}
++
++	if len(batch) > 0 {
++		concurrency.TrySendThroughChannel(ctx, &iterator.Msg{Iter: storage.NewStaticIterator[string](batch)}, outChan)
++	}
+ }
+ 
+ func fastPathIntersection(ctx context.Context, streams *iterator.Streams, outChan chan<- *iterator.Msg) {
+ 	batch := make([]string, 0)
+ 
+ 	defer func() {
+-		// flush
+-		if len(batch) > 0 {
+-			concurrency.TrySendThroughChannel(ctx, &iterator.Msg{Iter: storage.NewStaticIterator[string](batch)}, outChan)
+-		}
+ 		close(outChan)
+ 		streams.Stop()
+ 	}()
+@@ -402,7 +408,7 @@ func fastPathIntersection(ctx context.Context, streams *iterator.Streams, outCha
+ 		}
+ 		if len(iterStreams) != childrenTotal {
+ 			// short circuit
+-			return
++			break
+ 		}
+ 
+ 		maxObject := ""
+@@ -411,7 +417,7 @@ func fastPathIntersection(ctx context.Context, streams *iterator.Streams, outCha
+ 		for idx, stream := range iterStreams {
+ 			v, err := stream.Head(ctx)
+ 			if err != nil {
+-				if storage.IterIsDoneOrCancelled(err) {
++				if errors.Is(err, storage.ErrIteratorDone) {
+ 					allIters = false
+ 					// we need to ensure we have all iterators at all times
+ 					break
+@@ -460,16 +466,16 @@ func fastPathIntersection(ctx context.Context, streams *iterator.Streams, outCha
+ 			}
+ 		}
+ 	}
++
++	if len(batch) > 0 {
++		concurrency.TrySendThroughChannel(ctx, &iterator.Msg{Iter: storage.NewStaticIterator[string](batch)}, outChan)
++	}
+ }
+ 
+ func fastPathDifference(ctx context.Context, streams *iterator.Streams, outChan chan<- *iterator.Msg) {
+ 	batch := make([]string, 0)
+ 
+ 	defer func() {
+-		// flush
+-		if len(batch) > 0 {
+-			concurrency.TrySendThroughChannel(ctx, &iterator.Msg{Iter: storage.NewStaticIterator[string](batch)}, outChan)
+-		}
+ 		close(outChan)
+ 		streams.Stop()
+ 	}()
+@@ -495,7 +501,7 @@ func fastPathDifference(ctx context.Context, streams *iterator.Streams, outChan
+ 		for idx, stream := range iterStreams {
+ 			v, err := stream.Head(ctx)
+ 			if err != nil {
+-				if storage.IterIsDoneOrCancelled(err) {
++				if errors.Is(err, storage.ErrIteratorDone) {
+ 					allIters = false
+ 					// we need to ensure we have all iterators at all times
+ 					break
+@@ -579,6 +585,10 @@ func fastPathDifference(ctx context.Context, streams *iterator.Streams, outChan
+ 			}
+ 		}
+ 	}
++
++	if len(batch) > 0 {
++		concurrency.TrySendThroughChannel(ctx, &iterator.Msg{Iter: storage.NewStaticIterator[string](batch)}, outChan)
++	}
+ }
+ 
+ // fastPathOperationSetup returns a channel with a number of elements that is >= the number of children.
+diff --git a/internal/iterator/channel.go b/internal/iterator/channel.go
+index 12fff1f..481d745 100644
+--- a/internal/iterator/channel.go
++++ b/internal/iterator/channel.go
+@@ -2,6 +2,7 @@ package iterator
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"sync"
+ 
+ 	"github.com/openfga/openfga/internal/concurrency"
+@@ -63,6 +64,9 @@ func (c *channelIterator) Next(ctx context.Context) (string, error) {
+ 				return "", ctx.Err()
+ 			case msg, ok := <-c.source:
+ 				if !ok {
++					if ctx.Err() != nil {
++						return "", ctx.Err()
++					}
+ 					return "", storage.ErrIteratorDone
+ 				}
+ 				if msg.Err != nil {
+@@ -78,7 +82,7 @@ func (c *channelIterator) Next(ctx context.Context) (string, error) {
+ 		// Try to get next from current iterator
+ 		val, err := c.current.Next(ctx)
+ 		if err != nil {
+-			if storage.IterIsDoneOrCancelled(err) {
++			if errors.Is(err, storage.ErrIteratorDone) {
+ 				c.current.Stop()
+ 				c.current = nil
+ 				continue // Fetch next iterator
+@@ -103,6 +107,9 @@ func (c *channelIterator) Head(ctx context.Context) (string, error) {
+ 				return "", ctx.Err()
+ 			case msg, ok := <-c.source:
+ 				if !ok {
++					if ctx.Err() != nil {
++						return "", ctx.Err()
++					}
+ 					return "", storage.ErrIteratorDone
+ 				}
+ 				if msg.Err != nil {
+@@ -118,7 +125,7 @@ func (c *channelIterator) Head(ctx context.Context) (string, error) {
+ 		// Try to get head from current iterator
+ 		val, err := c.current.Head(ctx)
+ 		if err != nil {
+-			if storage.IterIsDoneOrCancelled(err) {
++			if errors.Is(err, storage.ErrIteratorDone) {
+ 				c.current.Stop()
+ 				c.current = nil
+ 				continue // Fetch next iterator
+diff --git a/internal/iterator/stream.go b/internal/iterator/stream.go
+index d2d89fb..086098e 100644
+--- a/internal/iterator/stream.go
++++ b/internal/iterator/stream.go
+@@ -2,6 +2,7 @@ package iterator
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"slices"
+ 
+@@ -28,15 +29,15 @@ func (s *Stream) Idx() int {
+ 	return s.idx
+ }
+ 
+-// Head returns the first item in the buffer.  If the Head is sourceIsClosed or
+-// cancelled, it will stop the buffer and set the buffer to nil.
++// Head returns the first item in the buffer. If the Head is exhausted, it
++// stops the buffer and sets the buffer to nil.
+ func (s *Stream) Head(ctx context.Context) (string, error) {
+ 	if s.buffer == nil {
+ 		return "", storage.ErrIteratorDone
+ 	}
+ 	t, err := s.buffer.Head(ctx)
+ 	if err != nil {
+-		if storage.IterIsDoneOrCancelled(err) {
++		if errors.Is(err, storage.ErrIteratorDone) {
+ 			s.buffer.Stop()
+ 			s.buffer = nil
+ 		}
+@@ -51,7 +52,7 @@ func (s *Stream) Next(ctx context.Context) (string, error) {
+ 	}
+ 	t, err := s.buffer.Next(ctx)
+ 	if err != nil {
+-		if storage.IterIsDoneOrCancelled(err) {
++		if errors.Is(err, storage.ErrIteratorDone) {
+ 			s.buffer.Stop()
+ 			s.buffer = nil
+ 		}
+@@ -88,7 +89,7 @@ func (s *Stream) SkipToTargetObject(ctx context.Context, target string) error {
+ 	for {
+ 		t, err := s.Head(ctx)
+ 		if err != nil {
+-			if storage.IterIsDoneOrCancelled(err) {
++			if errors.Is(err, storage.ErrIteratorDone) {
+ 				return nil
+ 			}
+ 			return err
+@@ -102,7 +103,7 @@ func (s *Stream) SkipToTargetObject(ctx context.Context, target string) error {
+ 		// Otherwise advance the iterator
+ 		_, err = s.Next(ctx)
+ 		if err != nil {
+-			if storage.IterIsDoneOrCancelled(err) {
++			if errors.Is(err, storage.ErrIteratorDone) {
+ 				return nil
+ 			}
+ 			return err
+@@ -116,7 +117,7 @@ func (s *Stream) Drain(ctx context.Context) ([]string, error) {
+ 	for {
+ 		t, err := s.Next(ctx)
+ 		if err != nil {
+-			if storage.IterIsDoneOrCancelled(err) {
++			if errors.Is(err, storage.ErrIteratorDone) {
+ 				break
+ 			}
+ 			return nil, err
+@@ -127,6 +128,9 @@ func (s *Stream) Drain(ctx context.Context) ([]string, error) {
+ }
+ 
+ func (s *Stream) fetchSource(ctx context.Context) error {
++	if ctx.Err() != nil {
++		return ctx.Err()
++	}
+ 	if s.buffer != nil || s.sourceIsClosed {
+ 		// no need to poll further
+ 		return nil
+@@ -137,6 +141,9 @@ func (s *Stream) fetchSource(ctx context.Context) error {
+ 		return ctx.Err()
+ 	case i, ok := <-s.source:
+ 		if !ok {
++			if ctx.Err() != nil {
++				return ctx.Err()
++			}
+ 			s.sourceIsClosed = true
+ 			break
+ 		}

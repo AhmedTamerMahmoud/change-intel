@@ -1,0 +1,215 @@
+diff --git a/docs/usage.md b/docs/usage.md
+index 6646f06..e0191e3 100644
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -858,7 +858,8 @@ templates do not overwrite it.
+   parsing a date or reading a QR code or barcode instead of text.
+ - **Date format**: for the "Parse date" transform, the format of the date using
+   [Python date codes](https://docs.python.org/3/library/datetime.html#format-codes), e.g. `%d.%m.%Y`.
+-  Leave it empty to detect the format automatically.
++  Leave it empty to detect the format automatically. Numeric dates such as `08.06.2026` are then read in
++  the order set by [`PAPERLESS_DATE_ORDER`](configuration.md#PAPERLESS_DATE_ORDER).
+ - **Validation regex**: a regular expression the whole value must match. Values that do not match are not
+   written.
+ 
+diff --git a/src/documents/tests/test_zone_ocr.py b/src/documents/tests/test_zone_ocr.py
+index ea5cf00..a89e07b 100644
+--- a/src/documents/tests/test_zone_ocr.py
++++ b/src/documents/tests/test_zone_ocr.py
+@@ -2077,12 +2077,12 @@ class TestParseDate:
+     @pytest.mark.parametrize(
+         ("text", "ocr_language", "expected"),
+         [
+-            pytest.param("12.05.2024", "deu", date(2024, 5, 12), id="german-day-first"),
++            pytest.param("12.05.2024", "deu", date(2024, 5, 12), id="german-numeric"),
+             pytest.param(
+-                "05/12/2024",
++                "June 8, 2026",
+                 "eng",
+-                date(2024, 5, 12),
+-                id="english-month-first",
++                date(2026, 6, 8),
++                id="english-month-name",
+             ),
+             pytest.param(
+                 "12. Mai 2024",
+@@ -2098,8 +2098,9 @@ class TestParseDate:
+             ),
+         ],
+     )
+-    def test_locale_decides_the_order(
++    def test_dates_are_read_in_the_zone_language(
+         self,
++        settings: SettingsWrapper,
+         text: str,
+         ocr_language: str,
+         expected: date,
+@@ -2107,11 +2108,13 @@ class TestParseDate:
+         """
+         GIVEN:
+             - A date written in the convention of the zone's language
++            - The default day-first date order
+         WHEN:
+             - The date is parsed
+         THEN:
+-            - The locale's day and month order is used
++            - Month names are read in the zone's language
+         """
++        settings.DATE_ORDER = "DMY"
+         assert _parse_date(text, _date_rules(ocr_language)) == expected
+ 
+     @pytest.mark.parametrize(
+@@ -2121,23 +2124,32 @@ class TestParseDate:
+             pytest.param("MDY", date(2024, 12, 5), id="month-first"),
+         ],
+     )
+-    def test_unmapped_language_uses_the_configured_date_order(
++    @pytest.mark.parametrize(
++        "ocr_language",
++        [
++            pytest.param("eng", id="english"),
++            pytest.param("deu", id="german"),
++            pytest.param("xyz", id="unmapped-language"),
++        ],
++    )
++    def test_configured_date_order_decides_numeric_dates(
+         self,
+         settings: SettingsWrapper,
++        ocr_language: str,
+         date_order: str,
+         expected: date,
+     ) -> None:
+         """
+         GIVEN:
+-            - A zone whose language has no dateparser mapping
++            - A zone in any language
+             - A configured PAPERLESS_DATE_ORDER
+         WHEN:
+             - An ambiguous numeric date is parsed
+         THEN:
+-            - The configured date order decides the result
++            - The configured date order decides the result, not the language
+         """
+         settings.DATE_ORDER = date_order
+-        assert _parse_date("12.05.2024", _date_rules("xyz")) == expected
++        assert _parse_date("12.05.2024", _date_rules(ocr_language)) == expected
+ 
+     @pytest.mark.parametrize(
+         "text",
+@@ -2178,9 +2190,9 @@ class TestParseDate:
+                 id="german-label-colon",
+             ),
+             pytest.param(
+-                "Invoice date 05/12/2024",
++                "Invoice date 13/05/2024",
+                 "eng",
+-                date(2024, 5, 12),
++                date(2024, 5, 13),
+                 id="english-label-numeric",
+             ),
+             pytest.param(
+@@ -2201,6 +2213,18 @@ class TestParseDate:
+                 date(2024, 5, 12),
+                 id="german-label-month-name",
+             ),
++            pytest.param(
++                "Due: June 8, 2026",
++                "eng",
++                date(2026, 6, 8),
++                id="english-label-month-name-first",
++            ),
++            pytest.param(
++                "Payment due by Aug. 8th, 2026",
++                "eng",
++                date(2026, 8, 8),
++                id="english-label-month-name-first-ordinal",
++            ),
+         ],
+     )
+     def test_labelled_text_yields_the_date_after_the_label(
+@@ -2215,7 +2239,7 @@ class TestParseDate:
+         WHEN:
+             - The date is parsed
+         THEN:
+-            - The date after the label is returned in the zone's day/month order
++            - The date after the label is returned
+         """
+         assert _parse_date(text, _date_rules(ocr_language)) == expected
+ 
+@@ -2247,6 +2271,11 @@ class TestParseDate:
+                 "deu",
+                 id="version-number-with-two-digit-tail",
+             ),
++            pytest.param(
++                "Total 8, 2026",
++                "eng",
++                id="word-day-year-without-month",
++            ),
+         ],
+     )
+     def test_label_like_numbers_without_a_complete_date_are_rejected(
+diff --git a/src/documents/zone_ocr.py b/src/documents/zone_ocr.py
+index c74d7df..df716e9 100644
+--- a/src/documents/zone_ocr.py
++++ b/src/documents/zone_ocr.py
+@@ -70,11 +70,14 @@ YEAR_FIRST_DATE_RE = re.compile(
+ )
+ 
+ # Date-shaped tokens inside labelled text: a numeric day/month/year with a
+-# separator, or a day, a month name and a four-digit year. Only these tokens are
+-# handed to dateparser, so bare numbers around a label are never read as dates.
++# separator, a day, a month name and a four-digit year, or a month name, a day
++# (optionally with an ordinal suffix and comma) and a four-digit year. Only these
++# tokens are handed to dateparser, so bare numbers around a label are never read
++# as dates.
+ DATE_TOKEN_RE = re.compile(
+     r"(?<!\d)\d{1,2}[./-]\d{1,2}[./-]\d{4}(?!\d)"
+-    r"|(?<!\d)\d{1,2}\.?\s+[^\W\d_]{3,}\.?\s+\d{4}(?!\d)",
++    r"|(?<!\d)\d{1,2}\.?\s+[^\W\d_]{3,}\.?\s+\d{4}(?!\d)"
++    r"|(?<!\w)[^\W\d_]{3,}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}(?!\d)",  # codespell:ignore
+ )
+ 
+ # Literal text made only of whitespace and separator punctuation.
+@@ -924,7 +927,12 @@ def _date_rules(ocr_language: str, date_format: str = "") -> DateRules:
+ 
+ 
+ def _dateparser_date(text: str, rules: DateRules) -> date | None:
+-    """Read a whole-text absolute date with dateparser in the zone's language."""
++    """Read a whole-text absolute date with dateparser in the zone's language.
++
++    The configured PAPERLESS_DATE_ORDER decides ambiguous numeric dates, as it
++    does when reading the created date from document content; the language
++    only decides how month names are read.
++    """
+     import dateparser
+ 
+     # Only absolute dates: dateparser would also read "now" or "yesterday"
+@@ -932,9 +940,8 @@ def _dateparser_date(text: str, rules: DateRules) -> date | None:
+         "PARSERS": ["custom-formats", "absolute-time"],
+         "REQUIRE_PARTS": ["day", "month", "year"],
+         "RETURN_AS_TIMEZONE_AWARE": False,
++        "DATE_ORDER": settings.DATE_ORDER,
+     }
+-    if rules.language is None:
+-        date_settings["DATE_ORDER"] = settings.DATE_ORDER
+     try:
+         parsed = dateparser.parse(
+             text,
+@@ -974,12 +981,11 @@ def _parse_date(text: str, rules: DateRules) -> date | None:
+     """Read a calendar date from OCR text.
+ 
+     Tries the zone's date format, year-first dates, then dateparser in the zone's
+-    language (or the configured date order when the language is unknown) on the
+-    whole text. As a last resort, labelled text such as "Datum: 13.04.2026" is
+-    searched for date-shaped tokens with a four-digit year (numeric, or day,
+-    month name and year), and the first token dateparser accepts is used. Bare
+-    numbers and two-digit years in surrounding text are never read as dates, so
+-    version or article numbers like "1.2.34" are ignored. Dates before
++    language and the configured date order on the whole text. As a last resort, labelled text such as "Datum: 13.04.2026" is
++    searched for date-shaped tokens with a four-digit year (numeric, day and
++    month name, or month name and day), and the first token dateparser accepts
++    is used. Bare numbers and two-digit years in surrounding text are never read
++    as dates, so version or article numbers like "1.2.34" are ignored. Dates before
+     MIN_ZONE_DATE_YEAR are treated as OCR noise. Only the first
+     MAX_PARSED_TEXT_LENGTH characters are read, without a word the cut splits.
+     """

@@ -1,0 +1,23 @@
+diff --git a/app.py b/app.py
+index 3aa949f..a2f11dc 100644
+--- a/app.py
++++ b/app.py
+@@ -178,6 +178,18 @@ def delete_note(note_id: int):
+     return "", 204
+ 
+ 
++@app.post("/api/notes/<int:note_id>/duplicate")
++@login_required
++def duplicate_note(note_id: int):
++    note = note_or_404(note_id)
++    if note["owner_id"] != g.user_id:
++        abort(404)
++    cur = db().execute("INSERT INTO notes (owner_id, title, body) VALUES (?, ?, ?)",
++                       (g.user_id, note["title"] + " (copy)", note["body"]))
++    db().commit()
++    return jsonify(id=cur.lastrowid), 201
++
++
+ @app.get("/healthz")
+ def healthz():
+     return jsonify(ok=True)

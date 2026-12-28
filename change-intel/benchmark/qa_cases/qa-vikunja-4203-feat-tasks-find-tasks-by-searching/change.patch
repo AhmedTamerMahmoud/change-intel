@@ -1,0 +1,254 @@
+diff --git a/frontend/src/i18n/lang/en.json b/frontend/src/i18n/lang/en.json
+index 47555ea..ca06086 100644
+--- a/frontend/src/i18n/lang/en.json
++++ b/frontend/src/i18n/lang/en.json
+@@ -1598,7 +1598,7 @@
+     "notLoggedIn": "Please log in to the main Vikunja window first.",
+     "commands": "Commands",
+     "placeholder": "Type a command or search…",
+-    "hint": "You can use {project} to limit the search to a project. Combine {project} or {label} (labels) with a search query to search for a task with these labels or on that project. Use {assignee} to only search for teams.",
++    "hint": "You can use {project} to limit the search to a project. Combine {project} or {label} (labels) with a search query to search for a task with these labels or on that project. Use {assignee} to only search for teams. Searching for a number finds the task with that number, either the one shown on the task or the one in its URL.",
+     "tasks": "Tasks",
+     "projects": "Projects",
+     "teams": "Teams",
+diff --git a/pkg/models/task_collection.go b/pkg/models/task_collection.go
+index f0eec48..d6a42b9 100644
+--- a/pkg/models/task_collection.go
++++ b/pkg/models/task_collection.go
+@@ -35,7 +35,7 @@ type TaskCollection struct {
+ 	ProjectViewID      int64 `param:"view" json:"-"`
+ 	IncludeSubprojects bool  `json:"include_subprojects,omitempty" query:"include_subprojects"`
+ 
+-	Search string `query:"s" json:"s" doc:"A search term to match tasks by their title."`
++	Search string `query:"s" json:"s" doc:"A search term to match tasks by their title or description. A plain number also matches a task's number: either the index shown in the UI or the id from the task URL. \"#12\" only matches the index."`
+ 
+ 	// The query parameter to sort by. This is for ex. done, priority, etc.
+ 	SortBy []string `query:"sort_by" json:"sort_by" doc:"The fields to sort by, for example done or priority. The special value relevance sorts by search relevance (most relevant first, requires s; ignored when the database cannot score the query)."`
+diff --git a/pkg/models/task_search.go b/pkg/models/task_search.go
+index fe47792..08e2ca1 100644
+--- a/pkg/models/task_search.go
++++ b/pkg/models/task_search.go
+@@ -502,6 +502,9 @@ func buildParentSearchCondition(search string) builder.Cond {
+ 	if searchIndex := getTaskIndexFromSearchString(search); searchIndex > 0 {
+ 		cond = builder.Or(cond, builder.Eq{"parent_tasks.`index`": searchIndex})
+ 	}
++	if searchID := getTaskIDFromSearchString(search); searchID > 0 {
++		cond = builder.Or(cond, builder.Eq{"parent_tasks.id": searchID})
++	}
+ 	return cond
+ }
+ 
+@@ -538,6 +541,7 @@ func (d *dbTaskSearcher) Search(opts *taskSearchOptions) (tasks []*Task, totalCo
+ 	var where builder.Cond
+ 
+ 	searchIndex := getTaskIndexFromSearchString(opts.search)
++	searchID := getTaskIDFromSearchString(opts.search)
+ 	if opts.search != "" {
+ 		// With the fuzzy cast the relevance score is a constant sum, not BM25: each
+ 		// query word matching a field adds 1.0 (exact/prefix) or 0.5 (one edit away),
+@@ -549,6 +553,10 @@ func (d *dbTaskSearcher) Search(opts *taskSearchOptions) (tasks []*Task, totalCo
+ 		if searchIndex > 0 {
+ 			where = builder.Or(where, builder.Eq{"tasks.`index`": searchIndex})
+ 		}
++
++		if searchID > 0 {
++			where = builder.Or(where, builder.Eq{"tasks.id": searchID})
++		}
+ 	}
+ 
+ 	relevanceSortRequested := false
+@@ -566,12 +574,14 @@ func (d *dbTaskSearcher) Search(opts *taskSearchOptions) (tasks []*Task, totalCo
+ 	// sorts by relevance — order by that score so tasks matching all query words
+ 	// rank above tasks matching only some.
+ 	//
+-	// Limited to pure-text searches: numeric searches add an `OR index = N` branch,
+-	// which pdb.score rejects as an unsupported query shape. pdb.score is also
+-	// invalid SQL on sqlite/mysql/plain postgres, hence the ParadeDBAvailable() gate.
++	// Limited to pure-text searches: numeric searches add an `OR index = N` or
++	// `OR id = N` branch, which pdb.score rejects as an unsupported query shape.
++	// pdb.score is also invalid SQL on sqlite/mysql/plain postgres, hence the
++	// ParadeDBAvailable() gate.
+ 	wantsRelevanceRanking := db.ParadeDBAvailable() &&
+ 		opts.search != "" &&
+ 		searchIndex == 0 &&
++		searchID == 0 &&
+ 		(!opts.userProvidedSort || relevanceSortRequested)
+ 
+ 	var projectIDCond builder.Cond
+diff --git a/pkg/models/task_search_test.go b/pkg/models/task_search_test.go
+index 765e0c9..ed19d2a 100644
+--- a/pkg/models/task_search_test.go
++++ b/pkg/models/task_search_test.go
+@@ -17,6 +17,7 @@
+ package models
+ 
+ import (
++	"strconv"
+ 	"testing"
+ 
+ 	"code.vikunja.io/api/pkg/db"
+@@ -356,3 +357,63 @@ func TestDBTaskSearcher_NoScopeReturnsNothing(t *testing.T) {
+ 	assert.Empty(t, tasks)
+ 	assert.Zero(t, count)
+ }
++
++func TestTaskSearchByNumber(t *testing.T) {
++	db.LoadAndAssertFixtures(t)
++	s := db.NewSession()
++	defer s.Close()
++
++	usr := &user.User{ID: 1}
++
++	tsk := &Task{
++		Title:     "search me by number",
++		ProjectID: 1,
++	}
++	require.NoError(t, tsk.Create(s, usr))
++	require.NotEqual(t, tsk.ID, tsk.Index, "this test needs a task whose id and index differ")
++
++	// The number conditions are OR-ed onto the text search, they never replace it.
++	idAsText := strconv.FormatInt(tsk.ID, 10)
++	textHit := &Task{
++		Title:       "invoice " + idAsText + " needs review",
++		Description: "paid " + idAsText,
++		ProjectID:   1,
++	}
++	require.NoError(t, textHit.Create(s, usr))
++
++	search := func(query string) map[int64]int {
++		return searchTaskPositions(t, s, usr, &TaskCollection{ProjectID: 1}, query)
++	}
++
++	t.Run("id", func(t *testing.T) {
++		assert.Contains(t, search(strconv.FormatInt(tsk.ID, 10)), tsk.ID)
++	})
++	t.Run("index", func(t *testing.T) {
++		assert.Contains(t, search(strconv.FormatInt(tsk.Index, 10)), tsk.ID)
++	})
++	t.Run("index with prefix", func(t *testing.T) {
++		assert.Contains(t, search("#"+strconv.FormatInt(tsk.Index, 10)), tsk.ID)
++	})
++	t.Run("id with prefix is an index, not an id", func(t *testing.T) {
++		assert.NotContains(t, search("#"+strconv.FormatInt(tsk.ID, 10)), tsk.ID)
++	})
++	t.Run("number in text does not match a number", func(t *testing.T) {
++		assert.NotContains(t, search("nonexistent "+strconv.FormatInt(tsk.ID, 10)), tsk.ID)
++	})
++	t.Run("tasks with the number in their text still match", func(t *testing.T) {
++		found := search(idAsText)
++		assert.Contains(t, found, tsk.ID, "the task with that id")
++		assert.Contains(t, found, textHit.ID, "the task mentioning that number in its title and description")
++	})
++	t.Run("index with prefix still matches text", func(t *testing.T) {
++		indexHit := &Task{
++			Title:     "ticket #" + strconv.FormatInt(tsk.Index, 10) + " follow-up",
++			ProjectID: 1,
++		}
++		require.NoError(t, indexHit.Create(s, usr))
++
++		found := search("#" + strconv.FormatInt(tsk.Index, 10))
++		assert.Contains(t, found, tsk.ID, "the task with that index")
++		assert.Contains(t, found, indexHit.ID, "the task mentioning that index in its title")
++	})
++}
+diff --git a/pkg/models/tasks.go b/pkg/models/tasks.go
+index a0905f0..d354b9d 100644
+--- a/pkg/models/tasks.go
++++ b/pkg/models/tasks.go
+@@ -331,12 +331,30 @@ func getFilterCond(f *taskFilter, includeNulls bool) (cond builder.Cond, err err
+ 	return
+ }
+ 
++var (
++	taskIndexSearchRegex   = regexp.MustCompile(`#([0-9]+)`)
++	plainNumberSearchRegex = regexp.MustCompile(`^\s*([0-9]+)\s*$`)
++)
++
+ func getTaskIndexFromSearchString(s string) (index int64) {
+-	re := regexp.MustCompile("#([0-9]+)")
+-	in := re.FindString(s)
++	match := taskIndexSearchRegex.FindStringSubmatch(s)
++	if match == nil {
++		return getTaskIDFromSearchString(s)
++	}
++
++	index, _ = strconv.ParseInt(match[1], 10, 64)
++	return
++}
++
++// A plain number may be the index shown in the UI or the id in the task URL, so it
++// matches both. "#12" is only ever an index.
++func getTaskIDFromSearchString(s string) (id int64) {
++	match := plainNumberSearchRegex.FindStringSubmatch(s)
++	if match == nil {
++		return 0
++	}
+ 
+-	stringIndex := strings.ReplaceAll(in, "#", "")
+-	index, _ = strconv.ParseInt(stringIndex, 10, 64)
++	id, _ = strconv.ParseInt(match[1], 10, 64)
+ 	return
+ }
+ 
+diff --git a/pkg/models/tasks_test.go b/pkg/models/tasks_test.go
+index 455bb2c..9f8ea42 100644
+--- a/pkg/models/tasks_test.go
++++ b/pkg/models/tasks_test.go
+@@ -1727,6 +1727,16 @@ func Test_getTaskIndexFromSearchString(t *testing.T) {
+ 			args:      args{s: "Task #aaaaa"},
+ 			wantIndex: 0,
+ 		},
++		{
++			name:      "plain number",
++			args:      args{s: "12"},
++			wantIndex: 12,
++		},
++		{
++			name:      "number in text",
++			args:      args{s: "Task 12"},
++			wantIndex: 0,
++		},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+@@ -1737,6 +1747,40 @@ func Test_getTaskIndexFromSearchString(t *testing.T) {
+ 	}
+ }
+ 
++func Test_getTaskIDFromSearchString(t *testing.T) {
++	tests := []struct {
++		name   string
++		search string
++		wantID int64
++	}{
++		{
++			name:   "plain number",
++			search: "2620",
++			wantID: 2620,
++		},
++		{
++			name:   "index notation is not an id",
++			search: "#2620",
++			wantID: 0,
++		},
++		{
++			name:   "number in text",
++			search: "Task 2620",
++			wantID: 0,
++		},
++		{
++			name:   "no number",
++			search: "Task",
++			wantID: 0,
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			assert.Equal(t, tt.wantID, getTaskIDFromSearchString(tt.search))
++		})
++	}
++}
++
+ func TestGetTasksByUIDs(t *testing.T) {
+ 	t.Run("returns task for authorized user", func(t *testing.T) {
+ 		db.LoadAndAssertFixtures(t)

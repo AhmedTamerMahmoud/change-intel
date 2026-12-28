@@ -1,0 +1,29 @@
+From ce7cde88efd01b14a1737cabb8767a9dde4e6284
+Subject: refactor(logger): improve strict type (#1325)
+
+diff --git a/src/http-proxy-middleware.ts b/src/http-proxy-middleware.ts
+index f9d103d..774f1d6 100644
+--- a/src/http-proxy-middleware.ts
++++ b/src/http-proxy-middleware.ts
+@@ -30,7 +30,7 @@ export class HttpProxyMiddleware<
+   constructor(options: Options<TReq, TRes>) {
+     verifyConfig<TReq, TRes>(options);
+     this.proxyOptions = options;
+-    this.logger = getLogger(options as unknown as Options);
++    this.logger = getLogger(options);
+ 
+     debug(`create proxy server`);
+     this.proxy = createProxyServer({});
+diff --git a/src/logger.ts b/src/logger.ts
+index a8cd5f1..82af099 100644
+--- a/src/logger.ts
++++ b/src/logger.ts
+@@ -19,6 +19,6 @@ const noopLogger: Logger = {
+   error: () => {},
+ };
+ 
+-export function getLogger(options: Options): Logger {
+-  return (options.logger as Logger) || noopLogger;
++export function getLogger(options: Pick<Options, 'logger'>): Logger {
++  return options.logger || noopLogger;
+ }

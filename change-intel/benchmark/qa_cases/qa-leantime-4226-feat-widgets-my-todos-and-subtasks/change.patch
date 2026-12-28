@@ -1,0 +1,436 @@
+diff --git a/app/Domain/Tickets/Templates/partials/quickadd-form.blade.php b/app/Domain/Tickets/Templates/partials/quickadd-form.blade.php
+index b88ad94..be76baf 100644
+--- a/app/Domain/Tickets/Templates/partials/quickadd-form.blade.php
++++ b/app/Domain/Tickets/Templates/partials/quickadd-form.blade.php
+@@ -73,8 +73,7 @@ $hasError = $isActive && !empty($reopenState['error']);
+ 
+         <div class="formButtonContainer">
+             <x-global::forms.button inputType="submit" contentRole="primary" onclick="this.closest('form').querySelector('[data-stay-open-input]').value = '0';">{{ __('buttons.save', 'Save') }}</x-global::forms.button>
+-            <x-global::forms.button inputType="button" contentRole="secondary"
+-                    onclick="leantime.addToggle.close(this.closest('[data-lt-add-panel]'), { returnFocus: true, clear: true })">
++            <x-global::forms.button inputType="button" contentRole="secondary" data-lt-add-close>
+                 {{ __('buttons.cancel', 'Cancel') }}
+             </x-global::forms.button>
+             <i class="fa fa-circle-question"
+diff --git a/app/Domain/Tickets/Templates/partials/subtasks.blade.php b/app/Domain/Tickets/Templates/partials/subtasks.blade.php
+index f1e1496..2512dc7 100644
+--- a/app/Domain/Tickets/Templates/partials/subtasks.blade.php
++++ b/app/Domain/Tickets/Templates/partials/subtasks.blade.php
+@@ -2,8 +2,9 @@
+ <ul class="sortableTicketList" style="margin-bottom:120px;">
+     @can('tickets.create', $ticket->projectId)
+     <li class="" data-lt-permitted>
+-        <a href="javascript:void(0);" class="quickAddLink" id="subticket_new_link" onclick="jQuery('#subticket_new').toggle('fast', function() {jQuery(this).find('input[name=headline]').focus();}); jQuery(this).toggle('fast');"><i class="fas fa-plus-circle"></i> {{ __("links.add_task") }}</a>
+-        <x-global::elements.card compact class="ticketBox hideOnLoad" id="subticket_new">
++        <x-global::actions.add-toggle for="subticket_new" :label="__('label.addSubtask')" />
++        <x-global::actions.add-panel id="subticket_new">
++        <x-global::elements.card compact class="ticketBox">
+ 
+             <form method="post" class="form-group"
+                   hx-post="{{ BASE_URL }}/tickets/subtasks/save?ticketId={{ $ticket->id }}"
+@@ -19,13 +20,14 @@
+                 <input type="hidden" name="dateToFinish" id="dateToFinish" value="" />
+                 <input type="hidden" name="status" value="3" />
+                 <input type="hidden" name="sprint" value="{{ session("currentSprint") }}" />
+-                <x-global::forms.button tag="a" link="javascript:void(0);" onclick="jQuery('#subticket_new').toggle('fast'); jQuery('#subticket_new_link').toggle('fast');" contentRole="tertiary">
++                <x-global::forms.button inputType="button" data-lt-add-close contentRole="tertiary">
+                     {{ __("links.cancel") }}
+                 </x-global::forms.button>
+             </form>
+ 
+             <div class="clearfix"></div>
+         </x-global::elements.card>
++        </x-global::actions.add-panel>
+     </li>
+     @endcan
+ 
+diff --git a/app/Domain/Tickets/Templates/partials/ticketsubmenu.blade.php b/app/Domain/Tickets/Templates/partials/ticketsubmenu.blade.php
+index b9709a8..498cdd0 100644
+--- a/app/Domain/Tickets/Templates/partials/ticketsubmenu.blade.php
++++ b/app/Domain/Tickets/Templates/partials/ticketsubmenu.blade.php
+@@ -15,7 +15,8 @@
+         <li><a href="#/tickets/moveTicket/{{ $ticket["id"] }}" class=""><i class="fa-solid fa-arrow-right-arrow-left"></i> {{  __("links.move_todo") }}</a></li>
+         @endcan
+         @if($allowSubtaskCreation && \Illuminate\Support\Facades\Gate::allows('tickets.create', $ticket['projectId'] ?? null))
+-        <li><a  href="javascript:void(0);" onclick="jQuery('#subtask-form-{{$ticket['id']}}').toggle();"
++        {{-- Opens the to-do's subtask form where there is one (My ToDos: core/addToggle.js). --}}
++        <li><a href="javascript:void(0);" data-lt-add-open="subtask-form-{{ $ticket['id'] }}"
+                 class="add-subtask-link">
+               <i class="fa-solid fa-diagram-predecessor"></i> {{ __('label.addSubtask', 'Add Subtask') }}</a></li>
+         @endif
+diff --git a/app/Domain/Tickets/Templates/submodules/subTasks.blade.php b/app/Domain/Tickets/Templates/submodules/subTasks.blade.php
+index ea57a70..88b9720 100644
+--- a/app/Domain/Tickets/Templates/submodules/subTasks.blade.php
++++ b/app/Domain/Tickets/Templates/submodules/subTasks.blade.php
+@@ -3,8 +3,9 @@
+ 
+ <ul class="sortableTicketList" style="margin-bottom:120px;">
+     <li class="">
+-        <a href="javascript:void(0);" class="quickAddLink" id="subticket_new_link" onclick="jQuery('#subticket_new').toggle('fast', function() {jQuery(this).find('input[name=headline]').focus();}); jQuery(this).toggle('fast');"><i class="fas fa-plus-circle"></i> {!! __('links.quick_add_todo') !!}</a>
+-        <x-global::elements.card compact class="ticketBox hideOnLoad" id="subticket_new">
++        <x-global::actions.add-toggle for="subticket_new" :label="__('label.addSubtask')" />
++        <x-global::actions.add-panel id="subticket_new">
++        <x-global::elements.card compact class="ticketBox">
+ 
+             <form method="post" class="form-group formModal" action="{{ BASE_URL }}/tickets/showTicket/{{ $ticket->id }}#substasks">
+                 <input type="hidden" value="new" name="subtaskId" />
+@@ -14,13 +15,14 @@
+                 <input type="hidden" name="dateToFinish" id="dateToFinish" value="" />
+                 <input type="hidden" name="status" value="3" />
+                 <input type="hidden" name="sprint" value="{{ session('currentSprint') }}" />
+-                <x-global::forms.button tag="a" link="javascript:void(0);" onclick="jQuery('#subticket_new').toggle('fast'); jQuery('#subticket_new_link').toggle('fast');" contentRole="tertiary">
++                <x-global::forms.button inputType="button" data-lt-add-close contentRole="tertiary">
+                     {!! __('links.cancel') !!}
+                 </x-global::forms.button>
+             </form>
+ 
+             <div class="clearfix"></div>
+         </x-global::elements.card>
++        </x-global::actions.add-panel>
+     </li>
+ 
+ 
+diff --git a/app/Domain/Widgets/Templates/partials/myToDos.blade.php b/app/Domain/Widgets/Templates/partials/myToDos.blade.php
+index a68fe24..698a21e 100644
+--- a/app/Domain/Widgets/Templates/partials/myToDos.blade.php
++++ b/app/Domain/Widgets/Templates/partials/myToDos.blade.php
+@@ -160,10 +160,10 @@
+                     </div>
+                     <br/>
+                     <h4>{{ __("text.no_tasks_assigned") }}</h4>
+-                    <x-global::forms.button tag="a" link="javascript:void(0);" contentRole="link" class="add-task-button" style="margin-left:0px;" data-group="emptyGroup"><i class="fa-solid fa-circle-plus"></i> {{ __('links.add_task') }}</x-global::forms.button>
++                    <x-global::actions.add-toggle for="quickAddForm-emptyGroup" class="tw-inline-flex" />
+ 
+-                    <div class="quickAddForm" id="quickAddForm-emptyGroup"
+-                         style="display:none; margin-bottom:15px; padding-bottom:5px; padding-left:5px;">
++                    <x-global::actions.add-panel id="quickAddForm-emptyGroup" class="quickAddForm"
++                         style="margin-bottom:15px; padding-bottom:5px; padding-left:5px;">
+                         <form method="post"
+                               hx-post="{{ BASE_URL }}/widgets/myToDos/addTodo"
+                               hx-target="#yourToDoContainer"
+@@ -199,12 +199,11 @@
+                                 <div>
+                                     <x-global::forms.button tag="input" inputType="submit" :labelText="__('buttons.save')" name="create"
+                                            contentRole="primary"/>
+-                                    <x-global::forms.button tag="a" link="javascript:void(0);" class="cancel-add-task"
+-                                       data-group="emptyGroup">{{ __('buttons.cancel') }}</x-global::forms.button>
++                                    <x-global::forms.button inputType="button" data-lt-add-close>{{ __('buttons.cancel') }}</x-global::forms.button>
+                                 </div>
+                             </div>
+                         </form>
+-                    </div>
++                    </x-global::actions.add-panel>
+ 
+ 
+                 </div>
+@@ -225,15 +224,14 @@
+                     }
+                 @endphp
+ 
+-                <x-global::elements.accordion :id="'ticketBox1-' . $groupKey . '-' . $loop->index" open :count="count($ticketGroup['tickets'])" class="todo-group" data-todo-group="{{ $groupKey }}">
++                {{-- data-lt-add-scope: pointing at the group shows its "+" (as on the kanban columns). --}}
++                <x-global::elements.accordion :id="'ticketBox1-' . $groupKey . '-' . $loop->index" open :count="count($ticketGroup['tickets'])" class="todo-group" data-todo-group="{{ $groupKey }}" data-lt-add-scope="">
+                     <x-slot:title>{!! __($ticketGroup["labelName"]) !!}</x-slot:title>
+                     <x-slot:actions>
+-                        <x-global::forms.button tag="a" link="javascript:void(0);" contentRole="link" class="add-task-button" style="padding:0px; padding-left:1px; width:31px; line-height:31px; height:31px; font-weight:bold; text-align: center; font-size:var(--font-size-l);" data-group="{{ $groupKey }}">
+-                            <i class="fa-solid fa-circle-plus"></i></x-global::forms.button>
++                        <x-global::actions.add-toggle :for="'quickAddForm-'.$groupKey" variant="icon" reveal="hover" />
+                     </x-slot:actions>
+-                        <!-- Quick Add Form for this group -->
+-                        <div class="quickAddForm" id="quickAddForm-{{ $groupKey }}"
+-                             style="display:none; margin-bottom:15px; padding-bottom:5px; padding-left:5px;">
++                        <x-global::actions.add-panel :id="'quickAddForm-'.$groupKey" class="quickAddForm"
++                             style="margin-bottom:15px; padding-bottom:5px; padding-left:5px;">
+                             <form method="post"
+                                   hx-post="{{ BASE_URL }}/widgets/myToDos/addTodo"
+                                   hx-target="#yourToDoContainer"
+@@ -278,12 +276,11 @@
+                                     <div>
+                                         <x-global::forms.button tag="input" inputType="submit" :labelText="__('buttons.save')" name="create"
+                                                contentRole="primary"/>
+-                                        <x-global::forms.button tag="a" link="javascript:void(0);" class="cancel-add-task"
+-                                           data-group="{{ $groupKey }}">{{ __('buttons.cancel') }}</x-global::forms.button>
++                                        <x-global::forms.button inputType="button" data-lt-add-close>{{ __('buttons.cancel') }}</x-global::forms.button>
+                                     </div>
+                                 </div>
+                             </form>
+-                        </div>
++                        </x-global::actions.add-panel>
+ 
+                         <div class="sortable-list" data-container-type="section" data-group-key="{{ $groupKey }}" style="padding-left:5px;">
+                             @foreach ($ticketGroup['tickets'] as $row)
+@@ -369,37 +366,20 @@
+ 
+     <script>
+ 
+-        // Quick Add Task functionality
++        // Inline title editing on each to-do (the add "+" and its forms are core/addToggle.js).
+         jQuery(document).ready(function () {
+-            initAddTaskBtns();
++            initTitleEditing();
+         });
+ 
+         // Register once (see note above — same re-swap handler-leak applies here).
+-        if (!window.leantime._todoAddBtnsOnLoadRegistered) {
+-            window.leantime._todoAddBtnsOnLoadRegistered = true;
++        if (!window.leantime._todoTitleEditingOnLoadRegistered) {
++            window.leantime._todoTitleEditingOnLoadRegistered = true;
+             htmx.onLoad(function () {
+-                initAddTaskBtns();
++                initTitleEditing();
+             });
+         }
+ 
+-        function initAddTaskBtns() {
+-            // Show the quick add form when the + button is clicked
+-            jQuery('.add-task-button').on('click', function () {
+-                var groupKey = jQuery(this).data('group');
+-                // The form sits inside the group: open it if it is collapsed.
+-                jQuery(this).closest('.lt-accordion').children('details').prop('open', true);
+-                jQuery('#quickAddForm-' + groupKey).show();
+-                jQuery('#quickAddForm-' + groupKey + ' .main-title-input').focus();
+-            });
+-
+-            // Hide the quick add form when cancel is clicked
+-            jQuery('.cancel-add-task').on('click', function () {
+-                var groupKey = jQuery(this).data('group');
+-                jQuery('#quickAddForm-' + groupKey).hide();
+-                jQuery('#quickAddForm-' + groupKey + ' .main-title-input').val('');
+-                jQuery('#quickAddForm-' + groupKey + ' .description-input').val('');
+-            });
+-
++        function initTitleEditing() {
+             jQuery('.ticket-title').each(function(){
+ 
+                 let currentTitle = jQuery(this);
+diff --git a/app/Domain/Widgets/Templates/partials/myToDosLoadMore.blade.php b/app/Domain/Widgets/Templates/partials/myToDosLoadMore.blade.php
+index c72c21a..0659026 100644
+--- a/app/Domain/Widgets/Templates/partials/myToDosLoadMore.blade.php
++++ b/app/Domain/Widgets/Templates/partials/myToDosLoadMore.blade.php
+@@ -96,8 +96,8 @@
+             // Re-initialize interactive elements
+             leantime.ticketsController.initDueDateTimePickers();
+ 
+-            // Re-initialize add task buttons
+-            initAddTaskBtns();
++            // Re-initialize inline title editing
++            initTitleEditing();
+         }
+     });
+ </script>
+diff --git a/app/Domain/Widgets/Templates/partials/ticketsubmenu.blade.php b/app/Domain/Widgets/Templates/partials/ticketsubmenu.blade.php
+index 49cc8ae..d7e6a0e 100644
+--- a/app/Domain/Widgets/Templates/partials/ticketsubmenu.blade.php
++++ b/app/Domain/Widgets/Templates/partials/ticketsubmenu.blade.php
+@@ -6,8 +6,7 @@
+         @dispatchEvent("beforeMoveTicket", ["ticket"=>$ticket])
+         <li><a href="#/tickets/moveTicket/{{ $ticket["id"] }}" class=""><i class="fa-solid fa-arrow-right-arrow-left"></i> {{ __("links.move_todo") }}</a></li>
+         @if($allowSubtaskCreation)
+-        <li><a href="javascript:void(0);"
+-              onclick="jQuery('#subtask-form-{{$ticket['id']}}').slideToggle();"
++        <li><a href="javascript:void(0);" data-lt-add-open="subtask-form-{{ $ticket['id'] }}"
+               class="add-subtask-link">
+               <i class="fa-solid fa-diagram-predecessor"></i>
+               {{ __('label.addSubtask') }}
+diff --git a/app/Domain/Widgets/Templates/partials/todoItem.blade.php b/app/Domain/Widgets/Templates/partials/todoItem.blade.php
+index 8552fd8..eb43ab3 100644
+--- a/app/Domain/Widgets/Templates/partials/todoItem.blade.php
++++ b/app/Domain/Widgets/Templates/partials/todoItem.blade.php
+@@ -198,8 +198,9 @@
+ 
+     </x-global::elements.card>
+ 
+-    <!-- Subtask Form -->
+-    <x-global::elements.card compact id="subtask-form-{{ $ticket['id'] }}" class="subtask-form ticketBox" style="display:none; margin:10px; margin-left:40px;">
++    {{-- Subtask form: opened by "Add Subtask" in the to-do's ⋮ menu (data-lt-add-open). --}}
++    <x-global::actions.add-panel :id="'subtask-form-'.$ticket['id']">
++    <x-global::elements.card compact class="subtask-form ticketBox" style="margin:10px; margin-left:40px;">
+         <form class="form-group"
+               hx-post="{{ BASE_URL }}/widgets/myToDos/addSubtask?ticketId={{$ticket['id']}}"
+               hx-target="#yourToDoContainer"
+@@ -217,13 +218,12 @@
+                 <div>
+                     <input type="hidden" name="status" value="3"/>
+                     <x-global::forms.button inputType="submit" contentRole="primary">{{ __('buttons.save') }}</x-global::forms.button>
+-                    <x-global::forms.button tag="a" link="javascript:void(0);"
+-                       onclick="jQuery('#subtask-form-{{$ticket['id']}}').toggle();">{{ __('buttons.cancel') }}</x-global::forms.button>
++                    <x-global::forms.button inputType="button" data-lt-add-close>{{ __('buttons.cancel') }}</x-global::forms.button>
+                 </div>
+             </div>
+         </form>
+     </x-global::elements.card>
+-    <!-- End Subtask Form -->
++    </x-global::actions.add-panel>
+ 
+     <div id="accordion_content-{{ $accordionId }}"
+          style="{{ $accordionState =='closed' ? 'display:none;' : '' }}"
+@@ -236,8 +236,9 @@
+ 
+         @if($level == 0 && $ticket['type'] === "milestone")
+ 
+-            <!-- Subtask Form -->
+-            <x-global::elements.card compact id="task-add-form-{{ $groupKey }}-{{ $ticket['id'] }}" class="subtask-form ticketBox" style="display:none; margin:5px 0px;">
++            {{-- A new to-do in this milestone: the "+ Add To-Do" link under its to-dos opens it. --}}
++            <x-global::actions.add-panel :id="'task-add-form-'.$groupKey.'-'.$ticket['id']">
++            <x-global::elements.card compact class="subtask-form ticketBox" style="margin:5px 0px;">
+                 <form class="form-group"
+                       id="task-add-form-{{ $groupKey }}-{{$ticket['id']}}-form"
+                       hx-post="{{ BASE_URL }}/widgets/myToDos/addTodo"
+@@ -273,17 +274,14 @@
+                         <div>
+                             <input type="hidden" name="status" value="3"/>
+                             <x-global::forms.button inputType="submit" contentRole="primary">{{ __('buttons.save') }}</x-global::forms.button>
+-                            <x-global::forms.button tag="a" link="javascript:void(0);"
+-                               onclick="jQuery('#task-add-form-{{ $groupKey }}-{{$ticket['id']}}').toggle(); jQuery('#task-add-form-{{ $groupKey }}-{{$ticket['id']}}-handler').toggle();">{{ __('buttons.cancel') }}</x-global::forms.button>
++                            <x-global::forms.button inputType="button" data-lt-add-close>{{ __('buttons.cancel') }}</x-global::forms.button>
+                         </div>
+                     </div>
+                 </form>
+             </x-global::elements.card>
+-            <!-- End Subtask Form -->
++            </x-global::actions.add-panel>
+ 
+-            <a href="javascript:void(0);" id="task-add-form-{{ $groupKey }}-{{$ticket['id']}}-handler"
+-               onclick="jQuery(this).toggle(); jQuery('#task-add-form-{{ $groupKey }}-{{$ticket['id']}}').toggle(); "><i
+-                    class="fa fa-plus-circle"></i> {{ __('links.add_task') }}</a>
++            <x-global::actions.add-toggle :for="'task-add-form-'.$groupKey.'-'.$ticket['id']" />
+         @endif
+ 
+     </div>
+diff --git a/app/Views/Templates/components/COMPONENTS.md b/app/Views/Templates/components/COMPONENTS.md
+index 4c22caf..2759f2b 100644
+--- a/app/Views/Templates/components/COMPONENTS.md
++++ b/app/Views/Templates/components/COMPONENTS.md
+@@ -105,7 +105,7 @@ Status: ⬜ todo · 🟡 in progress · ✅ no-op done (on master) · 🎨 desig
+ | list-item | `elements.list-item` | elements | 🟡 | — | List row: `icon` + `tone` (or `leading` slot: avatar, status dot, checkbox), `title` (prop escaped / slot), `href` + `linkClass`, default slot = 12px muted meta line, `trailing` slot (badges, numbers, ⋮). Rows go in `<ul class="lt-list">` (hairline between rows); `as` li/div. Title 14 / 600. A badge in the `title` slot sits on the title line ("Card validation `Sub-task`"). Below 576px a trailing select or button moves under the text, lined up with it (badges and numbers stay on the right). Done: report Needs attention |
+ | chip | `forms.chip` (+ `.option`) | forms | 🟡 | selectsComponentUpdates | P3: one delegated handler (`core/chips.js`) saving over JSON-RPC (adapters ticket/canvas/goal/idea); domain wrappers `tickets::chip-{status,milestone,effort,priority,user,sprint}`, `blueprints::chip-label`, `ideas::chip-status`; all 44 core chips migrated; canvas/idea author shown read-only (`elements.author-avatar`). Plugin `.tpl.php` chips in P5/P6 |
+ | dropdown-menu | `actions.dropdown` | actions | 🟡 | feature/dropdown-component | P4: variants `menu`/`header-menu`/`filter`/`button`/`panel`/`subject` (= today's DOM shapes); items stay raw `<li>` slot; `trigger` slot carries trigger attrs (tippy/hx/href); `keep-open` for panels; Bootstrap 2 data-api stays the engine (no core JS). 69 core dropdowns / 47 files migrated; `subjectSwitcher` composes it; dashboard widget shell server-rendered. Plugins in P6 |
+-| add-toggle | `actions.add-toggle` + `actions.add-panel` | actions | 🟡 | — | The "add one here" control of a list or board column, and the form it opens at the top of the list (two pieces, because a "+" in a column's header opens a form in the column body). Toggle: `for` (panel id) or `href` (opens a dialog instead), `label` (default "Add To-Do"), `variant` inline ("+ Add To-Do" link, hides while its panel is open) / icon (quiet "+", label as tooltip, stays pressed while open), `reveal` always / hover (shows while you point at its `[data-lt-add-scope]` area, has focus or is open; always on touch screens; areas with the same scope value count as one, e.g. a kanban column's header and its body), `expanded`. Panel: `id`, `open`, default slot = the form (each list keeps its own fields). A closed panel is `hidden` and takes no room. `core/addToggle.js`: toggle, focus the first field (`[data-lt-add-focus]`), Escape closes and clears, a click outside closes an empty panel; `lt:add:opened` / `lt:add:closed` for page follow-ups. An open panel keeps a 10px gap (the gap between cards) to the first item. Done: To-Do kanban ("+" in the column header next to the ⋮, shown while you point at that column, when ungrouped; a "+" per swimlane column when grouped). Next: My ToDos widget, subtasks (inline), Blueprint boxes and the idea board (href), Weekly Planner (plugin) |
++| add-toggle | `actions.add-toggle` + `actions.add-panel` | actions | 🟡 | — | The "add one here" control of a list or board column, and the form it opens at the top of the list (two pieces, because a "+" in a column's header opens a form in the column body). Toggle: `for` (panel id) or `href` (opens a dialog instead), `label` (default "Add To-Do"), `variant` inline ("+ Add To-Do" link, hides while its panel is open) / icon (quiet "+", label as tooltip, stays pressed while open), `reveal` always / hover (shows while you point at its `[data-lt-add-scope]` area, has focus or is open; always on touch screens; areas with the same scope value count as one, e.g. a kanban column's header and its body), `expanded`. Panel: `id`, `open`, default slot = the form (each list keeps its own fields). A closed panel is `hidden` and takes no room. `core/addToggle.js`: toggle, focus the first field (`[data-lt-add-focus]`), Escape closes and clears, a click outside closes an empty panel; `lt:add:opened` / `lt:add:closed` for page follow-ups; `data-lt-add-open="{panel id}"` opens a panel from anything (a menu item), `data-lt-add-close` on a panel's Cancel closes and clears it (no inline onclick). An open panel keeps a 10px gap (the gap between cards) to the first item. Done: To-Do kanban ("+" in the column header next to the ⋮, shown while you point at that column, when ungrouped; a "+" per swimlane column when grouped); My ToDos (a "+" on each group heading, shown while you point at the group; "+ Add To-Do" when empty and under a milestone's to-dos; ⋮ "Add Subtask" opens the subtask form); a to-do's Subtasks tab ("+ Add Subtask"). Next: Blueprint boxes and the idea board (href), Weekly Planner (plugin) |
+ | modal | `actions.modal` | actions | ⬜ | modal line | unify 3 legacy modal systems; HxComponent-aligned |
+ | modal-header | `actions.modal-header` | actions | ✅ | — | First row of every dialog: `icon`, `title` (prop or slot), `meta` slot, `actions` slot (→ ⋮ menu; Delete lives here, never in the body) and its OWN close X (nyroModal's X is pinned outside the content with inline positions and never lined up; hidden via `.nyroModalCont:has(.lt-modal-header) ~ .nyroModalCloseButton`). Close calls `jQuery.nmTop().close()` so it survives htmx re-renders. Done: to-do (`Task #92`, headline stays the big field), goal, milestone, every titled core dialog (#3901), Delete in the ⋮ (#3902), plugin dialogs incl. PgmPro's eyebrow/hint pickers (plugins#139) |
+ | tabs | `navigation.tabs` | navigation | ✅ | ui-components | ARIA button-tablist (roving tabindex, Arrow/Home/End, storage prop, lt:tabs:changed event); vanilla JS, htmx.onLoad-aware; variants attached/floating/underline (underline = section tabs, see "Section tabs"); tab+panel sub-components (no raw contract HTML in consumers); jQuery-UI wrapper retired (deliberate markup change, called out) |
+diff --git a/app/Views/Templates/components/actions/add-toggle.blade.php b/app/Views/Templates/components/actions/add-toggle.blade.php
+index 1800395..ed17ac3 100644
+--- a/app/Views/Templates/components/actions/add-toggle.blade.php
++++ b/app/Views/Templates/components/actions/add-toggle.blade.php
+@@ -34,6 +34,11 @@
+     [data-lt-add-focus]); Escape in the panel closes and clears it; a click outside closes it
+     when nothing was typed. The panel fires lt:add:opened / lt:add:closed (bubbling) for
+     page-specific follow-ups (the kanban saves a typed to-do when you click away).
++
++    Without a toggle: data-lt-add-open="{panel id}" on any element opens that panel (a menu item,
++    e.g. "Add Subtask" in a to-do's ⋮), and data-lt-add-close on a button inside a panel is its
++    Cancel (closes, clears, and puts focus back on the toggle, or on the opener item or the
++    trigger of its menu). Neither needs an inline onclick.
+ --}}
+ @php
+     $label ??= __('links.add_todo_no_icon');
+diff --git a/public/assets/css/components/sortableList.css b/public/assets/css/components/sortableList.css
+index e017317..e3edf44 100644
+--- a/public/assets/css/components/sortableList.css
++++ b/public/assets/css/components/sortableList.css
+@@ -213,17 +213,6 @@
+     padding-left: 20px;
+ }
+ 
+-.add-task-button {
+-    display: inline-block;
+-    margin-left: 10px;
+-    color: var(--primary-font-color);
+-}
+-
+-.add-task-button:hover {
+-    opacity: 1;
+-    color: var(--accent1);
+-}
+-
+ .quickAddForm {
+     background: var(--secondary-background);
+     border-radius: var(--box-radius);
+diff --git a/public/assets/js/app/core/addToggle.js b/public/assets/js/app/core/addToggle.js
+index 619a5b2..0bbdb63 100644
+--- a/public/assets/js/app/core/addToggle.js
++++ b/public/assets/js/app/core/addToggle.js
+@@ -10,6 +10,11 @@
+  *           .lt-add-toggle--inline hides itself while its panel is open; --icon stays, pressed.
+  *   panel   [data-lt-add-panel]#id, `hidden` while closed.
+  *   focus   the panel's [data-lt-add-focus], else its first text field.
++ *   opener  [data-lt-add-open=panel id]: something that only opens a panel, e.g. a menu item
++ *           ("Add subtask" in a to-do's ⋮). Its click doesn't count as a click outside.
++ *   close   [data-lt-add-close] inside a panel (its Cancel): closes and clears the panel, and
++ *           puts focus back on its toggle, or for a panel opened by a data-lt-add-open item, on
++ *           that item (or the trigger of the menu it sat in, now closed). No inline onclick needed.
+  *
+  * Hover scopes: a reveal="hover" toggle shows while you point at its [data-lt-add-scope] area. Areas
+  * with the same non-empty value count as one (a kanban column's header and its body are separate
+@@ -69,9 +74,11 @@ leantime.addToggle = (function () {
+             if (options.clear) {
+                 panel.querySelectorAll(TEXT_FIELDS).forEach(function (field) { field.value = ''; });
+             }
+-            if (options.returnFocus && toggle) {
+-                toggle.focus();
++            var back = toggle || openerFocusTarget(panel);
++            if (options.returnFocus && back) {
++                back.focus();
+             }
++            panel.ltOpener = null;
+         }
+ 
+         panel.dispatchEvent(new CustomEvent(open ? 'lt:add:opened' : 'lt:add:closed', {
+@@ -80,6 +87,20 @@ leantime.addToggle = (function () {
+         }));
+     }
+ 
++    // Where focus goes back to for a panel opened by a data-lt-add-open item: the item itself if it
++    // can still be seen, otherwise the trigger of the menu it sat in (the menu closed on the click).
++    function openerFocusTarget(panel) {
++        var opener = panel.ltOpener;
++        if (!opener || !document.contains(opener)) {
++            return null;
++        }
++        if (opener.offsetParent !== null) {
++            return opener;
++        }
++        var menu = opener.closest('[data-lt-dropdown-float], .dropdown, .btn-group, .inlineDropDownContainer');
++        return menu ? menu.querySelector('[data-toggle="dropdown"]') : null;
++    }
++
+     function open(panel) {
+         set(panel, true);
+     }
+@@ -129,7 +150,9 @@ leantime.addToggle = (function () {
+ 
+     document.addEventListener('click', function (e) {
+         var toggle = e.target.closest && e.target.closest('[data-lt-add-toggle]');
+-        var ownPanel = toggle ? document.getElementById(toggle.getAttribute('aria-controls')) : null;
++        var opener = !toggle && e.target.closest ? e.target.closest('[data-lt-add-open]') : null;
++        var ownPanel = toggle ? document.getElementById(toggle.getAttribute('aria-controls'))
++            : (opener ? document.getElementById(opener.getAttribute('data-lt-add-open')) : null);
+ 
+         // A click outside an open panel (including on another panel's toggle) closes it when
+         // nothing was typed. (What happens to typed text is the page's call: the kanban saves it.)
+@@ -139,11 +162,23 @@ leantime.addToggle = (function () {
+             }
+         });
+ 
++        var closer = e.target.closest ? e.target.closest('[data-lt-add-close]') : null;
++        var closerPanel = closer ? closer.closest('[data-lt-add-panel]') : null;
++        if (closerPanel) {
++            e.preventDefault();
++            close(closerPanel, { returnFocus: true, clear: true });
++            return;
++        }
++
+         if (toggle) {
+             e.preventDefault();
+             if (ownPanel) {
+                 set(ownPanel, ownPanel.hidden, { returnFocus: true });
+             }
++        } else if (opener && ownPanel) {
++            e.preventDefault();
++            ownPanel.ltOpener = opener;
++            set(ownPanel, true);
+         }
+     });
+ 

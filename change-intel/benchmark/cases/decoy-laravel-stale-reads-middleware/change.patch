@@ -1,0 +1,179 @@
+From 213b1e6048c8338f87815d3b3ddfe474af853be0
+Subject: [13.x] Add PreventStaleDatabaseReads middleware (#62078)
+
+diff --git a/src/Illuminate/Foundation/Http/Middleware/PreventStaleDatabaseReads.php b/src/Illuminate/Foundation/Http/Middleware/PreventStaleDatabaseReads.php
+new file mode 100644
+index 0000000..9e2c21a
+--- /dev/null
++++ b/src/Illuminate/Foundation/Http/Middleware/PreventStaleDatabaseReads.php
+@@ -0,0 +1,54 @@
++<?php
++
++namespace Illuminate\Foundation\Http\Middleware;
++
++use Closure;
++use Illuminate\Database\DatabaseManager;
++use Illuminate\Support\Facades\Date;
++
++class PreventStaleDatabaseReads
++{
++    /**
++     * Create a new middleware instance.
++     */
++    public function __construct(protected DatabaseManager $manager)
++    {
++        //
++    }
++
++    /**
++     * Specify the delay for the middleware.
++     *
++     * @param  int  $seconds
++     * @return string
++     */
++    public static function for($seconds)
++    {
++        return static::class.':'.$seconds;
++    }
++
++    /**
++     * Handle an incoming request.
++     *
++     * @param  \Illuminate\Http\Request  $request
++     * @param  \Closure  $next
++     * @param  int  $seconds
++     * @return mixed
++     */
++    public function handle($request, Closure $next, $seconds = 2)
++    {
++        $connection = $this->manager->connection();
++
++        $connection->useWriteConnectionWhenReading(
++            $request->session()->get('_database_modified_at', 0) >= Date::now()->subSeconds((int) $seconds)->getTimestamp()
++        );
++
++        $response = $next($request);
++
++        if ($connection->hasModifiedRecords()) {
++            $request->session()->put('_database_modified_at', Date::now()->getTimestamp());
++        }
++
++        return $response;
++    }
++}
+diff --git a/tests/Integration/Foundation/Http/Middleware/PreventStaleDatabaseReadsTest.php b/tests/Integration/Foundation/Http/Middleware/PreventStaleDatabaseReadsTest.php
+new file mode 100644
+index 0000000..3e8335d
+--- /dev/null
++++ b/tests/Integration/Foundation/Http/Middleware/PreventStaleDatabaseReadsTest.php
+@@ -0,0 +1,110 @@
++<?php
++
++namespace Illuminate\Tests\Integration\Foundation\Http\Middleware;
++
++use Illuminate\Foundation\Http\Middleware\PreventStaleDatabaseReads;
++use Illuminate\Session\Middleware\StartSession;
++use Illuminate\Support\Facades\DB;
++use Orchestra\Testbench\TestCase;
++
++class PreventStaleDatabaseReadsTest extends TestCase
++{
++    protected function defineEnvironment($app)
++    {
++        $app['config']->set('database.connections.testing', [
++            'driver' => 'sqlite',
++            'database' => ':memory:',
++            'read' => ['database' => ':memory:'],
++            'write' => ['database' => ':memory:'],
++        ]);
++
++        $app['config']->set('session.driver', 'array');
++    }
++
++    protected function defineRoutes($router)
++    {
++        $router->middleware([StartSession::class, PreventStaleDatabaseReads::class])->group(function ($router) {
++            $router->get('read', fn () => DB::select('select 1'));
++            $router->post('write', fn () => DB::statement('select 1'));
++        });
++
++        $router->middleware([StartSession::class, PreventStaleDatabaseReads::for(10)])->group(function ($router) {
++            $router->get('read-later', fn () => DB::select('select 1'));
++        });
++    }
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++
++        $this->freezeTime();
++    }
++
++    public function testReadsUseTheReadConnectionWithoutARecentWrite()
++    {
++        DB::enableQueryLog();
++
++        $this->get('read')->assertOk();
++
++        $this->assertSame('read', DB::getQueryLog()[0]['readWriteType']);
++    }
++
++    public function testReadsUseTheWriteConnectionAfterAWrite()
++    {
++        $this->post('write')->assertOk();
++
++        DB::forgetRecordModificationState();
++        DB::enableQueryLog();
++
++        $this->travel(2)->seconds();
++
++        $this->get('read')->assertOk();
++
++        $this->assertSame('write', DB::getQueryLog()[0]['readWriteType']);
++    }
++
++    public function testReadsUseTheReadConnectionOnceTheDelayHasPassed()
++    {
++        $this->post('write')->assertOk();
++
++        DB::forgetRecordModificationState();
++        DB::enableQueryLog();
++
++        $this->travel(3)->seconds();
++
++        $this->get('read')->assertOk();
++
++        $this->assertSame('read', DB::getQueryLog()[0]['readWriteType']);
++    }
++
++    public function testTheDelayCanBeCustomized()
++    {
++        $this->post('write')->assertOk();
++
++        DB::forgetRecordModificationState();
++        DB::enableQueryLog();
++
++        $this->travel(10)->seconds();
++
++        $this->get('read-later')->assertOk();
++
++        $this->assertSame('write', DB::getQueryLog()[0]['readWriteType']);
++    }
++
++    public function testTheConnectionStopsBeingStickyOnceTheDelayHasPassed()
++    {
++        $this->post('write')->assertOk();
++
++        DB::forgetRecordModificationState();
++
++        $this->get('read')->assertOk();
++
++        DB::enableQueryLog();
++
++        $this->travel(3)->seconds();
++
++        $this->get('read')->assertOk();
++
++        $this->assertSame('read', DB::getQueryLog()[0]['readWriteType']);
++    }
++}

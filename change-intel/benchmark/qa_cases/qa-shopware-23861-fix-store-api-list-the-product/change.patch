@@ -1,0 +1,187 @@
+diff --git a/RELEASE_INFO-6.7.md b/RELEASE_INFO-6.7.md
+index 5055e994..29e2b0bd 100644
+--- a/RELEASE_INFO-6.7.md
++++ b/RELEASE_INFO-6.7.md
+@@ -435,6 +435,12 @@ The `Media` and `MediaThumbnail` schemas of the Store API now allow `null` for t
+ The responses are unchanged.
+ If you generate types from the schema, regenerate them and handle `null` for these fields.
+ 
++### Store API product schema drops a field the responses never send
++
++The `Product` schema of the Store API no longer lists `variantListingConfig`, which the Store API never returned.
++The responses are unchanged.
++If you generate types from the schema, regenerate them and drop reads of `variantListingConfig`, which was always `undefined`.
++
+ ### Store API OpenAPI schema lists missing entity fields
+ 
+ The Store API OpenAPI schema now lists fields that the responses already contain: the GARAN fields of `Product` (`guaranteeMonths`, `guaranteeConfirmed`, `guaranteeTermsMediaId`, `guaranteeTermsUrl` and `guaranteeTermsMedia`), `Product.documents`, `Document.typeName` and `SalesChannelDomain.isExternalStorefront`.
+diff --git a/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/Product.json b/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/Product.json
+index aebfbdd5..6b1320be 100644
+--- a/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/Product.json
++++ b/src/Core/Framework/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/Product.json
+@@ -608,21 +608,6 @@
+                     "apiAlias": {
+                         "type": "string",
+                         "const": "product"
+-                    },
+-                    "variantListingConfig": {
+-                        "oneOf": [
+-                            {
+-                                "type": "object",
+-                                "properties": {
+-                                    "displayParent": {
+-                                        "type": "boolean"
+-                                    }
+-                                }
+-                            },
+-                            {
+-                                "type": "null"
+-                            }
+-                        ]
+                     }
+                 },
+                 "type": "object"
+diff --git a/tests/integration/Core/Framework/Api/ApiDefinition/Generator/StoreApiEntitySchemaFieldsTest.php b/tests/integration/Core/Framework/Api/ApiDefinition/Generator/StoreApiEntitySchemaFieldsTest.php
+new file mode 100644
+index 00000000..ed202d92
+--- /dev/null
++++ b/tests/integration/Core/Framework/Api/ApiDefinition/Generator/StoreApiEntitySchemaFieldsTest.php
+@@ -0,0 +1,107 @@
++<?php declare(strict_types=1);
++
++namespace Shopware\Tests\Integration\Core\Framework\Api\ApiDefinition\Generator;
++
++use PHPUnit\Framework\Attributes\DataProvider;
++use PHPUnit\Framework\TestCase;
++use Shopware\Core\Framework\Api\Context\SalesChannelApiSource;
++use Shopware\Core\Framework\DataAbstractionLayer\Dbal\EntityHydrator;
++use Shopware\Core\Framework\DataAbstractionLayer\Field\Field;
++use Shopware\Core\Framework\DataAbstractionLayer\Field\Flag\ApiAware;
++use Shopware\Core\Framework\Log\Package;
++use Shopware\Core\Framework\Test\TestCaseBase\KernelTestBehaviour;
++use Shopware\Core\Framework\Util\Json;
++use Shopware\Core\System\SalesChannel\Entity\SalesChannelDefinitionInstanceRegistry;
++
++/**
++ * The Store API entity schemas under `Schema/StoreApi/components/schemas` are written by hand, and the generator
++ * takes them as they are. This test keeps such a schema in line with what the Store API returns for its entity:
++ * a field is returned when it is API aware for the Store API and either the entity uses the generic hydrator or
++ * the entity class has a property for it.
++ *
++ * @internal
++ */
++#[Package('framework')]
++class StoreApiEntitySchemaFieldsTest extends TestCase
++{
++    use KernelTestBehaviour;
++
++    /**
++     * No Store API entity schema lists the raw `translations` (the schemas document `translated`), and
++     * `extensions` holds whatever plugins add.
++     */
++    private const NOT_DOCUMENTED = ['translations', 'extensions'];
++
++    /**
++     * Non-field properties added by the serializer / entity struct itself.
++     */
++    private const STRUCT_PROPERTIES = ['translated', 'apiAlias'];
++
++    #[DataProvider('schemaProvider')]
++    public function testSchemaListsExactlyTheFieldsTheStoreApiReturns(string $schemaName, string $entityName): void
++    {
++        $definition = self::getContainer()->get(SalesChannelDefinitionInstanceRegistry::class)->getByEntityName($entityName);
++        $entityClass = $definition->getEntityClass();
++        $hasGeneratedHydrator = $definition->getHydratorClass() !== EntityHydrator::class;
++        $properties = $this->schemaProperties($schemaName);
++
++        $missing = [];
++        $neverReturned = [];
++        $knownFields = [];
++        foreach ($definition->getFields() as $field) {
++            $property = $field->getPropertyName();
++            $knownFields[$property] = true;
++            $returned = $this->isReturned($field, $entityClass, $hasGeneratedHydrator);
++
++            if ($returned && !isset($properties[$property]) && !\in_array($property, self::NOT_DOCUMENTED, true)) {
++                $missing[] = $property;
++            }
++
++            if (!$returned && isset($properties[$property])) {
++                $neverReturned[] = $property;
++            }
++        }
++
++        foreach (array_keys($properties) as $property) {
++            if (!isset($knownFields[$property]) && !\in_array($property, self::STRUCT_PROPERTIES, true)) {
++                $neverReturned[] = $property;
++            }
++        }
++
++        static::assertSame([], $missing, \sprintf('The Store API returns these fields of %s, but %s.json does not list them.', $entityName, $schemaName));
++        static::assertSame([], $neverReturned, \sprintf('%s.json lists these fields of %s, but the Store API never returns them.', $schemaName, $entityName));
++    }
++
++    public static function schemaProvider(): \Generator
++    {
++        yield 'Product' => ['Product', 'product'];
++    }
++
++    /**
++     * @return array<string, mixed>
++     */
++    private function schemaProperties(string $schemaName): array
++    {
++        $bundles = self::getContainer()->getParameter('kernel.bundles_metadata');
++        static::assertIsArray($bundles);
++
++        $file = $bundles['Framework']['path'] . '/Api/ApiDefinition/Generator/Schema/StoreApi/components/schemas/' . $schemaName . '.json';
++        $content = file_get_contents($file);
++        static::assertIsString($content, \sprintf('Cannot read %s.', $file));
++
++        $schema = Json::decodeToArray($content)['components']['schemas'][$schemaName] ?? null;
++        static::assertIsArray($schema);
++        static::assertIsArray($schema['properties'] ?? null);
++
++        return $schema['properties'];
++    }
++
++    private function isReturned(Field $field, string $entityClass, bool $hasGeneratedHydrator): bool
++    {
++        $flag = $field->getFlag(ApiAware::class);
++
++        return $flag instanceof ApiAware
++            && $flag->isSourceAllowed(SalesChannelApiSource::class)
++            && (!$hasGeneratedHydrator || property_exists($entityClass, $field->getPropertyName()));
++    }
++}
+diff --git a/tests/integration/Core/Framework/Api/ApiDefinition/Generator/StoreApiSchemaFieldsTest.php b/tests/integration/Core/Framework/Api/ApiDefinition/Generator/StoreApiSchemaFieldsTest.php
+index 6b7f8937..369294ea 100644
+--- a/tests/integration/Core/Framework/Api/ApiDefinition/Generator/StoreApiSchemaFieldsTest.php
++++ b/tests/integration/Core/Framework/Api/ApiDefinition/Generator/StoreApiSchemaFieldsTest.php
+@@ -6,6 +6,7 @@ use OpenApi\Annotations\Property;
+ use PHPUnit\Framework\TestCase;
+ use Shopware\Core\Framework\Api\ApiDefinition\DefinitionService;
+ use Shopware\Core\Framework\Api\ApiDefinition\Generator\OpenApi\OpenApiDefinitionSchemaBuilder;
++use Shopware\Core\Framework\DataAbstractionLayer\Dbal\EntityHydrator;
+ use Shopware\Core\Framework\Log\Package;
+ use Shopware\Core\Framework\Test\TestCaseBase\KernelTestBehaviour;
+ use Shopware\Core\System\SalesChannel\Entity\SalesChannelDefinitionInstanceRegistry;
+@@ -50,10 +51,18 @@ class StoreApiSchemaFieldsTest extends TestCase
+             );
+             $properties = $generated[$schemaName]->properties;
+             $documented = $this->getDocumentedProperties($servedSchemas[$schemaName]);
++            $entityClass = $definition->getEntityClass();
++            $hasGeneratedHydrator = $definition->getHydratorClass() !== EntityHydrator::class;
+ 
+             foreach (\is_array($properties) ? $properties : [] as $property) {
+                 static::assertInstanceOf(Property::class, $property);
+ 
++                // entities with a generated hydrator drop fields without a property on the entity class (such as reference version ids);
++                // the generic EntityHydrator creates dynamic properties via Entity::__set() which JsonSerializableTrait still outputs
++                if ($hasGeneratedHydrator && $definition->getFields()->has($property->property) && !property_exists($entityClass, $property->property)) {
++                    continue;
++                }
++
+                 if (!\array_key_exists($property->property, $documented)) {
+                     $undocumented[] = $schemaName . '.' . $property->property;
+                 }

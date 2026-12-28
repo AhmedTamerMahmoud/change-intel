@@ -118,7 +118,7 @@ def test_the_model_gets_the_code_around_the_change_as_untrusted_data(tmp_path, m
     s.semgrep = False
     assert s.agent.context_chars == 0          # off by default (step 10.2: no gain on dev)
     s.agent.context_chars = 6000
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([], []))
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([], []))
     answer = {"what_changed": "admin check added", "control_touched": "permission check", "change_type": "security_fix",
               "risk_level": "medium", "security_relevant": True, "categories": [], "explanation": "Adds a check."}
     fake = FakeProvider([{"text": json.dumps(answer)}])

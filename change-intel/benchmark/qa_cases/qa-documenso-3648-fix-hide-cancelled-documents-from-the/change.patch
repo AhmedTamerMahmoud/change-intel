@@ -1,0 +1,192 @@
+diff --git a/apps/remix/app/utils/inbox-search-params.ts b/apps/remix/app/utils/inbox-search-params.ts
+index e2c900c..519244f 100644
+--- a/apps/remix/app/utils/inbox-search-params.ts
++++ b/apps/remix/app/utils/inbox-search-params.ts
+@@ -26,7 +26,7 @@ export const inboxSearchParams = {
+  * Narrows the URL `status` param to a status supported by the inbox.
+  *
+  * Returns `undefined` when it is missing or not selectable, which shows every
+- * non-draft document.
++ * document except drafts and cancelled ones.
+  */
+ export const resolveInboxStatus = (status: ExtendedDocumentStatus | null): TInboxStatus | undefined => {
+   return INBOX_STATUSES.find((value) => value === status);
+diff --git a/packages/app-tests/e2e/api/trpc/find-inbox.spec.ts b/packages/app-tests/e2e/api/trpc/find-inbox.spec.ts
+index b5c4717..48bd198 100644
+--- a/packages/app-tests/e2e/api/trpc/find-inbox.spec.ts
++++ b/packages/app-tests/e2e/api/trpc/find-inbox.spec.ts
+@@ -378,6 +378,10 @@ test.describe('Inbox Find - Status Filter Hardening', () => {
+     await apiSignin({ page, email: recipient.email });
+ 
+     const expectations = [
++      {
++        status: undefined,
++        expected: ['Scoped Completed Document', 'Scoped Pending Document', 'Scoped Rejected Document'],
++      },
+       { status: 'PENDING', expected: ['Scoped Pending Document'] },
+       { status: 'COMPLETED', expected: ['Scoped Completed Document'] },
+       { status: 'CANCELLED', expected: ['Scoped Cancelled Document'] },
+@@ -387,7 +391,7 @@ test.describe('Inbox Find - Status Filter Hardening', () => {
+     for (const { status, expected } of expectations) {
+       const { data } = await trpcInboxFind(page, { query: 'Scoped', status });
+ 
+-      expect(titlesOf(data), `status "${status}"`).toEqual(expected);
++      expect(titlesOf(data).sort(), `status "${status}"`).toEqual(expected);
+     }
+ 
+     await apiSignout({ page });
+diff --git a/packages/app-tests/e2e/api/trpc/inbox-count.spec.ts b/packages/app-tests/e2e/api/trpc/inbox-count.spec.ts
+new file mode 100644
+index 0000000..c09e28f
+--- /dev/null
++++ b/packages/app-tests/e2e/api/trpc/inbox-count.spec.ts
+@@ -0,0 +1,57 @@
++import { NEXT_PUBLIC_WEBAPP_URL } from '@documenso/lib/constants/app';
++import { prisma } from '@documenso/prisma';
++import {
++  seedCancelledDocument,
++  seedCompletedDocument,
++  seedDraftDocument,
++  seedPendingDocument,
++} from '@documenso/prisma/seed/documents';
++import { seedUser } from '@documenso/prisma/seed/users';
++import type { Page } from '@playwright/test';
++import { expect, test } from '@playwright/test';
++import { DocumentStatus, ReadStatus } from '@prisma/client';
++
++import { apiSignin } from '../../fixtures/authentication';
++
++const WEBAPP_BASE_URL = NEXT_PUBLIC_WEBAPP_URL();
++
++const trpcInboxCount = async (page: Page, readStatus: ReadStatus) => {
++  const inputParam = encodeURIComponent(JSON.stringify({ json: { readStatus } }));
++  const url = `${WEBAPP_BASE_URL}/api/trpc/document.inbox.getCount?input=${inputParam}`;
++
++  const res = await page.context().request.get(url);
++
++  expect(res.ok()).toBeTruthy();
++
++  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
++  return ((await res.json()).result.data.json as { count: number }).count;
++};
++
++test('should only count unread documents the recipient can still act on', async ({ page }) => {
++  const { user: sender, team: senderTeam } = await seedUser();
++  const { user: recipient } = await seedUser();
++
++  await seedPendingDocument(sender, senderTeam.id, [recipient]);
++  await seedCompletedDocument(sender, senderTeam.id, [recipient]);
++  await seedCancelledDocument(sender, senderTeam.id, [recipient]);
++  await seedDraftDocument(sender, senderTeam.id, [recipient]);
++
++  await seedPendingDocument(sender, senderTeam.id, [recipient], {
++    createDocumentOptions: { status: DocumentStatus.REJECTED },
++  });
++
++  await prisma.recipient.updateMany({
++    where: {
++      email: recipient.email,
++    },
++    data: {
++      readStatus: ReadStatus.NOT_OPENED,
++    },
++  });
++
++  await apiSignin({ page, email: recipient.email });
++
++  // Pending and completed only. Draft, rejected and cancelled can never be opened
++  // to clear their unread state, so they would pin the badge forever.
++  expect(await trpcInboxCount(page, ReadStatus.NOT_OPENED)).toBe(2);
++});
+diff --git a/packages/app-tests/e2e/documents/inbox.spec.ts b/packages/app-tests/e2e/documents/inbox.spec.ts
+index e880270..3c0b6be 100644
+--- a/packages/app-tests/e2e/documents/inbox.spec.ts
++++ b/packages/app-tests/e2e/documents/inbox.spec.ts
+@@ -53,7 +53,7 @@ const selectInboxStatus = async (page: Page, status: InboxStatus) => {
+ // ─── Behaviour ───────────────────────────────────────────────────────────────
+ 
+ test.describe('Inbox - Search & Status Filter', () => {
+-  test('should show every non-draft document by default', async ({ page }) => {
++  test('should hide drafts and cancelled documents by default', async ({ page }) => {
+     const { user: sender, team: senderTeam } = await seedUser();
+     const { user: recipient } = await seedUser();
+ 
+@@ -81,7 +81,7 @@ test.describe('Inbox - Search & Status Filter', () => {
+ 
+     await expect(inboxRow(page, 'Inbox Pending Document')).toBeVisible();
+     await expect(inboxRow(page, 'Inbox Completed Document')).toBeVisible();
+-    await expect(inboxRow(page, 'Inbox Cancelled Document')).toBeVisible();
++    await expect(inboxRow(page, 'Inbox Cancelled Document')).not.toBeVisible();
+     await expect(inboxRow(page, 'Inbox Draft Document')).not.toBeVisible();
+ 
+     await selectInboxStatus(page, DocumentStatus.COMPLETED);
+@@ -97,7 +97,7 @@ test.describe('Inbox - Search & Status Filter', () => {
+     await expect(inboxRow(page, 'Inbox Pending Document')).not.toBeVisible();
+     await expect(inboxRow(page, 'Inbox Completed Document')).not.toBeVisible();
+ 
+-    // Clearing the filter returns to every non-draft document.
++    // Clearing the filter hides cancelled documents again.
+     await page.getByTestId('documents-table-status-filter').click();
+     await page.getByRole('option', { name: 'Clear' }).click();
+     await page.waitForURL((url) => url.searchParams.get('status') === null);
+@@ -105,7 +105,7 @@ test.describe('Inbox - Search & Status Filter', () => {
+     await expect(page.getByTestId('documents-table-status-filter')).toHaveText('Status');
+     await expect(inboxRow(page, 'Inbox Pending Document')).toBeVisible();
+     await expect(inboxRow(page, 'Inbox Completed Document')).toBeVisible();
+-    await expect(inboxRow(page, 'Inbox Cancelled Document')).toBeVisible();
++    await expect(inboxRow(page, 'Inbox Cancelled Document')).not.toBeVisible();
+     await expect(inboxRow(page, 'Inbox Draft Document')).not.toBeVisible();
+   });
+ 
+@@ -222,12 +222,12 @@ test.describe('Inbox - Adversarial Access', () => {
+     });
+ 
+     // Draft, virtual and derived statuses are ignored, showing the unfiltered
+-    // non-draft view. Kept to a handful of full page loads per test since each
+-    // one is a fresh navigation.
++    // view, which hides drafts and cancelled documents. Kept to a handful of
++    // full page loads per test since each one is a fresh navigation.
+     const expectUnfilteredView = async () => {
+       await expect(page.getByTestId('documents-table-status-filter')).toHaveText('Status');
+       await expect(inboxRow(page, 'Legit Pending Document')).toBeVisible();
+-      await expect(inboxRow(page, 'Cancelled Document')).toBeVisible();
++      await expect(inboxRow(page, 'Cancelled Document')).not.toBeVisible();
+       await expect(inboxRow(page, 'Unsent Draft Document')).not.toBeVisible();
+     };
+ 
+diff --git a/packages/trpc/server/document-router/find-inbox.ts b/packages/trpc/server/document-router/find-inbox.ts
+index 72d7a39..99a2320 100644
+--- a/packages/trpc/server/document-router/find-inbox.ts
++++ b/packages/trpc/server/document-router/find-inbox.ts
+@@ -39,7 +39,8 @@ export type FindInboxOptions = {
+   query?: string;
+ 
+   /**
+-   * Restrict results to a single status. When omitted, every non-draft status is returned.
++   * Restrict results to a single status. When omitted, every status except draft and
++   * cancelled is returned, since cancelled documents need no action from the recipient.
+    */
+   status?: TInboxStatus;
+   orderBy?: {
+@@ -66,7 +67,7 @@ export const findInbox = async ({ userId, page = 1, perPage = 10, query = '', st
+   const whereClause: Prisma.EnvelopeWhereInput = {
+     type: EnvelopeType.DOCUMENT,
+     status: status ?? {
+-      not: DocumentStatus.DRAFT,
++      notIn: [DocumentStatus.DRAFT, DocumentStatus.CANCELLED],
+     },
+     deletedAt: null,
+     recipients: {
+diff --git a/packages/trpc/server/document-router/get-inbox-count.ts b/packages/trpc/server/document-router/get-inbox-count.ts
+index 0f303cc..9bf087f 100644
+--- a/packages/trpc/server/document-router/get-inbox-count.ts
++++ b/packages/trpc/server/document-router/get-inbox-count.ts
+@@ -22,7 +22,7 @@ export const getInboxCountRoute = authenticatedProcedure
+         envelope: {
+           type: EnvelopeType.DOCUMENT,
+           status: {
+-            notIn: [DocumentStatus.DRAFT, DocumentStatus.REJECTED],
++            notIn: [DocumentStatus.DRAFT, DocumentStatus.REJECTED, DocumentStatus.CANCELLED],
+           },
+           deletedAt: null,
+         },

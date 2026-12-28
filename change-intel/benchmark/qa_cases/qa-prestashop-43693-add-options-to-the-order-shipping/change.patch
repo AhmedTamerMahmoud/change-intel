@@ -1,0 +1,576 @@
+diff --git a/src/Adapter/Order/CommandHandler/UpdateOrderShippingDetailsHandler.php b/src/Adapter/Order/CommandHandler/UpdateOrderShippingDetailsHandler.php
+index be2eef3..cd8ce13 100644
+--- a/src/Adapter/Order/CommandHandler/UpdateOrderShippingDetailsHandler.php
++++ b/src/Adapter/Order/CommandHandler/UpdateOrderShippingDetailsHandler.php
+@@ -8,6 +8,7 @@ namespace PrestaShop\PrestaShop\Adapter\Order\CommandHandler;
+ 
+ use Carrier;
+ use Cart;
++use Configuration;
+ use Customer;
+ use Hook;
+ use Language;
+@@ -15,6 +16,7 @@ use OrderCarrier;
+ use PrestaShop\PrestaShop\Adapter\ContextStateManager;
+ use PrestaShop\PrestaShop\Adapter\Order\AbstractOrderHandler;
+ use PrestaShop\PrestaShop\Adapter\Order\OrderAmountUpdater;
++use PrestaShop\PrestaShop\Adapter\Order\OrderStatusUpdater;
+ use PrestaShop\PrestaShop\Core\CommandBus\Attributes\AsCommandHandler;
+ use PrestaShop\PrestaShop\Core\Domain\Order\Command\UpdateOrderShippingDetailsCommand;
+ use PrestaShop\PrestaShop\Core\Domain\Order\CommandHandler\UpdateOrderShippingDetailsHandlerInterface;
+@@ -40,8 +42,11 @@ final class UpdateOrderShippingDetailsHandler extends AbstractOrderHandler imple
+     /**
+      * @param OrderAmountUpdater $orderAmountUpdater
+      */
+-    public function __construct(OrderAmountUpdater $orderAmountUpdater, ContextStateManager $contextStateManager)
+-    {
++    public function __construct(
++        OrderAmountUpdater $orderAmountUpdater,
++        ContextStateManager $contextStateManager,
++        private readonly OrderStatusUpdater $orderStatusUpdater,
++    ) {
+         $this->orderAmountUpdater = $orderAmountUpdater;
+         $this->contextStateManager = $contextStateManager;
+     }
+@@ -96,9 +101,17 @@ final class UpdateOrderShippingDetailsHandler extends AbstractOrderHandler imple
+                 throw new OrderException('The order carrier cannot be updated.');
+             }
+ 
+-            // send mail only if tracking number is different AND not empty
++            // Save tracking first so status email templates that use {followup} receive the updated link.
++            if ($command->getSetShippedState()) {
++                $shippedStatusId = (int) Configuration::get('PS_OS_SHIPPING');
++                if ((int) $order->current_state !== $shippedStatusId) {
++                    $this->orderStatusUpdater->update($order, $shippedStatusId);
++                }
++            }
++
++            // Notify integrations of a new tracking number and send the in-transit email if requested.
+             if (!empty($trackingNumber) && $oldTrackingNumber != $trackingNumber) {
+-                if (!$orderCarrier->sendInTransitEmail($order)) {
++                if ($command->getSendInTransitEmail() && !$orderCarrier->sendInTransitEmail($order)) {
+                     throw new TransistEmailSendingException('An error occurred while sending an email to the customer.');
+                 }
+ 
+diff --git a/src/Adapter/Order/CommandHandler/UpdateOrderStatusHandler.php b/src/Adapter/Order/CommandHandler/UpdateOrderStatusHandler.php
+index 8409487..11bde63 100644
+--- a/src/Adapter/Order/CommandHandler/UpdateOrderStatusHandler.php
++++ b/src/Adapter/Order/CommandHandler/UpdateOrderStatusHandler.php
+@@ -6,20 +6,11 @@
+ 
+ namespace PrestaShop\PrestaShop\Adapter\Order\CommandHandler;
+ 
+-use Carrier;
+-use Configuration;
+-use OrderHistory;
+-use OrderState;
+-use PrestaShop\PrestaShop\Adapter\Carrier\TrackingUrlFormatter;
+ use PrestaShop\PrestaShop\Adapter\Order\AbstractOrderHandler;
++use PrestaShop\PrestaShop\Adapter\Order\OrderStatusUpdater;
+ use PrestaShop\PrestaShop\Core\CommandBus\Attributes\AsCommandHandler;
+-use PrestaShop\PrestaShop\Core\Context\EmployeeContext;
+ use PrestaShop\PrestaShop\Core\Domain\Order\Command\UpdateOrderStatusCommand;
+ use PrestaShop\PrestaShop\Core\Domain\Order\CommandHandler\UpdateOrderStatusHandlerInterface;
+-use PrestaShop\PrestaShop\Core\Domain\Order\Exception\ChangeOrderStatusException;
+-use PrestaShop\PrestaShop\Core\Domain\Order\Exception\OrderException;
+-use PrestaShop\PrestaShop\Core\Mutation\MutationTracker;
+-use PrestaShopBundle\Entity\MutationAction;
+ 
+ /**
+  * @internal
+@@ -27,10 +18,8 @@ use PrestaShopBundle\Entity\MutationAction;
+ #[AsCommandHandler]
+ final class UpdateOrderStatusHandler extends AbstractOrderHandler implements UpdateOrderStatusHandlerInterface
+ {
+-    public function __construct(
+-        private EmployeeContext $employeeContext,
+-        private MutationTracker $mutationTracker,
+-    ) {
++    public function __construct(private readonly OrderStatusUpdater $orderStatusUpdater)
++    {
+     }
+ 
+     /**
+@@ -38,62 +27,6 @@ final class UpdateOrderStatusHandler extends AbstractOrderHandler implements Upd
+      */
+     public function handle(UpdateOrderStatusCommand $command)
+     {
+-        $order = $this->getOrder($command->getOrderId());
+-        $orderState = $this->getOrderStateObject($command->getNewOrderStatusId());
+-
+-        /*
+-         * Try to load current order status. There may be cases when there is none, for example when something happens
+-         * during order creation process. That's why we check for $currentOrderState validity.
+-         */
+-        $currentOrderState = $order->getCurrentOrderState();
+-        if (!empty($currentOrderState) && $currentOrderState->id == $orderState->id) {
+-            throw new OrderException('The order has already been assigned this status.');
+-        }
+-
+-        // Create new OrderHistory
+-        $history = new OrderHistory();
+-        $history->id_order = $order->id;
+-        $history->id_employee = (int) $this->employeeContext->getEmployee()?->getId();
+-
+-        $useExistingPayments = false;
+-        if (!$order->hasInvoice()) {
+-            $useExistingPayments = true;
+-        }
+-
+-        $history->changeIdOrderState((int) $orderState->id, $order, $useExistingPayments);
+-
+-        $templateVars = [];
+-
+-        if ($history->id_order_state == Configuration::get('PS_OS_SHIPPING') && $order->getShippingNumber()) {
+-            $carrier = new Carrier($order->id_carrier, (int) $order->getAssociatedLanguage()->getId());
+-            $templateVars = [
+-                '{followup}' => TrackingUrlFormatter::format($carrier->url, $order->getShippingNumber(), $order),
+-            ];
+-        }
+-
+-        // Save all changes
+-        if ($history->addWithemail(true, $templateVars)) {
+-            $this->mutationTracker->addMutationForApiClient('order_history', (int) $history->id, MutationAction::CREATE);
+-
+-            return;
+-        }
+-
+-        throw new ChangeOrderStatusException([], [$command->getOrderId()], [], 'Failed to update status or sent email when changing order status.');
+-    }
+-
+-    /**
+-     * @param int $orderStatusId
+-     *
+-     * @return OrderState
+-     */
+-    private function getOrderStateObject($orderStatusId)
+-    {
+-        $orderState = new OrderState($orderStatusId);
+-
+-        if ($orderState->id !== $orderStatusId) {
+-            throw new OrderException(sprintf('Order status with id "%s" was not found.', $orderStatusId));
+-        }
+-
+-        return $orderState;
++        $this->orderStatusUpdater->update($this->getOrder($command->getOrderId()), $command->getNewOrderStatusId());
+     }
+ }
+diff --git a/src/Adapter/Order/OrderStatusUpdater.php b/src/Adapter/Order/OrderStatusUpdater.php
+new file mode 100644
+index 0000000..e861e4b
+--- /dev/null
++++ b/src/Adapter/Order/OrderStatusUpdater.php
+@@ -0,0 +1,69 @@
++<?php
++/**
++ * For the full copyright and license information, please view the
++ * docs/licenses/LICENSE.txt file that was distributed with this source code.
++ */
++
++declare(strict_types=1);
++
++namespace PrestaShop\PrestaShop\Adapter\Order;
++
++use Carrier;
++use Configuration;
++use Order;
++use OrderHistory;
++use OrderState;
++use PrestaShop\PrestaShop\Adapter\Carrier\TrackingUrlFormatter;
++use PrestaShop\PrestaShop\Core\Context\EmployeeContext;
++use PrestaShop\PrestaShop\Core\Domain\Order\Exception\ChangeOrderStatusException;
++use PrestaShop\PrestaShop\Core\Domain\Order\Exception\OrderException;
++use PrestaShop\PrestaShop\Core\Domain\Order\ValueObject\OrderId;
++use PrestaShop\PrestaShop\Core\Mutation\MutationTracker;
++use PrestaShopBundle\Entity\MutationAction;
++
++/**
++ * @internal
++ */
++final class OrderStatusUpdater
++{
++    public function __construct(
++        private readonly EmployeeContext $employeeContext,
++        private readonly MutationTracker $mutationTracker,
++    ) {
++    }
++
++    /**
++     * Changes the order status, records its history and sends the configured status email.
++     */
++    public function update(Order $order, int $newStatusId): void
++    {
++        $orderState = new OrderState($newStatusId);
++        if ($orderState->id !== $newStatusId) {
++            throw new OrderException(sprintf('Order status with id "%s" was not found.', $newStatusId));
++        }
++
++        // An interrupted order creation can leave the order without a current status.
++        $currentOrderState = $order->getCurrentOrderState();
++        if (!empty($currentOrderState) && $currentOrderState->id == $orderState->id) {
++            throw new OrderException('The order has already been assigned this status.');
++        }
++
++        // Record the employee responsible for the status change and reuse existing payments for orders without an invoice.
++        $history = new OrderHistory();
++        $history->id_order = $order->id;
++        $history->id_employee = (int) $this->employeeContext->getEmployee()?->getId();
++        $history->changeIdOrderState($newStatusId, $order, !$order->hasInvoice());
++
++        $templateVars = [];
++        if ($history->id_order_state == Configuration::get('PS_OS_SHIPPING') && $order->getShippingNumber()) {
++            $carrier = new Carrier($order->id_carrier, (int) $order->getAssociatedLanguage()->getId());
++            $templateVars['{followup}'] = TrackingUrlFormatter::format($carrier->url, $order->getShippingNumber(), $order);
++        }
++
++        if (!$history->addWithemail(true, $templateVars)) {
++            throw new ChangeOrderStatusException([], [new OrderId((int) $order->id)], [], 'Failed to update status or sent email when changing order status.');
++        }
++
++        $this->mutationTracker->addMutationForApiClient('order_history', (int) $history->id, MutationAction::CREATE);
++    }
++}
+diff --git a/src/Core/Domain/Order/Command/UpdateOrderShippingDetailsCommand.php b/src/Core/Domain/Order/Command/UpdateOrderShippingDetailsCommand.php
+index 8ecac98..dc12a7a 100644
+--- a/src/Core/Domain/Order/Command/UpdateOrderShippingDetailsCommand.php
++++ b/src/Core/Domain/Order/Command/UpdateOrderShippingDetailsCommand.php
+@@ -37,10 +37,18 @@ class UpdateOrderShippingDetailsCommand
+      * @param int $orderId
+      * @param int $currentOrderCarrierId
+      * @param int $newCarrierId
+-     * @param string $trackingNumber
++     * @param string|null $trackingNumber
++     * @param bool $setShippedState whether to mark the order as shipped
++     * @param bool $sendInTransitEmail whether to email the customer when the tracking number changes
+      */
+-    public function __construct(int $orderId, int $currentOrderCarrierId, int $newCarrierId, ?string $trackingNumber = '')
+-    {
++    public function __construct(
++        int $orderId,
++        int $currentOrderCarrierId,
++        int $newCarrierId,
++        ?string $trackingNumber = '',
++        private bool $setShippedState = false,
++        private bool $sendInTransitEmail = true,
++    ) {
+         $this->orderId = new OrderId($orderId);
+         $this->newCarrierId = $newCarrierId;
+         $this->trackingNumber = $trackingNumber;
+@@ -78,4 +86,14 @@ class UpdateOrderShippingDetailsCommand
+     {
+         return $this->currentOrderCarrierId;
+     }
++
++    public function getSetShippedState(): bool
++    {
++        return $this->setShippedState;
++    }
++
++    public function getSendInTransitEmail(): bool
++    {
++        return $this->sendInTransitEmail;
++    }
+ }
+diff --git a/src/PrestaShopBundle/Controller/Admin/Sell/Order/OrderController.php b/src/PrestaShopBundle/Controller/Admin/Sell/Order/OrderController.php
+index 4c30d1e..7e2dc9a 100644
+--- a/src/PrestaShopBundle/Controller/Admin/Sell/Order/OrderController.php
++++ b/src/PrestaShopBundle/Controller/Admin/Sell/Order/OrderController.php
+@@ -565,6 +565,8 @@ class OrderController extends PrestaShopAdminController
+ 
+         $updateOrderShippingForm = $this->createForm(UpdateOrderShippingType::class, [
+             'new_carrier_id' => $orderForViewing->getCarrierId(),
++            'set_shipped_state' => false,
++            'send_in_transit_email' => true,
+         ], [
+             'order_id' => $orderId,
+         ]);
+@@ -1340,7 +1342,9 @@ class OrderController extends PrestaShopAdminController
+                         $orderId,
+                         (int) $data['current_order_carrier_id'],
+                         (int) $data['new_carrier_id'],
+-                        $data['tracking_number']
++                        $data['tracking_number'],
++                        $data['set_shipped_state'],
++                        $data['send_in_transit_email'],
+                     )
+                 );
+ 
+@@ -1354,6 +1358,8 @@ class OrderController extends PrestaShopAdminController
+                         'Admin.Orderscustomers.Notification'
+                     )
+                 );
++            } catch (ChangeOrderStatusException $e) {
++                $this->handleChangeOrderStatusException($e);
+             } catch (Exception $e) {
+                 $this->addFlash('error', $this->getErrorMessageForException($e, $this->getErrorMessages($e)));
+             }
+diff --git a/src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php b/src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php
+index ee83195..0ca4825 100644
+--- a/src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php
++++ b/src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php
+@@ -8,6 +8,7 @@ namespace PrestaShopBundle\Form\Admin\Sell\Order;
+ 
+ use PrestaShop\PrestaShop\Core\Form\ConfigurableFormChoiceProviderInterface;
+ use Symfony\Component\Form\AbstractType;
++use Symfony\Component\Form\Extension\Core\Type\CheckboxType;
+ use Symfony\Component\Form\Extension\Core\Type\ChoiceType;
+ use Symfony\Component\Form\Extension\Core\Type\HiddenType;
+ use Symfony\Component\Form\Extension\Core\Type\TextType;
+@@ -45,6 +46,12 @@ class UpdateOrderShippingType extends AbstractType
+             ->add('tracking_number', TextType::class, [
+                 'required' => false,
+             ])
++            ->add('set_shipped_state', CheckboxType::class, [
++                'required' => false,
++            ])
++            ->add('send_in_transit_email', CheckboxType::class, [
++                'required' => false,
++            ])
+         ;
+     }
+ 
+diff --git a/src/PrestaShopBundle/Resources/config/services/adapter/order.yml b/src/PrestaShopBundle/Resources/config/services/adapter/order.yml
+index 54a5dcf..94b6384 100644
+--- a/src/PrestaShopBundle/Resources/config/services/adapter/order.yml
++++ b/src/PrestaShopBundle/Resources/config/services/adapter/order.yml
+@@ -27,6 +27,9 @@ services:
+       - '@PrestaShop\PrestaShop\Core\FeatureFlag\FeatureFlagStateCheckerInterface'
+       - '@PrestaShop\PrestaShop\Adapter\Shipment\ShipmentProductAssigner'
+ 
++  PrestaShop\PrestaShop\Adapter\Order\OrderStatusUpdater:
++    autowire: true
++
+   PrestaShop\PrestaShop\Adapter\Order\CommandHandler\UpdateOrderStatusHandler:
+     autowire: true
+     autoconfigure: true
+@@ -77,6 +80,7 @@ services:
+     arguments:
+       - '@prestashop.adapter.order.amount.updater'
+       - '@prestashop.adapter.context_state_manager'
++      - '@PrestaShop\PrestaShop\Adapter\Order\OrderStatusUpdater'
+ 
+   prestashop.adapter.order.command_handler.delete_cart_rule_from_order_handler:
+     class: PrestaShop\PrestaShop\Adapter\Order\CommandHandler\DeleteCartRuleFromOrderHandler
+diff --git a/src/PrestaShopBundle/Resources/views/Admin/Sell/Order/Order/Blocks/View/Modal/update_shipping_modal.html.twig b/src/PrestaShopBundle/Resources/views/Admin/Sell/Order/Order/Blocks/View/Modal/update_shipping_modal.html.twig
+index 020c218..acdc0d2 100644
+--- a/src/PrestaShopBundle/Resources/views/Admin/Sell/Order/Order/Blocks/View/Modal/update_shipping_modal.html.twig
++++ b/src/PrestaShopBundle/Resources/views/Admin/Sell/Order/Order/Blocks/View/Modal/update_shipping_modal.html.twig
+@@ -40,6 +40,20 @@
+             {{ form_widget(updateOrderShippingForm.new_carrier_id) }}
+           </div>
+ 
++          <div class="form-group">
++            {{ form_widget(updateOrderShippingForm.set_shipped_state, {
++              label: 'Mark order as shipped'|trans({}, 'Admin.Orderscustomers.Feature'),
++              translation_domain: false,
++            }) }}
++          </div>
++
++          <div class="form-group">
++            {{ form_widget(updateOrderShippingForm.send_in_transit_email, {
++              label: 'Send an in-transit email to the customer'|trans({}, 'Admin.Orderscustomers.Feature'),
++              translation_domain: false,
++            }) }}
++          </div>
++
+           <div class="d-none">
+             {{ form_rest(updateOrderShippingForm) }}
+           </div>
+diff --git a/tests/Integration/Behaviour/Features/Context/Configuration/EmailConfigurationFeatureContext.php b/tests/Integration/Behaviour/Features/Context/Configuration/EmailConfigurationFeatureContext.php
+index 24e5ddf..27c82c1 100644
+--- a/tests/Integration/Behaviour/Features/Context/Configuration/EmailConfigurationFeatureContext.php
++++ b/tests/Integration/Behaviour/Features/Context/Configuration/EmailConfigurationFeatureContext.php
+@@ -17,4 +17,12 @@ class EmailConfigurationFeatureContext extends AbstractConfigurationFeatureConte
+     {
+         $this->setConfiguration('PS_MAIL_METHOD', Mail::METHOD_DISABLE);
+     }
++
++    /**
++     * @Given email sending is enabled
++     */
++    public function enableEmail(): void
++    {
++        $this->setConfiguration('PS_MAIL_METHOD', Mail::METHOD_SMTP);
++    }
+ }
+diff --git a/tests/Integration/Behaviour/Features/Context/Domain/OrderShippingFeatureContext.php b/tests/Integration/Behaviour/Features/Context/Domain/OrderShippingFeatureContext.php
+index 0b9be6c..d654da0 100644
+--- a/tests/Integration/Behaviour/Features/Context/Domain/OrderShippingFeatureContext.php
++++ b/tests/Integration/Behaviour/Features/Context/Domain/OrderShippingFeatureContext.php
+@@ -22,14 +22,21 @@ class OrderShippingFeatureContext extends AbstractDomainFeatureContext
+ {
+     /**
+      * @When I update order :orderReference Tracking number to :trackingNumber and Carrier to :carrier
++     * @When I update order :orderReference Tracking number to :trackingNumber and Carrier to :carrier with in-transit email :sendInTransitEmail and mark as shipped :setShippedState
+      *
+      * @param string $orderReference
+      * @param string $trackingNumber
+      * @param string $carrierReference
++     * @param bool $sendInTransitEmail
++     * @param bool $setShippedState
+      */
+     public function updateOrderTrackingNumberToAndCarrierTo(
+-        string $orderReference, string $trackingNumber, string $carrierReference
+-    ) {
++        string $orderReference,
++        string $trackingNumber,
++        string $carrierReference,
++        bool $sendInTransitEmail = true,
++        bool $setShippedState = false,
++    ): void {
+         $orderId = SharedStorage::getStorage()->get($orderReference);
+         $order = new Order($orderId);
+ 
+@@ -40,11 +47,42 @@ class OrderShippingFeatureContext extends AbstractDomainFeatureContext
+                 $orderId,
+                 $order->getIdOrderCarrier(),
+                 $newCarrierId,
+-                $trackingNumber
++                $trackingNumber,
++                $setShippedState,
++                $sendInTransitEmail,
+             )
+         );
+     }
+ 
++    /**
++     * @Given the test mailbox is empty
++     */
++    public function emptyTestMailbox(): void
++    {
++        $this->getMailDevClient()->deleteAllEmails();
++    }
++
++    /**
++     * @Then the test mailbox receives a package in transit email for :email with the tracking link :trackingUrl
++     */
++    public function assertInTransitEmail(string $email, string $trackingUrl): void
++    {
++        $emails = $this->getMailDevClient()->waitForEmails(1);
++        Assert::assertCount(1, $emails);
++        Assert::assertSame($email, $emails[0]['to'][0]['address']);
++        Assert::assertStringContainsString('Package in transit', $emails[0]['subject']);
++        Assert::assertStringContainsString($trackingUrl, $emails[0]['html']);
++    }
++
++    /**
++     * @Then the test mailbox still contains :emailCount email(s)
++     */
++    public function assertNoAdditionalEmails(int $emailCount): void
++    {
++        $emails = $this->getMailDevClient()->waitForEmails($emailCount + 1);
++        Assert::assertCount($emailCount, $emails);
++    }
++
+     /**
+      * @Then order :orderReference has Carrier :carrier
+      *
+diff --git a/tests/Integration/Behaviour/Features/Scenario/Order/order_shipping.feature b/tests/Integration/Behaviour/Features/Scenario/Order/order_shipping.feature
+index 3a56a5d..af3ed61 100644
+--- a/tests/Integration/Behaviour/Features/Scenario/Order/order_shipping.feature
++++ b/tests/Integration/Behaviour/Features/Scenario/Order/order_shipping.feature
+@@ -23,6 +23,25 @@ Feature: Order from Back Office (BO)
+     And I add 2 products "Mug The best is yet to come" to the cart "dummy_cart"
+     And I select "US" address as delivery and invoice address for customer "testCustomer" in cart "dummy_cart"
+ 
++  Scenario: Update shipping details and optionally mark the order as shipped
++    Given I add order "bo_order1" with the following details:
++      | cart                | dummy_cart       |
++      | message             | test             |
++      | payment module name | dummy_payment    |
++      | status              | Payment accepted |
++    When I update order "bo_order1" Tracking number to "TEST1234" and Carrier to "default_carrier" with in-transit email "disabled" and mark as shipped "disabled"
++    Then order "bo_order1" has Tracking number "TEST1234"
++    And order "bo_order1" has status "Payment accepted"
++    And order "bo_order1" has 1 status in history
++    When I update order "bo_order1" Tracking number to "TEST5678" and Carrier to "default_carrier" with in-transit email "disabled" and mark as shipped "enabled"
++    Then order "bo_order1" has Tracking number "TEST5678"
++    And order "bo_order1" has status "Shipped"
++    And order "bo_order1" has 2 statuses in history
++    When I update order "bo_order1" Tracking number to "TEST9012" and Carrier to "default_carrier" with in-transit email "disabled" and mark as shipped "enabled"
++    Then order "bo_order1" has Tracking number "TEST9012"
++    And order "bo_order1" has status "Shipped"
++    And order "bo_order1" has 2 statuses in history
++
+   Scenario: Use a carrier that depends on price, add product to change order total the shipping price should update as well
+     Given I select carrier "price_carrier" for cart "dummy_cart"
+     Then I should get error that carrier is invalid
+@@ -1031,3 +1050,24 @@ Feature: Order from Back Office (BO)
+     And the first invoice from order "bo_order1" should have following shipping tax details:
+       | total_tax_excl | rate | total_amount |
+       | 5.0            | 0.00 | 0.00         |
++
++  Scenario: Send an in-transit email only when requested for a new tracking number
++    Given I edit carrier "default_carrier" with specified properties and update its reference:
++      | trackingUrl | https://example.com/track/@ |
++    And I select carrier "default_carrier" for cart "dummy_cart"
++    And I add order "bo_order1" with the following details:
++      | cart                | dummy_cart       |
++      | message             | test             |
++      | payment module name | dummy_payment    |
++      | status              | Payment accepted |
++    And email sending is enabled
++    And the test mailbox is empty
++    When I update order "bo_order1" Tracking number to "TEST1234" and Carrier to "default_carrier" with in-transit email "enabled" and mark as shipped "disabled"
++    Then order "bo_order1" has Tracking number "TEST1234"
++    And the test mailbox receives a package in transit email for "pub@prestashop.com" with the tracking link "https://example.com/track/TEST1234"
++    When I update order "bo_order1" Tracking number to "TEST5678" and Carrier to "default_carrier" with in-transit email "disabled" and mark as shipped "disabled"
++    Then order "bo_order1" has Tracking number "TEST5678"
++    And the test mailbox still contains 1 email
++    When I update order "bo_order1" Tracking number to "TEST5678" and Carrier to "default_carrier" with in-transit email "enabled" and mark as shipped "disabled"
++    Then order "bo_order1" has Tracking number "TEST5678"
++    And the test mailbox still contains 1 email
+diff --git a/tests/UI/campaigns/functional/BO/02_orders/01_orders/viewAndEditOrder/05_carriersTab.ts b/tests/UI/campaigns/functional/BO/02_orders/01_orders/viewAndEditOrder/05_carriersTab.ts
+index 04aeab2..96663be 100644
+--- a/tests/UI/campaigns/functional/BO/02_orders/01_orders/viewAndEditOrder/05_carriersTab.ts
++++ b/tests/UI/campaigns/functional/BO/02_orders/01_orders/viewAndEditOrder/05_carriersTab.ts
+@@ -12,6 +12,7 @@ import {
+   type BrowserContext,
+   dataCarriers,
+   dataCustomers,
++  dataOrderStatuses,
+   dataPaymentMethods,
+   dataProducts,
+   FakerOrder,
+@@ -155,6 +156,11 @@ describe('BO - Orders - View and edit order : Check order carriers tab', async (
+ 
+       const isModalVisible = await boOrdersViewBlockTabListPage.clickOnEditLink(page);
+       expect(isModalVisible, 'Edit shipping modal is not visible!').to.eq(true);
++
++      expect(await boOrdersViewBlockTabListPage.getShippingOptions(page)).to.deep.equal({
++        markAsShipped: false,
++        sendInTransitEmail: true,
++      });
+     });
+ 
+     it('should update the carrier and add a tracking number', async function () {
+@@ -162,6 +168,8 @@ describe('BO - Orders - View and edit order : Check order carriers tab', async (
+ 
+       const textResult = await boOrdersViewBlockTabListPage.setShippingDetails(page, shippingDetailsData);
+       expect(textResult).to.equal(boOrdersViewBlockTabListPage.successfulUpdateMessage);
++      expect(await boOrdersViewBlockTabListPage.getOrderStatus(page)).to.equal(dataOrderStatuses.awaitingBankWire.name);
++      expect(await boOrdersViewBlockTabListPage.getStatusesNumber(page)).to.equal(1);
+     });
+ 
+     it('should check the updated carrier details', async function () {
+@@ -178,5 +186,20 @@ describe('BO - Orders - View and edit order : Check order carriers tab', async (
+         expect(result.trackingNumber).to.equal(shippingDetailsData.trackingNumber),
+       ]);
+     });
++
++    it('should mark the order as shipped only once across two shipping updates', async function () {
++      await testContext.addContextItem(this, 'testIdentifier', 'markAsShippedOnce', baseContext);
++
++      // Reopening the form exercises both the status change and a submission on an already shipped order.
++      for (let submission = 0; submission < 2; submission++) {
++        await boOrdersViewBlockTabListPage.goToCarriersTab(page);
++        await boOrdersViewBlockTabListPage.clickOnEditLink(page);
++
++        const result = await boOrdersViewBlockTabListPage.setShippingDetails(page, shippingDetailsData, true);
++        expect(result).to.equal(boOrdersViewBlockTabListPage.successfulUpdateMessage);
++        expect(await boOrdersViewBlockTabListPage.getOrderStatus(page)).to.equal(dataOrderStatuses.shipped.name);
++        expect(await boOrdersViewBlockTabListPage.getStatusesNumber(page)).to.equal(2);
++      }
++    });
+   });
+ });

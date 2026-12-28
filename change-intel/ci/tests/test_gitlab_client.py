@@ -29,7 +29,7 @@ findings = "new"
 results = "gitleaks.sarif"
 [jobs.bandit]
 results = "bandit.sarif"
-categories = ["input_handling"]
+categories = ["authorization", "input_handling"]
 [jobs.tests]
 job = "unit-tests"
 format = "exit"
@@ -69,6 +69,9 @@ class FakeGitLab:
         self.notes = notes if notes is not None else []
         self.redirect = redirect_artifacts
         self.calls: list[tuple] = []
+        self.bridges, self.child = [], []
+        self.pushes: list[str] = []
+        self.approved_at: str | None = None
 
     def __call__(self, req, timeout=None):
         url = req.full_url
@@ -83,6 +86,10 @@ class FakeGitLab:
         if p == "projects/42/pipelines/7/jobs":
             page = int(q.get("page", ["1"])[0])
             return Resp(json.dumps(self.jobs if page == 1 else []).encode())
+        if p == "projects/42/pipelines/7/bridges":
+            return Resp(json.dumps(self.bridges).encode())
+        if p == "projects/42/pipelines/8/jobs":
+            return Resp(json.dumps(self.child).encode())
         if p.startswith("projects/42/jobs/") and p.endswith("/artifacts"):
             jid = int(p.split("/")[3])
             if self.redirect:
@@ -95,7 +102,9 @@ class FakeGitLab:
         if p == "projects/42/merge_requests/5":
             return Resp(json.dumps({"iid": 5, "author": {"username": self.author}}).encode())
         if p == "projects/42/merge_requests/5/approvals":
-            return Resp(json.dumps({"approved_by": [{"user": {"username": u}} for u in self.approvers]}).encode())
+            return Resp(json.dumps({"approved_by": [{"user": {"username": u}, "approved_at": self.approved_at} for u in self.approvers]}).encode())
+        if p == "projects/42/merge_requests/5/versions":
+            return Resp(json.dumps([{"created_at": t} for t in self.pushes]).encode())
         if p == "user":
             return Resp(json.dumps({"id": 99, "username": "change-intel-bot"}).encode())
         if p == "projects/42/merge_requests/5/notes":
@@ -312,8 +321,137 @@ def test_example_pipeline_is_wired():
     decide_script = "\n".join(decide["script"])
     assert "decide.py" in decide_script and "changes.diff" in decide_script
     assert "change-intel-decision/" in decide["artifacts"]["paths"]
-    for name in ("gitleaks", "bandit", "unit-tests", "change-intel-deps", "change-intel-decide"):
+    assert "--jobs-trigger security-jobs" in gate_script and "--advisory" not in decide_script + gate_script
+    trigger = doc["security-jobs"]
+    assert trigger["trigger"] == {"include": [{"artifact": "change-intel-decision/security-jobs.yml",
+                                               "job": "change-intel-decide"}], "strategy": "depend"}
+    assert decide_script.index("gitlab_client.py\" child") < decide_script.index("assess") < decide_script.index("shadow.py") \
+        < decide_script.index("decide.py") < decide_script.rindex("gitlab_client.py\" child")
+    for name in ("security-jobs", "change-intel-deps", "change-intel-decide"):
         assert doc[name]["allow_failure"] is True, name
+    doc = yaml.safe_load((WORKFLOW.parent / "security-jobs-example.yml").read_text(encoding="utf-8"))
+    for name in ("gitleaks", "bandit", "unit-tests"):
+        assert doc[name]["allow_failure"] is True and "rules" not in doc[name], name
     assert "allow_failure" not in gate
     for name, f in (("gitleaks", "gitleaks.sarif"), ("bandit", "bandit.sarif")):
         assert doc[name]["artifacts"] == {"when": "always", "paths": [f]}
+
+
+@pytest.mark.parametrize("mode, approvers, code", [("advise", (), 0), ("require_signoff", (), 1),
+                                                   ("require_signoff", ("lead",), 0)])
+def test_pentest_signoff_on_gitlab(tmp_path, mode, approvers, code):
+    """Plan step 17.4: on GitLab a `required` manual pentest under require_signoff needs a merge request approval;
+    advise changes nothing."""
+    jobs, arts = pipeline()
+    a = json.loads((FIXTURES / "none.json").read_text(encoding="utf-8"))
+    a["manual_pentest"] = {"level": "required", "reasons": [{"rule": "authz-logic", "level": "required", "why": "w"}],
+                           "hotspots": []}
+    arts[1] = zipped({"change-intel-decision/assessment.json": json.dumps(a).encode(),
+                      "change-intel-decision/changes.diff": b""})
+    cat = tmp_path / "catalogue.toml"
+    cat.write_text(CATALOGUE.replace('baseline = ["gitleaks"]', f'baseline = ["gitleaks"]\npentest = "{mode}"'),
+                   encoding="utf-8")
+    fake = FakeGitLab(jobs, arts, author="dev", approvers=approvers)
+    argv = ["gate", "--catalogue", str(cat), "--work", str(tmp_path / "w")]
+    assert gitlab_client.main(argv, env=dict(ENV), opener=fake) == code
+
+
+# ------------------------------------------------------------------------------- job choice: the child pipeline (14.4)
+
+def child_run(tmp_path, child_names, *, bandit=0, answer=None, bridge=None, fixture="high.json", catalogue=CATALOGUE, approvers=("lead",)):
+    """The gate with --jobs-trigger: change-intel's jobs in pipeline 7, the client's in its child pipeline 8."""
+    states = child_names if isinstance(child_names, dict) else dict.fromkeys(child_names, "success")
+    fake = FakeGitLab([job(1, "change-intel-decide"), job(9, "change-intel-gate", "running", artifacts=False)],
+                      {}, approvers=approvers)
+    ids = {"gitleaks": 12, "bandit": 13, "unit-tests": 14}
+    fake.child = [job(ids[n], n, s, artifacts=n != "unit-tests") for n, s in states.items()]
+    fake.bridges = [{"id": 5, "name": "security-jobs", "status": "success",
+                     "downstream_pipeline": {"id": 8, "project_id": 42}}] if bridge is None else bridge
+    files = {"change-intel-decision/assessment.json": (FIXTURES / fixture).read_bytes(), "change-intel-decision/changes.diff": b""}
+    if answer:
+        files["change-intel-decision/shadow.json"] = json.dumps({"schema": 1, "jobs": {"bandit": {
+            "would": answer, "reasons": ["r"], "tool": "bandit", "version": "1"}}}).encode()
+    fake.artifacts = {1: zipped(files), 12: zipped({"gitleaks.sarif": sarif(0)}), 13: zipped({"bandit.sarif": sarif(bandit)})}
+    cat = tmp_path / "catalogue.toml"
+    cat.write_text(catalogue, encoding="utf-8")
+    return gitlab_client.main(["gate", "--catalogue", str(cat), "--work", str(tmp_path / "w"), "--jobs-trigger", "security-jobs"],
+                              env=dict(ENV), opener=fake)
+
+
+ALL = ("gitleaks", "bandit", "unit-tests")
+
+
+def test_child_pipeline_chosen_jobs_pass(tmp_path):
+    assert child_run(tmp_path, ALL) == 0
+
+
+@pytest.mark.parametrize("missing", ALL)
+def test_child_pipeline_a_chosen_job_that_did_not_run_fails(tmp_path, missing):
+    assert child_run(tmp_path, [n for n in ALL if n != missing]) == 1
+
+
+def test_child_pipeline_a_job_that_could_not_report_anything_may_be_left_out(tmp_path):
+    assert child_run(tmp_path, ("gitleaks", "unit-tests"), answer="skip") == 0
+    assert child_run(tmp_path, ("gitleaks", "unit-tests"), answer="run") == 1
+
+
+def test_child_pipeline_failed_job_fails(tmp_path):
+    assert child_run(tmp_path, {"gitleaks": "success", "bandit": "success", "unit-tests": "failed"}) == 1
+
+
+@pytest.mark.parametrize("bridge", [[], [{"id": 5, "name": "security-jobs", "status": "failed", "downstream_pipeline": None}],
+                                    [{"id": 5, "name": "other", "downstream_pipeline": {"id": 8, "project_id": 42}}],
+                                    [{"id": 5, "name": "security-jobs", "downstream_pipeline": {"id": 8, "project_id": 43}}]])
+def test_without_our_own_child_pipeline_the_gate_fails(tmp_path, bridge, capsys):
+    assert child_run(tmp_path, ALL, bridge=bridge) == 1
+
+
+def test_a_client_job_in_the_parent_pipeline_does_not_count(tmp_path):
+    fake = FakeGitLab(*pipeline())
+    fake.bridges = [{"id": 5, "name": "security-jobs", "downstream_pipeline": {"id": 8, "project_id": 42}}]
+    assert run(tmp_path, fake, "--jobs-trigger", "security-jobs") == 1
+
+
+def child_yaml(tmp_path, decision, catalogue=CATALOGUE):
+    yaml = pytest.importorskip("yaml")
+    cat, dec, out = tmp_path / "c.toml", tmp_path / "decision.json", tmp_path / "child.yml"
+    cat.write_text(catalogue, encoding="utf-8")
+    if decision is not None:
+        dec.write_text(decision if isinstance(decision, str) else json.dumps(decision), encoding="utf-8")
+    assert gitlab_client.main(["child", "--catalogue", str(cat), "--decision", str(dec), "--jobs-file", ".gitlab/j.yml",
+                               "--out", str(out)], env={}) == 0
+    doc = yaml.safe_load(out.read_text(encoding="utf-8"))
+    assert doc.pop("include") == [{"local": "/.gitlab/j.yml"}] and doc.pop("workflow") == {"rules": [{"when": "always"}]}
+    return doc
+
+
+def test_child_yaml_turns_off_only_what_a_sound_decision_leaves_out(tmp_path):
+    off = {"rules": [{"when": "never"}]}
+    good = {"mode": "enforce", "problems": [], "run": ["gitleaks", "tests"]}
+    assert child_yaml(tmp_path, good) == {"bandit": off}
+    assert child_yaml(tmp_path, good | {"run": []}) == {"bandit": off, "unit-tests": off}       # never the baseline
+
+
+@pytest.mark.parametrize("decision", [None, "{", [], {"run": "gitleaks", "mode": "enforce"},
+                                      {"run": ["gitleaks"], "mode": "advisory", "problems": []},
+                                      {"run": ["gitleaks"], "mode": "enforce", "problems": ["x"]}])
+def test_child_yaml_without_a_sound_decision_runs_every_job(tmp_path, decision):
+    assert child_yaml(tmp_path, decision) == {}
+
+
+@pytest.mark.parametrize("approved, pushes, code", [
+    ("2026-12-28T06:00:12.413Z", ["2026-12-28T05:59:46.180Z"], 0),
+    ("2026-12-28T06:00:12.413Z", ["2026-12-28T06:05:00.000Z", "2026-12-28T05:59:46.180Z"], 1),      # a commit after the approval
+    ("2026-12-28T08:00:12.413+02:00", ["2026-12-28T06:05:00.000Z"], 1),                               # the same moment, another offset
+    (None, ["2026-12-28T06:05:00.000Z"], 0)])                                                         # an older GitLab gives no time
+def test_an_approval_before_the_last_push_does_not_count(tmp_path, approved, pushes, code):
+    fake = FakeGitLab(*pipeline("high.json"), approvers=("lead",))
+    fake.approved_at, fake.pushes = approved, pushes
+    assert run(tmp_path, fake) == code
+
+
+def test_the_dependency_check_gets_a_commit_id():
+    """run_deps.py compares it with the checkout; on a real GitLab the literal HEAD made every check incomplete."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    deps = text[text.index("run_deps.py"):].split("--out-dir")[0]
+    assert '--head "$(git rev-parse HEAD)"' in deps

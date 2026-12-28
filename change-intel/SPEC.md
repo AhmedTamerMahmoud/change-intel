@@ -89,6 +89,7 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
   "signals": [ /* signal objects */ ],
   "explanation": "2-6 sentences, plain language, cites files/lines",
   "unconfirmed_areas": [ {"name": "data_access", "source": "model|path", "confidence": 0.6, "evidence": []} ],
+  "ast_rules": "ran",
   "tests": {
     "baseline": ["sast_semgrep", "sca_trivy", "secrets_gitleaks"],
     "added": [{"id": "authz_two_user_tests", "reason": "...", "categories": ["authorization"]}]
@@ -101,6 +102,11 @@ The **deterministic floor** = max(min_risk) over all signals (`none` if no signa
             "files": {"dockerfiles": [], "compose": [], "iac": [], "ci": [], "openapi": [], "manifests": []}}
 }
 ```
+**Proven no-effect changes (plan step 22.3, `effect.py`):** with a repository, when every changed file is a modified Python file
+whose old and new code are the same apart from the form of a refusal (a 401 / 403 or a login redirect), the model's own claim is
+withdrawn before the guard: risk at most `low`, no model area or suggested test. Decided in code, never by a model; the floor and
+everything the rules found stay. The withdrawn verdict is in the meta file (`withdrawn_verdict`).
+
 `change_type` (optional, added 15 Nov): what the model says the change does to security:
 `weakens_control | security_fix | security_neutral | not_security`. Present only when the model answered.
 `weakens_control` and `security_fix` set `risk_level` to at least `medium` (a security fix must be reviewed
@@ -109,6 +115,23 @@ when a firm (non-hint) signal of `authentication`, `authorization` or `crypto_se
 `raised_by_firm_area`, and `check_invariants` asserts it. It only raises risk. Categories that only the model names (no signal behind them) are kept when the model's
 confidence is at least `agent.min_model_category_confidence` (default 0.8), or when the change is medium risk
 or more and it would otherwise have no category; signal categories are always kept.
+**Plan steps 16-17 (agreed 9 Dec; schema version stays 1):**
+- Only with `ast_pairing = true` (off by default, agreed 9 Dec): signals may carry `ast_confirmed` (the id of the AST rule that confirms a paired text hit) or `ast_unconfirmed:
+  true` (with `hint: true`): a paired text hit whose AST twin did not fire in a file Semgrep parsed cleanly
+  (`rules/ast_twins.toml`, rules/README.md). `deterministic_floor` = the highest `min_risk` of the signals **except**
+  `ast_unconfirmed` ones; such a signal still selects its tests and keeps its area as unconfirmed.
+- Optional field `manual_pentest` = `{level: none | consider | required, reasons: [{rule, level, why}], hotspots:
+  [{file, lines, function, area, why, what_to_try, rule}]}` from `policy/pentest.toml` (`src/change_intel/pentest.py`).
+  Advice only: it changes no risk, test or review. A client catalogue with `settings.pentest = "require_signoff"`
+  makes a `required` level require the human review (`ci/decide.py`).
+- Optional field `manual_qa` (plan step 19, 13 Dec) = `{level: none | consider | required, reasons: [{rule, label, level,
+  why}], hotspots: [{file, lines, function, journey, why, what_to_test: [{scenario, expected}], rule}]}` from
+  `policy/manual_qa.toml` (`src/change_intel/manual_qa.py`): does the change need a human QA tester, where, and what to
+  check. It reads only the change and the facts flags, never the security risk, categories or model verdict, and it
+  changes no risk, test, review or gate. The client PR comment shows a "Manual QA" section (at most three journeys).
+
+**Field `ast_rules` (9 Dec, optional, schema version stays 1):** whether the Semgrep (AST) rules in `rules/semgrep/` ran: `ran`, `off` (switched off in the config), `not installed`, `no repository checkout` (a `--diff` without `--repo`), `rules not found` or `failed`. When they did not run, only the path and content (text) rules set `deterministic_floor`; the client PR comment says so. Informational: it changes no risk, test or review.
+
 **Contract change (15 Nov, schema version stays 1): `unconfirmed_areas` and signal `hint`.**
 `categories` now means the areas the engine *asserts*; `unconfirmed_areas` (optional, written only when
 non-empty; `{name, source: "model"|"path", confidence, evidence}`) are areas checked as a precaution. They select

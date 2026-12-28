@@ -2,7 +2,8 @@
 
     python ci/gitlab_client.py gate --catalogue CATALOGUE --work DIR
                                     [--decide-job change-intel-decide] [--check JOB=FILE ...]
-                                    [--reviewers alice,bob] [--note]
+                                    [--reviewers alice,bob] [--note] [--jobs-trigger security-jobs]
+    python ci/gitlab_client.py child --catalogue CATALOGUE [--decision decision.json] --jobs-file FILE --out child.yml
 
 Runs in the gate job of ci/gitlab/client-pipeline-example.yml (stage `.post`, so every other job of the pipeline has
 finished). The decision and the checks are ci/decide.py and ci/client_gate.py, unchanged; this script only does what
@@ -18,8 +19,16 @@ GitHub Actions does for them through `needs`:
     the assessment   change-intel-decision/assessment.json and changes.diff from the decide job's archive
     check reports    `--check JOB=FILE`: FILE from job JOB's archive (the dependency check: ci/run_deps.py)
     human review     the merge request's approvals: approved by someone who is not its author (and, with
-                     --reviewers or CHANGE_INTEL_REVIEWERS, one of those usernames) -> the review "job" succeeded.
+                     --reviewers or CHANGE_INTEL_REVIEWERS, one of those usernames), after the last push -> the
+                     review "job" succeeded.
                      The gate runs before anyone approves: after approving, retry the gate job
+
+**Choosing jobs (`child`, plan step 14.4).** GitLab fixes `rules:` when a pipeline is created, before anything is decided.
+So the client's security jobs live in a file of their own, and a trigger job starts them as a child pipeline: `child`
+writes that pipeline (it includes the jobs file and turns off each job decide did not choose). Without a readable
+decision, or when decide had a problem, nothing is turned off. The gate with `--jobs-trigger` reads the child pipeline
+the trigger job started (same project only) and re-derives the choice itself; without `--jobs-trigger` the jobs are in
+this pipeline, all of them run, and the gate expects all of them.
 
 Needs a project access token in the CI/CD variable CHANGE_INTEL_GITLAB_TOKEN (masked; role Reporter; scope
 `read_api`, or `api` for --note). Without it the gate cannot read anything and fails. The token is sent only to
@@ -42,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -52,6 +62,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -148,6 +159,29 @@ def needs_from_jobs(jobs: dict[str, dict], skip: str = "") -> dict:
             for name, j in jobs.items() if name != skip}
 
 
+def child_pipeline(cat: ClientCatalogue, decision: dict | None, jobs_file: str) -> str:
+    """The child pipeline as YAML (written as JSON, which YAML contains: names need no quoting rules). A job is turned
+    off only when a decision without problems leaves it out; the baseline never is."""
+    d = decision if isinstance(decision, dict) else {}
+    run = d.get("run")
+    usable = isinstance(run, list) and d.get("mode") == "enforce" and not d.get("problems") and not cat.errors
+    off = [cat.jobs[j].job for j in cat.optional if j not in run] if usable else []
+    out: dict = {"include": [{"local": "/" + jobs_file.lstrip("/")}], "workflow": {"rules": [{"when": "always"}]}}
+    out |= {name: {"rules": [{"when": "never"}]} for name in off}
+    return json.dumps(out, indent=2) + "\n"
+
+
+def child_jobs(api: Api, pid: str, pipeline: int, trigger: str) -> tuple[list, str]:
+    """(jobs of the child pipeline the trigger job started, note). Another project's pipeline is never read."""
+    bridge = latest_jobs(api.pages(f"projects/{pid}/pipelines/{pipeline}/bridges")).get(trigger)
+    down = bridge.get("downstream_pipeline") if bridge else None
+    if not isinstance(down, dict) or not isinstance(down.get("id"), int):
+        return [], f"job {trigger} started no child pipeline: every chosen job counts as missing"
+    if str(down.get("project_id")) != urllib.parse.unquote(pid):
+        return [], f"job {trigger} started a pipeline of another project: not read"
+    return api.pages(f"projects/{pid}/pipelines/{down['id']}/jobs"), f"security jobs read from child pipeline {down['id']}"
+
+
 def member(archive: bytes | None, name: str) -> bytes | None:
     """One file of an artifacts archive, by its exact path; never extracts anything else."""
     if not archive:
@@ -164,31 +198,52 @@ def member(archive: bytes | None, name: str) -> bytes | None:
     return None
 
 
-def review_state(mr: dict | None, approvals: dict | None, reviewers: set[str]) -> tuple[str, str]:
-    """(state for the review job, why). Approved by someone other than the author, and in `reviewers` if given."""
+def when(text) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+        return t if t.tzinfo else None
+    except ValueError:
+        return None
+
+
+def review_state(mr: dict | None, approvals: dict | None, reviewers: set[str], pushed: str = "") -> tuple[str, str]:
+    """(state for the review job, why). Approved by someone other than the author, in `reviewers` if given, and not
+    before the last push (`pushed`): GitLab Free keeps an approval when commits are added. An approval without a time
+    (older GitLab) counts, as before."""
     if not isinstance(mr, dict):
         return "missing", "not a merge request pipeline"
     author = ((mr.get("author") or {}).get("username") or "") if isinstance(mr.get("author"), dict) else ""
-    names = []
+    names, old = [], set()
     for a in (approvals or {}).get("approved_by") or [] if isinstance(approvals, dict) else []:
         u = a.get("user") if isinstance(a, dict) else None
         if isinstance(u, dict) and isinstance(u.get("username"), str):
             names.append(u["username"])
+            at, last = when(a.get("approved_at")), when(pushed)
+            if at and last and at < last:
+                old.add(u["username"])
     ok = [n for n in names if n != author and (not reviewers or n in reviewers)]
+    fresh = [n for n in ok if n not in old]
+    if fresh:
+        return "success", "approved by " + ", ".join(fresh)
     if ok:
-        return "success", "approved by " + ", ".join(ok)
+        return "waiting for approval", "approved before the last push: approve again, then retry the gate job"
     if names:
         return "waiting for approval", "approvals so far do not count (the author, or not a listed reviewer)"
     return "waiting for approval", "no approval yet (approve the merge request, then retry the gate job)"
 
 
 def collect(api: Api, env: dict, cat: ClientCatalogue, work: Path, decide_job: str, checks: list[str],
-            reviewers: set[str]) -> tuple[dict, list[str], list[str]]:
+            reviewers: set[str], trigger: str = "") -> tuple[dict, list[str], list[str]]:
     """Read the pipeline into `work` -> (needs, gate --check args, notes)."""
     pid = urllib.parse.quote(str(env["CI_PROJECT_ID"]), safe="")
     jobs = latest_jobs(api.pages(f"projects/{pid}/pipelines/{int(env['CI_PIPELINE_ID'])}/jobs"))
-    needs = needs_from_jobs(jobs, skip=env.get("CI_JOB_NAME", ""))
     notes: list[str] = []
+    if trigger:       # the catalogue's jobs count only from the child pipeline, change-intel's own only from this one
+        client = {j.job for j in cat.jobs.values()}
+        got, note = child_jobs(api, pid, int(env["CI_PIPELINE_ID"]), trigger)
+        notes.append(note)
+        jobs = {n: j for n, j in jobs.items() if n not in client} | {n: j for n, j in latest_jobs(got).items() if n in client}
+    needs = needs_from_jobs(jobs, skip=env.get("CI_JOB_NAME", ""))
     cache: dict[str, bytes | None] = {}
 
     def archive(name: str) -> bytes | None:
@@ -206,10 +261,14 @@ def collect(api: Api, env: dict, cat: ClientCatalogue, work: Path, decide_job: s
         shutil.rmtree(work / old, ignore_errors=True)
     dec = work / DECISION_DIR
     dec.mkdir(parents=True, exist_ok=True)
-    for f in ("assessment.json", "changes.diff"):
+    prints = []       # the decide job's own archive vouches for its files, as its `handover` output does on GitHub
+    for f in ("assessment.json", "changes.diff", "shadow.json"):
         data = member(archive(decide_job), f"{DECISION_DIR}/{f}")
         if data is not None:
             (dec / f).write_bytes(data)
+            prints.append(f"{f}={hashlib.sha256(data).hexdigest()}")
+    if decide_job in needs:
+        needs[decide_job]["outputs"]["handover"] = " ".join(prints)
     for job in cat.jobs.values():
         if job.format == "exit" or not job.results:
             continue
@@ -231,10 +290,14 @@ def collect(api: Api, env: dict, cat: ClientCatalogue, work: Path, decide_job: s
 
     iid = env.get("CI_MERGE_REQUEST_IID", "")
     mr = approvals = None
+    pushed = ""
     if iid.isdigit():
         mr = api.json("GET", f"projects/{pid}/merge_requests/{iid}")
         approvals = api.json("GET", f"projects/{pid}/merge_requests/{iid}/approvals")
-    state, why = review_state(mr, approvals, reviewers)
+        versions = api.json("GET", f"projects/{pid}/merge_requests/{iid}/versions")
+        if isinstance(versions, list):                 # one per push
+            pushed = max((str(v.get("created_at") or "") for v in versions if isinstance(v, dict)), default="")
+    state, why = review_state(mr, approvals, reviewers, pushed)
     needs[REVIEW_JOB] = {"result": state, "outputs": {}}
     notes.append(f"human review: {why}")
     return needs, check_args, notes
@@ -278,7 +341,8 @@ def run_gate(args, env: dict, api: Api) -> int:
     work = Path(args.work)
     reviewers = {r.strip() for r in (args.reviewers or env.get("CHANGE_INTEL_REVIEWERS", "")).split(",") if r.strip()}
     try:
-        needs, check_args, notes = collect(api, env, cat, work, args.decide_job, args.check, reviewers)
+        needs, check_args, notes = collect(api, env, cat, work, args.decide_job, args.check, reviewers,
+                                           args.jobs_trigger)
     except (GitLabError, KeyError, ValueError) as exc:
         print(f"❌ cannot read the pipeline from GitLab: {exc}")
         return 2
@@ -287,6 +351,8 @@ def run_gate(args, env: dict, api: Api) -> int:
     a_path, d_path = work / DECISION_DIR / "assessment.json", work / DECISION_DIR / "changes.diff"
     argv = ["--catalogue", args.catalogue, "--assessment", str(a_path), "--results", str(work / "results"),
             "--needs-json", json.dumps(needs), "--decide-job", args.decide_job, "--review-job", REVIEW_JOB]
+    if not args.jobs_trigger:
+        argv.append("--advisory")      # the jobs are in this pipeline, so all of them run
     if d_path.is_file():
         argv += ["--diff", str(d_path)]
     for c in check_args:
@@ -299,7 +365,8 @@ def run_gate(args, env: dict, api: Api) -> int:
     gate_text = "\n".join(ln for ln in gate_text.splitlines() if "is not fingerprinted" not in ln) + "\n"
     print(gate_text)
     assessment, a_problems = load_assessment(a_path)
-    decision_md = render(decide(cat, assessment, a_problems), cat)
+    answers = client_gate.trusted_answers(a_path, needs, args.decide_job)
+    decision_md = render(decide(cat, assessment, a_problems, None if args.jobs_trigger else "advisory", answers), cat)
     (work / "gate.md").write_text(note_body(decision_md, gate_text, code == 0), encoding="utf-8")
     if args.note:
         try:
@@ -322,7 +389,21 @@ def main(argv: list[str] | None = None, env: dict | None = None, opener=None) ->
     g.add_argument("--reviewers", default="", help="comma-separated usernames whose approval counts (default: anyone "
                                                    "but the author; or CHANGE_INTEL_REVIEWERS)")
     g.add_argument("--note", action="store_true", help="write one merge request note, updated in place")
+    g.add_argument("--jobs-trigger", default="", metavar="JOB",
+                   help="the trigger job that started the child pipeline with the chosen security jobs")
+    c = sub.add_parser("child", help="write the child pipeline with only the chosen security jobs")
+    c.add_argument("--catalogue", required=True)
+    c.add_argument("--decision", default="", help="decide.py's decision.json; missing or with problems: every job runs")
+    c.add_argument("--jobs-file", required=True, help="the repository file with the client's security jobs")
+    c.add_argument("--out", required=True)
     args = ap.parse_args(argv)
+    if args.cmd == "child":
+        try:
+            decision = json.loads(Path(args.decision).read_text(encoding="utf-8")) if args.decision else None
+        except (OSError, ValueError):
+            decision = None
+        Path(args.out).write_text(child_pipeline(load(args.catalogue), decision, args.jobs_file), encoding="utf-8")
+        return 0
     env = dict(os.environ) if env is None else env
     token = env.get("CHANGE_INTEL_GITLAB_TOKEN", "")
     missing = [k for k in ("CI_API_V4_URL", "CI_PROJECT_ID", "CI_PIPELINE_ID") if not env.get(k)]

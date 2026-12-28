@@ -40,12 +40,14 @@ def engine_prefix(engine_cmd: str | None, engine_dir: str | Path) -> list[str]:
 
 
 def check_pair(prefix: list[str], repo: str, a: str, b: str, model: str, test_cmd: str | None,
-               timeout: int) -> tuple[dict | None, str | None]:
+               timeout: int, present_state: bool = False) -> tuple[dict | None, str | None]:
     with tempfile.TemporaryDirectory(prefix="ci-merge-") as tmp:
         out = Path(tmp) / "merge.json"
         cmd = prefix + ["merge-check", "--repo", repo, "--a", a, "--b", b, "--model", model, "--out", str(out)]
         if test_cmd:
             cmd += ["--test-cmd", test_cmd]
+        if present_state:                       # the base branch now: also check the head on its own (step 21.1)
+            cmd += ["--present-state"]
         print("running: " + " ".join(shlex.quote(c) for c in cmd), flush=True)
         try:
             proc = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True, encoding="utf-8",
@@ -138,7 +140,8 @@ def main(argv: list[str] | None = None) -> int:
             continue
         jobs.append((label, ref, False, None))
     for label, ref, required, test_cmd in jobs:
-        report, error = check_pair(prefix, args.repo, ref, args.head, args.model, test_cmd, args.timeout)
+        report, error = check_pair(prefix, args.repo, ref, args.head, args.model, test_cmd, args.timeout,
+                                   present_state=required)
         pairs.append({"label": label, "ref": ref, "required": required, "report": report, "error": error})
 
     review, reasons = decide(pairs)

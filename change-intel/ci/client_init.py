@@ -14,7 +14,8 @@ base, policy/tool_profiles.toml), and drafts:
 
 Without --write it changes nothing and prints what it would do. It never removes or rewrites a scan step, and it leaves
 a job alone (and says so) where an automatic edit could change what the job does: a job-level `if:`, a matrix job's
-upload. The result is a draft for the client to review in a pull request: advisory mode, every job still runs.
+upload. The result is a draft for the client to review in a pull request. The catalogue it writes enforces job
+selection (plan step 14.4); set `selection = "advisory"` there for a trust period in which every job runs.
 
 Standard library only (the engine image has no YAML library): the workflow is read as text, by indentation.
 """
@@ -265,11 +266,12 @@ def render_catalogue(plan: Plan) -> str:
            "# (policy/tool_profiles.toml). Format: ci/client_catalogue.py.",
            "# Read from the base branch, so a pull request cannot change its own policy.",
            "#",
-           "# ADVISORY MODE: every job runs on every pull request until change-intel's selection is switched on;",
-           "# the decision shows the risk, whether a human must approve, and which jobs the rule would run.",
+           "# Job selection is on: the baseline and the jobs chosen for each change run (\"advisory\": every job runs,",
+           "# for a trust period; the decision still shows which jobs the rule would run).",
            "", "schema = 1", "", "[settings]",
            f"baseline = [{', '.join(f'{b!r}'.replace(chr(39), chr(34)) for b in plan.baseline)}]   # always run",
            "fail_on_findings = true",
+           'selection = "enforce"        # or "advisory": every job runs',
            'findings = "new"                   # only findings the pull request introduced fail the gate',
            'review_risk = "high"', ""]
     for e in plan.entries:

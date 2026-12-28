@@ -90,7 +90,7 @@ def propose(provider, package: str, version: str, advisories: list[dict], wt: Pa
                          "that this passes too." if whole else
                          "Return a diff against the files as they are now (shown above) that fixes this too.")}]
     if rejected:
-        messages += [{"role": "assistant", "content": rejected[0].reply or rejected[0].patch or ""},
+        messages += [{"role": "assistant", "text": rejected[0].reply or rejected[0].patch or ""},
                      {"role": "user", "content": retry_message(rejected[0], rejected[1])}]
     system = MITIGATE_SYSTEM.replace(DIFF_FORMAT, WHOLE_FILE_FORMAT) if whole else MITIGATE_SYSTEM
     reply = provider.chat(system, messages, [])

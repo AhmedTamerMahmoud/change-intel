@@ -1,0 +1,446 @@
+From 1635004f996d7a50fa7fb758563c29a63b900f2d
+Subject: fix: harden WebSocket and HTTP request validation (#17701)
+
+diff --git a/packages/core/src/browser/messaging/ws-connection-source.ts b/packages/core/src/browser/messaging/ws-connection-source.ts
+index 7474be8..55ac45c 100644
+--- a/packages/core/src/browser/messaging/ws-connection-source.ts
++++ b/packages/core/src/browser/messaging/ws-connection-source.ts
+@@ -208,12 +208,7 @@ export class WebSocketConnectionSource implements ConnectionSource {
+             reconnection: true,
+             reconnectionDelay: 1000,
+             reconnectionDelayMax: 10000,
+-            reconnectionAttempts: Infinity,
+-            extraHeaders: {
+-                // Socket.io strips the `origin` header
+-                // We need to provide our own for validation
+-                'fix-origin': window.location.origin
+-            }
++            reconnectionAttempts: Infinity
+         });
+     }
+ 
+diff --git a/packages/core/src/electron-node/hosting/electron-ws-origin-validator.ts b/packages/core/src/electron-node/hosting/electron-ws-origin-validator.ts
+index d9bceab..82b7f2b 100644
+--- a/packages/core/src/electron-node/hosting/electron-ws-origin-validator.ts
++++ b/packages/core/src/electron-node/hosting/electron-ws-origin-validator.ts
+@@ -30,8 +30,11 @@ export class ElectronWsOriginValidator implements WsRequestValidatorContribution
+         if (this.backendRemoteService.isRemoteServer()) {
+             return true;
+         }
++        const origin = request.headers.origin;
+         // On Electron the main page is served from the `file` protocol.
+-        // We don't expect the requests to come from anywhere else.
+-        return request.headers.origin === 'file://';
++        // Chromium may send "file://" or "null" (opaque origin) or omit the
++        // header entirely depending on the request type (WebSocket upgrade vs
++        // HTTP polling). All three are expected for same-origin Electron requests.
++        return !origin || origin === 'file://' || origin === 'null';
+     }
+ }
+diff --git a/packages/core/src/node/backend-application-module.ts b/packages/core/src/node/backend-application-module.ts
+index 1cefa83..951715c 100644
+--- a/packages/core/src/node/backend-application-module.ts
++++ b/packages/core/src/node/backend-application-module.ts
+@@ -36,7 +36,7 @@ import {
+ } from '../common';
+ import {
+     BackendApplication, BackendApplicationContribution, BackendApplicationCliContribution,
+-    BackendApplicationServer, BackendApplicationPath, RootContainer
++    BackendApplicationServer, BackendApplicationPath, EarlyExpressMiddleware, RootContainer
+ } from './backend-application';
+ import { CliManager, CliContribution } from './cli';
+ import { IPCConnectionProvider } from './messaging';
+@@ -89,6 +89,7 @@ export const backendApplicationModule = new ContainerModule(bind => {
+     bind(BackendApplicationCliContribution).toSelf().inSingletonScope();
+     bind(CliContribution).toService(BackendApplicationCliContribution);
+ 
++    bind(EarlyExpressMiddleware).toSelf().inSingletonScope();
+     bind(BackendApplication).toSelf().inSingletonScope();
+     bind(RootContainer).toDynamicValue(({ container }) => {
+         let root = container;
+diff --git a/packages/core/src/node/backend-application.ts b/packages/core/src/node/backend-application.ts
+index 676612f..6994c47 100644
+--- a/packages/core/src/node/backend-application.ts
++++ b/packages/core/src/node/backend-application.ts
+@@ -54,6 +54,16 @@ const DEFAULT_HOST = 'localhost';
+ const DEFAULT_SSL = false;
+ const DEFAULT_DNS_DEFAULT_RESULT_ORDER: DnsResultOrder = 'ipv4first';
+ 
++/**
++ * Shared registry for Express middleware that must run before static file handlers.
++ * Contributions push handlers during `initialize()`, and `BackendApplication`
++ * applies them at the start of `configure()`, before gzipped handlers and `express.static()`.
++ */
++@injectable()
++export class EarlyExpressMiddleware {
++    readonly handlers: express.Handler[] = [];
++}
++
+ export const BackendApplicationServer = Symbol('BackendApplicationServer');
+ /**
+  * This service is responsible for serving the frontend files.
+@@ -175,6 +185,9 @@ export class BackendApplication {
+ 
+     protected readonly app: express.Application = express();
+ 
++    @inject(EarlyExpressMiddleware)
++    protected readonly earlyMiddleware: EarlyExpressMiddleware;
++
+     @inject(ProcessUtils)
+     protected readonly processUtils: ProcessUtils;
+ 
+@@ -244,6 +257,11 @@ export class BackendApplication {
+     protected async configure(): Promise<void> {
+         await this.initialize();
+ 
++        // Apply early middleware before static file handlers.
++        for (const handler of this.earlyMiddleware.handlers) {
++            this.app.use(handler);
++        }
++
+         this.app.get('*.js', this.serveGzipped.bind(this, 'text/javascript'));
+         this.app.get('*.js.map', this.serveGzipped.bind(this, 'application/json'));
+         this.app.get('*.css', this.serveGzipped.bind(this, 'text/css'));
+diff --git a/packages/core/src/node/hosting/backend-hosting-module.ts b/packages/core/src/node/hosting/backend-hosting-module.ts
+index c2f1dd5..5270dfa 100644
+--- a/packages/core/src/node/hosting/backend-hosting-module.ts
++++ b/packages/core/src/node/hosting/backend-hosting-module.ts
+@@ -15,12 +15,22 @@
+ // *****************************************************************************
+ 
+ import { ContainerModule } from 'inversify';
++import { BackendApplicationContribution } from '../backend-application';
+ import { WsRequestValidatorContribution } from '../ws-request-validators';
+ import { BackendApplicationHosts } from './backend-application-hosts';
++import {
++    BrowserConnectionToken, BrowserConnectionTokenBackendContribution, createBrowserConnectionToken
++} from './browser-connection-token';
+ import { WsOriginValidator } from './ws-origin-validator';
+ 
+ export default new ContainerModule(bind => {
+     bind(BackendApplicationHosts).toSelf().inSingletonScope();
+     bind(WsOriginValidator).toSelf().inSingletonScope();
+     bind(WsRequestValidatorContribution).toService(WsOriginValidator);
++
++    // Cookie-based connection token protects both HTTP and WebSocket endpoints.
++    bind(BrowserConnectionToken).toConstantValue(createBrowserConnectionToken());
++    bind(BrowserConnectionTokenBackendContribution).toSelf().inSingletonScope();
++    bind(BackendApplicationContribution).toService(BrowserConnectionTokenBackendContribution);
++    bind(WsRequestValidatorContribution).toService(BrowserConnectionTokenBackendContribution);
+ });
+diff --git a/packages/core/src/node/hosting/browser-connection-token.ts b/packages/core/src/node/hosting/browser-connection-token.ts
+new file mode 100644
+index 0000000..6b8b3c1
+--- /dev/null
++++ b/packages/core/src/node/hosting/browser-connection-token.ts
+@@ -0,0 +1,126 @@
++// *****************************************************************************
++// Copyright (C) 2026 STMicroelectronics and others.
++//
++// This program and the accompanying materials are made available under the
++// terms of the Eclipse Public License v. 2.0 which is available at
++// http://www.eclipse.org/legal/epl-2.0.
++//
++// This Source Code may also be made available under the following Secondary
++// Licenses when the conditions for such availability set forth in the Eclipse
++// Public License v. 2.0 are satisfied: GNU General Public License, version 2
++// with the GNU Classpath Exception which is available at
++// https://www.gnu.org/software/classpath/license.html.
++//
++// SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
++// *****************************************************************************
++
++import * as cookie from 'cookie';
++import * as crypto from 'crypto';
++import * as http from 'http';
++import express = require('express');
++import { inject, injectable } from 'inversify';
++import { environment } from '../../common/index';
++import { MaybePromise } from '../../common';
++import { BackendApplicationContribution, EarlyExpressMiddleware } from '../backend-application';
++import { WsRequestValidatorContribution } from '../ws-request-validators';
++import { generateUuid } from '../../common/uuid';
++
++export const BrowserConnectionToken = Symbol('BrowserConnectionToken');
++
++export const BROWSER_TOKEN_COOKIE_NAME = 'theia-connection-token';
++
++export interface BrowserConnectionToken {
++    value: string;
++}
++
++/**
++ * Validates WebSocket and HTTP requests using a cookie-based connection token.
++ *
++ * In browser deployments, the server generates a random token at startup and sets it
++ * as a `SameSite=Strict; HttpOnly` cookie on the first page load. Cross-origin pages
++ * cannot obtain or send this cookie, so their requests are rejected.
++ *
++ * This complements the origin validator: non-browser callers that omit the Origin
++ * header (e.g. Node.js scripts) still cannot reach the backend without the cookie.
++ *
++ * Skipped in Electron deployments (which use their own `ElectronSecurityToken`).
++ */
++@injectable()
++export class BrowserConnectionTokenBackendContribution implements BackendApplicationContribution, WsRequestValidatorContribution {
++
++    @inject(BrowserConnectionToken)
++    protected readonly browserConnectionToken: BrowserConnectionToken;
++
++    @inject(EarlyExpressMiddleware)
++    protected readonly earlyMiddleware: EarlyExpressMiddleware;
++
++    /**
++     * Register the cookie middleware during `initialize()` via `EarlyExpressMiddleware`
++     * so it runs before `express.static()` (which is registered later during `configure()`).
++     * This ensures the browser receives the token cookie on the initial page load.
++     */
++    initialize(): void {
++        if (environment.electron.is()) {
++            return;
++        }
++        this.earlyMiddleware.handlers.push((req, res, next) => this.expressMiddleware(req, res, next));
++    }
++
++    /**
++     * Validate the connection token cookie on WebSocket upgrade requests.
++     * Non-browser callers that omit the Origin header (e.g. Node.js scripts)
++     * cannot provide the `SameSite=Strict` cookie either, so they are rejected.
++     */
++    allowWsUpgrade(request: http.IncomingMessage): MaybePromise<boolean> {
++        if (environment.electron.is()) {
++            return true;
++        }
++        const token = this.getTokenFromCookie(request);
++        if (token) {
++            return this.isTokenValid(token);
++        }
++        // No cookie: reject. Legitimate browsers always have the cookie
++        // because it is set on the initial page load.
++        return false;
++    }
++
++    protected expressMiddleware(req: express.Request, res: express.Response, next: express.NextFunction): void {
++        const existing = this.getTokenFromCookie(req);
++        if (!existing || !this.isTokenValid(existing)) {
++            // No cookie or stale cookie (e.g. after server restart) so (re-)issue it.
++            // The browser will use the fresh token on subsequent requests.
++            res.cookie(BROWSER_TOKEN_COOKIE_NAME, this.browserConnectionToken.value, {
++                httpOnly: true,
++                sameSite: 'strict',
++                path: '/'
++            });
++        }
++        next();
++    }
++
++    protected getTokenFromCookie(req: http.IncomingMessage): string | undefined {
++        const cookieHeader = req.headers.cookie;
++        if (cookieHeader) {
++            return cookie.parse(cookieHeader)[BROWSER_TOKEN_COOKIE_NAME];
++        }
++        return undefined;
++    }
++
++    protected isTokenValid(token: string): boolean {
++        try {
++            const received = Buffer.from(token, 'utf8');
++            const expected = Buffer.from(this.browserConnectionToken.value, 'utf8');
++            return received.byteLength === expected.byteLength && crypto.timingSafeEqual(received, expected);
++        } catch (error) {
++            console.error(error);
++        }
++        return false;
++    }
++}
++
++/**
++ * Creates a new browser connection token.
++ */
++export function createBrowserConnectionToken(): BrowserConnectionToken {
++    return { value: generateUuid() };
++}
+diff --git a/packages/core/src/node/hosting/ws-origin-validator.ts b/packages/core/src/node/hosting/ws-origin-validator.ts
+index e590e07..ece8935 100644
+--- a/packages/core/src/node/hosting/ws-origin-validator.ts
++++ b/packages/core/src/node/hosting/ws-origin-validator.ts
+@@ -16,7 +16,6 @@
+ 
+ import * as http from 'http';
+ import { inject, injectable } from 'inversify';
+-import * as url from 'url';
+ import { WsRequestValidatorContribution } from '../ws-request-validators';
+ import { BackendApplicationHosts } from './backend-application-hosts';
+ 
+@@ -27,10 +26,30 @@ export class WsOriginValidator implements WsRequestValidatorContribution {
+     protected readonly backendApplicationHosts: BackendApplicationHosts;
+ 
+     allowWsUpgrade(request: http.IncomingMessage): boolean {
+-        if (!this.backendApplicationHosts.hasKnownHosts() || !request.headers.origin) {
++        if (!request.headers.origin) {
++            // Browsers omit the Origin header for same-origin requests (e.g. Socket.IO polling).
++            // Absent Origin is safe: cross-origin browser requests always include it.
+             return true;
+         }
+-        const origin = url.parse(request.headers.origin);
+-        return this.backendApplicationHosts.hosts.has(origin.host!);
++
++        let originHost: string;
++        try {
++            originHost = new URL(request.headers.origin).host;
++        } catch {
++            return false;
++        }
++
++        if (this.backendApplicationHosts.hasKnownHosts()) {
++            // When THEIA_HOSTS is configured, validate against the explicit allowlist.
++            return this.backendApplicationHosts.hosts.has(originHost);
++        }
++
++        // When THEIA_HOSTS is not configured (the common development/default case),
++        // enforce same-origin: the Origin's host must match the request's Host header.
++        const hostHeader = request.headers.host;
++        if (!hostHeader) {
++            return false;
++        }
++        return originHost === hostHeader;
+     }
+ }
+diff --git a/packages/core/src/node/messaging/websocket-endpoint.ts b/packages/core/src/node/messaging/websocket-endpoint.ts
+index b5b3163..7946ab3 100644
+--- a/packages/core/src/node/messaging/websocket-endpoint.ts
++++ b/packages/core/src/node/messaging/websocket-endpoint.ts
+@@ -48,14 +48,21 @@ export class WebsocketEndpoint implements BackendApplicationContribution {
+         const socketServer = new Server(server, {
+             pingInterval: this.checkAliveTimeout,
+             pingTimeout: this.checkAliveTimeout * 2,
+-            maxHttpBufferSize: this.maxHttpBufferSize
++            maxHttpBufferSize: this.maxHttpBufferSize,
++            allowRequest: (req, callback) => {
++                // eslint-disable-next-line no-null/no-null
++                const noError = null;
++                this.wsRequestValidator.allowWsUpgrade(req).then(
++                    allowed => callback(noError, allowed),
++                    error => {
++                        console.error('Error during WebSocket allowRequest validation:', error);
++                        callback(error?.message ?? 'Validation error', false);
++                    }
++                );
++            }
+         });
+         // Accept every namespace by using /.*/
+         socketServer.of(/.*/).on('connection', async socket => {
+-            const request = socket.request;
+-            // Socket.io strips the `origin` header of the incoming request
+-            // We provide a `fix-origin` header in the `WebSocketConnectionProvider`
+-            request.headers.origin = request.headers['fix-origin'] as string;
+             if (await this.allowConnect(socket.request)) {
+                 await this.handleConnection(socket);
+                 this.messagingListener.onDidWebSocketUpgrade(socket.request, socket);
+@@ -65,6 +72,11 @@ export class WebsocketEndpoint implements BackendApplicationContribution {
+         });
+     }
+ 
++    /**
++     * Secondary validation after connection. The primary check happens in the
++     * Socket.IO `allowRequest` callback at handshake time; this is kept as
++     * defense-in-depth in case a Socket.IO upgrade path bypasses `allowRequest`.
++     */
+     protected async allowConnect(request: http.IncomingMessage): Promise<boolean> {
+         try {
+             return this.wsRequestValidator.allowWsUpgrade(request);
+diff --git a/packages/terminal/src/node/shell-terminal-server.ts b/packages/terminal/src/node/shell-terminal-server.ts
+index 0935d20..db66043 100644
+--- a/packages/terminal/src/node/shell-terminal-server.ts
++++ b/packages/terminal/src/node/shell-terminal-server.ts
+@@ -14,6 +14,7 @@
+ // SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0
+ // *****************************************************************************
+ import { exec } from 'child_process';
++import * as fs from 'fs';
+ 
+ import { inject, injectable, named } from '@theia/core/shared/inversify';
+ import { ILogger } from '@theia/core/lib/common/logger';
+@@ -58,6 +59,7 @@ export class ShellTerminalServer extends BaseTerminalServer implements IShellTer
+ 
+     async create(options: IShellTerminalServerOptions): Promise<number> {
+         try {
++            this.validateTerminalOptions(options);
+             if (options.strictEnv !== true) {
+                 options.env = this.environmentUtils.mergeProcessEnv(options.env);
+                 this.applyToProcessEnvironment(URI.fromFilePath(getRootPath(options.rootURI)), options.env);
+@@ -71,6 +73,74 @@ export class ShellTerminalServer extends BaseTerminalServer implements IShellTer
+         }
+     }
+ 
++    /**
++     * Validates and sanitizes terminal options received from the client.
++     * Invalid values are replaced with safe defaults rather than rejecting the request,
++     * so legitimate users with misconfigured preferences still get a working terminal.
++     */
++    protected validateTerminalOptions(options: IShellTerminalServerOptions): void {
++        // Validate shell: must be an existing, executable file. Fall back to default otherwise.
++        if (options.shell !== undefined) {
++            if (typeof options.shell !== 'string' || !this.isValidShell(options.shell)) {
++                this.logger.warn(`Invalid shell "${options.shell}": falling back to default shell.`);
++                options.shell = undefined;
++            }
++        }
++
++        // Validate rootURI: must resolve to an existing directory.
++        if (options.rootURI !== undefined) {
++            try {
++                const rootPath = getRootPath(options.rootURI);
++                if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) {
++                    this.logger.warn(`Invalid rootURI "${options.rootURI}": falling back to home directory.`);
++                    options.rootURI = undefined;
++                }
++            } catch {
++                this.logger.warn(`Invalid rootURI "${options.rootURI}": falling back to home directory.`);
++                options.rootURI = undefined;
++            }
++        }
++
++        // Validate cols/rows: must be positive integers within reasonable bounds.
++        if (options.cols !== undefined) {
++            if (typeof options.cols !== 'number' || !Number.isInteger(options.cols) || options.cols < 1 || options.cols > 500) {
++                options.cols = undefined;
++            }
++        }
++        if (options.rows !== undefined) {
++            if (typeof options.rows !== 'number' || !Number.isInteger(options.rows) || options.rows < 1 || options.rows > 500) {
++                options.rows = undefined;
++            }
++        }
++
++        // Validate args: must be a string array or a single string.
++        if (options.args !== undefined) {
++            if (typeof options.args === 'string') {
++                // single string is fine
++            } else if (Array.isArray(options.args)) {
++                if (!options.args.every(arg => typeof arg === 'string')) {
++                    options.args = undefined;
++                }
++            } else {
++                options.args = undefined;
++            }
++        }
++    }
++
++    protected isValidShell(shell: string): boolean {
++        try {
++            // On Windows, cmd.exe and powershell.exe are resolved from PATH,
++            // so we only check accessibility for absolute paths.
++            if (isWindows && !/[/\\]/.test(shell)) {
++                return true;
++            }
++            fs.accessSync(shell, fs.constants.X_OK);
++            return true;
++        } catch {
++            return false;
++        }
++    }
++
+     // copied and modified from https://github.com/microsoft/vscode/blob/4636be2b71c87bfb0bfe3c94278b447a5efcc1f1/src/vs/workbench/contrib/debug/node/terminals.ts#L32-L75
+     private spawnAsPromised(command: string, args: string[]): Promise<string> {
+         return new Promise((resolve, reject) => {

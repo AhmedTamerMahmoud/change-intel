@@ -1,0 +1,113 @@
+diff --git a/apps/web/src/features/poll/invite/client.test.tsx b/apps/web/src/features/poll/invite/client.test.tsx
+index 98e5c905..f16d6433 100644
+--- a/apps/web/src/features/poll/invite/client.test.tsx
++++ b/apps/web/src/features/poll/invite/client.test.tsx
+@@ -25,6 +25,28 @@ function ballot(overrides: Partial<Ballot> = {}): Ballot {
+ }
+ 
+ describe("useBallotState", () => {
++  it("has the created response before the page comes back with it", () => {
++    const { result, rerender } = renderHook(
++      ({ data }) => useBallotState({ ballot: data }),
++      { initialProps: { data: ballot() } },
++    );
++    act(() => result.current.setVote("o1", "yes"));
++    act(() => result.current.markCreated({ id: "r1", name: "Ann" }));
++    expect(result.current.mode).toBe("saved");
++    expect(result.current.active).toEqual({
++      id: "r1",
++      name: "Ann",
++      votes: { o1: "yes" },
++    });
++
++    rerender({
++      data: ballot({
++        ownResponses: [{ id: "r1", name: "Ann B", votes: { o1: "yes" } }],
++      }),
++    });
++    expect(result.current.active?.name).toBe("Ann B");
++  });
++
+   it("has nothing to save once a change is saved or discarded", () => {
+     const saved = ballot({
+       ownResponses: [{ id: "r1", name: "Ann", votes: { o1: "yes" } }],
+diff --git a/apps/web/src/features/poll/invite/client.tsx b/apps/web/src/features/poll/invite/client.tsx
+index c5509a2f..5a6b6aa9 100644
+--- a/apps/web/src/features/poll/invite/client.tsx
++++ b/apps/web/src/features/poll/invite/client.tsx
+@@ -52,6 +52,8 @@ export function useBallotState({ ballot }: { ballot: Ballot }) {
+   const [savedAnswers, setSavedAnswers] = React.useState<
+     Record<string, BallotVote>
+   >(() => ballot.ownResponses[0]?.votes ?? {});
++  // A response just created, until the page comes back with it.
++  const [created, setCreated] = React.useState<OwnResponse | null>(null);
+ 
+   const findResponse = (id: string | null): OwnResponse | undefined =>
+     ballot.ownResponses.find((response) => response.id === id);
+@@ -65,6 +67,7 @@ export function useBallotState({ ballot }: { ballot: Ballot }) {
+     setAnswers(active?.votes ?? {});
+     setSavedAnswers(active?.votes ?? {});
+     setMode(initialMode(ballot));
++    setCreated(null);
+   }
+ 
+   const canChange = ballot.canRespond;
+@@ -102,11 +105,17 @@ export function useBallotState({ ballot }: { ballot: Ballot }) {
+         (answers[option.id] ?? "no") !== (savedAnswers[option.id] ?? "no"),
+     );
+ 
++  const active =
++    findResponse(activeResponseId) ??
++    (created?.id === activeResponseId ? created : undefined);
++
+   return {
+     mode,
+     canChange,
+     hasChanges,
+     activeResponseId,
++    /** The response being answered, or undefined for a new one. */
++    active,
+     answers,
+     setActiveResponseId: (id: string) => {
+       const votes = findResponse(id)?.votes ?? {};
+@@ -121,9 +130,11 @@ export function useBallotState({ ballot }: { ballot: Ballot }) {
+     /**
+      * After a new response is created. The ballot leaves `new` at once rather
+      * than waiting for the page to come back with the response, so submitting
+-     * again cannot create a second one.
++     * again cannot create a second one. It stands in for the page's copy
++     * until that arrives, so the thanks shows at once.
+      */
+-    markCreated: (id: string) => {
++    markCreated: ({ id, name }: { id: string; name: string }) => {
++      setCreated({ id, name, votes: answers });
+       setActiveResponseIdState(id);
+       setSavedAnswers(answers);
+       setMode("saved");
+diff --git a/apps/web/src/features/poll/invite/components/accessible-ballot.tsx b/apps/web/src/features/poll/invite/components/accessible-ballot.tsx
+index dfb3c992..f963d793 100644
+--- a/apps/web/src/features/poll/invite/components/accessible-ballot.tsx
++++ b/apps/web/src/features/poll/invite/components/accessible-ballot.tsx
+@@ -415,9 +415,7 @@ export function AccessibleBallot({
+   const answeredCount = votable.filter(
+     (option) => state.answers[option.id],
+   ).length;
+-  const active = ballot.ownResponses.find(
+-    (response) => response.id === state.activeResponseId,
+-  );
++  const active = state.active;
+   const isNew = state.mode === "new";
+   const hasChanges = state.hasChanges;
+ 
+@@ -751,7 +749,10 @@ export function AccessibleBallot({
+         : session;
+       if (created.ok) {
+         createdRef.current = true;
+-        state.markCreated(created.participant.id);
++        state.markCreated({
++          id: created.participant.id,
++          name: String(data.get("name") ?? "").trim(),
++        });
+       }
+       result = created;
+     } else {

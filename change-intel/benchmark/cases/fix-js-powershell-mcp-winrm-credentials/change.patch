@@ -1,0 +1,181 @@
+From 8ca5bb2d4cbd7acbb94da2a7a46cfb4078c938ff
+Subject: fix: keep WinRM credentials out of process metadata
+
+diff --git a/compat/powershell-mcp/package.json b/compat/powershell-mcp/package.json
+index 7772b34..05c0527 100644
+--- a/compat/powershell-mcp/package.json
++++ b/compat/powershell-mcp/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "powershell-mcp",
+-  "version": "0.3.2",
++  "version": "0.3.3",
+   "description": "Compatibility forwarder for the canonical @imrrd/powershell-mcp package.",
+   "type": "module",
+   "bin": {
+@@ -15,7 +15,7 @@
+     "node": ">=18"
+   },
+   "dependencies": {
+-    "@imrrd/powershell-mcp": "^0.5.2"
++    "@imrrd/powershell-mcp": "^0.5.3"
+   },
+   "publishConfig": {
+     "access": "public"
+diff --git a/package.json b/package.json
+index b26effa..78c4f4b 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@imrrd/powershell-mcp",
+-  "version": "0.5.2",
++  "version": "0.5.3",
+   "mcpName": "io.github.IMRRD/powershell-mcp",
+   "publishConfig": {
+     "access": "public"
+diff --git a/server.json b/server.json
+index 680b10e..b271857 100644
+--- a/server.json
++++ b/server.json
+@@ -2,7 +2,7 @@
+   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+   "name": "io.github.IMRRD/powershell-mcp",
+   "description": "Headless Windows ops over MCP: hidden PowerShell plus in-process SSH, WinRM and SFTP.",
+-  "version": "0.5.2",
++  "version": "0.5.3",
+   "repository": {
+     "url": "https://github.com/IMRRD/powershell-mcp",
+     "source": "github"
+@@ -11,7 +11,7 @@
+     {
+       "registryType": "npm",
+       "identifier": "@imrrd/powershell-mcp",
+-      "version": "0.5.2",
++      "version": "0.5.3",
+       "transport": { "type": "stdio" }
+     }
+   ]
+diff --git a/src/powershell.ts b/src/powershell.ts
+index 427e3d5..1e31ba6 100644
+--- a/src/powershell.ts
++++ b/src/powershell.ts
+@@ -24,6 +24,8 @@ export interface RunOptions {
+   exe?: string;
+   /** Extra environment variables. */
+   env?: Record<string, string>;
++  /** Optional data written to the child only after it has spawned. */
++  stdin?: string;
+   /** Cap captured stdout+stderr (bytes each, default 1 MiB). */
+   maxOutputBytes?: number;
+ }
+@@ -100,7 +102,7 @@ export function runPowerShell(script: string, opts: RunOptions = {}): Promise<Ps
+           cwd: opts.cwd,
+           env: { ...process.env, ...(opts.env ?? {}) },
+           windowsHide: true, // <-- no popup window, ever
+-          stdio: ["ignore", "pipe", "pipe"],
++          stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+         });
+       } catch (err) {
+         if ((err as NodeJS.ErrnoException).code === "ENOENT" && candidateIndex + 1 < candidates.length) {
+@@ -120,6 +122,11 @@ export function runPowerShell(script: string, opts: RunOptions = {}): Promise<Ps
+       let timedOut = false;
+       let attemptFinished = false;
+ 
++      if (opts.stdin !== undefined) {
++        child.stdin?.on("error", () => { /* child error/close owns the result */ });
++        child.once("spawn", () => child.stdin?.end(opts.stdin));
++      }
++
+       const append = (buf: Buffer, which: "out" | "err") => {
+         if (which === "out") {
+           if (outBytes >= maxOutput) { truncated = true; return; }
+diff --git a/src/winrm.ts b/src/winrm.ts
+index 51629c0..274d38c 100644
+--- a/src/winrm.ts
++++ b/src/winrm.ts
+@@ -11,7 +11,58 @@ export interface WinRmOptions {
+   timeoutMs?: number;
+ }
+ 
+-const sq = (s: string) => s.replace(/'/g, "''");
++interface WinRmInput {
++  computerName: string;
++  command: string;
++  username?: string;
++  password?: string;
++  useSsl?: boolean;
++  authentication?: WinRmOptions["authentication"];
++}
++
++/**
++ * Fixed, non-sensitive bootstrap. All caller-controlled values arrive as a
++ * base64-encoded JSON payload over stdin and never enter process metadata.
++ */
++export const WINRM_BOOTSTRAP = [
++  "$encoded = [Console]::In.ReadToEnd();",
++  "$json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded));",
++  "$payload = $json | ConvertFrom-Json;",
++  "$encoded = $null;",
++  "$json = $null;",
++  "$invoke = @{",
++  "  ComputerName = [string]$payload.computerName;",
++  "  ScriptBlock = [ScriptBlock]::Create([string]$payload.command);",
++  "};",
++  "if ($payload.useSsl) { $invoke.UseSSL = $true; }",
++  "if ($null -ne $payload.authentication -and [string]$payload.authentication -ne '') {",
++  "  $invoke.Authentication = [string]$payload.authentication;",
++  "}",
++  "if ($null -ne $payload.username -and [string]$payload.username -ne '') {",
++  "  $plain = if ($null -eq $payload.password) { '' } else { [string]$payload.password };",
++  "  $secure = ConvertTo-SecureString $plain -AsPlainText -Force;",
++  "  $invoke.Credential = [System.Management.Automation.PSCredential]::new([string]$payload.username, $secure);",
++  "  $payload.password = $null;",
++  "  $plain = $null;",
++  "}",
++  "Invoke-Command @invoke 2>&1 | Out-String -Width 240;",
++].join("\n");
++
++export function buildWinRmInput(opts: WinRmOptions): string {
++  const input: WinRmInput = {
++    computerName: opts.computerName,
++    command: opts.command,
++  };
++
++  if (opts.username !== undefined) {
++    input.username = opts.username;
++    input.password = opts.password ?? "";
++  }
++  if (opts.useSsl !== undefined) input.useSsl = opts.useSsl;
++  if (opts.authentication !== undefined) input.authentication = opts.authentication;
++
++  return Buffer.from(JSON.stringify(input), "utf8").toString("base64");
++}
+ 
+ /**
+  * Run a command on a remote *Windows* host via PowerShell Remoting (WinRM),
+@@ -20,20 +71,8 @@ const sq = (s: string) => s.replace(/'/g, "''");
+  * captured by the local hidden PowerShell host (no console window).
+  */
+ export function runWinRm(opts: WinRmOptions): Promise<PsResult> {
+-  const cn = sq(opts.computerName);
+-  let prelude = "";
+-  let credArg = "";
+-  if (opts.username) {
+-    prelude =
+-      `$sec = ConvertTo-SecureString '${sq(opts.password ?? "")}' -AsPlainText -Force; ` +
+-      `$cred = New-Object System.Management.Automation.PSCredential('${sq(opts.username)}', $sec); `;
+-    credArg = "-Credential $cred ";
+-  }
+-  const ssl = opts.useSsl ? "-UseSSL " : "";
+-  const auth = opts.authentication ? `-Authentication ${opts.authentication} ` : "";
+-  // The remote command runs as a scriptblock; 2>&1 merges remote errors into the stream.
+-  const script =
+-    `${prelude}Invoke-Command -ComputerName '${cn}' ${ssl}${auth}${credArg}` +
+-    `-ScriptBlock { ${opts.command} } 2>&1 | Out-String -Width 240`;
+-  return runPowerShell(script, { timeoutMs: opts.timeoutMs ?? 120_000 });
++  return runPowerShell(WINRM_BOOTSTRAP, {
++    stdin: buildWinRmInput(opts),
++    timeoutMs: opts.timeoutMs ?? 120_000,
++  });
+ }

@@ -1,0 +1,95 @@
+diff --git a/saleor/core/search.py b/saleor/core/search.py
+index b27f79f..6d16812 100644
+--- a/saleor/core/search.py
++++ b/saleor/core/search.py
+@@ -17,9 +17,9 @@ def _sanitize_word(word: str) -> str:
+     so that e.g. "22:20" becomes "22 20" (two separate tokens) rather than "2220".
+ 
+     Preserved: alphanumeric, underscore, hyphen, @, period
+-    Replaced with space: parentheses, &, |, !, :, <, >, ', *
++    Replaced with space: parentheses, &, |, !, :, <, >, ', *, backslash
+     """
+-    return re.sub(r"[()&|!:<>\'*]", " ", word).strip()
++    return re.sub(r"[()&|!:<>'*\\]", " ", word).strip()
+ 
+ 
+ def _tokenize(value: str) -> list[dict]:
+diff --git a/saleor/core/tests/test_search.py b/saleor/core/tests/test_search.py
+index 5680b13..bad1819 100644
+--- a/saleor/core/tests/test_search.py
++++ b/saleor/core/tests/test_search.py
+@@ -58,6 +58,27 @@ def test_parse_search_query_single_word():
+     assert parse_search_query("coffee") == "coffee:*"
+ 
+ 
++@pytest.mark.parametrize(
++    ("_case", "value", "expected"),
++    [
++        ("quoted_word", '"tee\\"', "tee"),
++        ("quoted_phrase", '"a b\\"', "(a <-> b)"),
++        ("unquoted_word", "tee\\", "tee:*"),
++        ("unclosed_phrase", '"a b\\', "(a <-> b)"),
++        ("negated_phrase", '-"a b\\"', "!(a <-> b)"),
++        ("between_words", "a\\b", "a:* & b:*"),
++        ("only_backslash", "\\", None),
++        ("quoted_backslash", '"\\"', None),
++    ],
++)
++def test_parse_search_query_backslashes(_case, value: str, expected: str | None):
++    # when
++    result = parse_search_query(value)
++
++    # then
++    assert result == expected
++
++
+ def test_parse_search_query_multiple_words_implicit_and():
+     assert parse_search_query("coffee shop") == "coffee:* & shop:*"
+ 
+diff --git a/saleor/graphql/product/tests/queries/test_products_query.py b/saleor/graphql/product/tests/queries/test_products_query.py
+index 9988301..1412b6e 100644
+--- a/saleor/graphql/product/tests/queries/test_products_query.py
++++ b/saleor/graphql/product/tests/queries/test_products_query.py
+@@ -1264,6 +1264,42 @@ def test_search_products_on_root_level(
+     assert returned_attrs == {product_list[index].slug for index in indexes}
+ 
+ 
++@pytest.mark.parametrize(
++    ("_case", "search", "expected_count"),
++    [
++        ("control", "tee", 1),
++        ("quoted_word", '"tee\\"', 1),
++        ("quoted_phrase", '"a b\\"', 1),
++        ("unquoted_word", "tee\\", 1),
++        ("prefix", "te\\", 1),
++        ("only_backslash", "\\", 0),
++        ("quoted_backslash", '"\\"', 0),
++    ],
++)
++def test_search_products_with_backslashes(
++    _case, search: str, expected_count: int, api_client, product, channel_USD
++):
++    """Search terms with special characters shouldn't crash + return correct results."""
++    # given
++    product.name = "tee a b"
++    product.search_vector = FlatConcatSearchVector(
++        *prepare_product_search_vector_value(product)
++    )
++    product.save(update_fields=("name", "search_vector"))
++    variables = {"search": search, "channel": channel_USD.slug, "first": 5}
++
++    # when
++    response = api_client.post_graphql(PRODUCT_SEARCH_QUERY, variables)
++
++    # then
++    content = get_graphql_content(response)
++    nodes = content["data"]["products"]["edges"]
++    assert len(nodes) == expected_count
++    assert [edge["node"] for edge in nodes] == [
++        {"name": product.name, "slug": product.slug}
++    ] * expected_count
++
++
+ def test_search_product_using_search_argument_with_sort_by(
+     user_api_client, product_list, product, channel_USD
+ ):

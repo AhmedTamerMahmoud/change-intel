@@ -1,0 +1,325 @@
+diff --git a/.env.example b/.env.example
+index 20ae687..cfd00ea 100644
+--- a/.env.example
++++ b/.env.example
+@@ -386,6 +386,7 @@ NEXT_PUBLIC_CAL_AI_PHONE_NUMBER_MONTHLY_PRICE=
+ HUDDLE01_API_TOKEN=
+ 
+ # Used to disallow emails as being added as guests on bookings
++# Comma-separated list, e.g. spam@example.com,abuse@example.com (whitespace around entries is ignored)
+ BLACKLISTED_GUEST_EMAILS=
+ 
+ # Used to allow browser push notifications
+diff --git a/packages/features/bookings/lib/handleNewBooking/checkIfBookerEmailIsBlocked.ts b/packages/features/bookings/lib/handleNewBooking/checkIfBookerEmailIsBlocked.ts
+index 5f3d2ee..794340b 100644
+--- a/packages/features/bookings/lib/handleNewBooking/checkIfBookerEmailIsBlocked.ts
++++ b/packages/features/bookings/lib/handleNewBooking/checkIfBookerEmailIsBlocked.ts
+@@ -2,6 +2,7 @@ import { verifyCodeUnAuthenticated } from "@calcom/features/auth/lib/verifyCodeU
+ import { ErrorCode } from "@calcom/lib/errorCodes";
+ import { ErrorWithCode } from "@calcom/lib/errors";
+ import { extractBaseEmail } from "@calcom/lib/extract-base-email";
++import { getBlacklistedGuestEmails } from "@calcom/lib/getBlacklistedGuestEmails";
+ import prisma from "@calcom/prisma";
+ 
+ export const checkIfBookerEmailIsBlocked = async ({
+@@ -17,13 +18,7 @@ export const checkIfBookerEmailIsBlocked = async ({
+ }) => {
+   const baseEmail = extractBaseEmail(bookerEmail);
+ 
+-  const blacklistedGuestEmails = process.env.BLACKLISTED_GUEST_EMAILS
+-    ? process.env.BLACKLISTED_GUEST_EMAILS.split(",")
+-    : [];
+-
+-  const blacklistedByEnv = blacklistedGuestEmails.find(
+-    (guestEmail: string) => guestEmail.toLowerCase() === baseEmail.toLowerCase()
+-  );
++  const blacklistedByEnv = getBlacklistedGuestEmails().includes(baseEmail.toLowerCase());
+ 
+   const user = await prisma.user.findFirst({
+     where: {
+diff --git a/packages/features/bookings/lib/handleNewBooking/test/booking-validations.test.ts b/packages/features/bookings/lib/handleNewBooking/test/booking-validations.test.ts
+index d623550..abba548 100644
+--- a/packages/features/bookings/lib/handleNewBooking/test/booking-validations.test.ts
++++ b/packages/features/bookings/lib/handleNewBooking/test/booking-validations.test.ts
+@@ -208,6 +208,66 @@ describe("Booking Validation Specifications", () => {
+         })
+       ).rejects.toThrow("Cannot use this email to create the booking.");
+     });
++
++    test("blocks a blacklisted email listed after whitespace in BLACKLISTED_GUEST_EMAILS", async () => {
++      const handleNewBooking = getNewBookingHandler();
++      const blockedEmail = "blocked@example.com";
++
++      const booker = getBooker({
++        email: blockedEmail,
++        name: "Unverified User",
++      });
++
++      const organizer = getOrganizer({
++        name: "Organizer",
++        email: "organizer@example.com",
++        id: 101,
++        schedules: [TestData.schedules.IstWorkHours],
++        credentials: [getGoogleCalendarCredential()],
++        selectedCalendars: [TestData.selectedCalendars.google],
++        emailVerified: null,
++      });
++
++      process.env.BLACKLISTED_GUEST_EMAILS = "spam@test.com, blocked@example.com";
++
++      await createBookingScenario(
++        getScenarioData({
++          eventTypes: [
++            {
++              id: 1,
++              slotInterval: 30,
++              length: 30,
++              users: [
++                {
++                  id: 101,
++                },
++              ],
++            },
++          ],
++          organizer,
++          apps: [TestData.apps["google-calendar"]],
++        })
++      );
++
++      await mockCalendarToHaveNoBusySlots("googlecalendar", {});
++
++      const mockBookingData = getMockRequestDataForBooking({
++        data: {
++          eventTypeId: 1,
++          responses: {
++            email: booker.email,
++            name: booker.name,
++            location: { optionValue: "", value: "New York" },
++          },
++        },
++      });
++
++      await expect(
++        handleNewBooking({
++          bookingData: mockBookingData,
++        })
++      ).rejects.toThrow("Cannot use this email to create the booking.");
++    });
+   });
+ 
+   describe("Active Bookings Limit Validation", () => {
+diff --git a/packages/features/bookings/lib/service/RegularBookingService.ts b/packages/features/bookings/lib/service/RegularBookingService.ts
+index 594b629..8f9f299 100644
+--- a/packages/features/bookings/lib/service/RegularBookingService.ts
++++ b/packages/features/bookings/lib/service/RegularBookingService.ts
+@@ -60,6 +60,7 @@ import { DEFAULT_GROUP_ID, ENABLE_ASYNC_TASKER } from "@calcom/lib/constants";
+ import { ErrorCode } from "@calcom/lib/errorCodes";
+ import { ErrorWithCode } from "@calcom/lib/errors";
+ import { extractBaseEmail } from "@calcom/lib/extract-base-email";
++import { getBlacklistedGuestEmails } from "@calcom/lib/getBlacklistedGuestEmails";
+ import { HttpError } from "@calcom/lib/http-error";
+ import { criticalLogger } from "@calcom/lib/logger.server";
+ import { getPiiFreeCalendarEvent, getPiiFreeEventType } from "@calcom/lib/piiFreeData";
+@@ -1216,9 +1217,7 @@ async function handler(
+     },
+   ];
+ 
+-  const blacklistedGuestEmails = process.env.BLACKLISTED_GUEST_EMAILS
+-    ? process.env.BLACKLISTED_GUEST_EMAILS.split(",")
+-    : [];
++  const blacklistedGuestEmails = getBlacklistedGuestEmails();
+ 
+   const guestEmails = (reqGuests || []).map((email) => extractBaseEmail(email).toLowerCase());
+   const guestUsers = await deps.userRepository.findManyByEmailsWithEmailVerificationSettings({
+@@ -1235,7 +1234,7 @@ async function handler(
+   const guests = (reqGuests || []).reduce((guestArray, guest) => {
+     const baseGuestEmail = extractBaseEmail(guest).toLowerCase();
+ 
+-    if (blacklistedGuestEmails.some((e) => e.toLowerCase() === baseGuestEmail)) {
++    if (blacklistedGuestEmails.includes(baseGuestEmail)) {
+       guestsRemoved.push(guest);
+       return guestArray;
+     }
+diff --git a/packages/lib/getBlacklistedGuestEmails.test.ts b/packages/lib/getBlacklistedGuestEmails.test.ts
+new file mode 100644
+index 0000000..2c0adbe
+--- /dev/null
++++ b/packages/lib/getBlacklistedGuestEmails.test.ts
+@@ -0,0 +1,80 @@
++import process from "node:process";
++import { afterEach, describe, expect, it } from "vitest";
++import { getBlacklistedGuestEmails, parseBlacklistedGuestEmails } from "./getBlacklistedGuestEmails";
++
++describe("parseBlacklistedGuestEmails", () => {
++  it("returns an empty list for undefined, null and empty values", () => {
++    expect(parseBlacklistedGuestEmails(undefined)).toEqual([]);
++    expect(parseBlacklistedGuestEmails(null)).toEqual([]);
++    expect(parseBlacklistedGuestEmails("")).toEqual([]);
++  });
++
++  it("splits a plain comma-separated list", () => {
++    expect(parseBlacklistedGuestEmails("a@example.com,b@example.com")).toEqual([
++      "a@example.com",
++      "b@example.com",
++    ]);
++  });
++
++  it("trims whitespace around separators", () => {
++    expect(parseBlacklistedGuestEmails("a@example.com, b@example.com ,  c@example.com")).toEqual([
++      "a@example.com",
++      "b@example.com",
++      "c@example.com",
++    ]);
++  });
++
++  it("trims leading/trailing whitespace and line breaks", () => {
++    expect(parseBlacklistedGuestEmails(" a@example.com,\nb@example.com\n")).toEqual([
++      "a@example.com",
++      "b@example.com",
++    ]);
++  });
++
++  it("lowercases entries so comparisons can be exact", () => {
++    expect(parseBlacklistedGuestEmails("Spam@Example.COM")).toEqual(["spam@example.com"]);
++  });
++
++  it("drops empty entries from trailing or doubled commas", () => {
++    expect(parseBlacklistedGuestEmails("a@example.com,,b@example.com,")).toEqual([
++      "a@example.com",
++      "b@example.com",
++    ]);
++  });
++
++  it("reduces entries with a +tag to their base address", () => {
++    expect(parseBlacklistedGuestEmails("Spam+one@Example.com, abuse+a+b@example.com")).toEqual([
++      "spam@example.com",
++      "abuse@example.com",
++    ]);
++  });
++
++  it("leaves entries without an @ untouched", () => {
++    expect(parseBlacklistedGuestEmails("not-an-email, a@example.com")).toEqual([
++      "not-an-email",
++      "a@example.com",
++    ]);
++  });
++});
++
++describe("getBlacklistedGuestEmails", () => {
++  const original = process.env.BLACKLISTED_GUEST_EMAILS;
++
++  afterEach(() => {
++    if (original === undefined) {
++      delete process.env.BLACKLISTED_GUEST_EMAILS;
++    } else {
++      process.env.BLACKLISTED_GUEST_EMAILS = original;
++    }
++  });
++
++  it("reads and normalizes the env var", () => {
++    process.env.BLACKLISTED_GUEST_EMAILS = "A@example.com, b@example.com";
++    expect(getBlacklistedGuestEmails()).toEqual(["a@example.com", "b@example.com"]);
++  });
++
++  it("returns an empty list when the env var is unset", () => {
++    delete process.env.BLACKLISTED_GUEST_EMAILS;
++    expect(getBlacklistedGuestEmails()).toEqual([]);
++  });
++});
+diff --git a/packages/lib/getBlacklistedGuestEmails.ts b/packages/lib/getBlacklistedGuestEmails.ts
+new file mode 100644
+index 0000000..eff50fe
+--- /dev/null
++++ b/packages/lib/getBlacklistedGuestEmails.ts
+@@ -0,0 +1,27 @@
++import process from "node:process";
++import { extractBaseEmail } from "./extract-base-email";
++
++/**
++ * `BLACKLISTED_GUEST_EMAILS` is a comma-separated list of emails that may not book or be added as guests.
++ * Operators commonly write it with spaces or line breaks after the commas, and a bare `split(",")`
++ * would then produce entries like `" b@example.com"` that never match anything, so the
++ * blocklist silently stops working for every entry but the first.
++ *
++ * Entries are reduced to their base address (`+tag` removed), because every check compares the
++ * base address of the submitted email against this list. An entry such as `spam+x@example.com`
++ * would otherwise never match.
++ */
++export const parseBlacklistedGuestEmails = (value: string | undefined | null): string[] => {
++  if (!value) return [];
++  return value
++    .split(",")
++    .map((email) => email.trim().toLowerCase())
++    .filter((email) => email.length > 0)
++    .map((email) => {
++      if (!email.includes("@")) return email;
++      return extractBaseEmail(email);
++    });
++};
++
++export const getBlacklistedGuestEmails = (): string[] =>
++  parseBlacklistedGuestEmails(process.env.BLACKLISTED_GUEST_EMAILS);
+diff --git a/packages/trpc/server/routers/publicViewer/checkIfUserEmailVerificationRequired.handler.ts b/packages/trpc/server/routers/publicViewer/checkIfUserEmailVerificationRequired.handler.ts
+index ed9b68f..69ef3a6 100644
+--- a/packages/trpc/server/routers/publicViewer/checkIfUserEmailVerificationRequired.handler.ts
++++ b/packages/trpc/server/routers/publicViewer/checkIfUserEmailVerificationRequired.handler.ts
+@@ -1,5 +1,6 @@
+ import { UserRepository } from "@calcom/features/users/repositories/UserRepository";
+ import { extractBaseEmail } from "@calcom/lib/extract-base-email";
++import { getBlacklistedGuestEmails } from "@calcom/lib/getBlacklistedGuestEmails";
+ import logger from "@calcom/lib/logger";
+ import { prisma } from "@calcom/prisma";
+ 
+@@ -20,15 +21,11 @@ export const checkEmailVerificationRequired = async ({
+ }) => {
+   const baseEmail = extractBaseEmail(email);
+ 
+-  const blacklistedGuestEmails = process.env.BLACKLISTED_GUEST_EMAILS
+-    ? process.env.BLACKLISTED_GUEST_EMAILS.split(",")
+-    : [];
+-
+-  const blacklistedEmail = blacklistedGuestEmails.find(
+-    (guestEmail: string) => guestEmail.toLowerCase() === baseEmail.toLowerCase()
++  const blacklistedEmail = getBlacklistedGuestEmails().find(
++    (guestEmail) => guestEmail === baseEmail.toLowerCase()
+   );
+ 
+-  if (!!blacklistedEmail && blacklistedEmail !== userSessionEmail) {
++  if (!!blacklistedEmail && blacklistedEmail !== userSessionEmail?.toLowerCase()) {
+     log.warn(`blacklistedEmail: ${blacklistedEmail}`);
+     return true;
+   }
+diff --git a/packages/trpc/server/routers/viewer/bookings/addGuests.handler.ts b/packages/trpc/server/routers/viewer/bookings/addGuests.handler.ts
+index b7974b1..e3886ed 100644
+--- a/packages/trpc/server/routers/viewer/bookings/addGuests.handler.ts
++++ b/packages/trpc/server/routers/viewer/bookings/addGuests.handler.ts
+@@ -12,6 +12,7 @@ import {
+ import { UserRepository } from "@calcom/features/users/repositories/UserRepository";
+ import { getTranslation } from "@calcom/i18n/server";
+ import { extractBaseEmail } from "@calcom/lib/extract-base-email";
++import { getBlacklistedGuestEmails } from "@calcom/lib/getBlacklistedGuestEmails";
+ import { parseRecurringEvent } from "@calcom/lib/isRecurringEvent";
+ import logger from "@calcom/lib/logger";
+ import { prisma } from "@calcom/prisma";
+@@ -163,12 +164,6 @@ function deduplicateGuestEmails(guests: string[]): string[] {
+   });
+ }
+ 
+-function getBlacklistedEmails(): string[] {
+-  return process.env.BLACKLISTED_GUEST_EMAILS
+-    ? process.env.BLACKLISTED_GUEST_EMAILS.split(",").map((email) => email.toLowerCase())
+-    : [];
+-}
+-
+ async function getEmailVerificationRequirements(guestEmails: string[]): Promise<Map<string, boolean>> {
+   const userRepo = new UserRepository(prisma);
+   const guestUsers = await userRepo.findManyByEmailsWithEmailVerificationSettings({
+@@ -204,7 +199,7 @@ export async function sanitizeAndFilterGuests(
+ > {
+   const guestEmails = guests.map((guest) => guest.email);
+   const deduplicatedGuests = deduplicateGuestEmails(guestEmails);
+-  const blacklistedGuestEmails = getBlacklistedEmails();
++  const blacklistedGuestEmails = getBlacklistedGuestEmails();
+   const guestEmailsLowerCase = deduplicatedGuests.map((email) => extractBaseEmail(email).toLowerCase());
+   const emailToRequiresVerification = await getEmailVerificationRequirements(guestEmailsLowerCase);
+ 

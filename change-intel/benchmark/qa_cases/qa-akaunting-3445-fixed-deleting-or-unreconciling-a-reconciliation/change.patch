@@ -1,0 +1,171 @@
+diff --git a/app/BulkActions/Banking/Reconciliations.php b/app/BulkActions/Banking/Reconciliations.php
+index ad1e70c..2984103 100644
+--- a/app/BulkActions/Banking/Reconciliations.php
++++ b/app/BulkActions/Banking/Reconciliations.php
+@@ -3,6 +3,7 @@
+ namespace App\BulkActions\Banking;
+ 
+ use App\Abstracts\BulkAction;
++use App\Jobs\Banking\DeleteReconciliation;
+ use App\Models\Banking\Reconciliation;
+ use App\Models\Banking\Transaction;
+ 
+@@ -62,6 +63,11 @@ class Reconciliations extends BulkAction
+         $reconciliations = $this->getSelectedRecords($request);
+ 
+         foreach ($reconciliations as $reconciliation) {
++            // Same as deleting it, one that isn't reconciled hasn't cleared any transactions
++            if (! $reconciliation->reconciled) {
++                continue;
++            }
++
+             \DB::transaction(function () use ($reconciliation) {
+                 $reconciliation->reconciled = 0;
+                 $reconciliation->save();
+@@ -81,16 +87,11 @@ class Reconciliations extends BulkAction
+         $reconciliations = $this->getSelectedRecords($request);
+ 
+         foreach ($reconciliations as $reconciliation) {
+-            \DB::transaction(function () use ($reconciliation) {
+-                $reconciliation->delete();
+-
+-                Transaction::where('account_id', $reconciliation->account_id)
+-                    ->isReconciled()
+-                    ->whereBetween('paid_at', [$reconciliation->started_at, $reconciliation->ended_at])->each(function ($item) {
+-                        $item->reconciled = 0;
+-                        $item->save();
+-                    });
+-            });
++            try {
++                $this->dispatch(new DeleteReconciliation($reconciliation));
++            } catch (\Exception $e) {
++                flash($e->getMessage())->error()->important();
++            }
+         }
+     }
+ }
+diff --git a/app/Jobs/Banking/DeleteReconciliation.php b/app/Jobs/Banking/DeleteReconciliation.php
+index f9bc830..0efafb5 100644
+--- a/app/Jobs/Banking/DeleteReconciliation.php
++++ b/app/Jobs/Banking/DeleteReconciliation.php
+@@ -13,6 +13,12 @@ class DeleteReconciliation extends Job implements ShouldDelete
+         \DB::transaction(function () {
+             $this->model->delete();
+ 
++            // A reconciliation that was only saved hasn't cleared any transactions. The reconciled
++            // ones in its period were cleared by another reconciliation and have to stay reconciled
++            if (! $this->model->reconciled) {
++                return;
++            }
++
+             Transaction::where('account_id', $this->model->account_id)
+                 ->isReconciled()
+                 ->whereBetween('paid_at', [$this->model->started_at, $this->model->ended_at])->each(function ($transaction) {
+diff --git a/tests/Feature/Banking/ReconciliationsTest.php b/tests/Feature/Banking/ReconciliationsTest.php
+index 49145b5..faddf7e 100644
+--- a/tests/Feature/Banking/ReconciliationsTest.php
++++ b/tests/Feature/Banking/ReconciliationsTest.php
+@@ -117,6 +117,103 @@ class ReconciliationsTest extends FeatureTestCase
+         $this->assertFlashLevel('success');
+     }
+ 
++    public function testItShouldUnreconcileTransactionsWhenDeletingReconciledReconciliation()
++    {
++        $transaction = Transaction::factory()->income()->create(['paid_at' => '2026-01-10 10:00:00']);
++
++        $reconciliation = $this->createJanuaryReconciliation($transaction, 1);
++
++        $this->assertEquals(1, $transaction->fresh()->reconciled);
++
++        $this->loginAs()
++            ->delete(route('reconciliations.destroy', $reconciliation->id))
++            ->assertStatus(200);
++
++        $this->assertFlashLevel('success');
++
++        $this->assertSoftDeleted($reconciliation);
++        $this->assertEquals(0, $transaction->fresh()->reconciled);
++    }
++
++    public function testItShouldNotUnreconcileTransactionsWhenDeletingUnreconciledReconciliation()
++    {
++        $transaction = Transaction::factory()->income()->create(['paid_at' => '2026-01-10 10:00:00']);
++
++        $this->createJanuaryReconciliation($transaction, 1);
++
++        // Saved for the same period, without reconciling it
++        $saved = $this->createJanuaryReconciliation($transaction, 0);
++
++        $this->loginAs()
++            ->delete(route('reconciliations.destroy', $saved->id))
++            ->assertStatus(200);
++
++        $this->assertFlashLevel('success');
++
++        $this->assertSoftDeleted($saved);
++        $this->assertEquals(1, $transaction->fresh()->reconciled);
++    }
++
++    public function testItShouldNotUnreconcileTransactionsWhenDeletingUnreconciledReconciliationInBulk()
++    {
++        $transaction = Transaction::factory()->income()->create(['paid_at' => '2026-01-10 10:00:00']);
++
++        $this->createJanuaryReconciliation($transaction, 1);
++
++        $saved = $this->createJanuaryReconciliation($transaction, 0);
++
++        $this->loginAs()
++            ->post(
++                route('bulk-actions.action', ['group' => 'banking', 'type' => 'reconciliations']),
++                ['handle' => 'delete', 'selected' => [$saved->id]]
++            )
++            ->assertStatus(200);
++
++        $this->assertSoftDeleted($saved);
++        $this->assertEquals(1, $transaction->fresh()->reconciled);
++    }
++
++    public function testItShouldNotUnreconcileTransactionsWhenUnreconcilingUnreconciledReconciliationInBulk()
++    {
++        $transaction = Transaction::factory()->income()->create(['paid_at' => '2026-01-10 10:00:00']);
++
++        $reconciled = $this->createJanuaryReconciliation($transaction, 1);
++
++        $saved = $this->createJanuaryReconciliation($transaction, 0);
++
++        $this->loginAs()
++            ->post(
++                route('bulk-actions.action', ['group' => 'banking', 'type' => 'reconciliations']),
++                ['handle' => 'unreconcile', 'selected' => [$saved->id]]
++            )
++            ->assertStatus(200);
++
++        $this->assertEquals(1, $transaction->fresh()->reconciled);
++
++        // Unreconciling the reconciliation that cleared it still does
++        $this->loginAs()
++            ->post(
++                route('bulk-actions.action', ['group' => 'banking', 'type' => 'reconciliations']),
++                ['handle' => 'unreconcile', 'selected' => [$reconciled->id]]
++            )
++            ->assertStatus(200);
++
++        $this->assertFalse($reconciled->fresh()->reconciled);
++        $this->assertEquals(0, $transaction->fresh()->reconciled);
++    }
++
++    protected function createJanuaryReconciliation(Transaction $transaction, int $reconcile): Reconciliation
++    {
++        $request = $this->getRequest();
++        $request['account_id'] = $transaction->account_id;
++        $request['started_at'] = '2026-01-01';
++        $request['ended_at'] = '2026-01-31';
++        $request['reconcile'] = $reconcile;
++        $request['transactions'] = [$transaction->type . '_' . $transaction->id => 1];
++
++        return $this->dispatch(new CreateReconciliation($request));
++    }
++
+     private function getRequest()
+     {
+         return Reconciliation::factory()->reconciled()->raw();

@@ -1,0 +1,380 @@
+diff --git a/packages/desktop-client/src/components/rules/ActionExpression.tsx b/packages/desktop-client/src/components/rules/ActionExpression.tsx
+index f95fa8a..4f79353 100644
+--- a/packages/desktop-client/src/components/rules/ActionExpression.tsx
++++ b/packages/desktop-client/src/components/rules/ActionExpression.tsx
+@@ -71,8 +71,7 @@ function SetActionExpression({
+   return (
+     <>
+       <Text>{friendlyOp(op)}</Text>{' '}
+-      <Text style={valueStyle}>{mapField(field, options)}</Text>{' '}
+-      <Text>{t('to ')}</Text>
++      <Text style={valueStyle}>{mapField(field)}</Text> <Text>{t('to ')}</Text>
+       {options?.formula ? (
+         <>
+           <Text>{t('formula ')}</Text>
+diff --git a/packages/desktop-client/src/components/rules/ConditionExpression.tsx b/packages/desktop-client/src/components/rules/ConditionExpression.tsx
+index 62798eb..c01fae1 100644
+--- a/packages/desktop-client/src/components/rules/ConditionExpression.tsx
++++ b/packages/desktop-client/src/components/rules/ConditionExpression.tsx
+@@ -4,6 +4,7 @@ import type { CSSProperties } from 'react';
+ import { Text } from '@actual-app/components/text';
+ import { theme } from '@actual-app/components/theme';
+ import { View } from '@actual-app/components/view';
++import type { RuleConditionEntity } from '@actual-app/core/types/models';
+ 
+ import { friendlyOp, mapField } from '#util/rule';
+ 
+@@ -14,10 +15,10 @@ const valueStyle = {
+ };
+ 
+ type ConditionExpressionProps = {
+-  field: unknown;
+-  op: unknown;
++  field: RuleConditionEntity['field'];
++  op: RuleConditionEntity['op'];
+   value: unknown;
+-  options: unknown;
++  options: RuleConditionEntity['options'];
+   prefix?: string;
+   style?: CSSProperties;
+   inline?: boolean;
+@@ -50,9 +51,7 @@ export function ConditionExpression({
+       {prefix && <Text>{prefix} </Text>}
+       <Text style={valueStyle}>{mapField(field, options)}</Text>{' '}
+       <Text>{friendlyOp(op)}</Text>{' '}
+-      {!['onbudget', 'offbudget'].includes(
+-        (op as string)?.toLocaleLowerCase(),
+-      ) && (
++      {!['onbudget', 'offbudget'].includes(op.toLocaleLowerCase()) && (
+         <Value style={valueStyle} value={value} field={field} inline={inline} />
+       )}
+     </View>
+diff --git a/packages/desktop-client/src/components/rules/RuleEditor.tsx b/packages/desktop-client/src/components/rules/RuleEditor.tsx
+index 032fa41..023b392 100644
+--- a/packages/desktop-client/src/components/rules/RuleEditor.tsx
++++ b/packages/desktop-client/src/components/rules/RuleEditor.tsx
+@@ -36,6 +36,7 @@ import {
+ } from '@actual-app/core/shared/rules';
+ import type { ScheduleStatusType } from '@actual-app/core/shared/schedules';
+ import type {
++  FieldValueTypes,
+   NewRuleEntity,
+   RuleActionEntity,
+   RuleEntity,
+@@ -398,7 +399,6 @@ function ConditionEditor({
+   return (
+     <Editor style={editorStyle} error={error}>
+       <FieldSelect
+-        // @ts-expect-error fix this
+         fields={translatedConditions}
+         value={field}
+         onChange={value => onChange('field', value)}
+@@ -513,16 +513,18 @@ function ScheduleDescription({ id }) {
+ }
+ 
+ function getActionFields() {
+-  return [
+-    'category',
+-    'payee',
+-    'payee_name',
+-    'notes',
+-    'cleared',
+-    'account',
+-    'date',
+-    'amount',
+-  ].map(field => [field, mapField(field)]);
++  return (
++    [
++      'category',
++      'payee',
++      'payee_name',
++      'notes',
++      'cleared',
++      'account',
++      'date',
++      'amount',
++    ] satisfies Array<keyof FieldValueTypes>
++  ).map((field): [keyof FieldValueTypes, string] => [field, mapField(field)]);
+ }
+ const parentOnlyFields = ['amount', 'cleared', 'account', 'date'];
+ function getSplitActionFields() {
+@@ -597,7 +599,6 @@ function ActionEditor({
+           />
+ 
+           <FieldSelect
+-            // @ts-expect-error fix this
+             fields={fields}
+             value={field}
+             onChange={value => onChange('field', value)}
+@@ -1082,18 +1083,25 @@ const getUnparsedActions = splits => getActions(splits).map(unparse);
+ // TODO:
+ // * Dont touch child transactions?
+ 
+-const conditionFields = [
+-  'imported_payee',
+-  'account',
+-  'account_group',
+-  'category',
+-  'category_group',
+-  'date',
+-  'payee',
+-  'notes',
+-  'amount',
+-]
+-  .map(field => [field, mapField(field)])
++type ConditionField =
++  | keyof FieldValueTypes
++  | 'amount-inflow'
++  | 'amount-outflow';
++
++const conditionFields = (
++  [
++    'imported_payee',
++    'account',
++    'account_group',
++    'category',
++    'category_group',
++    'date',
++    'payee',
++    'notes',
++    'amount',
++  ] satisfies Array<keyof FieldValueTypes>
++)
++  .map((field): [ConditionField, string] => [field, mapField(field)])
+   .concat([
+     ['amount-inflow', mapField('amount', { inflow: true })],
+     ['amount-outflow', mapField('amount', { outflow: true })],
+diff --git a/packages/desktop-client/src/style/styles.ts b/packages/desktop-client/src/style/styles.ts
+index 1f2bd37..1e85ac6 100644
+--- a/packages/desktop-client/src/style/styles.ts
++++ b/packages/desktop-client/src/style/styles.ts
+@@ -1,4 +1,3 @@
+-// @ts-strict-ignore
+ import { styles } from '@actual-app/components/styles';
+ import * as Platform from '@actual-app/core/shared/platform';
+ 
+@@ -67,10 +66,11 @@ function onScrollbarChange() {
+ if (Platform.env === 'web') {
+   function testScrollbars() {
+     const el = document.createElement('div');
+-    el.innerHTML =
+-      '<div style="width:100px;height:100px;overflow:scroll;position:absolute;top:-9999px;"/>';
++    const testNode = document.createElement('div');
++    testNode.style.cssText =
++      'width:100px;height:100px;overflow:scroll;position:absolute;top:-9999px;';
++    el.appendChild(testNode);
+     document.body.appendChild(el);
+-    const testNode = el.childNodes[0] as HTMLDivElement;
+     if (testNode.offsetWidth === testNode.clientWidth) {
+       return true;
+     }
+diff --git a/packages/desktop-client/src/util/markdown.ts b/packages/desktop-client/src/util/markdown.ts
+index 22fef69..d4bbc01 100644
+--- a/packages/desktop-client/src/util/markdown.ts
++++ b/packages/desktop-client/src/util/markdown.ts
+@@ -1,46 +1,36 @@
+-// @ts-strict-ignore
+-
+ import { styles } from '@actual-app/components/styles';
+ import { theme } from '@actual-app/components/theme';
+ import { css } from '@emotion/css';
+ import { newlineToBreak } from 'mdast-util-newline-to-break';
+ 
+-export function sequentialNewlinesPlugin() {
+-  // Adapted from https://codesandbox.io/s/create-react-app-forked-h3rmcy?file=/src/sequentialNewlinePlugin.js:0-774
+-  const data = this.data();
++type BlankLineHandler = (
++  this: {
++    enter(node: { type: 'break' }, token: unknown): void;
++    exit(token: unknown): void;
++  },
++  token: unknown,
++) => void;
+ 
+-  function add(
+-    field: string,
+-    value: {
+-      enter: {
+-        lineEndingBlank: (token: unknown) => void;
+-      };
+-      exit: {
+-        lineEndingBlank: (token: unknown) => void;
+-      };
+-    },
+-  ) {
+-    const list = data[field] ? data[field] : (data[field] = []);
++type FromMarkdownExtension = {
++  enter: { lineEndingBlank: BlankLineHandler };
++  exit: { lineEndingBlank: BlankLineHandler };
++};
+ 
+-    list.push(value);
+-  }
++export function sequentialNewlinesPlugin(this: {
++  // `& object` lets unified's `Data`, which has none of these fields, still match
++  data(): { fromMarkdownExtensions?: FromMarkdownExtension[] } & object;
++}) {
++  // Adapted from https://codesandbox.io/s/create-react-app-forked-h3rmcy?file=/src/sequentialNewlinePlugin.js:0-774
++  const data = this.data();
+ 
+-  add('fromMarkdownExtensions', {
++  (data.fromMarkdownExtensions ??= []).push({
+     enter: {
+-      lineEndingBlank: function enterLineEndingBlank(token: unknown) {
+-        this.enter(
+-          {
+-            type: 'break',
+-            value: '',
+-            data: {},
+-            children: [],
+-          },
+-          token,
+-        );
++      lineEndingBlank(token) {
++        this.enter({ type: 'break' }, token);
+       },
+     },
+     exit: {
+-      lineEndingBlank: function exitLineEndingBlank(token: unknown) {
++      lineEndingBlank(token) {
+         this.exit(token);
+       },
+     },
+diff --git a/packages/desktop-client/src/util/rule.ts b/packages/desktop-client/src/util/rule.ts
+index 8b176e6..c38f6ef 100644
+--- a/packages/desktop-client/src/util/rule.ts
++++ b/packages/desktop-client/src/util/rule.ts
+@@ -1,4 +1,3 @@
+-// @ts-strict-ignore
+ import type { RuleEntity } from '@actual-app/core/types/models';
+ import { t } from 'i18next';
+ import { v4 as uuidv4 } from 'uuid';
+@@ -32,18 +31,19 @@ export function getAllocationMethods(hasFormulaMode = false) {
+   };
+ }
+ 
+-export function mapField(field, opts?) {
+-  opts = opts || {};
+-
++export function mapField(
++  field: string,
++  opts?: { inflow?: boolean; outflow?: boolean },
++) {
+   switch (field) {
+     case 'imported_payee':
+       return t('imported payee');
+     case 'payee_name':
+       return t('payee (name)');
+     case 'amount':
+-      if (opts.inflow) {
++      if (opts?.inflow) {
+         return t('amount (inflow)');
+-      } else if (opts.outflow) {
++      } else if (opts?.outflow) {
+         return t('amount (outflow)');
+       }
+       return t('amount');
+@@ -78,7 +78,7 @@ export function mapField(field, opts?) {
+   }
+ }
+ 
+-export function friendlyOp(op, type?) {
++export function friendlyOp(op: string, type?: string | null) {
+   switch (op) {
+     case 'oneOf':
+       return t('one of');
+diff --git a/packages/desktop-client/src/util/schedule.ts b/packages/desktop-client/src/util/schedule.ts
+index 00718aa..9b6958e 100644
+--- a/packages/desktop-client/src/util/schedule.ts
++++ b/packages/desktop-client/src/util/schedule.ts
+@@ -1,8 +1,8 @@
+-// @ts-strict-ignore
+ import * as monthUtils from '@actual-app/core/shared/months';
+ import type {
+   PayeeEntity,
+   RecurConfig,
++  RecurPattern,
+   ScheduleEntity,
+ } from '@actual-app/core/types/models';
+ import type { Locale } from 'date-fns';
+@@ -33,7 +33,9 @@ function makeNumberSuffix(num: number, locale: Locale) {
+   return monthUtils.format(new Date(2020, 0, num, 12), 'do', locale);
+ }
+ 
+-function prettyDayName(day) {
++type Weekday = Exclude<RecurPattern['type'], 'day'>;
++
++function prettyDayName(day: Weekday) {
+   const days = {
+     SU: t('Sunday'),
+     MO: t('Monday'),
+@@ -65,6 +67,9 @@ export function getRecurringDescription(
+       }
+       break;
+     case 'on_date':
++      if (!config.endDate) {
++        break;
++      }
+       endModeSuffix = t('until {{dateFormatted}}', {
+         dateFormatted: monthUtils.format(config.endDate, dateFormat),
+       });
+@@ -132,8 +137,10 @@ export function getRecurringDescription(
+ 
+         const strs: string[] = [];
+ 
+-        const uniqueDays = new Set(patterns.map(p => p.type));
+-        const isSameDay = uniqueDays.size === 1 && !uniqueDays.has('day');
++        const uniqueTypes = new Set(patterns.map(p => p.type));
++        const [onlyType] = uniqueTypes;
++        const sharedWeekday =
++          uniqueTypes.size === 1 && onlyType !== 'day' ? onlyType : undefined;
+         for (const pattern of patterns) {
+           if (pattern.type === 'day') {
+             if (pattern.value === -1) {
+@@ -143,7 +150,9 @@ export function getRecurringDescription(
+               strs.push(makeNumberSuffix(pattern.value, locale));
+             }
+           } else {
+-            const dayName = isSameDay ? '' : ' ' + prettyDayName(pattern.type);
++            const dayName = sharedWeekday
++              ? ''
++              : ' ' + prettyDayName(pattern.type);
+ 
+             if (pattern.value === -1) {
+               // Example: last Monday
+@@ -164,8 +173,8 @@ export function getRecurringDescription(
+           range += strs.join(` ${t('and')} `);
+         }
+ 
+-        if (isSameDay) {
+-          range += ' ' + prettyDayName(patterns[0].type);
++        if (sharedWeekday) {
++          range += ' ' + prettyDayName(sharedWeekday);
+         }
+ 
+         desc =
+diff --git a/packages/desktop-client/src/util/versions.ts b/packages/desktop-client/src/util/versions.ts
+index 354d508..4285fcf 100644
+--- a/packages/desktop-client/src/util/versions.ts
++++ b/packages/desktop-client/src/util/versions.ts
+@@ -1,7 +1,6 @@
+-// @ts-strict-ignore
+ import * as Platform from '@actual-app/core/shared/platform';
+ 
+-function parseSemanticVersion(versionString): [number, number, number] {
++function parseSemanticVersion(versionString: string) {
+   return versionString
+     .replace('v', '')
+     .split('.')
+diff --git a/upcoming-release-notes/strict-desktop-client-utils.md b/upcoming-release-notes/strict-desktop-client-utils.md
+new file mode 100644
+index 0000000..0fce7b8
+--- /dev/null
++++ b/upcoming-release-notes/strict-desktop-client-utils.md
+@@ -0,0 +1,6 @@
++---
++category: Maintenance
++authors: [brzzdev]
++---
++
++Make the desktop-client style, markdown, rule, schedule, and version helpers strict TypeScript

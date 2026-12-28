@@ -147,9 +147,10 @@ class Change:
     repo: Path | None = None
     head: str | None = None          # git ref to read files from; None = read the checkout on disk
     description: str = ""            # PR title/body (untrusted)
-    # NEW-side files for the model's code context only (plan step 10; the benchmark's fetched files). Rule signals
-    # and Semgrep never read them; without it the context comes from the repository (read_head).
+    # NEW-side files (the benchmark's fetched files): the model's code context (plan step 10) and, where there is no
+    # repository, the AST rules (plan step 16.1, `ast_source`). Text rules never read them.
     context_dir: Path | None = None
+    base: str | None = None          # the revision the diff starts from (the merge base); None = not known
 
     # ------------------------------------------------------------------ constructors
     @classmethod
@@ -159,7 +160,9 @@ class Change:
         r = _git(repo, "-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
                  f"{base}...{head}")
         text = r.stdout.decode("utf-8", "replace")
-        return cls(change_id or f"{base[:12]}..{head[:12]}", text, split_diff(text), Path(repo), head, description)
+        mb = _git(repo, "merge-base", base, head, check=False).stdout.decode("ascii", "replace").strip()
+        return cls(change_id or f"{base[:12]}..{head[:12]}", text, split_diff(text), Path(repo), head, description,
+                   base=mb or None)
 
     @classmethod
     def from_diff(cls, patch: str | Path, repo: str | Path | None = None, change_id: str | None = None,
@@ -199,6 +202,13 @@ class Change:
         except OSError:
             return None
 
+    def read_base(self, path: str) -> str | None:
+        """The file's text before the change (None if unavailable). For comparisons in code, never shown to a model."""
+        if self.repo is None or not self.base or path.startswith("-") or ".." in path.split("/"):
+            return None
+        r = _git(self.repo, "show", f"{self.base}:{path}", check=False)
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
     def read_context(self, path: str) -> str | None:
         """The NEW version of a changed file for the model's code context: from `context_dir` when set, else the
         repository's head revision. Same safety as read_head: no symlinks, nothing outside the folder, no private
@@ -215,6 +225,24 @@ class Change:
             return target.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
+
+    def ast_source(self, f: FilePatch) -> str | None:
+        """The NEW file for the AST rules (plan step 16.1): the repository's head, else the benchmark's fetched file
+        (`context_dir`, checked against the patch when it was fetched), else a file the change adds whole (every
+        line is in the diff). None when no complete version of the file is available."""
+        if not f.new_path:
+            return None
+        if self.repo is not None:
+            return self.read_head(f.new_path)
+        if self.context_dir is not None:
+            t = self.read_context(f.new_path)
+            if t is not None:
+                return t
+        if f.status == "added":
+            body = f.text.split("\n")
+            if any(ln.startswith("@@") for ln in body):
+                return "\n".join(ln[1:] for ln in body if ln.startswith("+") and not ln.startswith("+++ ")) + "\n"
+        return None
 
     def new_side(self, f: FilePatch) -> str:
         """Best available text of the file after the change: the head file, else the diff's + and context lines."""

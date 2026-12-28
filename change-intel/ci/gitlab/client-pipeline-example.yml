@@ -2,9 +2,14 @@
 # The GitHub version is ci/github/client-pipeline-example.yml; the decision and the gate are the same scripts
 # (ci/decide.py, ci/client_gate.py); ci/gitlab_client.py reads the pipeline from GitLab for the gate.
 #
+# Needs engine release v0.3.5 or later (CHANGE_INTEL_IMAGE below): an older image cannot write the child pipeline, so
+# decide fails, no security job starts and the gate stays closed.
+#
 # What the client adds to the pipeline it already has:
 #   * the jobs `change-intel-decide` (stage .pre), `change-intel-deps` (optional) and `change-intel-gate`
 #     (stage .post) below, as they are;
+#   * the security jobs move to a file of their own, .gitlab/security-jobs.yml (ci/gitlab/security-jobs-example.yml), and
+#     the job `security-jobs` below starts the chosen ones as a child pipeline;
 #   * on every security job: `allow_failure: true` (the gate judges the results; otherwise "Pipelines must succeed"
 #     blocks a merge request for findings that were already on the target branch) and, when it writes a result file,
 #     `artifacts: {when: always, paths: [<the catalogue's results file>]}`;
@@ -20,14 +25,18 @@
 #
 # Human review: when the decision requires it, the gate fails until someone other than the author (and, with
 # CHANGE_INTEL_REVIEWERS, one of those people) approves the merge request; then retry the change-intel-gate job.
-# GitLab Premium: also turn on "Remove all approvals when commits are added", so an approval covers the code as it is.
+# An approval given before the last push does not count: approve again after new commits, then retry the gate.
 #
 # The pipeline definition comes from the merge request's own branch, as on GitHub: protect .gitlab-ci.yml with
 # CODEOWNERS and a required code-owner approval, or keep the CI configuration in another project
 # (Settings > CI/CD > General pipelines > CI/CD configuration file: `.gitlab-ci.yml@group/ci-config`).
 #
-# ADVISORY MODE: choosing among the client's jobs is accuracy-plan step 14 and is not switched on, so every catalogue
-# job runs. With enforcement, decide will write a child pipeline of the chosen jobs (docs/decision-maker-integration.md).
+# JOB CHOICE: GitLab fixes `rules:` before anything is decided, so change-intel-decide writes a child pipeline that
+# includes .gitlab/security-jobs.yml and turns off the jobs it did not choose (accuracy-plan step 14.4); the gate reads the
+# child pipeline and works the choice out again itself. When decide fails, every job runs. Rules for the jobs file:
+#   * no `only:` / `except:` and no `rules:` that need a merge request pipeline: a child pipeline's source is `parent_pipeline`;
+#   * a job that `needs:` a job that can be left out says `optional: true`.
+# To keep every job running, set `selection = "advisory"` in the catalogue.
 #
 # No fingerprints here (unlike GitHub): the gate takes each job's file from that job's own artifacts through the
 # API, and a job cannot change another job's artifacts.
@@ -42,9 +51,10 @@
 # Assumes the Docker executor (the default umask 0000 lets the image's non-root user write in the project folder).
 
 variables:
-  # The engine image, pinned by digest: release v0.2.6. ci/gitlab_client.py needs v0.2.5 or later (older images: the gate
+  # The engine image, pinned by digest: release v0.3.5. ci/gitlab_client.py needs v0.2.5 or later (older images: the gate
   # job fails with "No such file"). docs/engine-image.md, "Releases"; verify the digest with cosign before you pin it.
-  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:4c0336b01af7f80c8e1dd1574522f46c7e3bfa62e59438ed286633cbefd9661e
+  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:88b8af4ffbcaf1155f18d2f63ceb38b4d42aa5928fc6e239017968d79d264a80
+  CHANGE_INTEL_JOBS_FILE: .gitlab/security-jobs.yml
 
 workflow:
   rules:
@@ -61,6 +71,9 @@ stages: [test]
   variables:
     GIT_DEPTH: "0"
     HOME: /tmp
+  # the runner clones as another user and the image trusts no repository by default: trust this checkout only
+  before_script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
@@ -73,11 +86,15 @@ change-intel-decide:
     - |
       set -eu
       out=change-intel-decision
+      ci=/opt/change-intel/ci
       mkdir -p "$out" /tmp/ci
       git fetch -q --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
       target=$(git rev-parse FETCH_HEAD)
       # the catalogue comes from the target branch, so a merge request cannot edit its own policy
       git show "$target:.change-intel/catalogue.toml" > /tmp/ci/catalogue.toml
+      # first a child pipeline with every job: it stays when anything below fails
+      python "$ci/gitlab_client.py" child --catalogue /tmp/ci/catalogue.toml --jobs-file "$CHANGE_INTEL_JOBS_FILE" \
+        --out "$out/security-jobs.yml"
       # the tree the jobs scan is HEAD (in a merged results pipeline, the merge commit: its first parent is the target)
       if [ "${CI_MERGE_REQUEST_EVENT_TYPE:-}" = "merged_result" ]; then base=$(git rev-parse HEAD^1);
       else base=$(git merge-base "$target" HEAD); fi
@@ -87,13 +104,31 @@ change-intel-decide:
         --model "$model" --out "$out/assessment.json" --summary "$out/summary.md"
       # changed lines of the scanned tree (findings = "new"); without them the gate counts every finding
       git -c core.quotePath=false diff -U0 -M --no-color --no-ext-diff "$base" HEAD > "$out/changes.diff"
-      python /opt/change-intel/ci/decide.py --catalogue /tmp/ci/catalogue.toml --assessment "$out/assessment.json" \
+      # which jobs could report something new at all; without an answer a job is chosen as before
+      python "$ci/shadow.py" --catalogue /tmp/ci/catalogue.toml --repo . --base "$base" --head HEAD \
+        --out "$out/shadow.json" || rm -f "$out/shadow.json"
+      python "$ci/decide.py" --catalogue /tmp/ci/catalogue.toml --assessment "$out/assessment.json" \
         --out "$out/decision.json" --summary "$out/decision.md"
+      python "$ci/gitlab_client.py" child --catalogue /tmp/ci/catalogue.toml --decision "$out/decision.json" \
+        --jobs-file "$CHANGE_INTEL_JOBS_FILE" --out "$out/security-jobs.yml"
       cat "$out/decision.md" "$out/summary.md"
   artifacts:
     when: always
     paths: [change-intel-decision/]
     expire_in: 30 days
+
+# The client's security jobs, as a child pipeline with only the chosen ones.
+security-jobs:
+  stage: test
+  needs: [change-intel-decide]
+  allow_failure: true # the gate judges the results
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  trigger:
+    include:
+      - artifact: change-intel-decision/security-jobs.yml
+        job: change-intel-decide
+    strategy: depend # wait for the jobs, so the gate runs after them
 
 # change-intel's dependency check (optional: delete this job and its --check line in the gate to leave it out).
 # Rules only, inside the engine image; it does not run the merge request's code. A review it asks for goes to the
@@ -108,7 +143,7 @@ change-intel-deps:
       set -eu
       git fetch -q --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
       base=$(git merge-base FETCH_HEAD HEAD)
-      python /opt/change-intel/ci/run_deps.py --engine-cmd change-intel --repo . --base "$base" --head HEAD \
+      python /opt/change-intel/ci/run_deps.py --engine-cmd change-intel --repo . --base "$base" --head "$(git rev-parse HEAD)" \
         --out-dir change-intel-deps
       cat change-intel-deps/section.md
   artifacts:
@@ -132,52 +167,10 @@ change-intel-gate:
       # drop the --check line without the change-intel-deps job. For a merge request note, add --note and give the
       # token scope `api` (read "The token" in the header first)
       python /opt/change-intel/ci/gitlab_client.py gate --catalogue /tmp/ci/catalogue.toml --work change-intel-gate \
-        --decide-job change-intel-decide \
+        --decide-job change-intel-decide --jobs-trigger security-jobs \
         --check change-intel-deps=change-intel-deps/dependencies.json
   artifacts:
     when: always
     paths: [change-intel-gate/gate.md]
     expose_as: change-intel gate
     expire_in: 30 days
-
-# --------------------------------------------------------------------------- the client's own jobs (examples)
-# The client's tools, images and licences as they are. The job names must match the catalogue's `job` fields.
-
-gitleaks:
-  stage: test
-  image:
-    name: zricethezav/gitleaks:v8.30.1
-    entrypoint: [""]
-  variables:
-    GIT_DEPTH: "0"
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  allow_failure: true
-  script:
-    - gitleaks dir . --report-format sarif --report-path gitleaks.sarif --exit-code 1
-  artifacts:
-    when: always
-    paths: [gitleaks.sarif]
-
-bandit:
-  stage: test
-  image: python:3.12-slim
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  allow_failure: true
-  script:
-    - pip install -q "bandit[sarif]==1.9.4"
-    - bandit -r . -x ./tests -f sarif -o bandit.sarif
-  artifacts:
-    when: always
-    paths: [bandit.sarif]
-
-unit-tests: # format "exit" in the catalogue: only the job's result counts
-  stage: test
-  image: python:3.12-slim
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  allow_failure: true
-  script:
-    - pip install -q -r requirements.txt pytest
-    - python -m pytest -q

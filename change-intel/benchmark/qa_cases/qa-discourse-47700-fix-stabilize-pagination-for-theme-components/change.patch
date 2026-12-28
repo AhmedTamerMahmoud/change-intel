@@ -1,0 +1,48 @@
+diff --git a/app/controllers/admin/config/customize_controller.rb b/app/controllers/admin/config/customize_controller.rb
+index 341f9ae8..436f7344 100644
+--- a/app/controllers/admin/config/customize_controller.rb
++++ b/app/controllers/admin/config/customize_controller.rb
+@@ -18,7 +18,7 @@ class Admin::Config::CustomizeController < Admin::AdminController
+     page = params[:page]&.to_i
+ 
+     components =
+-      Theme.include_basic_relations.where(component: true).order(:name).limit(PAGE_SIZE + 1)
++      Theme.include_basic_relations.where(component: true).order(:name, :id).limit(PAGE_SIZE + 1)
+ 
+     components = components.offset(page * PAGE_SIZE) if page && page > 0
+ 
+diff --git a/spec/requests/admin/config/customize_controller_spec.rb b/spec/requests/admin/config/customize_controller_spec.rb
+index fac8721f..3503d084 100644
+--- a/spec/requests/admin/config/customize_controller_spec.rb
++++ b/spec/requests/admin/config/customize_controller_spec.rb
+@@ -175,7 +175,15 @@ RSpec.describe Admin::Config::CustomizeController do
+       )
+     end
+ 
+-    it "paginates the components list" do
++    it "paginates components with the same name in ID order" do
++      tied_components = [
++        used_component,
++        unused_component,
++        remote_component,
++        remote_component_with_update,
++      ]
++      tied_components.reverse_each { |component| component.update!(name: "Shared name") }
++
+       stub_const(Admin::Config::CustomizeController, "PAGE_SIZE", 2) do
+         components = []
+ 
+@@ -196,12 +204,7 @@ RSpec.describe Admin::Config::CustomizeController do
+         expect(response.parsed_body["components"].size).to eq(0)
+         expect(response.parsed_body["has_more"]).to eq(false)
+ 
+-        expect(components.map { |c| c["id"] }).to contain_exactly(
+-          used_component.id,
+-          unused_component.id,
+-          remote_component.id,
+-          remote_component_with_update.id,
+-        )
++        expect(components.pluck("id")).to eq(tied_components.map(&:id).sort)
+       end
+     end
+   end

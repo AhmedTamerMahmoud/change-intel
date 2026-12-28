@@ -46,7 +46,7 @@ def test_split_about_30_percent_per_kind():
     """On the original cases; plan step 7.1's cases are split by project into dev / holdout2, and plan step 12.1's
     sealed holdout3 is held out as a whole."""
     for kind in KINDS:
-        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") not in ("7.1", "12.1", "13.2")]
+        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") not in ("7.1", "12.1", "13.2", "17.5")]
         share = sum(c.split == "holdout" for c in items) / len(items)
         assert 0.2 <= share <= 0.4, (kind, share)
 
@@ -57,6 +57,25 @@ def test_real_cases_have_provenance():
             assert c.source_url.startswith("https://github.com/") and "/commit/" in c.source_url
             assert c.extra.get("advisory", "").startswith("GHSA-")
         assert c.source_url.startswith(("https://", "synthetic:"))
+
+
+def test_every_dev_case_has_a_pentest_label():
+    """Plan step 17.1; holdout5 since 17.5."""
+    for split in ("dev", "holdout5"):
+        cases = [c for c in CASES if c.split == split]
+        assert cases and all(isinstance(c.pentest, dict) and "level" in c.pentest for c in cases)
+
+
+def test_pentest_label_is_required_on_holdout5(tmp_path):
+    toml = GOOD_TOML.split("\n[labels.pentest]")[0].replace('split = "dev"', 'split = "holdout5"')
+    errors, _, _ = validate_case(make_case(tmp_path, toml))
+    assert len(errors) == 1 and "holdout5 cases need a [labels.pentest]" in errors[0]
+
+
+def test_pentest_label_is_not_required_outside_dev(tmp_path):
+    toml = GOOD_TOML.split("\n[labels.pentest]")[0].replace('split = "dev"', 'split = "holdout"')
+    errors, _, _ = validate_case(make_case(tmp_path, toml))
+    assert errors == []
 
 
 def test_check_split_flags_bad_ratio():
@@ -82,6 +101,11 @@ risk_level = "high"
 required_tests = ["authz_two_user_tests"]
 not_needed_tests = ["iac_checkov"]
 notes = "test"
+
+[labels.pentest]
+level = "required"
+rule = "R2"
+files = ["app.py"]
 '''
 GOOD_PATCH = """diff --git a/app.py b/app.py
 --- a/app.py
@@ -122,6 +146,16 @@ def test_good_case_passes(tmp_path):
     ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["authz_two_user_tests"]', "both required and not needed"),
     ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["sca_trivy"]', "baseline tests always run"),
     ('not_needed_tests = ["iac_checkov"]', 'not_needed_tests = ["made_up"]', "not_needed_tests not in"),
+    ('[labels.pentest]\nlevel = "required"\nrule = "R2"\nfiles = ["app.py"]\n', '', "dev cases need a [labels.pentest]"),
+    ('level = "required"', 'level = "maybe"', "pentest.level"),
+    ('level = "required"', 'level = "consider"', "not a rule of level consider"),
+    ('level = "required"', 'level = "none"', "level none has no rule"),
+    ('rule = "R2"\n', '', "not a rule of level required"),
+    ('files = ["app.py"]', 'files = []', "at least one file"),
+    ('files = ["app.py"]', 'files = ["app.py", "app.py"]', "duplicate pentest.files"),
+    ('files = ["app.py"]', 'files = ["other.py"]', "not in the patch"),
+    ('files = ["app.py"]', 'files = "app.py"', "list of strings"),
+    ('files = ["app.py"]', 'files = ["app.py"]\nwhy = "x"', "unknown keys"),
 ])
 def test_bad_fields_are_errors(tmp_path, old, new, msg):
     errors, _, _ = validate_case(make_case(tmp_path, GOOD_TOML.replace(old, new)))
@@ -268,3 +302,16 @@ def test_holdout4_projects_appear_nowhere_else():
     assert not [p for p in h4 if f"github.com/{p}/" in live]
     kinds = [c.kind for c in CASES if c.split == "holdout4"]
     assert len(kinds) >= 50 and sum(k in ("benign", "decoy") for k in kinds) >= 15
+
+
+def test_holdout5_projects_appear_nowhere_else():
+    """Plan step 17.5: holdout5 is a sealed set of new projects; none of its projects is in another split or the live suite."""
+    sel = json.loads((Path(__file__).resolve().parents[1] / "holdout5_selection.json").read_text(encoding="utf-8"))
+    h5 = {c.project.lower() for c in CASES if c.split == "holdout5"}
+    assert h5 == {p.lower() for p in sel["projects"]} and len(h5) == 28
+    assert {c.id for c in CASES if c.split == "holdout5"} == set(sel["cases"])
+    assert not {c.project.lower() for c in CASES if c.split != "holdout5"} & h5
+    live = (Path(__file__).resolve().parents[2] / "live_suite" / "cases.toml").read_text(encoding="utf-8").lower()
+    assert not [p for p in h5 if f"github.com/{p}/" in live]
+    kinds = [c.kind for c in CASES if c.split == "holdout5"]
+    assert len(kinds) >= 40 and sum(k in ("benign", "decoy") for k in kinds) >= 10

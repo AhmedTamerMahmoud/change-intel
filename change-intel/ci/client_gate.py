@@ -58,6 +58,7 @@ from ci_common import load_assessment, safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load, result_path  # noqa: E402
 from client_results import count_findings, load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
+import shadow  # noqa: E402
 
 HANDOVER_OUTPUT = "handover"        # decide's output: "<file>=<sha256> ..." for the files it hands to the gate
 RESULT_OUTPUT = "result-sha256"     # a result job's output: the SHA-256 of the result file it uploaded
@@ -153,12 +154,14 @@ def read_checks(items: list[str], needs: dict, require: bool) -> tuple[list[str]
 
 def evaluate(cat: ClientCatalogue, assessment, a_problems, results_dir, needs: dict, *, changed=None,
              decide_job: str = "decide", review_job: str = "human-review",
-             require_fingerprints: bool = False, checks: list[str] | tuple = ()) -> tuple[list[str], list[tuple]]:
+             require_fingerprints: bool = False, checks: list[str] | tuple = (),
+             advisory: bool = False, answers: dict[str, dict] | None = None) -> tuple[list[str], list[tuple]]:
     """Rows: (id, job, kind, status, findings that count, ok, findings as shown). `changed` (ci/client_results.py
     load_changed_lines) is needed for jobs that count new findings only; without it they count every finding.
     Result files are checked against their jobs' `result-sha256` outputs in `needs` (module docstring).
-    `checks`: change-intel's own check reports, `JOB=PATH` (read_checks); a review they ask for needs the review job."""
-    d = decide(cat, assessment, a_problems)
+    `checks`: change-intel's own check reports, `JOB=PATH` (read_checks); a review they ask for needs the review job.
+    `advisory`: check every catalogue job whatever the catalogue's selection (a pipeline that runs them all: GitLab)."""
+    d = decide(cat, assessment, a_problems, "advisory" if advisory else None, answers)
     problems = list(d.problems)
     rows: list[tuple] = []
     for jid in d.run:
@@ -244,6 +247,11 @@ def check_handover(assessment_path, diff_path, assessment, a_problems, changed, 
     return assessment, a_problems, changed, diff_problem, tampered, fingerprinted
 
 
+def trusted_answers(assessment_path, needs: dict, decide_job: str) -> dict[str, dict]:
+    """ci/shadow.py's answers, only when decide's own fingerprints vouch for the file: a skip rests on it."""
+    return shadow.read(assessment_path, parse_handover(job_outputs(needs, decide_job).get(HANDOVER_OUTPUT)))
+
+
 def main(argv: list[str] | None = None) -> int:
     safe_console()
     ap = argparse.ArgumentParser(description="Change-intel gate for a client pipeline")
@@ -254,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--diff", default="", help="git diff -U0 of the tree the jobs scanned (for findings = \"new\")")
     ap.add_argument("--require-fingerprints", action="store_true",
                     help="fail unless decide's hand-over and every result file match their jobs' SHA-256 outputs")
+    ap.add_argument("--advisory", action="store_true",
+                    help="check every catalogue job, whatever settings.selection says (stricter; the GitLab adapter)")
     ap.add_argument("--decide-job", default="decide")
     ap.add_argument("--review-job", default="human-review")
     ap.add_argument("--check", action="append", default=[], metavar="JOB=PATH",
@@ -276,14 +286,16 @@ def main(argv: list[str] | None = None) -> int:
         args.require_fingerprints)
     problems, rows = evaluate(cat, assessment, a_problems, args.results, needs, changed=changed,
                               decide_job=args.decide_job, review_job=args.review_job,
-                              require_fingerprints=args.require_fingerprints, checks=args.check)
+                              require_fingerprints=args.require_fingerprints, checks=args.check,
+                              advisory=args.advisory,
+                              answers=trusted_answers(args.assessment, needs, args.decide_job))
     problems = tampered + problems
 
     lines = ["## Change-intel gate", "", "| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
     for _jid, job, kind, status, _findings, ok, shown in rows:
         lines.append(f"| `{job}` | {kind} | {status} | {shown} | {'✅' if ok else '❌'} |")
     lines.append("")
-    if changed is None and any(cat.counts_new_only(cat.jobs[r[0]]) for r in rows):
+    if changed is None and any(cat.counts_new_only(job) for job in cat.jobs.values()):   # check rows are not catalogue jobs
         lines += [f"- ⚠️ every finding counts: the pull request's changed lines are unknown ({diff_problem})", ""]
     if not fingerprinted:
         lines += [f"- ⚠️ the hand-over is not fingerprinted ({args.decide_job} has no `outputs.{HANDOVER_OUTPUT}`): "

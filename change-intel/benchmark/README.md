@@ -71,6 +71,10 @@ a guard failure.
 
 220 cases, about 30-40% held out per kind (20 Nov, plan step 2.5: +14 dev blind-spot cases: 2 reversed advisory fixes, 3 reversed fixes with no advisory id (kind planted), 3 planted skipped security tests, 6 decoys; 18 Nov: +6 dev `cve_fix` cases from advisories published Oct-Nov 2026, so models cannot have seen them in training; 20 Nov, plan step 1.3: +19 `benign` and +14 `decoy` real commits made after 1 Nov 2026, half dev and half holdout; 20 Nov, plan step 2.3: +15 reversed fixes in dev, twins of dev `cve_fix` cases):
 
+Plus the later sets, which are not in this table: 69 cases of plan step 7.1 (39 dev, 30 `holdout2`), `holdout3` (76, step
+12.1), 128 of step 13.2 (66 dev, 62 `holdout4`) and `holdout5` (56, step 17.5). `holdout2` to `holdout5` are sealed: each
+is scored once, in its own plan step, and never used for tuning. How `holdout5` was chosen: `holdout5_selection.json`.
+
 | kind | n | holdout | what |
 |---|---|---|---|
 | `cve_fix` | 76 | 16 | 43 real fix commits linked from reviewed GitHub Security Advisories (11 Python, 10 JS/TS, 11 Java, 11 Go; 34 repositories of web apps and frameworks) + 1 advisory-linked commit that introduced its bug (Flowise Custom MCP) + 26 reversed fixes (`direction = "introduce"`; 15 added 20 Nov for plan step 2.3, 2 for step 2.5: mt_rand tokens, WebDAV credentials sent on a cross-host redirect) |
@@ -207,6 +211,38 @@ and `benchmark/tests` checks every label still matches it:
 The report shows `unneeded tests run`: per case, the share of not-needed tests the engine selected anyway, and their
 runner-minutes (measured runtimes, `policy/measured_minutes.toml`). `score.py --rescore <results.json>` scores the
 assessments of an earlier run against today's labels without calling the engine.
+
+**pentest** (plan step 17.1; required on every dev and `holdout5` case): does this change need a **manual** penetration test, and in which
+files? Written from the plan's rule, the patch and the other labels, never from engine output.
+
+```toml
+[labels.pentest]
+level = "required"              # none | consider | required
+rule = "R2"                     # the rule that decided it; not for none
+files = ["shop/orders.py"]      # where a tester should look (files of the patch); not for none
+note = "..."                    # optional: why, on a borderline case
+```
+
+| rule | level | the change |
+|---|---|---|
+| R1 | required | authentication mechanics: login, password reset, MFA, session or token issue, OAuth / SAML / JWT verification |
+| R2 | required | authorization logic (roles, permissions, ownership, tenants, admin-only) that no automated access test covers |
+| R3 | required | new attack surface parsing complex untrusted input: upload, deserialization, XML / YAML, server-side fetch, shell, rendering user data |
+| R4 | required | a business-critical flow: payments, prices, quantities, coupons, balances, approvals |
+| R5 | required | custom cryptography or key handling |
+| R6 | required | a weakened control, labelled `high` or `critical` |
+| C1 / C2 / C3 / C4 / C5 | consider | new public endpoint with sensitive data / CORS, CSP, security headers / new webhook or integration / rate limiting removed / GraphQL schema |
+
+`none`: text, UI, docs, tests; refactors; dependency bumps; a hole an automated test already covers. When several rules
+fit, the first one is recorded. How the rule is read (fixed before any case was labelled):
+
+- R1, R2 and R5 say "changed", so a fix counts as much as a hole. R3 counts new or reopened surface only: a fix of an
+  existing parser is `none`.
+- R4: the change alters how value moves or is calculated; showing a user their own balance does not.
+- R6 is taken literally in every area, including infrastructure and pipelines.
+- "Already covered" is only what the two-user test checks: one user reaching another's object, or a missing login check
+  on a web route. It wins over R2 and R6. Roles, tenants and permission systems are not covered.
+- C2 includes CSRF origin checks and download headers (`Content-Disposition`). C4 wins over R1 for a login rate limiter.
 
 **notes** — what the change does to security and why the label is what it is, in plain words.
 Say when a case is a reversed fix, when a patch was trimmed (tests/docs dropped to stay under 400

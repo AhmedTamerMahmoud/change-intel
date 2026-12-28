@@ -131,8 +131,8 @@ kind = "sast"
 docs = "https://bandit.readthedocs.io/"
 format = "sarif"
 why_format = "`bandit -f sarif` writes SARIF (formatters: sarif)"
-categories = ["input_handling", "crypto_secrets", "security_config"]
-why_categories = "its plugins flag injection (B6xx), weak crypto and random (B3xx), and insecure settings such as debug=True (B201) (Bandit test plugins)"
+categories = ["input_handling", "data_access", "crypto_secrets", "security_config"]
+why_categories = "its plugins flag injection (B6xx, SQL built from strings: B608), weak crypto and random (B3xx), and insecure settings such as debug=True (B201) (Bandit test plugins)"
 min_risk = "low"
 why_min_risk = "a fast linter over Python files"
 triggers = ["lang:python"]
@@ -148,7 +148,7 @@ kind = "sast"
 docs = "https://github.com/securego/gosec"
 format = "sarif"
 why_format = "`gosec -fmt sarif` writes SARIF (README: output formats)"
-categories = ["input_handling", "crypto_secrets", "security_config"]
+categories = ["input_handling", "data_access", "crypto_secrets", "security_config"]
 why_categories = "its rules cover SQL / command injection (G2xx), weak crypto (G4xx, G5xx) and file / TLS misconfiguration (README: available rules)"
 min_risk = "low"
 why_min_risk = "a fast analyser of Go packages"
@@ -164,8 +164,8 @@ kind = "sast"
 docs = "https://find-sec-bugs.github.io/"
 format = "sarif"
 why_format = "SpotBugs writes SARIF with -sarif (SpotBugs manual: running SpotBugs)"
-categories = ["input_handling", "crypto_secrets", "security_config", "authentication"]
-why_categories = "Find Security Bugs detects injection, weak crypto, predictable random, cookie and trust-manager issues (bug patterns list)"
+categories = ["input_handling", "data_access", "crypto_secrets", "security_config", "authentication"]
+why_categories = "Find Security Bugs detects injection (SQL / JPA / Hibernate included), weak crypto, predictable random, cookie and trust-manager issues (bug patterns list)"
 min_risk = "low"
 why_min_risk = "runs on compiled classes as part of the build"
 triggers = ["lang:java", "lang:kotlin", "lang:scala", "lang:groovy"]
@@ -255,8 +255,8 @@ categories = ["dependencies"]
 why_categories = "reviews the dependency changes of a pull request"
 min_risk = "low"
 why_min_risk = "compares two dependency graphs; seconds"
-triggers = ["deps.added", "deps.upgraded", "deps.downgraded"]
-why_triggers = "it looks only at dependencies the pull request adds or changes"
+triggers = ["deps.changed", "deps.added", "deps.upgraded", "deps.downgraded"]
+why_triggers = "it looks only at dependencies the pull request adds or changes, lock-file-only (transitive) changes included: it diffs the dependency graph of manifests and lock files"
 
 [profiles.github-dependency-review.stands_in_for]
 sca_trivy_all = "shows the known vulnerabilities and licences each changed dependency brings in"
@@ -299,6 +299,7 @@ why_baseline = "the README shows it in CI on every push / pull request (GitHub A
 
 [profiles.trufflehog.stands_in_for]
 secrets_gitleaks = "secrets in the commits of this change"
+secrets_gitleaks_history = "the same tool, when the client's job scans the whole history (`trufflehog git` without --since-commit)"
 
 # -------------------------------------------------------------------------------------------------------------- IaC
 
@@ -308,8 +309,8 @@ kind = "iac"
 docs = "https://www.checkov.io/"
 format = "sarif"
 why_format = "`checkov -o sarif` writes SARIF (CLI reference)"
-categories = ["infrastructure_iac", "containers"]
-why_categories = "policies for Terraform, CloudFormation, Kubernetes, Helm, ARM and Dockerfiles"
+categories = ["infrastructure_iac", "containers", "ci_cd_pipeline"]
+why_categories = "policies for Terraform, CloudFormation, Kubernetes, Helm, ARM and Dockerfiles, and CI pipelines (frameworks github_actions, gitlab_ci, azure_pipelines, circleci_pipelines, bitbucket_pipelines)"
 min_risk = "low"
 why_min_risk = "static policy checks over configuration files; seconds"
 triggers = ["iac", "dockerfile"]
@@ -318,6 +319,8 @@ why_triggers = "the file types it scans"
 [profiles.checkov.stands_in_for]
 iac_checkov = "the same tool"
 iac_trivy_config = "misconfiguration checks of Terraform, Kubernetes, Helm and Dockerfiles"
+iac_kube_linter = "its Kubernetes policies (CKV_K8S_*: privileged, root, capabilities, resources) answer kube-linter's question"
+container_trivy_hadolint = "its Dockerfile policies (CKV_DOCKER_*: no non-root USER, latest tag, ADD, curl | sh) answer hadolint's security question"
 
 [profiles.trivy-config]
 tool = "Trivy misconfiguration scan"
@@ -334,6 +337,8 @@ why_triggers = "the file types it scans"
 
 [profiles.trivy-config.stands_in_for]
 iac_trivy_config = "the same scan"
+iac_kube_linter = "its Kubernetes checks (KSV*: privileged, root, capabilities, resources) answer kube-linter's question"
+container_trivy_hadolint = "its Dockerfile checks (DS*: root user, latest tag, ADD instead of COPY) answer hadolint's security question"
 
 [profiles.kics]
 tool = "KICS (Keeping Infrastructure as Code Secure)"
@@ -345,12 +350,14 @@ categories = ["infrastructure_iac", "containers", "ci_cd_pipeline"]
 why_categories = "queries for Terraform, CloudFormation, Kubernetes, Helm, Ansible, Dockerfile and GitHub workflows (supported platforms)"
 min_risk = "low"
 why_min_risk = "static queries; seconds to a minute"
-triggers = ["iac", "dockerfile"]
-why_triggers = "the file types it scans"
+triggers = ["iac", "dockerfile", "compose"]
+why_triggers = "the file types it scans; Docker Compose files too (supported platforms)"
 
 [profiles.kics.stands_in_for]
 iac_checkov = "policy checks of Terraform, Kubernetes, Helm and CloudFormation"
 iac_trivy_config = "misconfiguration checks of IaC and Dockerfiles"
+iac_kube_linter = "its Kubernetes queries (privileged containers, root, capabilities, resources)"
+container_trivy_hadolint = "its Dockerfile queries (root user, latest tag, ADD, missing HEALTHCHECK)"
 
 [profiles.kube-linter]
 tool = "KubeLinter"
@@ -424,12 +431,12 @@ kind = "container"
 docs = "https://docs.snyk.io/snyk-cli/commands/container-test"
 format = "sarif"
 why_format = "`snyk container test --sarif-file-output=<file>` writes SARIF"
-categories = ["containers"]
+categories = ["containers", "dependencies"]
 why_categories = "tests container images for vulnerabilities in OS and application packages, with base-image advice"
 min_risk = "medium"
 why_min_risk = "an image scan needs the image built first, so it pays off from medium risk"
-triggers = ["dockerfile"]
-why_triggers = "a changed Dockerfile changes the image"
+triggers = ["dockerfile", "deps.changed"]
+why_triggers = "a changed Dockerfile or dependency changes what is in the image (as Trivy image and Grype)"
 
 [profiles.snyk-container.stands_in_for]
 container_trivy_image = "known vulnerabilities in the built image"

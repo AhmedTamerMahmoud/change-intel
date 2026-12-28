@@ -1,0 +1,185 @@
+diff --git a/app/Console/Commands/RecurringCheck.php b/app/Console/Commands/RecurringCheck.php
+index a5da628..22f6837 100644
+--- a/app/Console/Commands/RecurringCheck.php
++++ b/app/Console/Commands/RecurringCheck.php
+@@ -225,7 +225,8 @@ class RecurringCheck extends Command
+         $model->created_from = 'core::recurring';
+         $model->save();
+ 
+-        $this->updateRelationTypes($model, $template->cloneable_relations);
++        // The taxes of the items are cloned along with the items and carry the template's type as well
++        $this->updateRelationTypes($model, array_merge($template->cloneable_relations, ['item_taxes']));
+ 
+         return $model;
+     }
+diff --git a/app/Listeners/Update/V33/Version332.php b/app/Listeners/Update/V33/Version332.php
+new file mode 100644
+index 0000000..85b989d
+--- /dev/null
++++ b/app/Listeners/Update/V33/Version332.php
+@@ -0,0 +1,78 @@
++<?php
++
++namespace App\Listeners\Update\V33;
++
++use App\Abstracts\Listeners\Update as Listener;
++use App\Events\Install\UpdateFinished as Event;
++use App\Traits\Documents;
++use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Log;
++
++class Version332 extends Listener
++{
++    use Documents;
++
++    const ALIAS = 'core';
++
++    const VERSION = '3.3.2';
++
++    /**
++     * Handle the event.
++     *
++     * @param  $event
++     * @return void
++     */
++    public function handle(Event $event)
++    {
++        if ($this->skipThisUpdate($event)) {
++            return;
++        }
++
++        Log::channel('stdout')->info('Updating to 3.3.2 version...');
++
++        $this->updateRecurringDocumentItemTaxes();
++
++        $this->clearCache();
++
++        Log::channel('stdout')->info('Done!');
++    }
++
++    /**
++     * Until 3.3.2 the recurring check set the type of the items and totals of the invoices and bills
++     * it created from a template, but not of their item taxes, which kept the type of the template,
++     * e.g. invoice-recurring. So these taxes were left out of the invoice and bill exports, and the
++     * taxes they use were not counted when deleting or disabling a tax. Give them the type of their
++     * document.
++     */
++    public function updateRecurringDocumentItemTaxes(): void
++    {
++        Log::channel('stdout')->info('Updating recurring document item taxes...');
++
++        $count = 0;
++
++        foreach ($this->getRecurringDocumentTypes() as $recurring_type) {
++            $type = $this->getRealTypeOfRecurringDocument($recurring_type);
++
++            $count += DB::table('document_item_taxes')
++                ->where('type', $recurring_type)
++                ->whereIn('document_id', function ($query) use ($type) {
++                    $query->select('id')
++                        ->from('documents')
++                        ->where('type', $type);
++                })
++                ->update(['type' => $type]);
++        }
++
++        Log::channel('stdout')->info("Recurring document item taxes updated. Updated rows: {$count}.");
++    }
++
++    public function clearCache(): void
++    {
++        Log::channel('stdout')->info('Clearing cache...');
++
++        Artisan::call('cache:clear');
++
++        Log::channel('stdout')->info('Cleared cache.');
++    }
++}
+diff --git a/app/Providers/Event.php b/app/Providers/Event.php
+index 7c66314..b06aa88 100644
+--- a/app/Providers/Event.php
++++ b/app/Providers/Event.php
+@@ -37,6 +37,7 @@ class Event extends Provider
+             \App\Listeners\Update\V32\Version322::class,
+             \App\Listeners\Update\V32\Version324::class,
+             \App\Listeners\Update\V33\Version331::class,
++            \App\Listeners\Update\V33\Version332::class,
+         ],
+         \Illuminate\Routing\Events\PreparingResponse::class => [
+             \App\Listeners\Common\PreparingResponse::class,
+diff --git a/tests/Feature/Commands/RecurringCheckTest.php b/tests/Feature/Commands/RecurringCheckTest.php
+index 15bb298..deaa10f 100644
+--- a/tests/Feature/Commands/RecurringCheckTest.php
++++ b/tests/Feature/Commands/RecurringCheckTest.php
+@@ -4,8 +4,10 @@ namespace Tests\Feature\Commands;
+ 
+ use App\Jobs\Banking\CreateTransaction;
+ use App\Jobs\Document\CreateDocument;
++use App\Listeners\Update\V33\Version332;
+ use App\Models\Banking\Transaction;
+ use App\Models\Document\Document;
++use App\Models\Document\DocumentItemTax;
+ use App\Notifications\Sale\Invoice as InvoiceNotification;
+ use App\Utilities\Date;
+ use Illuminate\Support\Facades\Notification;
+@@ -82,6 +84,59 @@ class RecurringCheckTest extends FeatureTestCase
+         Notification::assertNotSentTo($this->user, InvoiceNotification::class);
+     }
+ 
++    public function testItShouldCreateRecurringInvoicesWithItemTaxesOfInvoiceType(): void
++    {
++        Notification::fake();
++
++        $template = $this->dispatch(new CreateDocument($this->getInvoiceRequest('count')));
++
++        Date::setTestNow(Date::today());
++
++        $this->artisan('recurring:check');
++
++        // The command forgets the current company once it is done
++        $this->company->makeCurrent();
++
++        $invoices = Document::invoice()->where('parent_id', $template->id)->get();
++
++        $this->assertCount($this->recurring_count, $invoices);
++
++        foreach ($invoices as $invoice) {
++            $this->assertCount(1, $invoice->item_taxes);
++            $this->assertEquals(Document::INVOICE_TYPE, $invoice->item_taxes->first()->type);
++        }
++
++        // The invoice export reads the item taxes by type
++        $this->assertEquals($this->recurring_count, DocumentItemTax::invoice()->whereIn('document_id', $invoices->pluck('id'))->count());
++
++        $this->assertEquals(Document::INVOICE_RECURRING_TYPE, $template->item_taxes()->first()->type);
++    }
++
++    public function testItShouldUpdateItemTaxesOfInvoicesAlreadyCreatedFromTemplate(): void
++    {
++        Notification::fake();
++
++        $template = $this->dispatch(new CreateDocument($this->getInvoiceRequest('count')));
++
++        Date::setTestNow(Date::today());
++
++        $this->artisan('recurring:check');
++
++        // The command forgets the current company once it is done
++        $this->company->makeCurrent();
++
++        $invoices = Document::invoice()->where('parent_id', $template->id)->pluck('id');
++
++        // What the recurring check left before 3.3.2
++        DocumentItemTax::whereIn('document_id', $invoices)->update(['type' => Document::INVOICE_RECURRING_TYPE]);
++
++        (new Version332())->updateRecurringDocumentItemTaxes();
++
++        $this->assertEquals($this->recurring_count, DocumentItemTax::invoice()->whereIn('document_id', $invoices)->count());
++
++        $this->assertEquals(Document::INVOICE_RECURRING_TYPE, $template->item_taxes()->first()->type);
++    }
++
+     public function testItShouldCreateCorrectNumberOfRecurringExpensesByCount(): void
+     {
+         $this->dispatch(new CreateTransaction($this->getExpenseRequest('count')));

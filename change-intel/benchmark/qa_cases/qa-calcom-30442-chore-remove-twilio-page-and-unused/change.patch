@@ -1,0 +1,173 @@
+diff --git a/.env.example b/.env.example
+index 9358323..20ae687 100644
+--- a/.env.example
++++ b/.env.example
+@@ -94,10 +94,6 @@ NEXT_PUBLIC_POSTHOG_HOST=
+ # Dub Config
+ DUB_API_KEY=
+ NEXT_PUBLIC_DUB_PROGRAM_ID=
+-# Optional: Domain for SMS workflow shortened links
+-DUB_SMS_DOMAIN=
+-# Optional: Folder ID to organize SMS workflow shortened links in Dub
+-DUB_SMS_FOLDER_ID=
+ 
+ # Sink URL Shortener Config
+ SINK_API_URL=
+@@ -181,11 +177,6 @@ FORMBRICKS_FEEDBACK_SURVEY_ID=
+ AVATARAPI_USERNAME=
+ AVATARAPI_PASSWORD=
+ 
+-# For NEXT_PUBLIC_SENDER_ID only letters, numbers and spaces are allowed (max. 11 characters)
+-NEXT_PUBLIC_SENDER_ID=
+-TWILIO_VERIFY_SID=
+-TWILIO_OPT_OUT_ENABLED=
+-
+ # Set it to "1" if you need to run E2E tests locally.
+ NEXT_PUBLIC_IS_E2E=
+ 
+diff --git a/apps/docs/content/apps/_meta.ts b/apps/docs/content/apps/_meta.ts
+index bc65c14..d238bbb 100644
+--- a/apps/docs/content/apps/_meta.ts
++++ b/apps/docs/content/apps/_meta.ts
+@@ -6,6 +6,5 @@ export default {
+   hubspot: "HubSpot",
+   sendgrid: "Sendgrid",
+   stripe: "Stripe",
+-  twilio: "Twilio",
+   zoho: "Zoho",
+ };
+diff --git a/apps/docs/content/apps/twilio.mdx b/apps/docs/content/apps/twilio.mdx
+deleted file mode 100644
+index fc88330..0000000
+--- a/apps/docs/content/apps/twilio.mdx
++++ /dev/null
+@@ -1,57 +0,0 @@
+-# Twilio
+-
+-1. **Create a Twilio account** - Go to [Twilio](https://www.twilio.com/) and create a new account.
+-
+-2. **Get a Twilio phone number** - Click on 'Get a Twilio phone number' to obtain a phone number for your account.
+-
+-3. **Save the Account SID** - Copy the Account SID and add it to your `.env` file under the field:
+-
+-```
+-TWILIO_SID
+-```
+-
+-4. **Save the Auth Token** - Copy the Auth Token and add it to your `.env` file under the field:
+-
+-```
+-TWILIO_TOKEN
+-```
+-
+-5. **Save the Twilio phone number** - Copy your Twilio phone number and add it to your `.env` file under the field:
+-
+-```
+-TWILIO_PHONE_NUMBER
+-```
+-
+-6. **Set the Sender ID** - Add your own sender ID to the `.env` file under the field:
+-
+-```
+-NEXT_PUBLIC_SENDER_ID
+-```
+-
+-(The fallback is set to "Cal" if not specified.)
+-
+-7. **Create a Messaging Service** - Navigate to **Develop** -> **Messaging** -> **Services**, then create a new messaging service.
+-
+-8. **Name the Messaging Service** - Choose a name for the messaging service. This can be anything you like.
+-
+-9. **Add Senders to the Messaging Service** - Click 'Add Senders' and select 'Phone number' as the sender type.
+-
+-10. **Add your Twilio phone number as a sender** - Add the listed phone number to the messaging service.
+-
+-11. **Complete the Messaging Service setup** - Leave all other fields as they are, then complete the setup by clicking 'View my new Messaging Service'.
+-
+-12. **Save the Messaging Service SID** - Copy the Messaging Service SID and add it to your `.env` file under the field:
+-
+-```
+-TWILIO_MESSAGING_SID
+-```
+-
+-13. **Create a Verify Service** - Go to the Twilio dashboard, create a new Verify Service, and name it as you wish.
+-
+-14. **Save the Verify Service SID** - Copy the Verify Service SID and add it to your `.env` file under the field:
+-
+-```
+-TWILIO_VERIFY_SID
+-```
+-
+-> This app is **required** for Workflows
+diff --git a/packages/lib/constants.ts b/packages/lib/constants.ts
+index 5d638b9..4787711 100644
+--- a/packages/lib/constants.ts
++++ b/packages/lib/constants.ts
+@@ -38,7 +38,6 @@ export const WEBSITE_URL = ensureProtocol(process.env.NEXT_PUBLIC_WEBSITE_URL) |
+ export const APP_NAME = process.env.NEXT_PUBLIC_APP_NAME || "Cal.diy";
+ export const SUPPORT_MAIL_ADDRESS = process.env.NEXT_PUBLIC_SUPPORT_MAIL_ADDRESS || "help@cal.com";
+ export const COMPANY_NAME = process.env.NEXT_PUBLIC_COMPANY_NAME || "Cal.com, Inc.";
+-export const SENDER_ID = process.env.NEXT_PUBLIC_SENDER_ID || "Cal";
+ export const SENDER_NAME = process.env.NEXT_PUBLIC_SENDGRID_SENDER_NAME || "Cal.diy";
+ export const EMAIL_FROM_NAME = process.env.EMAIL_FROM_NAME || APP_NAME;
+ 
+@@ -230,9 +229,6 @@ export const URL_SCANNING_ENABLED =
+ export const IS_DUB_REFERRALS_ENABLED =
+   !!process.env.NEXT_PUBLIC_DUB_PROGRAM_ID && process.env.NEXT_PUBLIC_DUB_PROGRAM_ID !== "";
+ 
+-export const DUB_SMS_DOMAIN = process.env.DUB_SMS_DOMAIN;
+-export const DUB_SMS_FOLDER_ID = process.env.DUB_SMS_FOLDER_ID;
+-
+ export const CAL_VIDEO_MEETING_LINK_FOR_TESTING = process.env.CAL_VIDEO_MEETING_LINK_FOR_TESTING;
+ 
+ export const IS_SMS_CREDITS_ENABLED =
+diff --git a/packages/platform/libraries/vite.config.js b/packages/platform/libraries/vite.config.js
+index e28905b..1af1d9e 100644
+--- a/packages/platform/libraries/vite.config.js
++++ b/packages/platform/libraries/vite.config.js
+@@ -92,7 +92,6 @@ export default defineConfig({
+         "handlebars",
+         "@sendgrid/client",
+         "@sendgrid/mail",
+-        "twilio",
+         "@prisma/client/runtime/index-browser.js",
+         "lru-cache",
+         "next-auth/jwt",
+@@ -165,7 +164,6 @@ export default defineConfig({
+           handlebars: "handlebars",
+           "@sendgrid/client": "@sendgrid/client",
+           "@sendgrid/mail": "@sendgrid/mail",
+-          twilio: "twilio",
+           "@prisma/client/runtime/index-browser.js": "@prisma/client/runtime/index-browser.js",
+           "lru-cache": "lru-cache",
+           "next-auth/jwt": "next-auth/jwt",
+diff --git a/turbo.json b/turbo.json
+index 4c5450d..8b40d67 100644
+--- a/turbo.json
++++ b/turbo.json
+@@ -110,7 +110,6 @@
+     "IS_E2E",
+     "NEXT_PUBLIC_MINUTES_TO_BOOK",
+     "NEXT_PUBLIC_ORG_SELF_SERVE_ENABLED",
+-    "NEXT_PUBLIC_SENDER_ID",
+     "NEXT_PUBLIC_SENDGRID_SENDER_NAME",
+     "NEXT_PUBLIC_SENTRY_DSN",
+     "NEXT_PUBLIC_SENTRY_DSN_CLIENT",
+@@ -187,17 +186,6 @@
+     "TASKER_ENABLE_WEBHOOKS",
+     "TEAM_ID_VERCEL",
+     "TELEMETRY_DEBUG",
+-    "TWILIO_MESSAGING_SID",
+-    "TWILIO_OPT_OUT_ENABLED",
+-    "TWILIO_PHONE_NUMBER",
+-    "TWILIO_WHATSAPP_PHONE_NUMBER",
+-    "TWILIO_SID",
+-    "TWILIO_TOKEN",
+-    "TWILIO_VERIFY_SID",
+-    "TWILIO_WHATSAPP_REMINDER_CONTENT_SID",
+-    "TWILIO_WHATSAPP_CANCELLED_CONTENT_SID",
+-    "TWILIO_WHATSAPP_RESCHEDULED_CONTENT_SID",
+-    "TWILIO_WHATSAPP_COMPLETED_CONTENT_SID",
+     "UPSTASH_REDIS_REST_TOKEN",
+     "UPSTASH_REDIS_REST_URL",
+     "UNKEY_ROOT_KEY",

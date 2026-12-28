@@ -1,0 +1,424 @@
+From ede42c3aa7678e2c717a19ff1efa97d0736f53a1
+Subject: fix(types,wsdl): scope parsed types per parse, not process-global (#49) (#69)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 3716934..d733edb 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -10,6 +10,19 @@ Versions follow [Semantic Versioning](https://semver.org/).
+ 
+ ### Changed
+ 
++- **Parsed types are per-parse scoped, not process-global (#49).** Each
++  `parse_wsdl` / `parse_wsdl_file` call now registers the complexTypes it parses
++  into a *scoped* registry seeded with the built-in XSD types (exposed as
++  `WsdlDefinition.type_registry`), instead of the shared module-global `xsd`
++  registry. Two documents that define a same-named type no longer clobber each
++  other, lazy field references resolve against their own document, and parsing
++  is safe under concurrency. **Migration:** the global `xsd` registry still
++  resolves the 27 built-in types (`xsd.resolve("int")` etc.), but a
++  *user-defined* type is no longer discoverable there after parsing —
++  `xsd.resolve("MyParsedType")` returns None; read it from
++  `defn.complex_types` / `defn.type_registry` instead. Hand-built
++  `ComplexXsdType`s are unaffected (they default to the built-in registry).
++
+ - **complexType children now honour `elementFormDefault` (#50).** A
+   `ComplexXsdType`/`ArrayXsdType`/`ChoiceXsdType` parsed from a schema with
+   `elementFormDefault="qualified"` now emits its *local child* elements in the
+diff --git a/src/soapbar/core/types.py b/src/soapbar/core/types.py
+index d683154..8cf1595 100644
+--- a/src/soapbar/core/types.py
++++ b/src/soapbar/core/types.py
+@@ -378,11 +378,18 @@ class ComplexXsdType(XsdType):
+         fields: list[tuple[str, XsdType | str]],
+         target_namespace: str = "",
+         qualified: bool = False,
++        registry: _TypeRegistry | None = None,
+     ) -> None:
+         self.name = name
+         self.fields: list[tuple[str, XsdType | str]] = fields
+         self.target_namespace = target_namespace
+         self.qualified = qualified
++        # The registry to resolve lazy (string) field references against. Types
++        # parsed from a WSDL carry their parse's scoped registry so they resolve
++        # against sibling types from the *same* document, not a process-global
++        # one that another parse could have clobbered. Hand-built types leave
++        # this None and fall back to the built-in ``xsd`` registry.
++        self.registry = registry
+ 
+     def _child_ns(self) -> str:
+         """Namespace for this type's local child elements (empty if unqualified)."""
+@@ -390,7 +397,7 @@ class ComplexXsdType(XsdType):
+ 
+     def _resolve_field_type(self, ftype: XsdType | str) -> XsdType:
+         if isinstance(ftype, str):
+-            resolved = xsd.resolve(ftype)
++            resolved = (self.registry or xsd).resolve(ftype)
+             if resolved is None:
+                 raise ValueError(f"Cannot resolve XSD type: {ftype!r}")
+             return resolved
+@@ -626,8 +633,24 @@ class ChoiceXsdType(XsdType):
+ # ---------------------------------------------------------------------------
+ 
+ class _TypeRegistry:
+-    def __init__(self) -> None:
++    """A name → XsdType map.
++
++    The module-level :data:`xsd` registry holds only the immutable built-in
++    XSD types and is safe to share globally. Parsed user types are NOT stored
++    here; each ``parse_wsdl`` call gets its own :meth:`scoped` child registry so
++    two documents that define a same-named type cannot clobber each other and
++    parsing is safe under concurrency. A child resolves its own types first and
++    falls back to the parent (the built-ins) for everything else.
++    """
++
++    def __init__(self, parent: _TypeRegistry | None = None) -> None:
+         self._by_name: dict[str, XsdType] = {}
++        self._parent = parent
++
++    def scoped(self) -> _TypeRegistry:
++        """Return a fresh child registry that inherits this registry's types
++        (e.g. the built-ins) but keeps its own registrations isolated."""
++        return _TypeRegistry(parent=self)
+ 
+     def register(self, t: XsdType) -> None:
+         self._by_name[t.name] = t
+@@ -638,11 +661,14 @@ class _TypeRegistry:
+             # Clark notation
+             close = name.index("}")
+             local = name[close + 1:]
+-            return self._by_name.get(local)
+-        if ":" in name:
++        elif ":" in name:
+             local = name.split(":", 1)[1]
+-            return self._by_name.get(local)
+-        return self._by_name.get(name)
++        else:
++            local = name
++        found = self._by_name.get(local)
++        if found is None and self._parent is not None:
++            return self._parent.resolve(local)
++        return found
+ 
+     def python_to_xsd(self, py_type: type) -> XsdType | None:
+         # bool must be checked before int (bool is subclass of int)
+diff --git a/src/soapbar/core/wsdl/__init__.py b/src/soapbar/core/wsdl/__init__.py
+index b066d28..bafa1bc 100644
+--- a/src/soapbar/core/wsdl/__init__.py
++++ b/src/soapbar/core/wsdl/__init__.py
+@@ -110,6 +110,10 @@ class WsdlDefinition:
+     services: dict[str, WsdlService] = field(default_factory=dict)
+     schema_elements: list[Any] = field(default_factory=list)
+     complex_types: dict[str, XsdType] = field(default_factory=dict)
++    # The scoped type registry this definition's parsed types resolve against
++    # (a ``_TypeRegistry``; ``Any`` to avoid importing it here). Populated by
++    # parse_wsdl; None for hand-built definitions, which use the global built-ins.
++    type_registry: Any = None
+     # Global <xsd:element> declarations synthesized for document/literal
+     # operations so <wsdl:part element="tns:…"/> can reference them per
+     # WS-I BP 1.1 R2204. Each entry is an already-built lxml Element in
+diff --git a/src/soapbar/core/wsdl/parser.py b/src/soapbar/core/wsdl/parser.py
+index e0975b8..2f6b68b 100644
+--- a/src/soapbar/core/wsdl/parser.py
++++ b/src/soapbar/core/wsdl/parser.py
+@@ -9,7 +9,14 @@ from urllib.parse import urljoin
+ from lxml.etree import _Element
+ 
+ from soapbar.core.namespaces import NS
+-from soapbar.core.types import ArrayXsdType, ChoiceXsdType, ComplexXsdType, XsdType, xsd
++from soapbar.core.types import (
++    ArrayXsdType,
++    ChoiceXsdType,
++    ComplexXsdType,
++    XsdType,
++    _TypeRegistry,
++    xsd,
++)
+ from soapbar.core.wsdl import (
+     WsdlBinding,
+     WsdlBindingOperation,
+@@ -116,6 +123,7 @@ def _resolve_schema_imports(
+     visited: set[str],
+     strict: bool,
+     depth: int,
++    registry: _TypeRegistry,
+ ) -> dict[str, XsdType]:
+     """Walk ``<xsd:import>`` and ``<xsd:include>`` children of ``schema_elem``
+     and return the merged complex-type dictionary harvested from each
+@@ -167,7 +175,7 @@ def _resolve_schema_imports(
+         sub_nsmap: dict[str, str] = {
+             k: v for k, v in sub_root.nsmap.items() if k is not None
+         }
+-        result.update(_parse_schema_types(sub_root, sub_nsmap))
++        result.update(_parse_schema_types(sub_root, sub_nsmap, registry))
+         # Recurse for transitive imports in the sub-schema.
+         result.update(_resolve_schema_imports(
+             sub_root,
+@@ -177,6 +185,7 @@ def _resolve_schema_imports(
+             visited=visited,
+             strict=strict,
+             depth=depth + 1,
++            registry=registry,
+         ))
+     return result
+ 
+@@ -188,6 +197,7 @@ def parse_wsdl(
+     allow_remote_imports: bool = False,
+     allow_local_imports: bool = False,
+     strict: bool = True,
++    _registry: _TypeRegistry | None = None,
+ ) -> WsdlDefinition:
+     """Parse a WSDL document from *source*.
+ 
+@@ -215,12 +225,19 @@ def parse_wsdl(
+     """
+     if _visited is None:
+         _visited = set()
++    # Parsed types live in a per-parse scoped registry (seeded with the global
++    # built-ins) — never the process-global one — so concurrent parses and
++    # documents that reuse a type name cannot corrupt each other's types.
++    # Imported documents share the importer's registry.
++    if _registry is None:
++        _registry = xsd.scoped()
+     root = parse_xml_document(source)
+     nsmap: dict[str, str] = {k: v for k, v in root.nsmap.items() if k is not None}
+ 
+     defn = WsdlDefinition(
+         name=root.get("name", ""),
+         target_namespace=root.get("targetNamespace", ""),
++        type_registry=_registry,
+     )
+ 
+     for child in root:
+@@ -241,6 +258,7 @@ def parse_wsdl(
+                             allow_remote_imports=allow_remote_imports,
+                             allow_local_imports=allow_local_imports,
+                             strict=strict,
++                            _registry=_registry,
+                         )
+                         _merge_definition(defn, imported)
+                     except Exception as exc:
+@@ -261,7 +279,7 @@ def parse_wsdl(
+             xsd_visited: set[str] = set()
+             for schema in child:
+                 if local_name(schema) == "schema":
+-                    parsed = _parse_schema_types(schema, nsmap)
++                    parsed = _parse_schema_types(schema, nsmap, _registry)
+                     # Resolve xsd:import / xsd:include children recursively,
+                     # merging the harvested complex types on top of the
+                     # inline ones.
+@@ -273,10 +291,11 @@ def parse_wsdl(
+                         visited=xsd_visited,
+                         strict=strict,
+                         depth=0,
++                        registry=_registry,
+                     ))
+                     defn.complex_types.update(parsed)
+                     for t in parsed.values():
+-                        xsd.register(t)
++                        _registry.register(t)
+ 
+         elif lname == "message":
+             msg = _parse_message(child)
+@@ -473,21 +492,25 @@ def _parse_service(elem: _Element) -> WsdlService:
+ # Schema type parsing
+ # ---------------------------------------------------------------------------
+ 
+-def _resolve_xsd_type(type_ref: str, nsmap: dict[str, str]) -> XsdType | str:
++def _resolve_xsd_type(
++    type_ref: str, nsmap: dict[str, str], registry: _TypeRegistry
++) -> XsdType | str:
+     """Resolve a type reference to an XsdType or return a string for lazy resolution."""
+-    resolved = xsd.resolve(type_ref)
++    resolved = registry.resolve(type_ref)
+     if resolved is not None:
+         return resolved
+     # Try stripping prefix
+     bare = _local(type_ref)
+-    resolved = xsd.resolve(bare)
++    resolved = registry.resolve(bare)
+     if resolved is not None:
+         return resolved
+     # Return bare name for lazy resolution
+     return bare
+ 
+ 
+-def _parse_schema_types(schema_elem: _Element, nsmap: dict[str, str]) -> dict[str, XsdType]:
++def _parse_schema_types(
++    schema_elem: _Element, nsmap: dict[str, str], registry: _TypeRegistry
++) -> dict[str, XsdType]:
+     """Parse <xsd:schema> and return a dict of name → XsdType for complex types."""
+     result: dict[str, XsdType] = {}
+ 
+@@ -503,7 +526,9 @@ def _parse_schema_types(schema_elem: _Element, nsmap: dict[str, str]) -> dict[st
+         ct_name = child.get("name", "")
+         if not ct_name:
+             continue
+-        xsd_type = _parse_complex_type_element(ct_name, child, nsmap, tns, qualified)
++        xsd_type = _parse_complex_type_element(
++            ct_name, child, nsmap, tns, qualified, registry
++        )
+         if xsd_type is not None:
+             result[ct_name] = xsd_type
+ 
+@@ -514,8 +539,9 @@ def _parse_complex_type_element(
+     name: str,
+     elem: _Element,
+     nsmap: dict[str, str],
+-    target_namespace: str = "",
+-    qualified: bool = False,
++    target_namespace: str,
++    qualified: bool,
++    registry: _TypeRegistry,
+ ) -> XsdType | None:
+     """Parse a single <xsd:complexType> element."""
+     for child in elem:
+@@ -529,13 +555,13 @@ def _parse_complex_type_element(
+                 field_name = sub.get("name", "")
+                 type_ref = sub.get("type", "xsd:string")
+                 max_occurs = sub.get("maxOccurs", "1")
+-                field_type: XsdType | str = _resolve_xsd_type(type_ref, nsmap)
++                field_type: XsdType | str = _resolve_xsd_type(type_ref, nsmap, registry)
+                 if max_occurs == "unbounded" or (max_occurs.isdigit() and int(max_occurs) > 1):
+                     # Wrap in ArrayXsdType
+                     if isinstance(field_type, XsdType):
+                         base_type: XsdType = field_type
+                     else:
+-                        base_type = xsd.resolve(field_type) or xsd.resolve("string")  # type: ignore[assignment]
++                        base_type = registry.resolve(field_type) or registry.resolve("string")  # type: ignore[assignment]
+                     field_type = ArrayXsdType(
+                         name=f"{name}_{field_name}_array",
+                         element_type=base_type,
+@@ -553,6 +579,7 @@ def _parse_complex_type_element(
+                 fields=fields,
+                 target_namespace=target_namespace,
+                 qualified=qualified,
++                registry=registry,
+             )
+ 
+         if lname == "choice":
+@@ -562,10 +589,10 @@ def _parse_complex_type_element(
+                     continue
+                 opt_name = sub.get("name", "")
+                 type_ref = sub.get("type", "xsd:string")
+-                opt_type_raw = _resolve_xsd_type(type_ref, nsmap)
++                opt_type_raw = _resolve_xsd_type(type_ref, nsmap, registry)
+                 if isinstance(opt_type_raw, str):
+                     opt_type_resolved: XsdType | None = (
+-                        xsd.resolve(opt_type_raw) or xsd.resolve("string")
++                        registry.resolve(opt_type_raw) or registry.resolve("string")
+                     )
+                 else:
+                     opt_type_resolved = opt_type_raw
+@@ -600,10 +627,10 @@ def _parse_complex_type_element(
+                     if array_type_attr is not None:
+                         # Strip [] suffix if present
+                         item_type_ref = array_type_attr.rstrip("[]").rstrip("[ ]")
+-                        item_type_raw2 = _resolve_xsd_type(item_type_ref, nsmap)
++                        item_type_raw2 = _resolve_xsd_type(item_type_ref, nsmap, registry)
+                         if isinstance(item_type_raw2, str):
+                             item_type2: XsdType | None = (
+-                                xsd.resolve(item_type_raw2) or xsd.resolve("string")
++                                registry.resolve(item_type_raw2) or registry.resolve("string")
+                             )
+                         else:
+                             item_type2 = item_type_raw2
+diff --git a/tests/test_soapbar.py b/tests/test_soapbar.py
+index 1eb4075..00167cb 100644
+--- a/tests/test_soapbar.py
++++ b/tests/test_soapbar.py
+@@ -2970,6 +2970,60 @@ class TestQualifiedComplexTypeChildren:
+         assert 'elementFormDefault="unqualified"' in build_wsdl_string(u, "http://x/")
+ 
+ 
++class TestScopedTypeRegistry:
++    """#49 — parsed types live in a per-parse scoped registry, so two documents
++    that define the same type name never clobber each other and parsing is safe
++    under concurrency."""
++
++    def _person_wsdl(self, field_name: str) -> bytes:
++        return (
++            '<?xml version="1.0"?>'
++            '<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"'
++            ' xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:x">'
++            '<types><xsd:schema targetNamespace="urn:x">'
++            '<xsd:complexType name="Person"><xsd:sequence>'
++            f'<xsd:element name="{field_name}" type="xsd:string"/>'
++            '</xsd:sequence></xsd:complexType></xsd:schema></types></definitions>'
++        ).encode()
++
++    def test_same_named_types_do_not_clobber(self) -> None:
++        from soapbar.core.wsdl.parser import parse_wsdl
++        a = parse_wsdl(self._person_wsdl("emailAddress"))
++        b = parse_wsdl(self._person_wsdl("phoneNumber"))
++        # Parsing B must not have mutated A's Person (the audit's bug).
++        assert [f[0] for f in a.complex_types["Person"].fields] == ["emailAddress"]
++        assert [f[0] for f in b.complex_types["Person"].fields] == ["phoneNumber"]
++        # And each serializes with its OWN shape.
++        ea = a.complex_types["Person"].to_element("Person", {"emailAddress": "x@y"}, "")
++        assert ea.find("emailAddress") is not None and ea.find("phoneNumber") is None
++
++    def test_lazy_ref_resolves_within_same_parse(self) -> None:
++        from soapbar.core.wsdl.parser import parse_wsdl
++        wsdl = (
++            b'<?xml version="1.0"?>'
++            b'<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"'
++            b' xmlns:xsd="http://www.w3.org/2001/XMLSchema"'
++            b' xmlns:tns="urn:x" targetNamespace="urn:x">'
++            b'<types><xsd:schema targetNamespace="urn:x">'
++            b'<xsd:complexType name="Order"><xsd:sequence>'
++            b'<xsd:element name="cust" type="tns:Customer"/>'
++            b'</xsd:sequence></xsd:complexType>'
++            b'<xsd:complexType name="Customer"><xsd:sequence>'
++            b'<xsd:element name="name" type="xsd:string"/>'
++            b'</xsd:sequence></xsd:complexType>'
++            b'</xsd:schema></types></definitions>'
++        )
++        order = parse_wsdl(wsdl).complex_types["Order"]
++        # 'cust' (a lazy tns:Customer ref) resolves against this parse's own
++        # registry and round-trips.
++        out = order.to_element("Order", {"cust": {"name": "Bob"}}, "")
++        assert order.from_element(out) == {"cust": {"name": "Bob"}}
++
++    def test_builtins_remain_global(self) -> None:
++        assert xsd.resolve("int") is not None
++        assert xsd.resolve("string") is not None
++
++
+ # ---------------------------------------------------------------------------
+ # ComplexXsdType — recursive / lazy string resolution
+ # ---------------------------------------------------------------------------
+@@ -3113,12 +3167,14 @@ class TestSchemaDrivenWsdl:
+         assert all(len(c) == 0 for c in addr_children)  # no <address><address>…
+         assert ct.from_element(elem) == {"address": ["a", "b"]}
+ 
+-    def test_registered_in_xsd_registry(self) -> None:
++    def test_registered_in_scoped_registry_not_global(self) -> None:
+         defn = parse_wsdl(self._WSDL_WITH_COMPLEX)
+         assert defn.complex_types  # non-empty
+-        # All parsed types should be in xsd registry now
++        # Parsed types live in the definition's OWN scoped registry (#49) —
++        # resolvable there, but NOT leaked into the process-global registry.
+         for name in defn.complex_types:
+-            assert xsd.resolve(name) is not None
++            assert defn.type_registry.resolve(name) is not None
++            assert xsd.resolve(name) is None  # not global-polluting
+ 
+     def test_inline_array_vs_wrapper_array_distinction(self) -> None:
+         # #51 — an inline (repeated-element) array emits flat siblings, while a
+@@ -6904,12 +6960,11 @@ class TestParserCoverageRound2:
+ 
+     def test_resolve_xsd_type_strips_prefix_to_bare_name(self) -> None:
+         """_resolve_xsd_type tries bare name when full ref not resolved (lines 309-314)."""
+-        from soapbar.core.wsdl.parser import _resolve_xsd_type
+-
+         # "myns:string" — "myns:string" not registered, "string" IS registered
+-        result = _resolve_xsd_type("myns:string", {})
+-        # Should resolve "string" after stripping prefix
+         from soapbar.core.types import xsd as _xsd
++        from soapbar.core.wsdl.parser import _resolve_xsd_type
++        result = _resolve_xsd_type("myns:string", {}, _xsd)
++        # Should resolve "string" after stripping prefix
+         assert result is _xsd.resolve("string")
+ 
+     def test_wsdl_unknown_child_element_ignored(self) -> None:

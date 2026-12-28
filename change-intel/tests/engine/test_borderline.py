@@ -32,7 +32,7 @@ def settings(tmp_path, monkeypatch, on=True):
     s.semgrep = False
     s.agent.borderline_question = on
     s.agent.confirm_fix_label = False
-    monkeypatch.setattr(eng, "collect", lambda change, rules, sg: ([], []))
+    monkeypatch.setattr(eng, "collect", lambda change, rules, sg, *_: ([], []))
     return s
 
 

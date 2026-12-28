@@ -213,7 +213,11 @@ def test_dockerfile_is_pinned_slim_and_non_root():
     stages = re.findall(r"^FROM (\S+) AS (\w+)", df, re.M)
     assert stages[-1] == ("engine", "default"), "a plain docker build must give the slim engine"
     engine = df.split("AS engine")[1].split("AS full")[0]
-    assert "USER 10001" in engine and "/uv" not in engine, "engine stage: non-root, no build tools"
+    assert "USER 10001" in engine and "COPY --from=uv " not in engine, "engine stage: non-root, no build tools"
+    # Semgrep for the engine's AST rules comes from its own stage, pinned by ci/tools.lock.toml
+    assert "COPY --from=semgrep /opt/tools /opt/tools" in engine and ":/opt/tools:" in engine
+    sg = df.split("AS semgrep")[1].split("AS engine")[0]
+    assert "install_tools.py --dest /opt/tools semgrep" in sg
     assert 'ENTRYPOINT ["change-intel"]' in engine
     ignore = (CI_DIR.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "**" in ignore, "the build context is deny-by-default"

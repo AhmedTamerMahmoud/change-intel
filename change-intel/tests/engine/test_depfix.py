@@ -384,7 +384,7 @@ def test_patch_that_does_not_apply_gets_one_retry_with_gits_error(repo, tmp_path
     assert r["status"] == "verified"
     assert [x["result"] for x in r["attempts"][0]["repairs"]] == ["patch does not apply", "applied"]
     retry = prov.requests[1]["messages"]
-    assert retry[1]["role"] == "assistant" and "mian" in retry[1]["content"]
+    assert retry[1]["role"] == "assistant" and "mian" in retry[1]["text"]   # providers read `text`
     assert '<untrusted kind="git apply error">' in retry[2]["content"]
 
 

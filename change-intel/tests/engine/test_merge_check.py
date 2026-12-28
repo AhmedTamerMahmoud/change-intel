@@ -339,3 +339,118 @@ def test_new_signal_area_or_higher_risk_is_emergent_risk(tmp_path, monkeypatch):
     _scripted_assess(monkeypatch, {"a": {"risk": "low"}, "b": {"risk": "low"}, "merged": {"risk": "high"}})
     r = check_merge(repo, "a", "b")
     assert "emergent_risk" in kinds(r) and r["verdict"] == "block"
+
+
+# =========================================================================== present state (plan step 21.1)
+
+APP = '''from flask import Flask
+app = Flask(__name__)
+
+
+def login_required(f):
+    return f
+
+
+def csrf_protect(f):
+    return f
+
+
+def note_or_404(i):
+    return {"id": i}
+
+
+@app.post("/login")
+def login():
+    return "ok"
+
+
+@app.post("/notes")
+@login_required
+def create():
+    return note_or_404(1)
+
+
+@app.put("/notes/<int:i>")
+@login_required
+def update(i):
+    return note_or_404(i)
+'''
+A_APP = (APP.replace("def note_or_404(", "def owned_note_or_404(").replace("return note_or_404(", "return owned_note_or_404(")
+         .replace('@login_required\ndef create', '@login_required\n@csrf_protect\ndef create')
+         .replace('@login_required\ndef update', '@login_required\n@csrf_protect\ndef update'))
+B_ROUTE = '''
+
+@app.post("/notes/<int:i>/copy")
+@login_required
+def copy(i):
+    return note_or_404(i)
+'''
+
+
+def _after_a_merged(tmp_path: Path, how: str) -> Path:
+    """A (rename + CSRF on write routes) merged into main; B (a new route using the old name) updated from main."""
+    repo = make_repo(tmp_path, {"app.py": APP}, {"app.py": A_APP}, {"app.py": APP.replace('return "ok"\n', 'return "ok"\n' + B_ROUTE, 1)})
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-edit", "a")
+    git(repo, "checkout", "-q", "b")
+    if how == "merge":
+        r = subprocess.run(["git", "-C", str(repo), "merge", "--no-edit", "-q", "main"], capture_output=True, text=True,
+                           env={**__import__("os").environ, **ENV})
+        assert r.returncode == 0, r.stderr
+    else:
+        git(repo, "rebase", "-q", "main")
+    return repo
+
+
+@pytest.mark.parametrize("how", ["merge", "rebase"])
+def test_present_state_catches_what_the_moved_base_hides(tmp_path, how):
+    repo = _after_a_merged(tmp_path, how)
+    assert check_merge(repo, "main", "b")["verdict"] == "ok"                 # A-vs-B sees nothing any more
+    r = check_merge(repo, "main", "b", present_state=True)
+    kinds = {f["kind"]: f for f in r["findings"]}
+    assert "note_or_404" in kinds["stale_reference"]["title"]
+    assert "csrf_protect" in kinds["control_gap"]["title"] and "copy" in kinds["control_gap"]["title"]
+    assert r["verdict"] == "block"
+
+
+def test_present_state_is_quiet_on_a_correct_branch(tmp_path):
+    good = B_ROUTE.replace("@login_required\ndef copy", "@login_required\n@csrf_protect\ndef copy").replace(
+        "return note_or_404(", "return owned_note_or_404(")
+    repo = make_repo(tmp_path, {"app.py": A_APP}, {"README.md": "x\n"}, {"app.py": A_APP.replace('return "ok"\n', 'return "ok"\n' + good, 1)})
+    assert check_merge(repo, "a", "b", present_state=True)["findings"] == []
+
+
+def test_a_public_route_like_login_is_not_a_gap(tmp_path):
+    """Write routes without the shared control (login, logout) keep the plain rule from firing."""
+    new = '\n\n@app.post("/logout")\ndef logout():\n    return "bye"\n'
+    repo = make_repo(tmp_path, {"app.py": A_APP}, {"README.md": "x\n"}, {"app.py": A_APP.replace('return "ok"\n', 'return "ok"\n' + new, 1)})
+    assert check_merge(repo, "a", "b", present_state=True)["findings"] == []
+
+
+def test_undefined_names_is_conservative():
+    from change_intel.merge_check import undefined_names
+    src = ("import os\nfrom m import *\n")
+    assert undefined_names(src + "x = y\n", {3}) == []                     # star import: unknown, skipped
+    src = "import os\n\ndef f(a, *k, **kw):\n    b = [c for c in a]\n    try:\n        pass\n    except E as e:\n        g(e)\n    return len(b), os, a, k, kw, print, __name__, missing\n"
+    assert undefined_names(src, set(range(1, 12))) == [(7, "E"), (8, "g"), (9, "missing")]
+    assert undefined_names("def broken(:\n", {1}) == []
+
+
+def test_js_import_of_a_type_or_interface_is_not_stale(tmp_path):
+    """JN09 of the M3 suite: `export interface User` counts as an export."""
+    access = "export interface User { id: string }\nexport type Role = string\nexport function canEdit(u: User) { return !!u }\n"
+    repo = make_repo(tmp_path, {"src/access.ts": access, "src/x.ts": "x\n"}, {"README.md": "x\n"},
+                     {"src/x.ts": 'import { canEdit, User, type Role } from "./access";\nexport const f = (u: User) => canEdit(u)\n'})
+    assert check_merge(repo, "a", "b", present_state=True)["findings"] == []
+
+
+def test_js_import_of_a_removed_export(tmp_path):
+    repo = make_repo(tmp_path, {"src/util.js": "export function getNote(id) { return id }\n", "src/app.js": "x\n"},
+                     {"src/util.js": "export function getOwnedNote(id) { return id }\n"},
+                     {"src/app.js": "import { getNote } from './util'\nexport const copy = (i) => getNote(i)\n"})
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-edit", "a")
+    git(repo, "checkout", "-q", "b")
+    git(repo, "rebase", "-q", "main")
+    r = check_merge(repo, "main", "b", present_state=True)
+    assert any(f["kind"] == "stale_reference" and "getNote" in f["title"] for f in r["findings"])

@@ -1,0 +1,351 @@
+diff --git a/core/app/models/spree/in_memory_order_updater.rb b/core/app/models/spree/in_memory_order_updater.rb
+index 4a422c3..0e9e719 100644
+--- a/core/app/models/spree/in_memory_order_updater.rb
++++ b/core/app/models/spree/in_memory_order_updater.rb
+@@ -6,7 +6,9 @@ module Spree
+   class InMemoryOrderUpdater
+     attr_reader :order
+ 
+-    # logs a warning when a manipulative query is made when the persist flag is set to false
++    # when true, +recalculate+ logs a warning for manipulative queries (INSERT,
++    # UPDATE or DELETE) made before the order is saved. When persisting, queries
++    # made while updating the totals are exempt.
+     class_attribute :log_manipulative_queries
+     self.log_manipulative_queries = true
+ 
+@@ -20,9 +22,10 @@ module Spree
+     # It is meant to be called from various observers so that the Order is aware of changes
+     # that affect totals and other values stored in the Order.
+     #
+-    # This method should never do anything to the Order that results in a save call on the
+-    # object with callbacks (otherwise you will end up in an infinite recursion as the
+-    # associations try to save and then in turn try to call +update!+ again.)
++    # The recalculation runs in a transaction. Unless +persist+ is false, it
++    # ends by saving the Order, and after that the +order_recalculated+ event is
++    # published. Do not call this method from Order save callbacks or
++    # +order_recalculated+ subscribers, as that would recurse.
+     def recalculate(persist: true)
+       monitor =
+         if log_manipulative_queries
+@@ -61,15 +64,15 @@ module Spree
+     alias_method :update, :recalculate
+     deprecate update: :recalculate, deprecator: Spree.deprecator
+ 
+-    # Recalculates the state on all of them shipments, then recalculates the
+-    # +shipment_state+ attribute according to the following logic:
++    # Recalculates the state on all of the shipments, then recalculates the
++    # +shipment_state+ attribute according to the following logic,
++    # using the first rule that matches:
+     #
+-    # shipped   when all Shipments are in the "shipped" state
+-    # partial   when at least one Shipment has a state of "shipped" and there is another Shipment with a state other than "shipped"
+-    #           or there are InventoryUnits associated with the order that have a state of "sold" but are not associated with a Shipment.
+-    # ready     when all Shipments are in the "ready" state
+-    # backorder when there is backordered inventory associated with an order
+-    # pending   when all Shipments are in the "pending" state
++    # backorder when any Shipment has a backordered InventoryUnit
++    # partial   when the Shipments are not all in the same state, which most likely means the Order is partially shipped
++    #
++    # Otherwise it is the state that all Shipments share (e.g. "pending", "ready"
++    # or "shipped"), or nil when there are no Shipments.
+     #
+     # The +shipment_state+ value helps with reporting, etc. since it provides a quick and easy way to locate Orders needing attention.
+     def recalculate_shipment_state
+@@ -81,13 +84,14 @@ module Spree
+     alias_method :update_shipment_state, :recalculate_shipment_state
+     deprecate update_shipment_state: :recalculate_shipment_state, deprecator: Spree.deprecator
+ 
+-    # Recalculates the +payment_state+ attribute according to the following logic:
++    # Recalculates the +payment_state+ attribute according to the following logic,
++    # using the first rule that matches:
+     #
+-    # paid          when +payment_total+ is equal to +total+
+-    # balance_due   when +payment_total+ is less than +total+
+-    # credit_owed   when +payment_total+ is greater than +total+
+-    # failed        when most recent payment is in the failed state
++    # failed        when there are payments, all of them failed, invalid or void, and +outstanding_balance+ is not 0
+     # void          when the order has been canceled and the payment total is 0
++    # balance_due   when +outstanding_balance+ is greater than 0
++    # credit_owed   when +outstanding_balance+ is less than 0
++    # paid          when +outstanding_balance+ is 0
+     #
+     # The +payment_state+ value helps with reporting, etc. since it provides a quick and easy way to locate Orders needing attention.
+     def recalculate_payment_state
+@@ -121,7 +125,7 @@ module Spree
+         # get all the shipment states for this order
+         shipment_states = shipments.states
+         if shipment_states.size > 1
+-          # multiple shiment states means it's most likely partially shipped
++          # multiple shipment states means it's most likely partially shipped
+           "partial"
+         else
+           # will return nil if no shipments are found
+@@ -130,10 +134,10 @@ module Spree
+       end
+     end
+ 
+-    # This will update and select the best promotion adjustment, update tax
+-    # adjustments, update cancellation adjustments, and then update the total
+-    # fields (promo_total, included_tax_total, additional_tax_total, and
+-    # adjustment_total) on the item.
++    # This will run the promotion adjuster, then the tax adjuster, and then
++    # update the total fields (included_tax_total, additional_tax_total, and
++    # adjustment_total) on every line item and shipment. Promotion systems may
++    # change how those totals are computed, as solidus_legacy_promotions does.
+     # @return [void]
+     def update_adjustments(persist:)
+       # Promotion adjustments must be applied first, then tax adjustments.
+@@ -148,11 +152,15 @@ module Spree
+ 
+     # Updates the following Order total values:
+     #
+-    # +payment_total+      The total value of all finalized Payments (NOTE: non-finalized Payments are excluded)
++    # +payment_total+      The total value of all completed Payments, minus their Refunds
+     # +item_total+         The total value of all LineItems
+-    # +adjustment_total+   The total value of all adjustments (promotions, credits, etc.)
+-    # +promo_total+        The total value of all promotion adjustments
+-    # +total+              The so-called "order total."  This is equivalent to +item_total+ plus +adjustment_total+.
++    # +shipment_total+     The total cost of all Shipments
++    # +adjustment_total+   By default, the +adjustment_total+ of all LineItems and Shipments, plus the Order's own adjustments
++    # +total+              The so-called "order total."  This is equivalent to +item_total+ plus +shipment_total+ plus +adjustment_total+.
++    #
++    # The tax totals (+included_tax_total+ and +additional_tax_total+) are updated
++    # too. +promo_total+ is not computed by the updater itself, but by the
++    # promotion adjuster that this method runs.
+     def update_totals(persist:)
+       recalculate_payment_total
+       recalculate_item_total
+diff --git a/core/app/models/spree/order_merger.rb b/core/app/models/spree/order_merger.rb
+index 23829e1..2295f26 100644
+--- a/core/app/models/spree/order_merger.rb
++++ b/core/app/models/spree/order_merger.rb
+@@ -10,7 +10,7 @@ module Spree
+   class OrderMerger
+     # @!attribute order
+     #   @api public
+-    #   @return [Spree::Order] The order which items wll be merged into.
++    #   @return [Spree::Order] The order which items will be merged into.
+     attr_accessor :order
+ 
+     # Create the OrderMerger
+@@ -24,12 +24,13 @@ module Spree
+ 
+     # Merge a second order in to the order the OrderMerger was initialized with
+     #
+-    # The line items from `other_order` will be merged in to the `order` for
+-    # this OrderMerger object. If the line items are for the same variant, it
+-    # will add the quantity of the incoming line item to the existing line item.
+-    # Otherwise, it will assign the line item to the new order.
++    # If both orders have the same currency, the line items from `other_order`
++    # will be merged in to the `order` for this OrderMerger object. If the line
++    # items are for the same variant, it will add the quantity of the incoming
++    # line item to the existing line item. Otherwise, it will build a new line
++    # item on the `order` from the attributes of the incoming line item.
+     #
+-    # After the orders have been merged the `other_order` will be destroyed.
++    # After that, if the `order` is valid, the `other_order` will be destroyed.
+     #
+     # @example
+     #   initial_order = Spree::Order.find(1)
+@@ -42,7 +43,7 @@ module Spree
+     # @api public
+     # @param [Spree::Order] other_order An order which will be merged in to the
+     # order the OrderMerger was initialized with.
+-    # @param [Spree::User] user Associate the order the user specified. If not
++    # @param [Spree::User] user Associate the order with the user specified. If not
+     # specified, the order user association will not be changed.
+     # @return [void]
+     def merge!(other_order, user = nil)
+@@ -57,7 +58,7 @@ module Spree
+       if order.valid?
+         persist_merge
+ 
+-        # So that the destroy doesn't take out line items which may have been re-assigned
++        # So that the destroy uses the line items as they are in the database
+         other_order.line_items.reload
+         other_order.destroy
+       end
+@@ -65,7 +66,7 @@ module Spree
+ 
+     private
+ 
+-    # Retreive a matching line item from the existing order
++    # Retrieve a matching line item from the existing order
+     #
+     # It will compare line items based on variants, and all line item
+     # comparison hooks on the order.
+@@ -97,15 +98,15 @@ module Spree
+ 
+     # Merge the `other_order_line_item` into `current_line_item`
+     #
+-    # If `current_line_item` is nil, the `other_order_line_item` will be
+-    # re-assigned to the `order`.
++    # If `current_line_item` is nil, a new line item will be built on the
++    # `order` from the attributes of the `other_order_line_item`.
+     #
+     # If the merged line item can not be saved, an error will be added to
+     # `order`.
+     #
+     # @api private
+     # @param [Spree::LineItem] current_line_item The line item to be merged
+-    # into. If nil, the `other_order_line_item` will be re-assigned.
++    # into. If nil, a copy of the `other_order_line_item` will be added.
+     # @param [Spree::LineItem] other_order_line_item The line item to merge in.
+     # @return [void]
+     def handle_merge(current_line_item, other_order_line_item)
+diff --git a/core/app/models/spree/order_updater.rb b/core/app/models/spree/order_updater.rb
+index 05b4a28..b1548a9 100644
+--- a/core/app/models/spree/order_updater.rb
++++ b/core/app/models/spree/order_updater.rb
+@@ -13,9 +13,10 @@ module Spree
+     # It is meant to be called from various observers so that the Order is aware of changes
+     # that affect totals and other values stored in the Order.
+     #
+-    # This method should never do anything to the Order that results in a save call on the
+-    # object with callbacks (otherwise you will end up in an infinite recursion as the
+-    # associations try to save and then in turn try to call +update!+ again.)
++    # The recalculation runs in a transaction that ends by saving the Order.
++    # After that, the +order_recalculated+ event is published. Do not call this
++    # method from Order save callbacks or +order_recalculated+ subscribers, as
++    # that would recurse.
+     def recalculate
+       order.transaction do
+         recalculate_line_item_prices
+@@ -34,14 +35,14 @@ module Spree
+     alias_method :update, :recalculate
+     deprecate update: :recalculate, deprecator: Spree.deprecator
+ 
+-    # Updates the +shipment_state+ attribute according to the following logic:
++    # Updates the +shipment_state+ attribute according to the following logic,
++    # using the first rule that matches:
+     #
+-    # shipped   when all Shipments are in the "shipped" state
+-    # partial   when at least one Shipment has a state of "shipped" and there is another Shipment with a state other than "shipped"
+-    #           or there are InventoryUnits associated with the order that have a state of "sold" but are not associated with a Shipment.
+-    # ready     when all Shipments are in the "ready" state
+-    # backorder when there is backordered inventory associated with an order
+-    # pending   when all Shipments are in the "pending" state
++    # backorder when any Shipment has a backordered InventoryUnit
++    # partial   when the Shipments are not all in the same state, which most likely means the Order is partially shipped
++    #
++    # Otherwise it is the state that all Shipments share (e.g. "pending", "ready"
++    # or "shipped"), or nil when there are no Shipments.
+     #
+     # The +shipment_state+ value helps with reporting, etc. since it provides a quick and easy way to locate Orders needing attention.
+     def recalculate_shipment_state
+@@ -54,13 +55,14 @@ module Spree
+     alias_method :update_shipment_state, :recalculate_shipment_state
+     deprecate update_shipment_state: :recalculate_shipment_state, deprecator: Spree.deprecator
+ 
+-    # Recalculates the +payment_state+ attribute according to the following logic:
++    # Recalculates the +payment_state+ attribute according to the following logic,
++    # using the first rule that matches:
+     #
+-    # paid          when +payment_total+ is equal to +total+
+-    # balance_due   when +payment_total+ is less than +total+
+-    # credit_owed   when +payment_total+ is greater than +total+
+-    # failed        when most recent payment is in the failed state
++    # failed        when there are payments, all of them failed, invalid or void, and +outstanding_balance+ is not 0
+     # void          when the order has been canceled and the payment total is 0
++    # balance_due   when +outstanding_balance+ is greater than 0
++    # credit_owed   when +outstanding_balance+ is less than 0
++    # paid          when +outstanding_balance+ is 0
+     #
+     # The +payment_state+ value helps with reporting, etc. since it provides a quick and easy way to locate Orders needing attention.
+     def recalculate_payment_state
+@@ -97,7 +99,7 @@ module Spree
+         # get all the shipment states for this order
+         shipment_states = shipments.states
+         if shipment_states.size > 1
+-          # multiple shiment states means it's most likely partially shipped
++          # multiple shipment states means it's most likely partially shipped
+           "partial"
+         else
+           # will return nil if no shipments are found
+@@ -106,10 +108,10 @@ module Spree
+       end
+     end
+ 
+-    # This will update and select the best promotion adjustment, update tax
+-    # adjustments, update cancellation adjustments, and then update the total
+-    # fields (promo_total, included_tax_total, additional_tax_total, and
+-    # adjustment_total) on the item.
++    # This will run the promotion adjuster, then the tax adjuster, and then
++    # update the total fields (included_tax_total, additional_tax_total, and
++    # adjustment_total) on every line item and shipment. Promotion systems may
++    # change how those totals are computed, as solidus_legacy_promotions does.
+     # @return [void]
+     def update_adjustments
+       # Promotion adjustments must be applied first, then tax adjustments.
+@@ -126,11 +128,15 @@ module Spree
+ 
+     # Updates the following Order total values:
+     #
+-    # +payment_total+      The total value of all finalized Payments (NOTE: non-finalized Payments are excluded)
++    # +payment_total+      The total value of all completed Payments, minus their Refunds
+     # +item_total+         The total value of all LineItems
+-    # +adjustment_total+   The total value of all adjustments (promotions, credits, etc.)
+-    # +promo_total+        The total value of all promotion adjustments
+-    # +total+              The so-called "order total."  This is equivalent to +item_total+ plus +adjustment_total+.
++    # +shipment_total+     The total cost of all Shipments
++    # +adjustment_total+   By default, the +adjustment_total+ of all LineItems and Shipments, plus the Order's own adjustments
++    # +total+              The so-called "order total."  This is equivalent to +item_total+ plus +shipment_total+ plus +adjustment_total+.
++    #
++    # The tax totals (+included_tax_total+ and +additional_tax_total+) are updated
++    # too. +promo_total+ is not computed by the updater itself, but by the
++    # promotion adjuster that this method runs.
+     def update_totals
+       recalculate_payment_total
+       recalculate_item_total
+diff --git a/core/app/models/spree/payment/processing.rb b/core/app/models/spree/payment/processing.rb
+index d8c50f0..3a355e6 100644
+--- a/core/app/models/spree/payment/processing.rb
++++ b/core/app/models/spree/payment/processing.rb
+@@ -68,8 +68,8 @@ module Spree
+       end
+ 
+       # Takes the amount in cents to capture.
+-      # Can be used to capture partial amounts of a payment, and will create
+-      # a new pending payment record for the remaining amount to capture later.
++      # Can be used to capture partial amounts of a payment. The amount of this
++      # payment is then set to the sum of its capture events.
+       def capture!(capture_amount = nil)
+         return true if completed?
+         return false unless amount.positive?
+@@ -185,8 +185,8 @@ module Spree
+         true
+       end
+ 
+-      # @returns true if the response is successful
+-      # @returns false (and calls #failure) if the response is not successful
++      # @return [true] if the response is successful
++      # @raise [Spree::Core::GatewayError] (after calling #failure) if the response is not successful
+       def handle_response(response)
+         record_response(response)
+ 
+diff --git a/core/app/models/spree/shipment.rb b/core/app/models/spree/shipment.rb
+index 2196453..46455a8 100644
+--- a/core/app/models/spree/shipment.rb
++++ b/core/app/models/spree/shipment.rb
+@@ -219,12 +219,17 @@ module Spree
+       end
+     end
+ 
+-    # Assigns the appropriate +state+ according to the following logic:
++    # Assigns the appropriate +state+ according to the following logic, using
++    # the first rule that matches:
+     #
+-    # canceled   if order is canceled
+-    # pending    unless order is complete and +order.payment_state+ is +paid+
+     # shipped    if already shipped (ie. does not change the state)
+-    # ready      all other cases
++    # pending    if there are no inventory units
++    # canceled   if order is canceled or all inventory units are canceled
++    # pending    unless +order.can_ship?+
++    # ready      if every inventory unit is shipped, canceled or +allow_ship?+, and
++    #            the order is paid or payment is not required to ship
++    #            (+Spree::Config.require_payment_to_ship+)
++    # pending    all other cases
+     def recalculate_state
+       self.state =
+         if shipped?
