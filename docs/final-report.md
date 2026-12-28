@@ -27,7 +27,7 @@ scans run on a pull request and judges their results; the client keeps its tools
 Replayed on our practice set it chose **99.2% of the needed tests that the sample client's jobs can stand in for** (our own
 catalogue: 98.0%); one needed test, the two-user access test, has no client job to map to. On 150 real pull requests it would
 have skipped **384 of 450 optional job runs**. The team switched selection on (plan step 14.4, 13 Dec; release v0.3.1), so
-from v0.3.1 these savings are real for GitHub clients; GitLab still runs every job (section 3.5).
+from v0.3.1 these savings are real for GitHub clients; on GitLab the choice works from the release after v0.3.4 (section 3.5).
 
 At management's request the agent also says whether a change needs a **human QA tester**, and where to start (steps
 19-20, advice only). On 42 unseen ordinary pull requests, the right file was among its first three hotspots in
@@ -251,10 +251,10 @@ where hotspots point; the dev reference above includes them.
 - **Required reviewers** need a public repository or GitHub Enterprise, and a PR's author cannot approve it. The client
   demo has one account, so the approval step itself is not shown live yet.
 - Labels of the newest cases and several steps were done by one person's session and still need a second reviewer.
-- **Client design:** job selection is enforced from v0.3.1 on GitHub; GitLab stays advisory (every job runs). The
+- **Client design:** job selection is enforced from v0.3.1 on GitHub and, from the release after v0.3.4, on GitLab. The
   two-user access test, which is needed in about one change in five on the practice set, has no off-the-shelf client tool
   to stand in for it.
-- **GitHub first** for the client design: the GitLab adapter is built and tested against a simulated GitLab API, not yet on
+- **GitHub first** for the client design: the GitLab adapter ran on a self-hosted GitLab 19.7 (28 Dec, rules only), not yet on
   GitLab.com; Azure DevOps and Jenkins are not built.
 - **The nightly dependency fixes still install and test the project inside our container** (Python and Node only).
   Plan step 15, proposed, moves that into the client's own CI.

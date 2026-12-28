@@ -1,4 +1,4 @@
-# Live demo runbook: unseen pull requests on the client demo (31 Dec 2026)
+# Live demo runbook: unseen pull requests on the client demo (final presentation, 3-7 January 2027)
 
 `Plan step: none (demo)`. Nothing in the engine, rules, prompts, catalogue or labels changes for the demo, and nothing is
 tuned on what it shows (accuracy plan, rule 3). This replaces `docs/management-demo.md` (24 Nov) for the final: that guide
