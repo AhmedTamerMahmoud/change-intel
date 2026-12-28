@@ -83,13 +83,13 @@ pull request
 the jobs its rule chooses for the change in `run`; the others are skipped by their condition, and the gate checks every
 chosen job. Any problem runs every job; a job with no categories, triggers or profile always runs. For a trust period,
 `selection = "advisory"` in the catalogue keeps every job running. On GitLab the
-chosen jobs run as a child pipeline (`ci/gitlab/client-pipeline-example.yml`, needs the release after v0.3.4).
+chosen jobs run as a child pipeline (`ci/gitlab/client-pipeline-example.yml`, needs v0.3.5 or later).
 
 ### 2.1 Steps
 
 1. **Pick and check the image.** Pin a release digest from [engine-image.md, "Releases"](engine-image.md#releases), never
-   `main`. Current: **v0.3.4**,
-   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0132615e24f12bfdf1d0304048605757dfd4a5206e936dd771990cdbf5dc5abb`.
+   `main`. Current: **v0.3.5**,
+   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:88b8af4ffbcaf1155f18d2f63ceb38b4d42aa5928fc6e239017968d79d264a80`.
    Check its signature first:
 
    ```bash

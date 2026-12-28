@@ -110,6 +110,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v0.3.5 | 28 Dec 2026 | f5a0e42 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:88b8af4ffbcaf1155f18d2f63ceb38b4d42aa5928fc6e239017968d79d264a80` |
 | v0.3.4 | 27 Dec 2026 | b56c88a | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0132615e24f12bfdf1d0304048605757dfd4a5206e936dd771990cdbf5dc5abb` |
 | v0.3.3 | 14 Dec 2026 | c47801b | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88` |
 | v0.3.2 | 14 Dec 2026 | ec72c58 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d5d7d8ab047e55de5170535c083efb1e5ff41a3d828f24dfd840d4bbe35ffbf3` |
@@ -215,12 +216,12 @@ it only then, and gives the reason; the PR comment shows it next to what the job
 other job is chosen as before. **A GitHub pipeline copied before v0.3.4 needs the new step "What each job could find in this
 change" and `shadow.json` in the fingerprint step** (copy both from the example); without them Bandit is chosen as before.
 GitLab: not wired. Also, the model's claim is withdrawn when code proves that a Python change alters only the form of a
-refusal (22.3). The GitHub, nightly and GitLab examples pin it.
+refusal (22.3). The examples pinned it until v0.3.5.
 
-After v0.3.4 (next release): **job choice on GitLab** (plan step 14.4). Copy the new `ci/gitlab/client-pipeline-example.yml` and move
-the security jobs to `.gitlab/security-jobs.yml`; it needs that release's image. Also for GitLab: the dependency check
+v0.3.5: **job choice on GitLab** (plan step 14.4). Copy the new `ci/gitlab/client-pipeline-example.yml` and move
+the security jobs to `.gitlab/security-jobs.yml`; it needs this image. Also for GitLab: the dependency check
 completes (it got `HEAD` instead of a commit id and always asked for review), and an approval given before the last push
-no longer counts.
+no longer counts. GitHub pipelines need no change. The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 

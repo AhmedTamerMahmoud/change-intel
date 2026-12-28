@@ -194,7 +194,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times (exploratory runs may use 1 pass, marked `1 pass, exploratory`, never for a decision). Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 22 Dec 2026)
+## 6. Status (history, newest at the end; last entry 28 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -1024,8 +1024,12 @@ Nightly clean. Details in the plan's progress log. The simulation's s8 patch was
 **Job choice on GitLab, run on a real GitLab (28 Dec, plan step 14.4, rules only, $0):** the chosen jobs run as a child pipeline
 (`gitlab_client.py child`, `ci/gitlab/security-jobs-example.yml`). On a self-hosted GitLab CE 19.7: Bandit ran only for the YAML
 import; the gate gave the expected result on 6 merge requests; a second person's approval works. Two bugs found there and
-fixed: the dependency check never completed, and an approval stayed valid after a new commit. Needs the release after v0.3.4.
+fixed: the dependency check never completed, and an approval stayed valid after a new commit. Needs v0.3.5.
 Not tried: GitLab.com, the models on GitLab.
+
+**Release v0.3.5 (28 Dec, `Plan step: none (packaging)`, PRs #158, #159):** `main` f5a0e42,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:88b8af4ffbcaf1155f18d2f63ceb38b4d42aa5928fc6e239017968d79d264a80`, signed; pinned in the examples, docs and demo README. Job choice
+on GitLab. GitHub behaviour is unchanged, so the client demo stays on v0.3.4 (runbook, "Freeze").
 
 ## 7. Milestones
 
@@ -1037,10 +1041,10 @@ Not tried: GitLab.com, the models on GitLab.
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
 | 3-7 Jan 2027 (was 31 Dec) | Final submission and presentation (organizer's new dates; slot shared separately; weekly meeting 4 on 31 Dec): live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request), report corrected 12 Dec (numbers without case names, all four hidden sets): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
 
-## 8. Next steps (27 Dec 2026)
+## 8. Next steps (28 Dec 2026)
 
-**Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 and 22 are done; release **v0.3.4** is pinned everywhere and the
-client demo runs it (section 6). Security dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%,
+**Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 and 22 are done; release **v0.3.5** is pinned in the examples
+and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%,
 category F1 0.800, risk within one 95.7%, test recall 95.0%, guard 100%. Manual QA (rules + model): on `qa_holdout2` file hit@3
 92-96%, macro F1 0.57-0.63, `required` recall 28.6% (advice; treat `required` as weak). No sealed set of any kind is left.
 OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
