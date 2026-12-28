@@ -1,0 +1,40 @@
+# Example: .gitlab/security-jobs.yml, the client's own security jobs for ci/gitlab/client-pipeline-example.yml.
+# They run as a child pipeline; change-intel turns off the ones it did not choose for this merge request. The jobs, tools,
+# images and licences stay the client's own.
+
+stages: [test]
+
+# The job names must match the catalogue's `job` fields.
+
+gitleaks:
+  stage: test
+  image:
+    name: zricethezav/gitleaks:v8.30.1
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: "0"
+  allow_failure: true
+  script:
+    - gitleaks dir . --report-format sarif --report-path gitleaks.sarif --exit-code 1
+  artifacts:
+    when: always
+    paths: [gitleaks.sarif]
+
+bandit:
+  stage: test
+  image: python:3.12-slim
+  allow_failure: true
+  script:
+    - pip install -q "bandit[sarif]==1.9.4"
+    - bandit -r . -x ./tests -f sarif -o bandit.sarif
+  artifacts:
+    when: always
+    paths: [bandit.sarif]
+
+unit-tests: # format "exit" in the catalogue: only the job's result counts
+  stage: test
+  image: python:3.12-slim
+  allow_failure: true
+  script:
+    - pip install -q -r requirements.txt pytest
+    - python -m pytest -q

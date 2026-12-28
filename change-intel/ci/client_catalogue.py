@@ -40,7 +40,7 @@ scan of the default branch. JUnit and exit jobs always count everything.
 Selection over these jobs is accuracy-plan step 14, enforced since 14.4 (team decision, 13 Dec 2026; release v0.3.1):
 ci/decide.py runs the baseline and the jobs its rule chooses from `categories`, `min_risk`, `triggers` and the
 profile. An optional job with none of these can never be chosen, so it always runs. `selection = "advisory"` keeps
-every job running (the choice is only reported); the GitLab adapter is always advisory (no child pipeline yet).
+every job running (the choice is only reported); on GitLab the chosen jobs run as a child pipeline.
 """
 
 from __future__ import annotations

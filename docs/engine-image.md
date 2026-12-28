@@ -217,6 +217,11 @@ change" and `shadow.json` in the fingerprint step** (copy both from the example)
 GitLab: not wired. Also, the model's claim is withdrawn when code proves that a Python change alters only the form of a
 refusal (22.3). The GitHub, nightly and GitLab examples pin it.
 
+After v0.3.4 (next release): **job choice on GitLab** (plan step 14.4). Copy the new `ci/gitlab/client-pipeline-example.yml` and move
+the security jobs to `.gitlab/security-jobs.yml`; it needs that release's image. Also for GitLab: the dependency check
+completes (it got `HEAD` instead of a commit id and always asked for review), and an approval given before the last push
+no longer counts.
+
 ## Use it elsewhere
 
 ```bash

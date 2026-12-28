@@ -120,8 +120,8 @@ def selectable(cat: ClientCatalogue, sif: dict[str, set[str]]) -> set[str]:
 def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: list[str],
            mode: str | None = None, answers: dict[str, dict] | None = None) -> Decision:
     """The jobs to run (plan step 14): enforce mode (the catalogue's default) runs the baseline and the chosen jobs,
-    advisory mode every job. Every job runs on any problem. `mode` overrides the catalogue (the GitLab adapter passes
-    "advisory"). Review is required when the assessment asks for it, when its risk is at or above the client's
+    advisory mode every job. Every job runs on any problem. `mode` overrides the catalogue (a pipeline that runs every
+    job passes "advisory"). Review is required when the assessment asks for it, when its risk is at or above the client's
     review_risk, or when anything is wrong (fail safe). `answers`: ci/shadow.py's, from a file the caller trusts."""
     mode = mode if mode in MODES else (cat.selection if cat.selection in MODES else "advisory")
     problems = [f"catalogue: {e}" for e in cat.errors] + [f"assessment: {p}" for p in assessment_problems]
@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--summary")
     ap.add_argument("--github-output")
     ap.add_argument("--advisory", action="store_true",
-                    help="every job runs whatever settings.selection says (a pipeline that cannot skip jobs: GitLab)")
+                    help="every job runs whatever settings.selection says (a pipeline that cannot skip jobs)")
     args = ap.parse_args(argv)
 
     cat = load(args.catalogue)

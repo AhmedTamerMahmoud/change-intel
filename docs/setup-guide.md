@@ -82,7 +82,8 @@ pull request
 **Job selection is on** (accuracy-plan step 14.4, team decision 13 Dec 2026, from v0.3.1): `decide` puts the baseline and
 the jobs its rule chooses for the change in `run`; the others are skipped by their condition, and the gate checks every
 chosen job. Any problem runs every job; a job with no categories, triggers or profile always runs. For a trust period,
-`selection = "advisory"` in the catalogue keeps every job running. GitLab stays advisory (no child pipeline yet).
+`selection = "advisory"` in the catalogue keeps every job running. On GitLab the
+chosen jobs run as a child pipeline (`ci/gitlab/client-pipeline-example.yml`, needs the release after v0.3.4).
 
 ### 2.1 Steps
 

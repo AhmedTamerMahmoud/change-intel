@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 14 Dec 2026.
+Last updated: 28 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -1021,6 +1021,12 @@ each: #17 (logout keeps the session alive) high, review required, **Bandit not c
 critical, Bandit chosen and fails; #14 (the `/apis/` edit) low, no Bandit, the app's own test fails; #15 (`SameSite=Strict`) medium, gate passes.
 Nightly clean. Details in the plan's progress log. The simulation's s8 patch was redone for the new catalogue. Close #5 and #14-#17, never merge.
 
+**Job choice on GitLab, run on a real GitLab (28 Dec, plan step 14.4, rules only, $0):** the chosen jobs run as a child pipeline
+(`gitlab_client.py child`, `ci/gitlab/security-jobs-example.yml`). On a self-hosted GitLab CE 19.7: Bandit ran only for the YAML
+import; the gate gave the expected result on 6 merge requests; a second person's approval works. Two bugs found there and
+fixed: the dependency check never completed, and an approval stayed valid after a new commit. Needs the release after v0.3.4.
+Not tried: GitLab.com, the models on GitLab.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -1029,7 +1035,7 @@ Nightly clean. Details in the plan's progress log. The simulation's s8 patch was
 | 19 Nov | M1: change analysis, benchmark v1, first score | Done, exceeded |
 | 3 Dec | M2: model assessment with evidence, risk-to-tests policy, CI on a demo repo, holdout fixed | Built and run on the demo repo (19 Nov, rules only + one GLM pass); model holdout scored 16 / 18 Nov |
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
-| 31 Dec | Final: live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request), report corrected 12 Dec (numbers without case names, all four hidden sets): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
+| 3-7 Jan 2027 (was 31 Dec) | Final submission and presentation (organizer's new dates; slot shared separately; weekly meeting 4 on 31 Dec): live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request), report corrected 12 Dec (numbers without case names, all four hidden sets): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
 
 ## 8. Next steps (27 Dec 2026)
 
@@ -1040,7 +1046,7 @@ category F1 0.800, risk within one 95.7%, test recall 95.0%, guard 100%. Manual 
 OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
 use `gh pr merge --auto`; merge only after reading every check green.
 
-1. **Live demo on unseen pull requests (31 Dec), the last open milestone.** The client demo
+1. **Live demo on unseen pull requests (final presentation, 3-7 Jan 2027), the last open milestone.** The client demo
    (`abdelrahman-eladwy/change-intel-client-demo`) is on v0.3.4. Before the demo: add a **second GitHub account** as a reviewer
    of the `security-review` environment, then turn on `enforce_admins` (plan step 21.4 tests exactly this: approval, a new
    commit after approval, the nightly); close #5 and the trial PRs #14-#17, never merge them.
@@ -1051,7 +1057,7 @@ use `gh pr merge --auto`; merge only after reading every check green.
    manual QA model's extra `consider` alerts on harmless changes (any level on `none` 29-41% on `qa_holdout2`) are acceptable.
 3. **Known limits to say out loud:** manual QA's `required` is weak (rules find 2 of 7 on unseen data; the model may not add
    it); the merge check's present-state rules cover Python (names, write-route controls) and JS / TS imports only; the GitLab
-   adapter has never run on GitLab.com; the dependency check needs the network (or the offline pack).
+   adapter ran on a self-hosted GitLab only, never on GitLab.com; the dependency check needs the network (or the offline pack).
 4. **Team reviews** of work one session did for its owner: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1, the image changes of 12-13
    Dec, 14.4 enforcement, step 21), Ahmed Ibrahim (5.2, the holdout `not_needed_tests` labels, the 13.2 and holdout3 / holdout4
    labels, the 14.1 tool profiles, 17.1 / 17.5 labels, the QA labels of `qa_dev`, `qa_holdout`, `qa_holdout2`).
