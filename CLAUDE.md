@@ -1038,6 +1038,13 @@ old "test-selection recall" is now **"policy test recall"** (it follows from the
 Saved runs rescored: dev pair opens a hole **95.2%** of 273 runs (95% 92.0-97.2), fixes a hole 92.9% of 255; `holdout5` 21 of
 21 and 82 of 84; review on dev cases labelled `high` or more 77.4% of runs, and **5 of 84 cases get review in some runs
 only** (23.3). Not started: 23.2, 23.3, 23.5. Details: the plan's progress log.
+**Plan step 23.3, a required review is not lost by running again (29 Dec, built and tested locally, $0; method differs from
+the step's text, for the team to accept; Ahmed Tamer to review, since Abdelrahman asked for it):** per pull request and review only. A marker job
+(`review-marker`) records that a run required review; `ci/earlier_review.py` (a new step in `decide`, `actions: read`) finds it in
+the pull request's earlier runs and attempts, and `decide`, the gate and the comment then require review again. Adds only; no answer
+from GitHub requires review; fingerprinted like the rest of the hand-over. 20 new tests. Replay: the 5 flip cases keep their review;
+review on dev cases labelled `high` or more 77.4% of single runs -> 81.0% within three. **Needs a release after v0.3.5; not yet run on
+GitHub;** the client demo (v0.3.4) is not affected. Details: the plan's progress log and `ci/README.md`.
 
 ## 7. Milestones
 

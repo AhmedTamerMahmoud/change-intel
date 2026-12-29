@@ -265,7 +265,9 @@ where hotspots point; the dev reference above includes them.
 - **Most "risky" benchmark cases are fixes, not mistakes:** 209 of the 353 risky cases are real advisory fixes; the rest are
   reversed fixes (88) and planted changes (56) that we made. No case is a developer's real hole-opening commit yet.
 - **A re-run can lower the verdict:** each run assesses again; on 5 of 84 practice cases labelled `high` or more, review is
-  required in some runs only.
+  required in some runs only. From the release after v0.3.5 a review that an earlier run of the pull request required
+  stays required (plan step 23.3; built and tested locally, not yet run on GitHub). The first run can still miss:
+  review on those 84 cases is required in 77.4% of single runs, 81.0% within three.
 - **"Policy tests selected" is not proof a test was needed** (section 3.2): only Bandit and Semgrep have a tool-run measure.
 - **Hidden-set numbers were measured with case names shown** (section 3.1) and are likely a little high; every hidden set
   is now used, so later changes can only be measured on the practice set.

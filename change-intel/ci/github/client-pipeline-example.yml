@@ -53,6 +53,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read # the earlier runs of this pull request (accuracy-plan step 23.3)
     outputs:
       run: ${{ steps.decide.outputs.run }}
       review: ${{ steps.decide.outputs.review }}
@@ -115,6 +116,28 @@ jobs:
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
             "$CHANGE_INTEL_IMAGE" assess --repo . --base "$BASE" --head HEAD --model "$model" "${config[@]}" \
             --out "$RUNNER_TEMP/ci/assessment.json" --summary "$RUNNER_TEMP/ci/summary.md"
+      # Accuracy-plan step 23.3: a review an earlier run of this pull request required is required again, so running
+      # the jobs again or pushing again cannot make it go away (the models do not always give the same risk). The
+      # record is the marker job `review-marker` of earlier runs, read from GitHub; no answer means review (fail safe).
+      # Delete this step to switch it off. Needs an engine image with ci/earlier_review.py.
+      - name: Earlier runs of this pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if ! docker run --rm --entrypoint test "$CHANGE_INTEL_IMAGE" -f /opt/change-intel/ci/earlier_review.py; then
+            echo "::notice::the engine image has no ci/earlier_review.py (older release): earlier runs are not read"
+            exit 0
+          fi
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e GH_TOKEN -e GITHUB_API_URL \
+            -v "$RUNNER_TEMP:$RUNNER_TEMP" --entrypoint python "$CHANGE_INTEL_IMAGE" \
+            /opt/change-intel/ci/earlier_review.py --repo "$REPO" --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" --head-ref "$HEAD_REF" --head-repo "$HEAD_REPO" --pr "$PR_NUMBER" \
+            --out "$RUNNER_TEMP/ci/earlier.json"
       # Accuracy-plan steps 22.4 / 22.5: could this change make each job report something new? Decide chooses by the answer
       # (settings.contracts in the catalogue, "show" turns that off); without an answer the job is chosen as before.
       # Needs an engine image with ci/shadow.py.
@@ -164,7 +187,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/ci"
           files=""
-          for f in assessment.json changes.diff shadow.json; do
+          for f in assessment.json changes.diff shadow.json earlier.json; do
             if [ -f "$f" ]; then files="$files $f=$(sha256sum "$f" | cut -d' ' -f1)"; fi
           done
           echo "files=${files# }" >> "$GITHUB_OUTPUT"
@@ -376,6 +399,22 @@ jobs:
         run: echo "replace with the client's own scan step" && exit 1
 
   # ---------------------------------------------------------------------------------------------- review + gate
+  # The record that this run required review (accuracy-plan step 23.3): the same condition as human-review, no
+  # environment, done in seconds. A later run of the pull request reads it (the step "Earlier runs of this pull
+  # request"); a finished job keeps its result when a new push cancels the run, a waiting human-review does not.
+  # Keep its name: ci/earlier_review.py looks for it.
+  review-marker:
+    name: change-intel review required
+    needs: [decide, change-intel-merge, change-intel-deps]
+    if: >-
+      ${{ !cancelled() && (needs.decide.result != 'success' || needs.decide.outputs.review == 'true'
+      || needs.change-intel-merge.outputs.review == 'true' || needs.change-intel-deps.outputs.review == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: This run requires a human review
+        run: echo "This run requires a human review; later runs of this pull request will too."
   human-review:
     name: human-review
     needs: [decide, change-intel-merge, change-intel-deps]

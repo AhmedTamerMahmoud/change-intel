@@ -127,6 +127,26 @@ that uploads another job's `change-intel-result-<id>` first makes that job's own
 one that deletes and re-uploads it afterwards is caught by the fingerprint.
 Other platforms (Azure DevOps, Jenkins) are not written yet.
 
+### A review is not lost by running again (accuracy-plan step 23.3)
+
+Every run assesses the change again, and the models do not always give the same risk, so "re-run the jobs" or one more
+push could make a required review go away (on our practice set: 5 of the 84 cases labelled `high` or more need review in
+some runs only). In the example workflow:
+
+- the `review-marker` job (`change-intel review required`) has `human-review`'s condition and no environment; it records
+  in seconds that the run required review, and keeps its `success` when a new push cancels the run;
+- the `decide` step "Earlier runs of this pull request" (`ci/earlier_review.py`, `actions: read`) asks GitHub for the
+  earlier runs of the same workflow on the same head branch, and this run's earlier attempts; a finished marker job
+  there adds the review reason "an earlier run of this pull request required review";
+- `decide` fingerprints `earlier.json` with its hand-over, and the gate and the PR comment read it only against that
+  fingerprint (a listed file that is missing or different requires review).
+
+It only adds a review: no risk, job or finding changes. No answer from GitHub requires review (fail safe). Once a pull
+request has required review, every later run of it needs the reviewer, also after the risky lines are gone: the reviewer
+sees that in the diff. To switch it off, delete the step (and the marker job). Limits: a new pull request from a new
+branch starts fresh; GitHub only; needs an engine image with `ci/earlier_review.py` (releases after v0.3.5; with an older
+image the step says so and changes nothing). **Not yet run on GitHub.**
+
 ## Nightly dependency fixes
 
 Copy `github/change-intel-depfix.yml` to `.github/workflows/` and `github/example-depfix-caller.yml` to
