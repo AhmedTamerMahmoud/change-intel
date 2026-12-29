@@ -58,6 +58,7 @@ from ci_common import load_assessment, safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load, result_path  # noqa: E402
 from client_results import count_findings, load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
+import earlier_review  # noqa: E402
 import shadow  # noqa: E402
 
 HANDOVER_OUTPUT = "handover"        # decide's output: "<file>=<sha256> ..." for the files it hands to the gate
@@ -155,13 +156,15 @@ def read_checks(items: list[str], needs: dict, require: bool) -> tuple[list[str]
 def evaluate(cat: ClientCatalogue, assessment, a_problems, results_dir, needs: dict, *, changed=None,
              decide_job: str = "decide", review_job: str = "human-review",
              require_fingerprints: bool = False, checks: list[str] | tuple = (),
-             advisory: bool = False, answers: dict[str, dict] | None = None) -> tuple[list[str], list[tuple]]:
+             advisory: bool = False, answers: dict[str, dict] | None = None,
+             earlier: list[str] | None = None) -> tuple[list[str], list[tuple]]:
     """Rows: (id, job, kind, status, findings that count, ok, findings as shown). `changed` (ci/client_results.py
     load_changed_lines) is needed for jobs that count new findings only; without it they count every finding.
     Result files are checked against their jobs' `result-sha256` outputs in `needs` (module docstring).
     `checks`: change-intel's own check reports, `JOB=PATH` (read_checks); a review they ask for needs the review job.
-    `advisory`: check every catalogue job whatever the catalogue's selection (a pipeline that runs them all: GitLab)."""
-    d = decide(cat, assessment, a_problems, "advisory" if advisory else None, answers)
+    `advisory`: check every catalogue job whatever the catalogue's selection (a pipeline that runs them all: GitLab).
+    `earlier`: review reasons from decide's earlier.json (trusted_earlier; plan step 23.3)."""
+    d = decide(cat, assessment, a_problems, "advisory" if advisory else None, answers, earlier)
     problems = list(d.problems)
     rows: list[tuple] = []
     for jid in d.run:
@@ -252,6 +255,12 @@ def trusted_answers(assessment_path, needs: dict, decide_job: str) -> dict[str, 
     return shadow.read(assessment_path, parse_handover(job_outputs(needs, decide_job).get(HANDOVER_OUTPUT)))
 
 
+def trusted_earlier(assessment_path, needs: dict, decide_job: str) -> list[str]:
+    """ci/earlier_review.py's review reasons (plan step 23.3), read against decide's own fingerprints: a file decide
+    did not list is ignored, one it listed that is missing or different requires review."""
+    return earlier_review.read(assessment_path, parse_handover(job_outputs(needs, decide_job).get(HANDOVER_OUTPUT)))
+
+
 def main(argv: list[str] | None = None) -> int:
     safe_console()
     ap = argparse.ArgumentParser(description="Change-intel gate for a client pipeline")
@@ -288,7 +297,8 @@ def main(argv: list[str] | None = None) -> int:
                               decide_job=args.decide_job, review_job=args.review_job,
                               require_fingerprints=args.require_fingerprints, checks=args.check,
                               advisory=args.advisory,
-                              answers=trusted_answers(args.assessment, needs, args.decide_job))
+                              answers=trusted_answers(args.assessment, needs, args.decide_job),
+                              earlier=trusted_earlier(args.assessment, needs, args.decide_job))
     problems = tampered + problems
 
     lines = ["## Change-intel gate", "", "| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]

@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import load_assessment, safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load  # noqa: E402
-from client_gate import check_handover, evaluate, file_untrusted, trusted_answers  # noqa: E402
+from client_gate import check_handover, evaluate, file_untrusted, trusted_answers, trusted_earlier  # noqa: E402
 from client_results import load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
 from render_comment import MAX_CHARS, RISK_ICON, esc, esc_block  # noqa: E402
@@ -174,8 +174,9 @@ def render_manual_qa(mq) -> list[str]:
 def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict, *, results_dir=None, changed=None,
            diff_problem: str = "", checks: list[str] | tuple = (), require: bool = False, gate_job: str = "gate",
            decide_job: str = "decide", review_job: str = "human-review", run_url: str = "",
-           review_environment: str = "security-review", shadow_answers: dict[str, dict] | None = None) -> str:
-    d = decide(cat, assessment, a_problems, None, shadow_answers)
+           review_environment: str = "security-review", shadow_answers: dict[str, dict] | None = None,
+           earlier: list[str] | None = None) -> str:
+    d = decide(cat, assessment, a_problems, None, shadow_answers, earlier)
     a = assessment if isinstance(assessment, dict) else {}
     icon = RISK_ICON.get(d.risk, "⚪")
     gate_state = job_state(needs, gate_job)
@@ -262,7 +263,7 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
     if final and results_dir is not None:
         problems, rows = evaluate(cat, assessment, a_problems, results_dir, needs, changed=changed,
                                   decide_job=decide_job, review_job=review_job, require_fingerprints=require,
-                                  checks=list(checks), answers=shadow_answers)
+                                  checks=list(checks), answers=shadow_answers, earlier=earlier)
         out += ["### Gate", "", "| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
         for _jid, job, kind, status, _f, ok, shown in rows:
             out.append(f"| {code(job)} | {esc(kind, 30)} | {esc(status, 40)} | {esc(shown, 40)} | "
@@ -318,7 +319,8 @@ def main(argv: list[str] | None = None) -> int:
     text = render(cat, assessment, a_problems, needs, results_dir=args.results, changed=changed,
                   diff_problem=diff_problem, checks=args.check, require=args.require_fingerprints,
                   gate_job=args.gate_job, decide_job=args.decide_job, review_job=args.review_job,
-                  run_url=args.run_url, review_environment=args.review_environment, shadow_answers=answers)
+                  run_url=args.run_url, review_environment=args.review_environment, shadow_answers=answers,
+                  earlier=trusted_earlier(args.assessment, needs, args.decide_job))
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
     else:

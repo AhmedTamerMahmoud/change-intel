@@ -41,6 +41,7 @@ from ci_common import (category_names, effective_risk, load_assessment, risk_ran
                        unconfirmed_names, write_github_output)
 from client_catalogue import ClientCatalogue, load  # noqa: E402
 from render_comment import esc  # noqa: E402
+import earlier_review  # noqa: E402
 import shadow  # noqa: E402
 
 MODES = ("enforce", "advisory")
@@ -118,11 +119,14 @@ def selectable(cat: ClientCatalogue, sif: dict[str, set[str]]) -> set[str]:
 
 
 def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: list[str],
-           mode: str | None = None, answers: dict[str, dict] | None = None) -> Decision:
+           mode: str | None = None, answers: dict[str, dict] | None = None,
+           earlier: list[str] | None = None) -> Decision:
     """The jobs to run (plan step 14): enforce mode (the catalogue's default) runs the baseline and the chosen jobs,
     advisory mode every job. Every job runs on any problem. `mode` overrides the catalogue (a pipeline that runs every
     job passes "advisory"). Review is required when the assessment asks for it, when its risk is at or above the client's
-    review_risk, or when anything is wrong (fail safe). `answers`: ci/shadow.py's, from a file the caller trusts."""
+    review_risk, or when anything is wrong (fail safe). `answers`: ci/shadow.py's, from a file the caller trusts.
+    `earlier`: review reasons of ci/earlier_review.py (plan step 23.3: an earlier run of the pull request required
+    review); they only add a review, never a job, and change no risk."""
     mode = mode if mode in MODES else (cat.selection if cat.selection in MODES else "advisory")
     problems = [f"catalogue: {e}" for e in cat.errors] + [f"assessment: {p}" for p in assessment_problems]
     a = assessment if isinstance(assessment, dict) else {}
@@ -141,6 +145,7 @@ def decide(cat: ClientCatalogue, assessment: dict | None, assessment_problems: l
     mp = a.get("manual_pentest")
     if cat.pentest == "require_signoff" and isinstance(mp, dict) and mp.get("level") == "required":
         reasons.append("a manual penetration test is required: a pentester signs off in the review step")
+    reasons += [str(r) for r in (earlier or [])]
     every = [b for b in cat.baseline if b in cat.jobs] + [j for j in cat.jobs if j not in cat.baseline]
     if problems or not a:
         would = {j: "problems: every job" if problems else "no assessment: every job" for j in every}
@@ -206,7 +211,8 @@ def main(argv: list[str] | None = None) -> int:
 
     cat = load(args.catalogue)
     assessment, a_problems = load_assessment(args.assessment)
-    d = decide(cat, assessment, a_problems, "advisory" if args.advisory else None, shadow.read(args.assessment))
+    d = decide(cat, assessment, a_problems, "advisory" if args.advisory else None, shadow.read(args.assessment),
+               earlier_review.read(args.assessment))
     text = render(d, cat)
     print(text)
     if args.out:

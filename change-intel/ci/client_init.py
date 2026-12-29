@@ -36,7 +36,7 @@ import tool_profiles  # noqa: E402
 EXAMPLE = Path(__file__).resolve().parent / "github" / "client-pipeline-example.yml"
 CHECK_JOBS = ("change-intel-merge", "change-intel-deps")    # change-intel's own checks (ci/client_gate.py --check)
 COMMENT_JOBS = ("change-intel-comment", "change-intel-comment-final")    # the PR comment (ci/client_comment.py)
-OUR_JOBS = ("decide", *CHECK_JOBS, "human-review", "gate", *COMMENT_JOBS)
+OUR_JOBS = ("decide", *CHECK_JOBS, "review-marker", "human-review", "gate", *COMMENT_JOBS)
 KEY_RE = re.compile(r"^( *)([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$")
 SARIF_RE = re.compile(r"""(?<![\w$./-])((?:[\w.-]+/)*[\w.-]+\.sarif)(?![\w-])""")
 
