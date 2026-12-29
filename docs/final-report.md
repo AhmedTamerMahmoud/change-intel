@@ -16,7 +16,9 @@ risk with evidence (file and line), and sends risky changes to a human reviewer.
 **The AI only adds:** it can raise risk and add tests, never drop a mandatory scan or lower the rules' risk (enforced in
 code, 100% on every run). On our latest 263-change practice set, measured as a real pull request is seen (no benchmark case
 names, plan step 18), the current 58B model pair catches **94.1% of risky changes** with **6.9% false alarms**, names the
-right security areas at **F1 0.800**, and selects **95.0% of the tests each change needs**; the rules alone catch 43.8%.
+right security areas at **F1 0.800**, and selects **95.0% of the tests our policy maps to each change's security areas**;
+the rules alone catch 43.8%. Counted apart (plan step 23.1): **95.2% of the changes that open a hole** (reversed fixes and
+planted changes) and 92.9% of the changes that fix one (section 3.2).
 Across five hidden sets scored once each, detection was **88.2-98.1%** and test selection **88.2-97.8%** (section 3.1); the
 newest, `holdout5` (13 Dec), is the first scored without case names: **98.1% / 9.5% / 0.705 / 95.2% / 97.8%**. Naming the security area is the weakest point. The selected tests take about **3.2 of 12.2
 runner-minutes per change (74% fewer)**, a model built from measured per-test runtimes on small projects.
@@ -149,7 +151,7 @@ The practice set has 263 cases (the newest 66 added 23 Nov). Current reference, 
 | False alarms | 0.0% | 6.9% | **6.9%** |
 | Right security areas (F1) | 0.616 | 0.805 | **0.800** |
 | Risk within one level | 69.6% | 97.3% | **95.7%** |
-| Needed tests selected | 64.0% | 97.3% | **95.0%** |
+| Policy tests selected | 64.0% | 97.3% | **95.0%** |
 | Same risk in all 3 runs | | 92.8% | **94.3%** |
 | Cost per 263 changes × 3 | free | $1.35 | $1.41 |
 
@@ -157,6 +159,23 @@ The benchmark used to start each model request with the case name, which our lab
 pull request has only a number. Hiding it lowered real-CVE detection from 96.5% to 92.3% (8 risky cases raised less often,
 none more often); the current column is what a client gets. A one-pass check with the PR titles also hidden gave the same
 numbers (94.3% / 6.9% / 0.804 / 95.8% / 95.3%): the models read the code, not the author's words.
+
+**The same run, by what the change does (plan step 23.1, 29 Dec; saved runs rescored, no new run):**
+
+| Practice set, default pair, 3 passes | Runs | Rated medium or more | 95% interval | Rules only |
+|---|---|---|---|---|
+| **Opens a hole** (50 reversed fixes + 41 planted changes) | 273 | **95.2%** | 92.0-97.2% | 68.1% |
+| Fixes a hole (85 real advisory fixes) | 255 | 92.9% | 89.1-95.5% | 17.6% |
+
+On `holdout5`: opens a hole 21 of 21 runs (7 reversed fixes; interval 84.5-100%), fixes a hole 82 of 84. Read with care: a
+reversed fix is made by us from a real fix and a planted change is written by us; neither is a developer's real mistake
+(plan step 23.2 collects those). **Human review** on the 84 practice cases labelled `high` or more: required in 77.4% of
+runs; in every run for 63 cases, in none for 16, and **in some runs only for 5**, where a re-run can remove the review
+(plan step 23.3 closes that).
+
+"Policy tests selected" was called "needed tests selected" before 29 Dec. The label lists the tests our own catalogue maps
+to the labelled security areas, so it measures area naming seen through the policy; no tool was run to show the test finds
+the problem. Where a tool run does stand behind the choice (Bandit and Semgrep, plan step 22, section 3.5), we say so.
 
 Model choice (22 Nov, 197 practice cases, case names shown): GLM-4.7 (355B) 96.3% / 2.1% / 0.837 / 98.1% / 96.7%, 8.7 s per
 change; Gemma-4-31B 96.5% / 4.8% / 0.837 / 99.0% / 97.0%, 2.5 s; Gemma + Qwen3.8 (58B) 97.8% / 5.3% / 0.849 / 98.5% / 98.8%,
@@ -243,6 +262,11 @@ where hotspots point; the dev reference above includes them.
 
 - **Area naming** misses the 0.80 target on four of five hidden sets (0.68-0.79) and is 0.800 on the practice set. Showing
   the model the code around a change was built and measured (step 10): no gain, so it is off.
+- **Most "risky" benchmark cases are fixes, not mistakes:** 209 of the 353 risky cases are real advisory fixes; the rest are
+  reversed fixes (88) and planted changes (56) that we made. No case is a developer's real hole-opening commit yet.
+- **A re-run can lower the verdict:** each run assesses again; on 5 of 84 practice cases labelled `high` or more, review is
+  required in some runs only.
+- **"Policy tests selected" is not proof a test was needed** (section 3.2): only Bandit and Semgrep have a tool-run measure.
 - **Hidden-set numbers were measured with case names shown** (section 3.1) and are likely a little high; every hidden set
   is now used, so later changes can only be measured on the practice set.
 - **Savings measured by replay:** the 74% fewer runner-minutes and the 384 of 450 skipped client jobs come from replays

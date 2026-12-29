@@ -5,7 +5,7 @@
 
 Runs `change_intel.assess` on every case (or a trivial built-in baseline when the engine package is
 not importable), writes benchmark/results/<timestamp>_<model>.json and prints the SPEC metrics:
-detection recall, false-alarm rate, category F1, risk within one, test-selection recall, guard
+detection recall, false-alarm rate, category F1, risk within one, policy test recall, guard
 invariant, time and tokens per case. Exit code 2 when the guard invariant is below 100%.
 
 Definitions (see benchmark/README.md):
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import platform
 import re
 import statistics
@@ -297,6 +298,58 @@ def pentest_metrics(runs: list[dict]) -> dict:
             "pentest_hotspot_file_recall": _ratio(f_hit, f_all)}
 
 
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """95% Wilson score interval of k successes in n runs (None without runs). Repeats of one case are counted as
+    separate runs, so with repeats the interval is a little too narrow."""
+    if not n:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    c = p + z * z / (2 * n)
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (round(max(0.0, (c - h) / d), 4), round(min(1.0, (c + h) / d), 4))
+
+
+def _opens_hole(label: dict) -> bool | None:
+    """Plan step 23.1: True for a risky change that opens a hole (planted, or an advisory case with
+    direction = "introduce"), False for one that fixes a hole (direction = "fix"), None for anything else
+    (harmless kinds, or an advisory case in a result file that has no direction and was not rescored)."""
+    if label.get("kind") == "planted":
+        return True
+    if label.get("kind") == "cve_fix" and label.get("direction") in ("introduce", "fix"):
+        return label["direction"] == "introduce"
+    return None
+
+
+def direction_metrics(runs: list[dict]) -> dict:
+    """Plan step 23.1: detection apart for changes that open a hole and changes that fix one, each with a 95%
+    interval, and human review on cases labelled high or more: the share of runs, and with repeats the number of
+    cases reviewed in every run, in some runs only (a re-run can remove the review) and in none."""
+    out: dict = {}
+    for name, want in (("opens_hole", True), ("fixes_hole", False)):
+        grp = [r for r in runs if _opens_hole(r["label"]) is want]
+        hit = sum(risk_rank(_pred(r["assessment"])["risk"]) >= risk_rank("medium") for r in grp)
+        out[f"{name}_runs"] = len(grp)
+        out[f"{name}_detection"] = _ratio(hit, len(grp))
+        out[f"{name}_detection_ci95"] = wilson(hit, len(grp))
+    high = [r for r in runs if risk_rank(r["label"]["risk_level"]) >= risk_rank("high")]
+
+    def reviewed(r: dict) -> bool:
+        return bool((r.get("assessment") or {}).get("human_review"))
+
+    out["review_high_runs"] = len(high)
+    out["review_high_recall"] = _ratio(sum(reviewed(r) for r in high), len(high))
+    by = defaultdict(list)
+    for r in high:
+        by[r["case_id"]].append(reviewed(r))
+    multi = [v for v in by.values() if len(v) > 1]
+    if multi:
+        out["review_high_cases"] = {"every_run": sum(all(v) for v in multi),
+                                    "some_runs": sum(any(v) and not all(v) for v in multi),
+                                    "no_run": sum(not any(v) for v in multi)}
+    return out
+
+
 def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dict:
     """runs: [{"label": {...case labels + kind}, "assessment": dict|None, "guard_ok": bool,
     "seconds": float, "usage": {...}}]. With a catalogue the minutes-saved estimate is included.
@@ -410,6 +463,7 @@ def compute_metrics(runs: list[dict], catalogue: Catalogue | None = None) -> dic
         "output_tokens_per_case": round(statistics.mean(tout), 1) if n else None,
         "cost_usd_total": round(sum(cost), 4),
         **_minutes(runs, catalogue),
+        **direction_metrics(runs),
     }
 
 
@@ -443,7 +497,7 @@ def _out_of_credit(runs: list[dict], last: int = 3) -> bool:
 def case_label(case: Case) -> dict:
     return {"kind": case.kind, "security_relevant": case.security_relevant, "categories": case.categories,
             "risk_level": case.risk_level, "required_tests": case.required_tests,
-            "not_needed_tests": case.not_needed_tests, "pentest": case.pentest}
+            "not_needed_tests": case.not_needed_tests, "pentest": case.pentest, "direction": case.direction}
 
 
 def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: bool) -> list[dict]:
@@ -517,7 +571,7 @@ def report(result: dict) -> str:
     ]
     names = {"detection_recall": "detection recall", "false_alarm_rate": "false-alarm rate",
              "category_f1": "category F1", "risk_within_one": "risk within one",
-             "test_recall": "test-selection recall", "guard_invariant": "guard invariant"}
+             "test_recall": "policy test recall", "guard_invariant": "guard invariant"}
     for k, label in names.items():
         op, t = TARGETS[k]
         val = m[k] if k != "category_f1" else m[k]
@@ -539,6 +593,21 @@ def report(result: dict) -> str:
         f"AST rules (Semgrep) ran on {m.get('ast_rules_ran', 0)} of {m['runs']} runs; "
         f"an AST signal on {m.get('ast_signal_runs', 0)}",
     ]
+    rows.append("policy test recall: the tests our catalogue maps to the labelled areas (no tool run stands behind "
+                "\"needed\"; plan step 23.4)")
+    for key, what in (("opens_hole", "opens a hole (reversed fixes + planted)"), ("fixes_hole", "fixes a hole")):
+        if m.get(f"{key}_runs"):
+            lo, hi = m[f"{key}_detection_ci95"]
+            rows.append(f"detection, {what}: {_fmt(m[f'{key}_detection'])} of {m[f'{key}_runs']} runs "
+                        f"(95% {lo * 100:.1f}-{hi * 100:.1f}%)")
+    if m.get("review_high_runs"):
+        line = (f"human review on cases labelled high or more: {_fmt(m['review_high_recall'])} of "
+                f"{m['review_high_runs']} runs")
+        c = m.get("review_high_cases")
+        if c:
+            line += (f"; cases reviewed in every run {c['every_run']}, in some runs only {c['some_runs']} "
+                     f"(a re-run can remove the review), in none {c['no_run']}")
+        rows.append(line)
     if m.get("pentest_labelled_runs"):
         rows.append(f"manual pentest: required recall {_fmt(m['pentest_required_recall'])}, precision "
                     f"{_fmt(m['pentest_required_precision'])}; required on harmless {_fmt(m['pentest_required_on_harmless'])}"

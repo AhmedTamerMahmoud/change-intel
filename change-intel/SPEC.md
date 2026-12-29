@@ -257,7 +257,7 @@ logic). Label both kinds clearly in `notes`.
 Scorer: `uv run python benchmark/score.py --model none|qwen3:8b|claude-sonnet-5-5 [--split dev|holdout] [--repeat N]`
 runs the engine on each case, writes `benchmark/results/<timestamp>_<model>.json`, prints:
 detection recall, false-alarm rate (benign/decoy raised above low), category F1, risk-level within-one
-accuracy, test-selection recall, guard invariant (must be 100%), time and tokens per case.
+accuracy, policy test recall (test-selection recall before plan step 23.4), guard invariant (must be 100%), time and tokens per case.
 Targets (from the plan): recall ≥ 90%, false alarms ≤ 15%, category F1 ≥ 0.80, risk within one ≥ 85%,
 test recall ≥ 90%, guard 100%.
 
