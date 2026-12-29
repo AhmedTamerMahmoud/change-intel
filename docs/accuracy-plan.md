@@ -507,6 +507,41 @@ review keep their meaning. Every error, an unknown tool or an unreadable file ru
 Limits known now: Bandit and Semgrep take 0.2-0.3 minutes, so the gain is mostly credibility; the time is in ZAP and the image
 scan, a later phase that needs its own oracle. CodeQL (whole-program) keeps running as today.
 
+## Step 23: Make the weak measurements strong (proposed 29 Dec by plan change, at Abdo's request, after an outside review; agreed by the team 29 Dec, reported by Abdo; about $0.5)
+
+**Status:** agreed by the team (reported by Abdo, 29 Dec). 23.1 and 23.4 first (reporting only), then 23.3, then 23.2 with 23.5.
+
+Why. An outside read of `main` 918c64c (v0.3.5) found measurements that claim more than they show:
+- "Detection" is mostly recognising security **fix** commits: 297 of the 353 risky cases come from advisories, 209 of them
+  real fixes. The product's target is a change that **opens** a hole.
+- "Needed tests selected" is not independent: `required_tests` follows from the labelled areas in every advisory case
+  (297 of 297), so it is area recall passed through our own catalogue. No tool run stands behind "needed".
+- A re-run can give a lower risk: every run assesses again (temperature 0.1) and nothing remembers the earlier verdict.
+- No sealed set is left, and labels and second labels were made by Claude sessions.
+
+What the saved runs already say (29 Dec, $0, no new run; step 18 dev reference and the `holdout5` run, regrouped by each
+case's `direction`): advisory fixes raised 237 / 255 (92.9%) on dev and 82 / 84 on `holdout5`; **reversed fixes 137 / 150
+(91.3%; 95% interval 85.7-94.9) and 21 / 21**; planted 123 / 123. So changes that put a hole back are caught about as often
+as fixes; reversed fixes are still made by us from a fix, not a developer's real mistake (23.2). Of the 84 dev cases
+labelled `high` or more, human review is required in all 3 runs for 63, in none for 16 and **in some runs only for 5**:
+for those a re-run can remove the review. Keeping the highest of the 3 runs (what 23.3 converges to), replayed: dev detection
+94.1 -> 95.5%, false alarms 6.9 -> 8.0%, review on cases labelled `high` or more 77.4 -> 81.0%, review on harmless cases
+1.1% both; `holdout5` 98.1 -> 100%, 9.5% both, 87.9 -> 90.9%, 4.8% both.
+
+**Rules kept:** the AI may only add tests and raise risk (23.3 only keeps a higher earlier verdict). Scorer and report changes
+touch no label, rule or prompt. `holdout6` is sealed: selection rule committed before any candidate is listed, scored once.
+
+| Step | What | Target | Depends on | Owner |
+|---|---|---|---|---|
+| 23.1 | **Report by direction.** `score.py` prints detection for "opens a hole" (reversed fixes + planted) and "fixes a hole" apart, each with a 95% interval, and human review on cases labelled `high` or more (share of runs; with repeats: cases reviewed in every run, in some, in none). The final report leads with "opens a hole". Scorer only | the numbers above reproduced by `--rescore` on the saved files; unit tests | - | Ahmed Ibrahim |
+| 23.2 | **Real hole-opening commits, sealed (`holdout6`).** Advisories whose record names the commit that introduced the bug, from projects used nowhere else; for each, one harmless commit to the same files from the same month. Labels by a person, a second person on all of them | at least 40 hole-opening and 40 harmless cases, or the number reached, stated; scored once, 3 passes, reported next to the reversed-fix number | 23.1 | Ahmed Ibrahim (labels), Ahmed Tamer (run) |
+| 23.3 | **Risk never goes down on a re-run.** `decide` keeps the highest risk and the union of jobs of earlier runs on the same diff. The earlier verdict must come from a place the pull request's own code cannot write (to be settled in the step's design, with a test for a forged and a missing record: never trusted to lower, a missing one changes nothing). A new commit starts fresh | the 5 flip cases reviewed in every replay; replayed false alarms on dev not above 8.0% | - | Abdelrahman |
+| 23.4 | **"Needed tests" by what a tool finds.** Today's measure is named "policy test recall" in the scorer and the report (the tests our catalogue maps to the labelled areas). Beside it, for every tool with a step 22 contract: on real commits, the share of new findings whose job was chosen. The two-user access test stays label-based, and the report says so | both measures in the report; no "needed" claim without a tool run behind it | 22 | Ahmed Tamer |
+| 23.5 | **People check the labels.** A random sample of 60 dev cases (seed committed first) and all of `holdout6`, labelled blind by a team member; kappa reported; disagreements settled by a third person | kappa reported, whatever it is | 23.2 for the `holdout6` half | Ahmed Ibrahim, Abdelrahman |
+
+Limits known now: this step measures better, it does not raise area naming (F1 0.68-0.79 on the hidden sets; steps 10 and 11
+showed more model questions do not help) and does not make the time saved larger.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
