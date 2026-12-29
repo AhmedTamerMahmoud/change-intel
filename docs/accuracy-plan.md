@@ -507,9 +507,9 @@ review keep their meaning. Every error, an unknown tool or an unreadable file ru
 Limits known now: Bandit and Semgrep take 0.2-0.3 minutes, so the gain is mostly credibility; the time is in ZAP and the image
 scan, a later phase that needs its own oracle. CodeQL (whole-program) keeps running as today.
 
-## Step 23: Make the weak measurements strong (proposed 29 Dec by plan change, at Abdo's request, after an outside review; agreed by the team 29 Dec, reported by Abdo; about $0.5)
+## Step 23: Make the weak measurements strong (proposed 29 Dec by plan change, at Abdelrahman Eladwy's request, after an outside review; agreed by the team 29 Dec, reported by Abdelrahman Eladwy; about $0.5)
 
-**Status:** agreed by the team (reported by Abdo, 29 Dec). 23.1 and 23.4 first (reporting only), then 23.3, then 23.2 with 23.5.
+**Status:** agreed by the team (reported by Abdelrahman Eladwy, 29 Dec). 23.1 and 23.4 first (reporting only), then 23.3, then 23.2 with 23.5.
 
 Why. An outside read of `main` 918c64c (v0.3.5) found measurements that claim more than they show:
 - "Detection" is mostly recognising security **fix** commits: 297 of the 353 risky cases come from advisories, 209 of them
