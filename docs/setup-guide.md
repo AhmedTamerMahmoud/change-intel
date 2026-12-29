@@ -8,7 +8,7 @@ Three ways to use the engine:
 | [2. In a client's own pipeline](#2-in-a-clients-own-pipeline-recommended) **(recommended)** | a repository that already has its own security jobs: change-intel decides which run and judges their results, and ships no scanners | about 30 minutes |
 | [3. Our full pipeline](#3-our-full-pipeline) | a repository with no security jobs of its own: our pipeline brings the scans too | about 20 minutes |
 
-Updated 6 Dec 2026 for the client design (engine image v0.2.5). Background: [decision-maker-integration.md](decision-maker-integration.md).
+Updated 29 Dec 2026 for engine image v0.3.5. Background: [decision-maker-integration.md](decision-maker-integration.md).
 
 ## 1. On your machine
 

@@ -3,8 +3,9 @@
 AppSec AI Hackathon 2026 · team: Abdelrahman Eladwy (lead, DevSecOps), Ahmed Tamer (agent and model), Ahmed Ibrahim
 (benchmark and detection) · report date 22 Nov 2026 (brought forward from 31 Dec) · updated 6 Dec 2026 for the
 client design · **updated 12 Dec 2026** after an outside review: current numbers measured without benchmark case names
-(plan step 18), all four hidden sets in one table, corrected claims · **updated 15 Dec 2026**: manual QA hotspots
-(plan steps 19-20, section 3.6)
+(plan step 18), the hidden sets in one table, corrected claims · **updated 15 Dec 2026**: manual QA hotspots
+(plan steps 19-20, section 3.6) · **updated 29 Dec 2026**: releases up to v0.3.5, job choice on
+GitLab and on the demo's live pull requests
 
 ## 1. The problem and our answer
 
@@ -94,7 +95,7 @@ pull request
 - **Air-gapped clients:** the dependency check reads the client's mirrors and a signed offline advisory pack that we
   publish every week (PyPI + npm); without data the answer is `unknown` and a review, never "safe".
 - **Packaging:** image about 814 MB (it bundles Semgrep for our own deterministic rules; the client keeps its own scanning
-  jobs), non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.3.0** pinned by digest. **Job selection** is on from v0.3.1
+  jobs), non-root, signed with cosign, with an SBOM; releases v0.1.0 to **v0.3.5** pinned by digest. **Job selection** is on from v0.3.1
   (plan step 14.4); `selection = "advisory"` keeps every client job running.
 
 ## 3. Results
@@ -117,7 +118,7 @@ they are not one clean measurement of today's engine.
 | *Rules only, original holdout* | | | 38.7% | 0.0% | 0.649 | 72.6% | 71.4% | 100% |
 
 All model rows: 3 passes, 0 fallbacks. Targets met on every set: false alarms, risk within one level, guard. Detection and
-test selection were met on three of four (`holdout3` missed both: 17 of its 18 missed risky runs were availability-only
+test selection were met on four of five (`holdout3` missed both: 17 of its 18 missed risky runs were availability-only
 fixes, which step 13 then addressed). Area naming met the target only on `holdout2`.
 
 Read with care:
@@ -245,7 +246,8 @@ where hotspots point; the dev reference above includes them.
 - **Hidden-set numbers were measured with case names shown** (section 3.1) and are likely a little high; every hidden set
   is now used, so later changes can only be measured on the practice set.
 - **Savings measured by replay:** the 74% fewer runner-minutes and the 384 of 450 skipped client jobs come from replays
-  (14.2, 14.3); selection is enforced from v0.3.1 and has not yet run on a client's live pull requests.
+  (14.2, 14.3); selection is enforced from v0.3.1. It ran on four live pull requests of our own client demo (27 Dec); it has not yet
+  run in a real client's repository.
 - **Runtimes are measured on small projects:** large repositories scan longer, so minutes saved in absolute terms grow
   but the percentage will differ.
 - **Required reviewers** need a public repository or GitHub Enterprise, and a PR's author cannot approve it. The client
