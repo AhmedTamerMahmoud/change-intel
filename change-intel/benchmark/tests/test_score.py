@@ -406,3 +406,51 @@ def test_pentest_metrics_count_required_recall_precision_and_harmless():
     assert m["pentest_required_on_harmless"] == 0.5 and m["pentest_any_on_harmless"] == 1.0
     assert m["pentest_hotspot_file_recall"] == 0.5
     assert pentest_metrics([{"label": {"kind": "benign"}, "assessment": None}]) == {}
+
+
+# ---------------------------------------------------------------- plan step 23.1: direction and review
+
+def test_direction_metrics_split_opens_and_fixes_and_count_review():
+    from score import direction_metrics, wilson
+    opens = {**label(True, ["authorization"], "high"), "kind": "cve_fix", "direction": "introduce"}
+    planted = {**label(True, ["authorization"], "high"), "kind": "planted"}
+    fixes = {**label(True, ["input_handling"], "medium"), "kind": "cve_fix", "direction": "fix"}
+    harmless = {**label(False, [], "none"), "kind": "benign"}
+    runs = [run(opens, assessment("high"), case_id="a"), run(opens, assessment("medium"), case_id="a"),
+            run(planted, assessment("high"), case_id="b"), run(planted, assessment("high"), case_id="b"),
+            run(planted, assessment("low"), case_id="c"), run(planted, assessment("low"), case_id="c"),
+            run(fixes, assessment("medium"), case_id="d"), run(fixes, assessment("none"), case_id="d"),
+            run(harmless, assessment("high"), case_id="e")]
+    m = direction_metrics(runs)
+    assert (m["opens_hole_runs"], m["opens_hole_detection"]) == (6, round(4 / 6, 4))
+    assert (m["fixes_hole_runs"], m["fixes_hole_detection"]) == (2, 0.5)
+    assert m["opens_hole_detection_ci95"] == wilson(4, 6)
+    # labelled high or more: a (reviewed in one run of two), b (both), c (neither); the harmless run is not counted
+    assert (m["review_high_runs"], m["review_high_recall"]) == (6, 0.5)
+    assert m["review_high_cases"] == {"every_run": 1, "some_runs": 1, "no_run": 1}
+
+
+def test_direction_metrics_without_a_direction_or_repeats():
+    from score import direction_metrics, wilson
+    old = {**label(True, ["authorization"], "high"), "kind": "cve_fix"}          # result file before the field
+    m = direction_metrics([run(old, assessment("high"), case_id="a")])
+    assert m["opens_hole_runs"] == 0 and m["fixes_hole_runs"] == 0
+    assert m["opens_hole_detection"] is None and m["opens_hole_detection_ci95"] is None
+    assert m["review_high_recall"] == 1.0 and "review_high_cases" not in m      # one run per case: no flip count
+    assert wilson(0, 0) is None
+    lo, hi = wilson(21, 21)
+    assert hi == 1.0 and 0.84 < lo < 0.85
+    assert direction_metrics([])["review_high_recall"] is None
+
+
+def test_report_names_policy_test_recall_and_prints_the_direction_lines():
+    from score import check_targets, compute_metrics, report
+    opens = {**label(True, ["authorization"], "high"), "kind": "planted"}
+    runs = [run(opens, assessment("high"), case_id="a"), run(opens, assessment("medium"), case_id="a")]
+    m = compute_metrics(runs)
+    text = report({"model": "none", "engine": "x", "split": "dev", "cases": 1, "repeat": 2, "metrics": m,
+                   "targets_met": check_targets(m), "stability": 0.0, "by_kind": {"planted": m}})
+    assert "policy test recall" in text and "test-selection recall" not in text
+    assert "detection, opens a hole (reversed fixes + planted): 100.0% of 2 runs" in text
+    assert "in some runs only 1 (a re-run can remove the review)" in text
+    assert "detection, fixes a hole" not in text                                  # no such run: no line

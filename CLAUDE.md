@@ -1030,6 +1030,14 @@ Not tried: GitLab.com, the models on GitLab.
 **Release v0.3.5 (28 Dec, `Plan step: none (packaging)`, PRs #158, #159):** `main` f5a0e42,
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:88b8af4ffbcaf1155f18d2f63ceb38b4d42aa5928fc6e239017968d79d264a80`, signed; pinned in the examples, docs and demo README. Job choice
 on GitLab. GitHub behaviour is unchanged, so the client demo stays on v0.3.4 (runbook, "Freeze").
+**Plan step 23 agreed, 23.1 and the first half of 23.4 done (29 Dec, after an outside review; $0, no model run):** the plan
+has a new step 23 (report by direction, a sealed set of real hole-opening commits, risk that never goes down on a re-run,
+"needed tests" by what a tool finds, labels checked by people). Done: the scorer reports detection apart for changes that
+**open a hole** (reversed fixes + planted) and changes that fix one, and human review on cases labelled `high` or more; the
+old "test-selection recall" is now **"policy test recall"** (it follows from the labelled areas through our own catalogue).
+Saved runs rescored: dev pair opens a hole **95.2%** of 273 runs (95% 92.0-97.2), fixes a hole 92.9% of 255; `holdout5` 21 of
+21 and 82 of 84; review on dev cases labelled `high` or more 77.4% of runs, and **5 of 84 cases get review in some runs
+only** (23.3). Not started: 23.2, 23.3, 23.5. Details: the plan's progress log.
 
 ## 7. Milestones
 
