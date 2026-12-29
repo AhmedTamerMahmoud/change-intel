@@ -542,6 +542,48 @@ touch no label, rule or prompt. `holdout6` is sealed: selection rule committed b
 Limits known now: this step measures better, it does not raise area naming (F1 0.68-0.79 on the hidden sets; steps 10 and 11
 showed more model questions do not help) and does not make the time saved larger.
 
+## Step 24: A third model in the assessment (proposed 29 Dec by plan change, at Abdelrahman Eladwy's request; agreed by the team 29 Dec, reported by Abdelrahman Eladwy, with the spending; about $3)
+
+**Status:** agreed by the team (reported by Abdelrahman Eladwy, 29 Dec). Nothing run yet: the session that drafted this
+cannot reach OpenRouter, so a team member runs 24.1 and 24.2 with the commands below.
+
+Why. Asked "can the agent itself get better before the final presentation?". What the saved runs say (29 Dec, $0):
+- Of the 16 dev cases labelled `high` or more that never get review (step 23.1), 12 are real fixes: for 11 the models say
+  `security_fix` and rate it `medium` in all 3 runs, one is called neutral in 2 of 3. The other 4 are reversed fixes the
+  models call neutral. No guard rule separates the `high` fixes from the `medium` ones: the best one tried ("a
+  `security_fix` the models place in authentication / authorization / crypto_secrets with confidence 0.95 or more is `high`")
+  replays to review on cases labelled `high` or more 77.4 -> 82.5% of runs (+13), with 17 more medium-labelled fixes rated
+  `high` and no harmless run more; with 0.9: +17 and +24, harmless reviewed 3 -> 6. A trade, not a gain: not proposed.
+- A third model, replayed from the step 8.1 one-pass files (197 dev cases, **case names still shown**, so every number is
+  high and the room to improve looks smaller than it is): pair 131 / 134 raised, 3 / 63 false alarms. Adding Qwen3.5-122B:
+  132 / 134, 3 / 63. Adding GLM-4.7: 133 / 134, 3 / 63, but 355B alone breaks the 350B rule. DeepSeek-v4-flash, Step-3.7-flash,
+  MiniMax-M2.5, Nemotron-3-120B, gpt-oss-120b: +1 or +2 raised and 6 to 9 false alarms of 63. None changes review on
+  cases labelled `high` (54 / 74, except Step-3.7-flash 57 / 74 with 7 false alarms).
+So the expected gain is about one point of detection. The step is small and its bar is fixed before any run.
+
+**Rules kept:** dev only (no sealed set is left; the result is a dev result and is reported as one). The third model merges
+adds-only like the pair (`ensemble.py`, no code change: `a+b+c` already runs). 350B in all: Gemma-4-31B + Qwen3.8-27B +
+Qwen3.5-122B = 180B. No prompt, rule, label or catalogue changes. The client demo stays on v0.3.4.
+
+| Step | What | Target | Depends on | Owner |
+|---|---|---|---|---|
+| 24.1 | **One pass, exploratory** (marked as such; not a result): dev 263 with `google/gemma-4-31b-it+qwen/qwen3.8-27b+qwen/qwen3.5-122b-a10b`, compared with the same pass count of the step 18 reference | go on to 24.2 only if detection is at least 1.5 points above 94.1% and false alarms at most 8.0%; 0 model fallbacks. Otherwise stop: the pair stays | - | Ahmed Tamer |
+| 24.2 | **3 passes**, the same three models, dev 263; report every measure of the step 18 reference and the step 23.1 lines | keep the third model as the CI default only if: detection up by 1.5 points or more, false alarms up by at most 1.0 point, no other headline measure down by more than 1.0 point, same risk in all runs not below 92%, 0 fallbacks, median time per change under 8 s. Anything else: off, recorded | 24.1 | Ahmed Tamer |
+| 24.3 | If kept: the feature pack, 3 repeats, with the three models (MUST and SHOULD as for the pair), then a release | MUST all pass | 24.2 | Ahmed Tamer |
+
+Commands (from `change-intel/`, key in `.env`; about $0.85 a pass):
+
+```bash
+uv run python benchmark/score.py --split dev --quiet --model "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen3.5-122b-a10b"
+```
+
+```bash
+uv run python benchmark/score.py --split dev --quiet --repeat 3 --model "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen3.5-122b-a10b"
+```
+
+Limits known now: a dev gain cannot be checked on unseen data any more; three models cost about 80% more per change
+and wait for the slowest; the under-rated fixes (11 of the 16) are not expected to move.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
