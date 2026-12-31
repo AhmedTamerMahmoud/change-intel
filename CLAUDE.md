@@ -1045,9 +1045,10 @@ test it step by step and what broken looks like; claims without a real line and 
 default pair, 3 passes: macro F1 0.691-0.693 (0.706-0.719 before), file hit@3 78.6-82.1% (85.7-89.3%), any level on `none`
 31-34%: **better text, slightly lower scores**, to be won back in 25.5. Security measures unchanged. Not in a release yet. Next:
 the team reads 10 comments (25.3), then 25.4 (new practice cases and a sealed set, a separate session).
-*Same day, thinking switched on for the QA question (exploratory, 2 single passes):* both models think first, then the first one
-checks both drafts against the code and writes the final answer: macro F1 0.72, file hit@3 89.3%, any level on `none` 34-38%,
-about $0.0055 per change. It replaces "both models must agree" for raising to `consider`: a team decision, after a 3-pass run.
+*Same day, thinking switched on for the QA question (PR #168, agreed by the team):* both models think first, then the first one
+checks both drafts against the code and writes the final answer, which replaces "both models must agree" for raising to
+`consider`. 3 passes, means: macro F1 0.702, file hit@3 85.7%, any level on `none` 35.4%, about $0.0055 per change: better than
+#167, still slightly below step 21.2 (0.715 / 88.1% / 34.4%); 25.5's bar is not met.
 
 ## 7. Milestones
 

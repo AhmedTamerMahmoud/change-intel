@@ -1,0 +1,5257 @@
+{
+ "split": "qa_dev",
+ "model": "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b",
+ "passes": 1,
+ "totals": {
+  "cost_usd": 0.314044,
+  "model_errors": 1,
+  "dropped_hotspots": 21,
+  "plans_dropped": 2,
+  "no_repository": 0
+ },
+ "metrics": {
+  "cases": 60,
+  "confusion": {
+   "none": {
+    "none": 21,
+    "consider": 11,
+    "required": 0
+   },
+   "consider": {
+    "none": 3,
+    "consider": 18,
+    "required": 1
+   },
+   "required": {
+    "none": 0,
+    "consider": 2,
+    "required": 4
+   }
+  },
+  "required_recall": 0.6667,
+  "required_precision": 0.8,
+  "required_on_none": 0.0,
+  "any_on_none": 0.3438,
+  "macro_f1": 0.7188,
+  "file_hit_at_3": 0.8929,
+  "counts": {
+   "required": 6,
+   "predicted_required": 5,
+   "none": 32,
+   "gold_positive": 28,
+   "file_hits": 25
+  }
+ },
+ "runs": [
+  {
+   "id": "qa-actual-9909-fix-keyboard-focus-in-the-storage",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [
+    "packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx"
+   ],
+   "hotspot_files": [
+    "packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx"
+   ],
+   "model_levels": [
+    "consider",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx",
+      "lines": "60",
+      "function": "DeleteFileModal",
+      "journey": "Delete file locally with OPFS unavailable",
+      "why": "Focus is lost to the page body, and the user cannot close the modal with Escape or Tab to the Close button.",
+      "what_to_test": [
+       {
+        "scenario": "Open the Delete File modal for a local file",
+        "expected": "The modal is visible"
+       },
+       {
+        "scenario": "Focus the 'Delete file locally' button and press Enter",
+        "expected": "The error message 'This browser is not letting Actual use its private file system' appears"
+       },
+       {
+        "scenario": "Press Tab",
+        "expected": "Focus moves to the 'Close' button"
+       },
+       {
+        "scenario": "Press Escape",
+        "expected": "The modal closes"
+       }
+      ],
+      "rule": "ui-minor",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with a local file"
+       ],
+       "steps": [
+        {
+         "do": "Open the Delete File modal for a local file",
+         "expect": "The modal is visible",
+         "broken_if": "The modal does not open"
+        },
+        {
+         "do": "Focus the 'Delete file locally' button and press Enter",
+         "expect": "The error message 'This browser is not letting Actual use its private file system' appears",
+         "broken_if": "The error message does not appear"
+        },
+        {
+         "do": "Press Tab",
+         "expect": "Focus moves to the 'Close' button",
+         "broken_if": "Focus is on the page body or does not move to the Close button"
+        },
+        {
+         "do": "Press Escape",
+         "expect": "The modal closes",
+         "broken_if": "The modal remains open"
+        }
+       ],
+       "recheck": [
+        "Tab to 'Close' button while the delete action is loading; the error appearing should not steal focus from the 'Close' button"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "When the delete button disappeared due to a storage error, keyboard focus fell back to the page body, making the modal inaccessible via keyboard.",
+     "after": "When the storage error appears, focus is programmatically moved to the error message, keeping the user within the modal.",
+     "file": "packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx",
+     "line": 60,
+     "consequence": "Keyboard users can still use the Tab and Escape keys to navigate or close the modal after the 'storage unreachable' error appears.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "deleting a file locally",
+       "effect": "Focus is moved to the error message when the storage is unreachable",
+       "file": "packages/desktop-client/src/components/modals/manager/DeleteFileModal.tsx",
+       "line": 60
+      }
+     ],
+     "why": "This is a fix for keyboard navigation and accessibility in a modal. If focus is lost to the page body, the user cannot easily close the dialog or navigate back into it using the keyboard.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-actual-9922-work-out-the-secondary-sidebar-text",
+   "gold": "consider",
+   "pred": "none",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [],
+   "gold_files": [
+    "packages/component-library/src/themes/source/colors.ts"
+   ],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "Secondary sidebar text colors were fixed palette values defined separately for light, dark, and midnight themes.",
+     "after": "Secondary sidebar text colors are now dynamically calculated by mixing the main sidebar text color with the sidebar background color.",
+     "file": "packages/component-library/src/themes/source/colors.ts",
+     "line": 245,
+     "consequence": "Labels, chevrons, and count pills in the sidebar will have different colors and will now automatically adapt if the sidebar's main colors are changed via a custom theme.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "sidebar navigation",
+       "effect": "The account status label for closed accounts changes color",
+       "file": "packages/desktop-client/src/components/sidebar/redesign/AccountRow.tsx",
+       "line": 126
+      },
+      {
+       "who": "Customer",
+       "workflow": "sidebar account search",
+       "effect": "The search field text color changes",
+       "file": "packages/desktop-client/src/components/sidebar/redesign/AccountSearchField.tsx",
+       "line": 53
+      },
+      {
+       "who": "Customer",
+       "workflow": "sidebar navigation",
+       "effect": "The count pill text color changes",
+       "file": "packages/desktop-client/src/components/sidebar/redesign/CountPill.tsx",
+       "line": 18
+      }
+     ],
+     "why": "",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-actual-9948-chore-make-the-desktop-client-style",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "packages/desktop-client/src/components/rules/ActionExpression.tsx",
+    "packages/desktop-client/src/components/rules/ConditionExpression.tsx",
+    "packages/desktop-client/src/components/rules/RuleEditor.tsx"
+   ],
+   "model_levels": [
+    "consider",
+    "none",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/desktop-client/src/components/rules/ActionExpression.tsx",
+      "lines": "74",
+      "function": "SetActionExpression",
+      "journey": "Viewing rule action labels",
+      "why": "Field labels in rules are generic and missing inflow/outflow context",
+      "what_to_test": [
+       {
+        "scenario": "Open the Rule Editor and look at a 'set' action for the amount field",
+        "expected": "The label is 'Amount'"
+       }
+      ],
+      "rule": "ui-minor",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account",
+        "Rule with a 'set' action on 'amount'"
+       ],
+       "steps": [
+        {
+         "do": "Open the Rule Editor and look at a 'set' action for the amount field",
+         "expect": "The label is 'Amount'",
+         "broken_if": "The label is missing or incorrect"
+        }
+       ],
+       "recheck": []
+      }
+     },
+     {
+      "file": "packages/desktop-client/src/components/rules/ConditionExpression.tsx",
+      "lines": "18",
+      "function": "",
+      "journey": "The part of the app behind ConditionExpression.tsx",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (packages/desktop-client/src/components/rules/ConditionExpression.tsx).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "packages/desktop-client/src/components/rules/RuleEditor.tsx",
+      "lines": "39",
+      "function": "",
+      "journey": "The part of the app behind RuleEditor.tsx",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (packages/desktop-client/src/components/rules/RuleEditor.tsx).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     }
+    ],
+    "story": {
+     "before": "In rule actions, field labels were generated with options (allowing for 'Amount (Inflow)' or 'Amount (Outflow)') and the 'to' text was on a separate line.",
+     "after": "Field labels are now generated without options (always generic 'Amount'), and the 'to' text is rendered on the same line.",
+     "file": "packages/desktop-client/src/components/rules/ActionExpression.tsx",
+     "line": 74,
+     "consequence": "Labels for fields in rule actions may lose specific context (e.g., 'Amount' instead of 'Amount (Inflow)'), and the human-readable descriptions for recurring schedules without an end date may change.",
+     "affected": [],
+     "why": "The changes affect visible text labels in the rule editor and the generated descriptions for recurring transactions.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-actual-9950-chore-make-the-desktop-client-edit",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "C1",
+    "C5"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "packages/desktop-client/src/hooks/useTransactionFilters.ts",
+    "packages/desktop-client/src/hooks/useProperFocus.tsx",
+    "packages/desktop-client/src/hooks/useSheetName.tsx",
+    "packages/desktop-client/src/hooks/useSingleActiveEditForm.tsx",
+    "packages/desktop-client/src/hooks/useScheduleEdit.ts"
+   ],
+   "model_levels": [
+    "required",
+    "none",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     },
+     {
+      "rule": "locale-ordering",
+      "label": "C5",
+      "level": "consider",
+      "why": "Dates, time zones, currencies, translations, sorting or pagination changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/desktop-client/src/hooks/useTransactionFilters.ts",
+      "lines": "35",
+      "function": "useTransactionFilters",
+      "journey": "The feature behind useTransactionFilters",
+      "why": "Dates, time zones, currencies, translations, sorting or pagination changed.",
+      "what_to_test": [
+       {
+        "scenario": "View the changed list or value (useTransactionFilters) in two languages, two time zones, or with many items.",
+        "expected": "Dates, amounts and order are right in each; pages neither repeat nor skip items."
+       }
+      ],
+      "rule": "locale-ordering"
+     },
+     {
+      "file": "packages/desktop-client/src/hooks/useProperFocus.tsx",
+      "lines": "11",
+      "function": "getFocusedKey",
+      "journey": "The feature behind getFocusedKey",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (getFocusedKey).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "packages/desktop-client/src/hooks/useSheetName.tsx",
+      "lines": "6",
+      "function": "unresolveName",
+      "journey": "The feature behind unresolveName",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (unresolveName).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "packages/desktop-client/src/hooks/useSingleActiveEditForm.tsx",
+      "lines": "9",
+      "function": "",
+      "journey": "The part of the app behind useSingleActiveEditForm.tsx",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (packages/desktop-client/src/hooks/useSingleActiveEditForm.tsx).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "packages/desktop-client/src/hooks/useScheduleEdit.ts",
+      "lines": "141",
+      "function": "createScheduleEditReducer",
+      "journey": "Edit schedule amount operator",
+      "why": "Incorrect amount values are set or the app crashes when switching operators",
+      "what_to_test": [
+       {
+        "scenario": "Open the schedule edit modal",
+        "expected": "The modal opens"
+       },
+       {
+        "scenario": "Clear the amount field",
+        "expected": "The field is empty"
+       },
+       {
+        "scenario": "Change the amount operator to 'is between'",
+        "expected": "The amount fields are populated with 0"
+       },
+       {
+        "scenario": "Change the amount operator back to 'equals'",
+        "expected": "The amount field is populated with 0"
+       }
+      ],
+      "rule": "model:R2",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with a schedule"
+       ],
+       "steps": [
+        {
+         "do": "Open the schedule edit modal",
+         "expect": "The modal opens",
+         "broken_if": "Modal does not open"
+        },
+        {
+         "do": "Clear the amount field",
+         "expect": "The field is empty",
+         "broken_if": "Field cannot be cleared"
+        },
+        {
+         "do": "Change the amount operator to 'is between'",
+         "expect": "The amount fields are populated with 0",
+         "broken_if": "Amount fields are empty or app crashes"
+        },
+        {
+         "do": "Change the amount operator back to 'equals'",
+         "expect": "The amount field is populated with 0",
+         "broken_if": "Amount field is empty or app crashes"
+        }
+       ],
+       "recheck": [
+        "Verify that switching operators when a non-zero amount is already set preserves that amount"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "When switching a schedule's amount operator, the amount field was passed to the helper function even if it was null or undefined.",
+     "after": "If the amount field is null or undefined, it now defaults to 0 before being processed by the helper function.",
+     "file": "packages/desktop-client/src/hooks/useScheduleEdit.ts",
+     "line": 141,
+     "consequence": "When editing a schedule and switching the amount operator to 'is between', the amount fields will now default to 0 if no amount was previously set.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "editing a schedule",
+       "effect": "Amount defaults to 0 when switching to 'is between' operator if no amount was set",
+       "file": "packages/desktop-client/src/hooks/useScheduleEdit.ts",
+       "line": 141
+      }
+     ],
+     "why": "The change modifies how values are handled during a state transition in the schedule editing workflow, which can change the values displayed in the form.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-chatwoot-16926-fix-keep-copilot-suggestions-to-the",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C1",
+    "C3"
+   ],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [
+    "app/javascript/dashboard/components/widgets/conversation/ReplyBox.vue",
+    "lib/captain/channel_formatting.rb"
+   ],
+   "hotspot_files": [
+    "app/javascript/dashboard/components/widgets/conversation/ReplyBox.vue",
+    "lib/integrations/openai/openai_prompts/improve.liquid",
+    "lib/integrations/openai/openai_prompts/reply.liquid",
+    "lib/captain/channel_formatting.rb"
+   ],
+   "model_levels": [
+    "required",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "app/javascript/dashboard/components/widgets/conversation/ReplyBox.vue",
+      "lines": "1077",
+      "function": "",
+      "journey": "AI rewrite on a private note in a plain-text channel",
+      "why": "AI restricts formatting unnecessarily for internal notes",
+      "what_to_test": [
+       {
+        "scenario": "Toggle the reply box to 'Private Note' mode",
+        "expected": "The editor is in private note mode"
+       },
+       {
+        "scenario": "Type a draft and click a Copilot rewrite action",
+        "expected": "The suggestion can contain rich formatting like bold or lists"
+       }
+      ],
+      "rule": "ui-minor",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with SMS channel",
+        "Conversation in SMS channel"
+       ],
+       "steps": [
+        {
+         "do": "Toggle the reply box to 'Private Note' mode",
+         "expect": "The editor is in private note mode",
+         "broken_if": "Cannot switch to private note"
+        },
+        {
+         "do": "Type a draft and click a Copilot rewrite action",
+         "expect": "The suggestion can contain rich formatting like bold or lists",
+         "broken_if": "The suggestion is forced to plain text"
+        }
+       ],
+       "recheck": [
+        "Follow-up refinement on private notes"
+       ]
+      }
+     },
+     {
+      "file": "lib/integrations/openai/openai_prompts/improve.liquid",
+      "lines": "40",
+      "function": "",
+      "journey": "The part of the app behind improve.liquid",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (lib/integrations/openai/openai_prompts/improve.liquid).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "lib/integrations/openai/openai_prompts/reply.liquid",
+      "lines": "34",
+      "function": "",
+      "journey": "The part of the app behind reply.liquid",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (lib/integrations/openai/openai_prompts/reply.liquid).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "lib/captain/channel_formatting.rb",
+      "lines": "16",
+      "function": "",
+      "journey": "AI rewrite on SMS channel",
+      "why": "AI suggests markdown that appears as raw text to the customer",
+      "what_to_test": [
+       {
+        "scenario": "Open an SMS conversation",
+        "expected": "The reply box is active"
+       },
+       {
+        "scenario": "Type a draft and click a Copilot rewrite action (e.g., 'Improve')",
+        "expected": "The suggested text contains no markdown symbols like asterisks or underscores"
+       }
+      ],
+      "rule": "model:C5",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with SMS channel",
+        "Conversation in SMS channel"
+       ],
+       "steps": [
+        {
+         "do": "Open an SMS conversation",
+         "expect": "The reply box is active",
+         "broken_if": "Cannot open conversation"
+        },
+        {
+         "do": "Type a draft and click a Copilot rewrite action (e.g., 'Improve')",
+         "expect": "The suggested text contains no markdown symbols like asterisks or underscores",
+         "broken_if": "The suggestion contains bold or italic markers"
+        }
+       ],
+       "recheck": [
+        "Twilio SMS channel"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The AI generated suggestions without knowing the formatting limitations of the specific communication channel or whether the message was a private note.",
+     "after": "Formats = FORMATS.fetch(private_note ? 'Context::PrivateNote' : channel_type)",
+     "file": "lib/captain/channel_formatting.rb",
+     "line": 25,
+     "consequence": "AI suggestions now use formatting compatible with the specific channel (e.g., no markdown for SMS, no headings for WhatsApp). Private notes always support rich formatting regardless of the channel.",
+     "affected": [
+      {
+       "who": "Agent",
+       "workflow": "AI reply generation",
+       "effect": "The suggested text uses different markdown based on the channel",
+       "file": "lib/captain/channel_formatting.rb",
+       "line": 25
+      }
+     ],
+     "why": "The change alters the AI's output content. We need to verify the AI adheres to the constraints and that the private note flag is correctly handled across the stack.",
+     "questions": [
+      "The `FORMATS.fetch` call will raise a `KeyError` if a new channel type is added to the system but not to this hash. Is there a planned fallback or a way to ensure this list stays in sync?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-chatwoot-16963-feat-captain-let-customers-turn-off",
+   "gold": "required",
+   "pred": "required",
+   "gold_rules": [
+    "R6",
+    "C4"
+   ],
+   "pred_rules": [
+    "R1",
+    "R6",
+    "C1",
+    "C2",
+    "C4"
+   ],
+   "gold_files": [
+    "app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue",
+    "enterprise/app/jobs/captain/documents/schedule_syncs_job.rb",
+    "enterprise/app/jobs/captain/documents/perform_sync_job.rb"
+   ],
+   "hotspot_files": [
+    "enterprise/app/jobs/captain/documents/schedule_syncs_job.rb",
+    "app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue",
+    "enterprise/app/models/captain/assistant.rb",
+    "enterprise/app/controllers/api/v1/accounts/captain/assistants_controller.rb",
+    "enterprise/app/controllers/api/v1/accounts/captain/documents_controller.rb",
+    "enterprise/app/models/captain/document.rb",
+    "enterprise/app/jobs/captain/documents/perform_sync_job.rb"
+   ],
+   "model_levels": [
+    "required",
+    "consider",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "required",
+    "reasons": [
+     {
+      "rule": "critical-journey",
+      "label": "R1",
+      "level": "required",
+      "why": "A business-critical journey changed its behaviour."
+     },
+     {
+      "rule": "integration",
+      "label": "R6",
+      "level": "required",
+      "why": "A customer-visible integration or background flow changed (payments, notifications, webhooks, jobs)."
+     },
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     },
+     {
+      "rule": "validation",
+      "label": "C2",
+      "level": "consider",
+      "why": "Input validation or its error messages changed."
+     },
+     {
+      "rule": "runtime-config",
+      "label": "C4",
+      "level": "consider",
+      "why": "A feature flag or a user-facing default changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "enterprise/app/jobs/captain/documents/schedule_syncs_job.rb",
+      "lines": "54",
+      "function": "process_due_document",
+      "journey": "Customer books or reserves",
+      "why": "A business-critical journey changed its behaviour.",
+      "what_to_test": [
+       {
+        "scenario": "Complete Customer books or reserves end to end with ordinary data.",
+        "expected": "Every step works and the final confirmation matches what was entered."
+       },
+       {
+        "scenario": "Go back a step, change an entry, then finish Customer books or reserves.",
+        "expected": "The change is kept and shown consistently on every later step."
+       },
+       {
+        "scenario": "Interrupt Customer books or reserves (reload or leave) and come back.",
+        "expected": "Nothing is lost or done twice; the user can finish or start again cleanly."
+       }
+      ],
+      "rule": "critical-journey"
+     },
+     {
+      "file": "app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue",
+      "lines": "190",
+      "function": "",
+      "journey": "Toggle auto-sync off",
+      "why": "The setting is not saved or the checkbox is missing",
+      "what_to_test": [
+       {
+        "scenario": "Go to Assistant Basic Settings",
+        "expected": "The 'Auto-refresh web pages' checkbox is visible"
+       },
+       {
+        "scenario": "Uncheck the 'Auto-refresh web pages' checkbox and save",
+        "expected": "The setting is saved and remains unchecked after page refresh"
+       }
+      ],
+      "rule": "runtime-config",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with CAPTAIN_DOCUMENT_AUTO_SYNC feature flag enabled",
+        "An assistant"
+       ],
+       "steps": [
+        {
+         "do": "Go to Assistant Basic Settings",
+         "expect": "The 'Auto-refresh web pages' checkbox is visible",
+         "broken_if": "Checkbox is missing"
+        },
+        {
+         "do": "Uncheck the 'Auto-refresh web pages' checkbox and save",
+         "expect": "The setting is saved and remains unchecked after page refresh",
+         "broken_if": "Checkbox reverts to checked"
+        }
+       ],
+       "recheck": [
+        "Other feature checkboxes in the same form"
+       ]
+      }
+     },
+     {
+      "file": "enterprise/app/models/captain/assistant.rb",
+      "lines": "59",
+      "function": "",
+      "journey": "The part of the app behind assistant.rb",
+      "why": "A feature flag or a user-facing default changed.",
+      "what_to_test": [
+       {
+        "scenario": "Use the affected feature with the flag or default on, then off.",
+        "expected": "Both states work, and the default is the one the team intends for current users."
+       }
+      ],
+      "rule": "runtime-config"
+     },
+     {
+      "file": "enterprise/app/controllers/api/v1/accounts/captain/assistants_controller.rb",
+      "lines": "139",
+      "function": "",
+      "journey": "The part of the app behind assistants_controller.rb",
+      "why": "A feature flag or a user-facing default changed.",
+      "what_to_test": [
+       {
+        "scenario": "Use the affected feature with the flag or default on, then off.",
+        "expected": "Both states work, and the default is the one the team intends for current users."
+       }
+      ],
+      "rule": "runtime-config"
+     },
+     {
+      "file": "enterprise/app/controllers/api/v1/accounts/captain/documents_controller.rb",
+      "lines": "159",
+      "function": "apply_sort",
+      "journey": "View documents for assistant with auto-sync off",
+      "why": "The sync interval is still displayed even when auto-sync is disabled",
+      "what_to_test": [
+       {
+        "scenario": "Open the documents list for the assistant",
+        "expected": "The sync interval (e.g. 'Every 168 hours') is not visible"
+       }
+      ],
+      "rule": "runtime-config",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Assistant with feature_document_auto_sync set to false"
+       ],
+       "steps": [
+        {
+         "do": "Open the documents list for the assistant",
+         "expect": "The sync interval (e.g. 'Every 168 hours') is not visible",
+         "broken_if": "Sync interval is still shown"
+        }
+       ],
+       "recheck": [
+        "Documents list for an assistant with auto-sync enabled (interval should be visible)"
+       ]
+      }
+     },
+     {
+      "file": "enterprise/app/models/captain/document.rb",
+      "lines": "140",
+      "function": "",
+      "journey": "The part of the app behind document.rb",
+      "why": "A feature flag or a user-facing default changed.",
+      "what_to_test": [
+       {
+        "scenario": "Use the affected feature with the flag or default on, then off.",
+        "expected": "Both states work, and the default is the one the team intends for current users."
+       }
+      ],
+      "rule": "runtime-config"
+     },
+     {
+      "file": "enterprise/app/jobs/captain/documents/perform_sync_job.rb",
+      "lines": "52",
+      "function": "perform",
+      "journey": "Scheduled vs Manual sync",
+      "why": "Scheduled syncs run even when disabled, or manual syncs are blocked",
+      "what_to_test": [
+       {
+        "scenario": "Trigger the ScheduleSyncsJob",
+        "expected": "The document is not synced (last_synced_at does not update)"
+       },
+       {
+        "scenario": "Manually trigger a sync for the same document",
+        "expected": "The document is synced successfully"
+       }
+      ],
+      "rule": "model:R6",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Assistant with feature_document_auto_sync set to false",
+        "A syncable document"
+       ],
+       "steps": [
+        {
+         "do": "Trigger the ScheduleSyncsJob",
+         "expect": "The document is not synced (last_synced_at does not update)",
+         "broken_if": "Document is synced"
+        },
+        {
+         "do": "Manually trigger a sync for the same document",
+         "expect": "The document is synced successfully",
+         "broken_if": "Manual sync is skipped"
+        }
+       ],
+       "recheck": [
+        "Scheduled sync for assistant with auto-sync enabled"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Automatic refreshing of web pages for Captain assistants was always enabled if the account feature was active.",
+     "after": "Admins can now toggle auto-sync on or off for each assistant individually in the settings form.",
+     "file": "app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue",
+     "line": 190,
+     "consequence": "Admins can disable automatic refreshing of web pages for specific assistants. When disabled, scheduled syncs are skipped and the sync interval is hidden in the documents list.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "Assistant Settings",
+       "effect": "Can now toggle the 'Auto-refresh web pages' checkbox",
+       "file": "app/javascript/dashboard/components-next/captain/pageComponents/assistant/settings/AssistantBasicSettingsForm.vue",
+       "line": 186
+      },
+      {
+       "who": "Admin",
+       "workflow": "Document List",
+       "effect": "The sync interval is hidden when auto-sync is disabled for the selected assistant",
+       "file": "enterprise/app/controllers/api/v1/accounts/captain/documents_controller.rb",
+       "line": 159
+      },
+      {
+       "who": "Admin",
+       "workflow": "Document Sync",
+       "effect": "Scheduled syncs are skipped if the assistant's auto-sync is turned off",
+       "file": "enterprise/app/jobs/captain/documents/perform_sync_job.rb",
+       "line": 52
+      }
+     ],
+     "why": "The change introduces a new user-facing setting that controls an asynchronous background process and modifies the UI based on that setting.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-chatwoot-16980-chore-deps-bump-vue-letter-to",
+   "gold": "consider",
+   "pred": "none",
+   "gold_rules": [
+    "C6"
+   ],
+   "pred_rules": [],
+   "gold_files": [
+    "package.json"
+   ],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The project used version 0.2.2 of the vue-letter library.",
+     "after": "The project uses version 0.2.3 of the vue-letter library.",
+     "file": "package.json",
+     "line": 108,
+     "consequence": "Nothing.",
+     "affected": [],
+     "why": "Routine patch-level dependency updates with no evidence of changed visible behaviour.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-chatwoot-17025-fix-return-401-instead-of-500",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "app/controllers/devise_overrides/sessions_controller.rb"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "app/controllers/devise_overrides/sessions_controller.rb",
+      "lines": "55",
+      "function": "",
+      "journey": "Sign-in with malformed email",
+      "why": "The server returns 500 Internal Server Error instead of 401 Unauthorized.",
+      "what_to_test": [
+       {
+        "scenario": "POST `/auth/sign_in` with `email` as an array `['user@example.com']` and a password",
+        "expected": "Response status is 401"
+       },
+       {
+        "scenario": "POST `/auth/sign_in` with `email` as a hash `{'address': 'user@example.com'}` and a password",
+        "expected": "Response status is 401"
+       },
+       {
+        "scenario": "POST `/auth/sign_in` with a valid string `email` and correct password",
+        "expected": "Response status is 200"
+       }
+      ],
+      "rule": "model:C2",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account"
+       ],
+       "steps": [
+        {
+         "do": "POST `/auth/sign_in` with `email` as an array `['user@example.com']` and a password",
+         "expect": "Response status is 401",
+         "broken_if": "Response status is 500"
+        },
+        {
+         "do": "POST `/auth/sign_in` with `email` as a hash `{'address': 'user@example.com'}` and a password",
+         "expect": "Response status is 401",
+         "broken_if": "Response status is 500"
+        },
+        {
+         "do": "POST `/auth/sign_in` with a valid string `email` and correct password",
+         "expect": "Response status is 200",
+         "broken_if": "Response status is 401"
+        }
+       ],
+       "recheck": [
+        "Sign-in using email in headers"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Requests to sign in with an email parameter that is not a string (e.g., an array or hash) would cause a server error (500).",
+     "after": "Requests to sign in with an email parameter that is not a string now return an unauthorized error (401).",
+     "file": "app/controllers/devise_overrides/sessions_controller.rb",
+     "line": 13,
+     "consequence": "Users or integrations sending malformed email parameters (like arrays or hashes) will now receive a 401 Unauthorized response instead of a 500 server error.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "sign-in",
+       "effect": "Receives 401 instead of 500 when sending non-string email",
+       "file": "app/controllers/devise_overrides/sessions_controller.rb",
+       "line": 55
+      }
+     ],
+     "why": "The change modifies the API response for malformed input, which is a visible change in behavior for clients.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-discourse-47630-fix-align-user-list-ordering-with",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C5"
+   ],
+   "pred_rules": [
+    "C4"
+   ],
+   "gold_files": [
+    "app/models/user_search.rb",
+    "lib/directory_items_query.rb",
+    "lib/search.rb"
+   ],
+   "hotspot_files": [
+    "lib/directory_items_query.rb",
+    "app/models/user_search.rb",
+    "plugins/chat/app/services/chat/search_chatable.rb"
+   ],
+   "model_levels": [
+    "none",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "runtime-config",
+      "label": "C4",
+      "level": "consider",
+      "why": "A feature flag or a user-facing default changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "lib/directory_items_query.rb",
+      "lines": "155-156",
+      "function": "order_by_user_field",
+      "journey": "Customer completes an order",
+      "why": "A feature flag or a user-facing default changed.",
+      "what_to_test": [
+       {
+        "scenario": "Use the affected feature with the flag or default on, then off.",
+        "expected": "Both states work, and the default is the one the team intends for current users."
+       }
+      ],
+      "rule": "runtime-config"
+     },
+     {
+      "file": "app/models/user_search.rb",
+      "lines": "140",
+      "function": "",
+      "journey": "Mention picker with mixed profile visibility",
+      "why": "Hidden profiles are incorrectly prioritized over visible ones",
+      "what_to_test": [
+       {
+        "scenario": "Search for a term matching both users as a regular user",
+        "expected": "User A is listed before User B"
+       },
+       {
+        "scenario": "Repeat the search as an admin",
+        "expected": "User B is listed before User A"
+       }
+      ],
+      "rule": "model:C5",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "SiteSetting.allow_users_to_hide_profile = true",
+        "User A: visible profile, active 1h ago",
+        "User B: hidden profile, active 10m ago"
+       ],
+       "steps": [
+        {
+         "do": "Search for a term matching both users as a regular user",
+         "expect": "User A is listed before User B",
+         "broken_if": "User B is listed before User A"
+        },
+        {
+         "do": "Repeat the search as an admin",
+         "expect": "User B is listed before User A",
+         "broken_if": "User A is still listed first"
+        }
+       ],
+       "recheck": [
+        "lib/search.rb sorting for last_posted_at"
+       ]
+      }
+     },
+     {
+      "file": "plugins/chat/app/services/chat/search_chatable.rb",
+      "lines": "78",
+      "function": "search_users",
+      "journey": "Chat search",
+      "why": "Suspended users appear in chat search results",
+      "what_to_test": [
+       {
+        "scenario": "Search for User Z in the chat search box",
+        "expected": "User Z does not appear in the results"
+       }
+      ],
+      "rule": "model:C5",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "User Z: suspended"
+       ],
+       "steps": [
+        {
+         "do": "Search for User Z in the chat search box",
+         "expect": "User Z does not appear in the results",
+         "broken_if": "User Z is listed as a candidate"
+        }
+       ],
+       "recheck": []
+      }
+     }
+    ],
+    "story": {
+     "before": "User search results and suggestions were sorted by the last seen date, regardless of whether the viewer had permission to see the user's profile.",
+     "after": "Users whose profiles are hidden from the viewer are now treated as having no activity date and are moved to the bottom of the results.",
+     "file": "app/models/user_search.rb",
+     "line": 140,
+     "consequence": "Users with hidden profiles will now appear at the bottom of search results and mention suggestions for people who cannot see their profiles. Additionally, suspended users will no longer appear in chat search results.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "group-filtered user search",
+       "effect": "Users in multiple matching groups are counted once, preventing them from taking multiple result slots",
+       "file": "app/models/user_search.rb",
+       "line": 45
+      },
+      {
+       "who": "Chat user",
+       "workflow": "chat search",
+       "effect": "Suspended users are excluded from results",
+       "file": "plugins/chat/app/services/chat/search_chatable.rb",
+       "line": 78
+      }
+     ],
+     "why": "The change modifies the sorting order of users across several visible interfaces and changes the result set for chat search and group searches. This is a visible change in behavior (C5).",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-discourse-47693-fix-scope-the-sentiment-analysis-report",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C5"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "plugins/discourse-ai/lib/sentiment/sentiment_analysis_report.rb"
+   ],
+   "hotspot_files": [
+    "plugins/discourse-ai/lib/sentiment/sentiment_analysis_report.rb"
+   ],
+   "model_levels": [
+    "required",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "plugins/discourse-ai/lib/sentiment/sentiment_analysis_report.rb",
+      "lines": "169",
+      "function": "fetch_data",
+      "journey": "Viewing sentiment analysis report with restricted permissions",
+      "why": "Users see sentiment data from categories they are not permitted to access, or admins are missing data.",
+      "what_to_test": [
+       {
+        "scenario": "Log in as the moderator and open the sentiment analysis report",
+        "expected": "The report only shows data for the public category and uncategorized posts"
+       },
+       {
+        "scenario": "Log in as the admin and open the same report",
+        "expected": "The report shows data for both the public and restricted categories"
+       },
+       {
+        "scenario": "Log in as the moderator and check the totals",
+        "expected": "The totals include the sentiment of the uncategorized post"
+       }
+      ],
+      "rule": "model:C3",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Admin account",
+        "Moderator account",
+        "One category restricted to admins",
+        "Posts with sentiment in both public and restricted categories, and one post with no category"
+       ],
+       "steps": [
+        {
+         "do": "Log in as the moderator and open the sentiment analysis report",
+         "expect": "The report only shows data for the public category and uncategorized posts",
+         "broken_if": "The restricted category appears in the report"
+        },
+        {
+         "do": "Log in as the admin and open the same report",
+         "expect": "The report shows data for both the public and restricted categories",
+         "broken_if": "The restricted category is missing"
+        },
+        {
+         "do": "Log in as the moderator and check the totals",
+         "expect": "The totals include the sentiment of the uncategorized post",
+         "broken_if": "Uncategorized posts are excluded from the report"
+        }
+       ],
+       "recheck": [
+        "plugins/discourse-ai/lib/sentiment/sentiment_dashboard_report.rb",
+        "plugins/discourse-ai/lib/sentiment/emotion_dashboard_report.rb"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The sentiment analysis report included data from all categories, regardless of whether the viewer had permission to see them.",
+     "after": "The report now only includes data from categories the viewer is permitted to see, while still including posts that have no category.",
+     "file": "plugins/discourse-ai/lib/sentiment/sentiment_analysis_report.rb",
+     "line": 169,
+     "consequence": "Users with restricted category access will see fewer rows and different sentiment totals in the report compared to an administrator.",
+     "affected": [
+      {
+       "who": "Moderator or staff",
+       "workflow": "viewing the sentiment analysis report",
+       "effect": "Results are filtered to exclude categories the user cannot access",
+       "file": "plugins/discourse-ai/lib/sentiment/sentiment_analysis_report.rb",
+       "line": 169
+      }
+     ],
+     "why": "The change results in different data and numbers being displayed in a report based on the user's permissions.",
+     "questions": [
+      "Should the category filtering also be applied to `SentimentDashboardReport` and `EmotionDashboardReport`, as they use similar SQL patterns?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-discourse-47700-fix-stabilize-pagination-for-theme-components",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "C5"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "app/controllers/admin/config/customize_controller.rb"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "locale-ordering",
+      "label": "C5",
+      "level": "consider",
+      "why": "Dates, time zones, currencies, translations, sorting or pagination changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "app/controllers/admin/config/customize_controller.rb",
+      "lines": "21",
+      "function": "",
+      "journey": "Admin browsing theme components list with duplicate names across pages",
+      "why": "Components with the same name might be missing or duplicated across pages",
+      "what_to_test": [
+       {
+        "scenario": "Navigate to the theme customization admin page",
+        "expected": "The components list is displayed"
+       },
+       {
+        "scenario": "Navigate through the pages of the components list",
+        "expected": "Components with the same name appear in a consistent order (by ID) and do not duplicate across pages"
+       }
+      ],
+      "rule": "locale-ordering",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Admin account",
+        "Enough theme components with identical names to span multiple pages"
+       ],
+       "steps": [
+        {
+         "do": "Navigate to the theme customization admin page",
+         "expect": "The components list is displayed",
+         "broken_if": "Page does not load"
+        },
+        {
+         "do": "Navigate through the pages of the components list",
+         "expect": "Components with the same name appear in a consistent order (by ID) and do not duplicate across pages",
+         "broken_if": "A component appears on both page 1 and page 2"
+        }
+       ],
+       "recheck": [
+        "Search by name",
+        "Status filters"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Theme components were sorted by name only, which could lead to inconsistent ordering for components with the same name during pagination.",
+     "after": "Theme components are now sorted by name and then by ID, ensuring a stable and deterministic order.",
+     "file": "app/controllers/admin/config/customize_controller.rb",
+     "line": 21,
+     "consequence": "Administrators browsing the theme components list will no longer see items randomly shift positions or disappear/duplicate when navigating through pages if those items share the same name.",
+     "affected": [],
+     "why": "The change affects the sorting and pagination of a list, which is a visible behavior change for users with duplicate component names.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-discourse-47708-dev-stabilize-the-rich-chat-hashtag",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "",
+     "after": "",
+     "consequence": "",
+     "affected": [],
+     "why": "The change consists entirely of moving a test from a system spec to a component test; no production code was modified.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-documenso-3648-fix-hide-cancelled-documents-from-the",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C5"
+   ],
+   "pred_rules": [
+    "C5"
+   ],
+   "gold_files": [
+    "packages/trpc/server/document-router/find-inbox.ts",
+    "packages/trpc/server/document-router/get-inbox-count.ts"
+   ],
+   "hotspot_files": [
+    "packages/trpc/server/document-router/get-inbox-count.ts",
+    "packages/trpc/server/document-router/find-inbox.ts"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "locale-ordering",
+      "label": "C5",
+      "level": "consider",
+      "why": "Dates, time zones, currencies, translations, sorting or pagination changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/trpc/server/document-router/get-inbox-count.ts",
+      "lines": "25",
+      "function": "",
+      "journey": "Unread badge",
+      "why": "The unread count includes cancelled documents",
+      "what_to_test": [
+       {
+        "scenario": "View the unread badge number on the inbox tab",
+        "expected": "The badge shows 1"
+       }
+      ],
+      "rule": "locale-ordering",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Recipient account",
+        "1 unread pending document",
+        "1 unread cancelled document"
+       ],
+       "steps": [
+        {
+         "do": "View the unread badge number on the inbox tab",
+         "expect": "The badge shows 1",
+         "broken_if": "The badge shows 2"
+        }
+       ],
+       "recheck": []
+      }
+     },
+     {
+      "file": "packages/trpc/server/document-router/find-inbox.ts",
+      "lines": "70",
+      "function": "",
+      "journey": "Inbox default view",
+      "why": "Cancelled documents are still visible in the default inbox list",
+      "what_to_test": [
+       {
+        "scenario": "Open the inbox with no status filter selected",
+        "expected": "The pending document is visible and the cancelled document is hidden"
+       }
+      ],
+      "rule": "locale-ordering",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Recipient account",
+        "1 pending document",
+        "1 cancelled document"
+       ],
+       "steps": [
+        {
+         "do": "Open the inbox with no status filter selected",
+         "expect": "The pending document is visible and the cancelled document is hidden",
+         "broken_if": "The cancelled document is visible"
+        }
+       ],
+       "recheck": [
+        "Verify that rejected documents are still visible in the default view"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The inbox showed all documents except drafts by default.",
+     "after": "The inbox shows all documents except drafts and cancelled ones by default.",
+     "file": "packages/trpc/server/document-router/find-inbox.ts",
+     "line": 70,
+     "consequence": "Cancelled documents are no longer visible in the default inbox list and are not counted in the unread document badge.",
+     "affected": [
+      {
+       "who": "Recipient",
+       "workflow": "viewing the inbox",
+       "effect": "Cancelled documents are hidden from the list by default",
+       "file": "packages/trpc/server/document-router/find-inbox.ts",
+       "line": 70
+      },
+      {
+       "who": "Recipient",
+       "workflow": "viewing the inbox unread badge",
+       "effect": "Cancelled documents are not counted as unread",
+       "file": "packages/trpc/server/document-router/get-inbox-count.ts",
+       "line": 25
+      }
+     ],
+     "why": "The change affects the visibility of documents in a business-critical user journey and modifies the unread count indicator.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-documenso-3665-chore-upgrade-deps",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C6",
+    "C3"
+   ],
+   "pred_rules": [
+    "C6"
+   ],
+   "gold_files": [
+    "packages/api/hono.ts",
+    "apps/remix/package.json"
+   ],
+   "hotspot_files": [
+    "apps/remix/package.json",
+    "packages/api/hono.ts"
+   ],
+   "model_levels": [
+    null,
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "dependency-major",
+      "label": "C6",
+      "level": "consider",
+      "why": "A runtime dependency changed its major version: its visible behaviour may differ."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "apps/remix/package.json",
+      "lines": "",
+      "function": "",
+      "journey": "The part of the app behind package.json",
+      "why": "A runtime dependency changed its major version: its visible behaviour may differ.",
+      "what_to_test": [
+       {
+        "scenario": "Smoke-test the main screens and flows that use the upgraded dependency.",
+        "expected": "They look and behave as before the upgrade."
+       }
+      ],
+      "rule": "dependency-major"
+     },
+     {
+      "file": "packages/api/hono.ts",
+      "lines": "46",
+      "function": "",
+      "journey": "Public API v1 document creation",
+      "why": "All API v1 calls return 500 or a malformed response; integrations and SDK users see connection errors.",
+      "what_to_test": [
+       {
+        "scenario": "Send a POST to /api/v1/documents with a valid API key and minimal document body",
+        "expected": "A 201 response with the created document JSON"
+       },
+       {
+        "scenario": "Send a GET to /api/v1/documents with the same API key",
+        "expected": "A 200 response with a list of documents"
+       },
+       {
+        "scenario": "Send a GET to /api/v1/me with the API key",
+        "expected": "A 200 response with the account's credentials info"
+       }
+      ],
+      "rule": "model:C6",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "A valid API key for a Documenso account",
+        "The app running locally with the upgraded dependencies installed"
+       ],
+       "steps": [
+        {
+         "do": "Send a POST to /api/v1/documents with a valid API key and minimal document body",
+         "expect": "A 201 response with the created document JSON",
+         "broken_if": "A 500 error or a non-JSON response indicating the request was not properly parsed"
+        },
+        {
+         "do": "Send a GET to /api/v1/documents with the same API key",
+         "expect": "A 200 response with a list of documents",
+         "broken_if": "A 500 error or empty/malformed body"
+        },
+        {
+         "do": "Send a GET to /api/v1/me with the API key",
+         "expect": "A 200 response with the account's credentials info",
+         "broken_if": "A 500 error or unexpected response shape"
+        }
+       ],
+       "recheck": [
+        "The Zapier webhook endpoints (/api/v1/zapier/subscribe, /api/v1/zapier/unsubscribe) still respond correctly",
+        "The OpenAPI spec endpoint (/api/v1/openapi.json) still returns valid JSON"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The API v1 mount passed the request object directly to ts-rest's fetch handler, relying on @hono/node-server 1.x to provide a standard Request.",
+     "after": "The mount now wraps the incoming request in a new standard Request via the replaceRequest option, because @hono/node-server 2.x passes a lightweight request that ts-rest cannot use.",
+     "file": "packages/api/hono.ts",
+     "line": 46,
+     "consequence": "No visible change if the fix is correct. If it is not, every call to the public API v1 endpoints (documents, fields, etc.) would return an error instead of a normal response.",
+     "affected": [
+      {
+       "who": "External API consumers (integrations, Zapier, SDK users)",
+       "workflow": "Public API v1 request handling",
+       "effect": "All /api/v1/* routes now go through a replaceRequest wrapper before reaching ts-rest; if the wrapper is incomplete, requests fail at the framework level before any handler runs.",
+       "file": "apps/remix/server/router.ts",
+       "line": 137
+      }
+     ],
+     "why": "This is a major-version dependency upgrade (@hono/node-server 1.x \u2192 2.x) with a code adaptation to preserve existing behaviour. A tester should confirm the public API still responds normally, but no new user-facing behaviour was introduced.",
+     "questions": [
+      "What changed in @libpdf/core 0.5.4 that motivated the bump? If it touches PDF rendering or parsing, a document-generation test would be warranted."
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-documenso-3671-ci-install-only-chromium-in-playwright",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The CI system installed all supported Playwright browsers.",
+     "after": "The CI system now only installs Chromium.",
+     "file": ".github/actions/playwright-install/action.yml",
+     "line": 7,
+     "consequence": "None.",
+     "affected": [],
+     "why": "This is a change to the internal CI pipeline configuration and does not affect the product's behavior or user-facing features.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-documenso-3673-fix-remove-disabled-users-from-stats",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C5"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "packages/lib/server-only/admin/get-users-stats.ts",
+    "apps/openpage-api/lib/growth/get-user-monthly-growth.ts"
+   ],
+   "hotspot_files": [
+    "packages/lib/server-only/admin/get-users-stats.ts"
+   ],
+   "model_levels": [
+    "none",
+    "consider",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/lib/server-only/admin/get-users-stats.ts",
+      "lines": "8",
+      "function": "",
+      "journey": "Admin user statistics",
+      "why": "Admin sees inflated numbers that include disabled users",
+      "what_to_test": [
+       {
+        "scenario": "Open the admin statistics page",
+        "expected": "The total user count matches the number of non-disabled users"
+       }
+      ],
+      "rule": "model:R3",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Admin account",
+        "At least one user with disabled: true"
+       ],
+       "steps": [
+        {
+         "do": "Open the admin statistics page",
+         "expect": "The total user count matches the number of non-disabled users",
+         "broken_if": "The total user count includes disabled users"
+        }
+       ],
+       "recheck": [
+        "getMonthlyActiveUsers chart",
+        "getUserWithSignedDocumentMonthlyGrowth chart"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Statistics and growth metrics included all users, regardless of whether they were disabled.",
+     "after": "Statistics and growth metrics now exclude users who are marked as disabled.",
+     "file": "apps/openpage-api/lib/growth/get-signer-conversion.ts",
+     "line": 19,
+     "consequence": "Admins viewing the dashboard will see lower numbers for total user counts, monthly active users, and growth charts if there are disabled users in the system.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "viewing user statistics",
+       "effect": "The total user count now excludes disabled users",
+       "file": "packages/lib/server-only/admin/get-users-stats.ts",
+       "line": 6
+      },
+      {
+       "who": "Admin",
+       "workflow": "signed document monthly growth chart",
+       "effect": "Documents from disabled users are no longer counted",
+       "file": "packages/lib/server-only/admin/get-users-stats.ts",
+       "line": 44
+      }
+     ],
+     "why": "The change modifies the logic for business-critical metrics (R3) used for reporting and growth tracking, which materially changes the numbers presented to admins.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-erpnext-67144-test-gross-profit-give-the-copied",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "A test case for the Gross Profit report added an item to a sales invoice without resetting its index.",
+     "after": "The test case now sets the item index to null before adding it to the sales invoice.",
+     "file": "erpnext/accounts/report/gross_profit/test_gross_profit.py",
+     "line": 1156,
+     "consequence": "None.",
+     "affected": [],
+     "why": "The change is limited to a test file and does not affect production code.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-erpnext-70426-perf-scoped-imports-for-memory-footprint",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "erpnext/regional/report/irs_1099/irs_1099.py"
+   ],
+   "model_levels": [
+    "required",
+    "none",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "erpnext/regional/report/irs_1099/irs_1099.py",
+      "lines": "9",
+      "function": "",
+      "journey": "Run and export IRS 1099 report",
+      "why": "The report crashes when trying to generate the PDF",
+      "what_to_test": [
+       {
+        "scenario": "Open the IRS 1099 report",
+        "expected": "The report page loads"
+       },
+       {
+        "scenario": "Select a company and fiscal year, then click Run",
+        "expected": "The report data is displayed"
+       },
+       {
+        "scenario": "Export the report to PDF",
+        "expected": "The PDF file is downloaded"
+       }
+      ],
+      "rule": "model:R1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with US region",
+        "Taxable transactions"
+       ],
+       "steps": [
+        {
+         "do": "Open the IRS 1099 report",
+         "expect": "The report page loads",
+         "broken_if": "The page fails to load"
+        },
+        {
+         "do": "Select a company and fiscal year, then click Run",
+         "expect": "The report data is displayed",
+         "broken_if": "An error message appears"
+        },
+        {
+         "do": "Export the report to PDF",
+         "expect": "The PDF file is downloaded",
+         "broken_if": "The system throws a NameError for PdfWriter or get_pdf"
+        }
+       ],
+       "recheck": []
+      }
+     }
+    ],
+    "story": {
+     "before": "The IRS 1099 report imported PDF generation and data formatting libraries at the top of the file.",
+     "after": "These imports are removed and not moved to any other scope, which will cause the report to crash when these libraries are called.",
+     "file": "erpnext/regional/report/irs_1099/irs_1099.py",
+     "line": 9,
+     "consequence": "The IRS 1099 report will crash with a NameError when a user attempts to run it or export it to PDF.",
+     "affected": [],
+     "why": "The change removes essential imports from a business-critical tax report without moving them to a local scope, leading to a runtime crash.",
+     "questions": [
+      "Were the imports in `irs_1099.py` intended to be removed entirely, or were they meant to be moved into the functions like in the other files?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-erpnext-71471-chore-update-codeowners",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The user @ruthra-kumar was assigned as the owner for the accounts directory for code reviews.",
+     "after": "The user @khushi8112 is now assigned as the owner for the accounts directory for code reviews.",
+     "file": "CODEOWNERS",
+     "line": 6,
+     "consequence": "No user would notice any change.",
+     "affected": [],
+     "why": "This is a change to internal repository ownership for pull request reviews and does not affect the application's behavior or user experience.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-erpnext-71475-docs-add-agents-md-and-glossary",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "There was no guide for AI agents in the repository.",
+     "after": "A guide for AI agents is added, explaining the repository structure, rules, and development processes.",
+     "file": "AGENTS.md",
+     "line": 1,
+     "consequence": "None.",
+     "affected": [],
+     "why": "The change only adds documentation files for developers and AI agents and does not affect the application's behavior or user interface.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-immich-33183-chore-native-use-mp4parse-s-master",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C6"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "native/Cargo.toml",
+    "native/crates/codecs/src/avif.rs"
+   ],
+   "hotspot_files": [
+    "native/crates/codecs/src/avif.rs"
+   ],
+   "model_levels": [
+    "consider",
+    "none",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "native/crates/codecs/src/avif.rs",
+      "lines": "127",
+      "function": "",
+      "journey": "AVIF image rendering",
+      "why": "AVIF images display incorrect colors",
+      "what_to_test": [
+       {
+        "scenario": "Open an AVIF image with NCLX color metadata",
+        "expected": "The image colors are correct"
+       },
+       {
+        "scenario": "Open an AVIF image without NCLX color metadata",
+        "expected": "The image renders correctly"
+       }
+      ],
+      "rule": "model:C6",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "AVIF image with NCLX color metadata"
+       ],
+       "steps": [
+        {
+         "do": "Open an AVIF image with NCLX color metadata",
+         "expect": "The image colors are correct",
+         "broken_if": "The image colors are distorted or incorrect"
+        },
+        {
+         "do": "Open an AVIF image without NCLX color metadata",
+         "expect": "The image renders correctly",
+         "broken_if": "The image fails to render or has incorrect colors"
+        }
+       ],
+       "recheck": [
+        "AVIF images with different color profiles"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Color metadata was read by casting a pointer to a 4-byte array because the library fields were private.",
+     "after": "Color metadata is read using public fields from the updated library.",
+     "file": "native/crates/codecs/src/avif.rs",
+     "line": 125,
+     "consequence": "AVIF images might be displayed with incorrect colors if the metadata parsing is broken.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "viewing an AVIF image",
+       "effect": "The image colors may be rendered incorrectly",
+       "file": "native/crates/codecs/src/avif.rs",
+       "line": 127
+      }
+     ],
+     "why": "The change involves a dependency upgrade with significant fixes and a change in how color metadata is extracted from AVIF files, which could affect visual output.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-immich-33972-fix-mobile-use-rfc-5870-geo",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [
+    "mobile/lib/widgets/asset_viewer/detail_panel/exif_map.dart"
+   ],
+   "hotspot_files": [
+    "mobile/lib/widgets/asset_viewer/detail_panel/exif_map.dart"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "mobile/lib/widgets/asset_viewer/detail_panel/exif_map.dart",
+      "lines": "32",
+      "function": "createAndroidGeoUri",
+      "journey": "Opening external map from photo EXIF on Android",
+      "why": "The map app does not open or shows the wrong location",
+      "what_to_test": [
+       {
+        "scenario": "Open a photo with GPS coordinates",
+        "expected": "The photo is displayed"
+       },
+       {
+        "scenario": "Open the detail panel",
+        "expected": "The detail panel is visible"
+       },
+       {
+        "scenario": "Tap the map preview",
+        "expected": "The external map app opens at the correct location"
+       }
+      ],
+      "rule": "ui-minor",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Android device",
+        "Photo with GPS coordinates"
+       ],
+       "steps": [
+        {
+         "do": "Open a photo with GPS coordinates",
+         "expect": "The photo is displayed",
+         "broken_if": "Photo does not open"
+        },
+        {
+         "do": "Open the detail panel",
+         "expect": "The detail panel is visible",
+         "broken_if": "Detail panel does not open"
+        },
+        {
+         "do": "Tap the map preview",
+         "expect": "The external map app opens at the correct location",
+         "broken_if": "The map app does not open or opens the wrong location"
+        }
+       ],
+       "recheck": [
+        "iOS location preview",
+        "The `canLaunchUrl` check on line 52"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The Android geo URI was constructed using the host property, which typically produces a URI starting with geo://.",
+     "after": "The Android geo URI is constructed using the path property, producing a URI starting with geo: to follow the RFC 5870 standard.",
+     "file": "mobile/lib/widgets/asset_viewer/detail_panel/exif_map.dart",
+     "line": 32,
+     "consequence": "Android users tapping the location preview in the asset detail panel will trigger a different URI format. If the map app or OS does not support this format, the map will not open.",
+     "affected": [
+      {
+       "who": "Android customer",
+       "workflow": "asset viewer location preview",
+       "effect": "The URI passed to the system launcher for opening a map app is changed",
+       "file": "mobile/lib/widgets/asset_viewer/detail_panel/exif_map.dart",
+       "line": 51
+      }
+     ],
+     "why": "The change modifies the URI format used to integrate with an external map application on Android, which is a customer-visible integration.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-immich-33981-fix-mobile-decode-big-local-originals",
+   "gold": "required",
+   "pred": "consider",
+   "gold_rules": [
+    "R1"
+   ],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [
+    "mobile/ios/Runner/Images/LocalImagesImpl.swift",
+    "mobile/lib/infrastructure/loaders/local_image_request.dart"
+   ],
+   "hotspot_files": [
+    "mobile/lib/infrastructure/loaders/local_image_request.dart",
+    "mobile/ios/Runner/Images/LocalImagesImpl.swift"
+   ],
+   "model_levels": [
+    "required",
+    "consider",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "mobile/lib/infrastructure/loaders/local_image_request.dart",
+      "lines": "31",
+      "function": "",
+      "journey": "The part of the app behind local_image_request.dart",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (mobile/lib/infrastructure/loaders/local_image_request.dart).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "mobile/ios/Runner/Images/LocalImagesImpl.swift",
+      "lines": "199",
+      "function": "requestImage",
+      "journey": "Viewing multiple large local photos on iOS",
+      "why": "Only the first large image loads; others remain as placeholders or fail to load.",
+      "what_to_test": [
+       {
+        "scenario": "Open the gallery and scroll through a list containing several large original photos",
+        "expected": "All large photos eventually load and display"
+       },
+       {
+        "scenario": "Open a large local image and immediately navigate away before it finishes loading",
+        "expected": "Subsequent large images still load normally"
+       }
+      ],
+      "rule": "model:R1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "iOS device",
+        "Multiple local photos larger than the largeImageThreshold"
+       ],
+       "steps": [
+        {
+         "do": "Open the gallery and scroll through a list containing several large original photos",
+         "expect": "All large photos eventually load and display",
+         "broken_if": "Only one large photo loads, others stay as placeholders"
+        },
+        {
+         "do": "Open a large local image and immediately navigate away before it finishes loading",
+         "expect": "Subsequent large images still load normally",
+         "broken_if": "The next large image hangs indefinitely"
+        }
+       ],
+       "recheck": [
+        "Small images still load in parallel",
+        "Encoded images still work"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Large local original images on iOS were decoded in parallel using options that allowed network access.",
+     "after": "Large local original images on iOS are decoded one at a time on a serial queue with network access disabled, and the queue is suspended until the app confirms the image frame is ready.",
+     "file": "mobile/ios/Runner/Images/LocalImagesImpl.swift",
+     "line": 119,
+     "consequence": "iOS users will experience better stability when viewing large photos. However, if the release mechanism fails, large photos may stop loading after the first one is displayed, or photos stored in iCloud may fail to load.",
+     "affected": [
+      {
+       "who": "iOS customer",
+       "workflow": "Viewing a gallery of large local photos",
+       "effect": "Large images are now loaded sequentially; if the release signal is missed, all subsequent large image loads will be blocked.",
+       "file": "mobile/ios/Runner/Images/LocalImagesImpl.swift",
+       "line": 199
+      },
+      {
+       "who": "iOS customer",
+       "workflow": "Viewing large photos stored in iCloud",
+       "effect": "Large photos that require network access may fail to load because network access is now disabled for large originals.",
+       "file": "mobile/ios/Runner/Images/LocalImagesImpl.swift",
+       "line": 140
+      }
+     ],
+     "why": "The change implements a lock-and-release mechanism (suspending/resuming a queue) for the core photo-viewing journey. A failure in the release signal would cause a deadlock where no further large images can be loaded, which is a critical failure.",
+     "questions": [
+      "What is the value of `ImageProcessing.largeImageThreshold` so the tester can pick appropriate images?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-immich-34009-fix-server-limit-webp-full-size",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "server/src/services/media.service.ts"
+   ],
+   "hotspot_files": [
+    "server/src/services/media.service.ts"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "server/src/services/media.service.ts",
+      "lines": "360",
+      "function": "",
+      "journey": "Uploading large images",
+      "why": "WebP images exceeding the limit fail to generate or JPEG images are incorrectly resized.",
+      "what_to_test": [
+       {
+        "scenario": "Upload a WebP image with a dimension of 20,000px",
+        "expected": "The resulting full-size image has a maximum dimension of 16,383px"
+       },
+       {
+        "scenario": "Upload a WebP image with a dimension of 5,000px",
+        "expected": "The resulting full-size image retains its original dimensions"
+       },
+       {
+        "scenario": "Upload a JPEG image with a dimension of 20,000px",
+        "expected": "The resulting full-size image retains its original dimensions"
+       }
+      ],
+      "rule": "model:C1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with WebP as full-size image format"
+       ],
+       "steps": [
+        {
+         "do": "Upload a WebP image with a dimension of 20,000px",
+         "expect": "The resulting full-size image has a maximum dimension of 16,383px",
+         "broken_if": "The image is missing or the generation job fails"
+        },
+        {
+         "do": "Upload a WebP image with a dimension of 5,000px",
+         "expect": "The resulting full-size image retains its original dimensions",
+         "broken_if": "The image is resized"
+        },
+        {
+         "do": "Upload a JPEG image with a dimension of 20,000px",
+         "expect": "The resulting full-size image retains its original dimensions",
+         "broken_if": "The image is resized to 16,383px"
+        }
+       ],
+       "recheck": [
+        "Verify that `fit: 'inside'` does not affect JPEG images when `size` is `undefined`"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Full-size images were generated without a size limit, which could cause WebP encoding to fail for images larger than 16,383 pixels.",
+     "after": "Full-size WebP images are now capped at 16,383 pixels using the 'inside' fit mode, while other formats remain uncapped.",
+     "file": "server/src/services/media.service.ts",
+     "line": 360,
+     "consequence": "Users uploading images larger than 16,383 pixels that are converted to WebP will now have their images resized to fit the format limit instead of the generation failing.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "image upload",
+       "effect": "Full-size WebP images are capped at 16,383px",
+       "file": "server/src/services/media.service.ts",
+       "line": 360
+      }
+     ],
+     "why": "The change affects the output dimensions of very large images for a specific format, which is a visible change in behavior.",
+     "questions": [
+      "Does the `fit: 'inside'` option have any side effects when `size` is `undefined`?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-medusa-18008-fix-core-flows-create-the-refund",
+   "gold": "required",
+   "pred": "consider",
+   "gold_rules": [
+    "R1",
+    "R6",
+    "R2"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "packages/core/core-flows/src/payment/workflows/refund-payment.ts"
+   ],
+   "hotspot_files": [
+    "packages/core/core-flows/src/payment/workflows/refund-payment.ts"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/core/core-flows/src/payment/workflows/refund-payment.ts",
+      "lines": "312",
+      "function": "",
+      "journey": "Refund with active order change",
+      "why": "Money is refunded via the provider but the system fails to record the credit line, causing a financial discrepancy.",
+      "what_to_test": [
+       {
+        "scenario": "POST `/admin/payments/{id}/refund` with a valid amount",
+        "expected": "400 error and no refund processed by the provider"
+       }
+      ],
+      "rule": "model:R1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Order with captured payment",
+        "Active order edit"
+       ],
+       "steps": [
+        {
+         "do": "POST `/admin/payments/{id}/refund` with a valid amount",
+         "expect": "400 error and no refund processed by the provider",
+         "broken_if": "200 success and money refunded"
+        }
+       ],
+       "recheck": [
+        "Refund on canceled order"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The system called the payment provider to refund money before recording the refund credit line on the order.",
+     "after": "The system now records the refund credit line on the order before calling the payment provider to refund the money.",
+     "file": "packages/core/core-flows/src/payment/workflows/refund-payment.ts",
+     "line": 312,
+     "consequence": "Admins will be unable to refund payments for orders that are canceled or have active changes, preventing financial discrepancies where money is refunded but not recorded in the system.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "Payment refund",
+       "effect": "Refund is blocked if the order state prevents credit line creation.",
+       "file": "packages/core/core-flows/src/payment/workflows/refund-payment.ts",
+       "line": 312
+      },
+      {
+       "who": "Admin",
+       "workflow": "Payment refund",
+       "effect": "Concurrent order changes are blocked until the refund process completes.",
+       "file": "packages/core/core-flows/src/payment/workflows/refund-payment.ts",
+       "line": 200
+      }
+     ],
+     "why": "This changes the sequence of a financial transaction and introduces locking to ensure data consistency, which is a business-critical journey.",
+     "questions": [
+      "Does `createOrderRefundCreditLinesWorkflow` have a compensating step that removes the credit line when the provider refund fails?",
+      "Is the lock key format consistent with other workflows that lock orders?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-medusa-18225-chore-loyalty-plugin-short-circuit-refreshcartgift",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "C2"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "packages/plugins/loyalty/src/workflows/carts/workflows/refresh-cart-gift-cards.ts"
+   ],
+   "model_levels": [
+    "required",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "validation",
+      "label": "C2",
+      "level": "consider",
+      "why": "Input validation or its error messages changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/plugins/loyalty/src/workflows/carts/workflows/refresh-cart-gift-cards.ts",
+      "lines": "229",
+      "function": "",
+      "journey": "Customer completes an order",
+      "why": "Input validation or its error messages changed.",
+      "what_to_test": [
+       {
+        "scenario": "Submit the form with each changed rule broken once.",
+        "expected": "Each error is shown next to its field in plain words, and entered values are kept."
+       },
+       {
+        "scenario": "Submit values just inside the changed limits.",
+        "expected": "They are accepted."
+       }
+      ],
+      "rule": "validation"
+     }
+    ],
+    "story": {
+     "before": "The workflow always executed queries for store credit accounts and gift cards, and attempted to delete credit lines, regardless of whether the cart actually contained any.",
+     "after": "The workflow now uses conditional blocks to skip queries and deletion steps if the cart has no store credits, gift cards, or credit lines to process, and fetches the cart total only when necessary.",
+     "file": "packages/plugins/loyalty/src/workflows/carts/workflows/refresh-cart-gift-cards.ts",
+     "line": 84,
+     "consequence": "No visible change. Customers will experience the same gift card and store credit application behavior, potentially with a slight performance improvement for carts without these items.",
+     "affected": [],
+     "why": "",
+     "questions": [],
+     "sees_no_need": true
+    }
+   }
+  },
+  {
+   "id": "qa-medusa-18235-chore-audit-seed-audit-test-records",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "Integration tests used hardcoded dates from the year 2026 for audit records.",
+     "after": "Integration tests now use a dynamic date based on the current time minus one day.",
+     "file": "packages/modules/audit/integration-tests/__tests__/postgres-storage.spec.ts",
+     "line": 14,
+     "consequence": "None.",
+     "affected": [],
+     "why": "The change is exclusively within an integration test file and does not affect production code or user-facing behavior.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-medusa-18239-fix-medusa-shut-down-the-opentelemetry",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The server shut down without explicitly closing the OpenTelemetry SDK, which could lead to losing the final telemetry spans.",
+     "after": "The server now calls `shutdownOtel` during a graceful shutdown to ensure all remaining telemetry data is exported before the process exits.",
+     "file": "packages/medusa/src/commands/start.ts",
+     "line": 352,
+     "consequence": "No visible change for end-users. Developers using OpenTelemetry will see more complete trace data when the server is shut down.",
+     "affected": [],
+     "why": "This is an internal change to telemetry flushing during process exit, which does not affect any user-facing functionality or business logic.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-nocodb-15281-fix-nc-gui-show-all-selected",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [
+    "packages/nc-gui/components/cell/MultiSelect/Editor.vue"
+   ],
+   "hotspot_files": [
+    "packages/nc-gui/components/cell/MultiSelect/Editor.vue"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/nc-gui/components/cell/MultiSelect/Editor.vue",
+      "lines": "448",
+      "function": "",
+      "journey": "Open MultiSelect dropdown in a grid cell with pre-selected options",
+      "why": "Selected options don't appear at the top, or unselected options are duplicated/missing from the list",
+      "what_to_test": [
+       {
+        "scenario": "Click the MultiSelect cell to open the dropdown",
+        "expected": "The 2-3 already-selected options appear at the very top of the list, followed by the remaining options in their original order"
+       },
+       {
+        "scenario": "Tick one more option, then close and reopen the dropdown",
+        "expected": "The newly ticked option is now also pinned to the top"
+       },
+       {
+        "scenario": "Open the same MultiSelect in a form context",
+        "expected": "Options appear in their original configured order with no pinning"
+       }
+      ],
+      "rule": "ui-minor",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "A grid with a MultiSelect column that has 10+ options",
+        "A row where 2-3 options are already selected"
+       ],
+       "steps": [
+        {
+         "do": "Click the MultiSelect cell to open the dropdown",
+         "expect": "The 2-3 already-selected options appear at the very top of the list, followed by the remaining options in their original order",
+         "broken_if": "Options appear in their original order with no reordering, or selected options are duplicated in the list"
+        },
+        {
+         "do": "Tick one more option, then close and reopen the dropdown",
+         "expect": "The newly ticked option is now also pinned to the top",
+         "broken_if": "The newly ticked option stays in its original position in the list"
+        },
+        {
+         "do": "Open the same MultiSelect in a form context",
+         "expect": "Options appear in their original configured order with no pinning",
+         "broken_if": "Options are reordered in the dropdown, which should not happen"
+        }
+       ],
+       "recheck": [
+        "Filter location MultiSelect should also not be reordered"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Selected options in the dropdown list followed the original order of the options, and the multi-select field clipped overflow items in expanded forms.",
+     "after": "Selected options are now pinned to the top of the dropdown list (except in forms or filters), and the field wraps selected items across multiple lines in expanded forms.",
+     "file": "packages/nc-gui/components/cell/MultiSelect/Editor.vue",
+     "line": 448,
+     "consequence": "Users will see their selected options at the top of the list when opening the dropdown in a grid cell. In expanded forms, they will see all selected options wrapped instead of a single clipped line.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "opening a multi-select dropdown in a grid cell",
+       "effect": "Selected options are pinned to the top of the list",
+       "file": "packages/nc-gui/components/cell/MultiSelect/Editor.vue",
+       "line": 164
+      },
+      {
+       "who": "Customer",
+       "workflow": "editing a multi-select field in an expanded form",
+       "effect": "The field now wraps selected options instead of clipping them",
+       "file": "packages/nc-gui/components/cell/MultiSelect/Editor.vue",
+       "line": 407
+      }
+     ],
+     "why": "The change modifies the visual layout of the field and the sorting of the dropdown list, which are visible UI changes.",
+     "questions": [
+      "What determines `isExpandedForm`? The diff doesn't show its definition, so a tester needs to know which screens or views trigger the expanded form mode to find the right case."
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-nocodb-15287-nc-feat-nc-gui-keep-the",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "packages/nc-gui/composables/useDraggableFab.ts"
+   ],
+   "hotspot_files": [
+    "packages/nc-gui/composables/useDraggableFab.ts"
+   ],
+   "model_levels": [
+    "none",
+    "none",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/nc-gui/composables/useDraggableFab.ts",
+      "lines": "31",
+      "function": "useDraggableFab",
+      "journey": "FAB window resize clamping",
+      "why": "The button disappears off-screen when the window is shrunk",
+      "what_to_test": [
+       {
+        "scenario": "Drag the language button to a position",
+        "expected": "The button stays at the drop point"
+       },
+       {
+        "scenario": "Shrink the browser window width",
+        "expected": "The button stays within the visible area"
+       }
+      ],
+      "rule": "model:C1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "User account"
+       ],
+       "steps": [
+        {
+         "do": "Drag the language button to a position",
+         "expect": "The button stays at the drop point",
+         "broken_if": "The button does not move"
+        },
+        {
+         "do": "Shrink the browser window width",
+         "expect": "The button stays within the visible area",
+         "broken_if": "The button is partially or fully off-screen"
+        }
+       ],
+       "recheck": [
+        "RTL layout"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "",
+     "after": "",
+     "consequence": "",
+     "affected": [],
+     "why": "The change introduces a visible behavior change for window resizing and an optional persistence feature.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-nocodb-15289-nc-fix-template-preview-asks-for",
+   "gold": "consider",
+   "pred": "none",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [],
+   "gold_files": [
+    "packages/nocodb/src/guards/global/global.guard.ts"
+   ],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "",
+     "after": "",
+     "consequence": "",
+     "affected": [],
+     "why": "",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-nocodb-15292-nc-feat-widgets-funnel-chart-type",
+   "gold": "required",
+   "pred": "required",
+   "gold_rules": [
+    "R3",
+    "C3"
+   ],
+   "pred_rules": [
+    "R2",
+    "C3",
+    "C4"
+   ],
+   "gold_files": [
+    "packages/nocodb-sdk/src/lib/dashboard/charts.ts",
+    "packages/nocodb-sdk/src/lib/dashboard/widgetUtils.ts",
+    "packages/nocodb/src/schema/swagger-v3.json"
+   ],
+   "hotspot_files": [
+    "packages/nocodb-sdk/src/lib/dashboard/charts.ts",
+    "packages/nc-gui/lang/en.json",
+    "packages/nc-gui/utils/dashboardUtils.ts"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "required",
+    "reasons": [
+     {
+      "rule": "workflow",
+      "label": "R2",
+      "level": "required",
+      "why": "A workflow step or a status transition changed."
+     },
+     {
+      "rule": "api-contract",
+      "label": "C3",
+      "level": "consider",
+      "why": "A public endpoint or a response changed: its consumers may see something different."
+     },
+     {
+      "rule": "runtime-config",
+      "label": "C4",
+      "level": "consider",
+      "why": "A feature flag or a user-facing default changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/nocodb-sdk/src/lib/dashboard/charts.ts",
+      "lines": "15",
+      "function": "",
+      "journey": "Create and configure funnel chart",
+      "why": "The chart renders incorrect conversion ratios or wrong record counts, leading to incorrect business insights",
+      "what_to_test": [
+       {
+        "scenario": "Create a new widget and select `Funnel Chart`",
+        "expected": "The configuration panel for funnel charts appears"
+       },
+       {
+        "scenario": "Select the SingleSelect field as the stage field, set population to `Reached stage`, and value type to `count`",
+        "expected": "The funnel renders stages in the field's option order, and counts include records at that stage or any later stage"
+       },
+       {
+        "scenario": "Switch population to `In stage now`",
+        "expected": "Counts only include records currently in that stage, and conversion ratios disappear from the chart"
+       },
+       {
+        "scenario": "Change value type to `summary` and select a numeric field",
+        "expected": "The funnel uses summed values of the numeric field instead of record counts"
+       },
+       {
+        "scenario": "Exclude one stage option via the settings",
+        "expected": "The excluded stage is not rendered in the chart"
+       }
+      ],
+      "rule": "workflow",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account",
+        "Table with a SingleSelect field containing multiple options",
+        "Numeric field for summary mode"
+       ],
+       "steps": [
+        {
+         "do": "Create a new widget and select `Funnel Chart`",
+         "expect": "The configuration panel for funnel charts appears",
+         "broken_if": "The option is missing or the panel is empty"
+        },
+        {
+         "do": "Select the SingleSelect field as the stage field, set population to `Reached stage`, and value type to `count`",
+         "expect": "The funnel renders stages in the field's option order, and counts include records at that stage or any later stage",
+         "broken_if": "Stages appear in wrong order or counts are incorrect"
+        },
+        {
+         "do": "Switch population to `In stage now`",
+         "expect": "Counts only include records currently in that stage, and conversion ratios disappear from the chart",
+         "broken_if": "Counts do not change or conversion ratios still appear"
+        },
+        {
+         "do": "Change value type to `summary` and select a numeric field",
+         "expect": "The funnel uses summed values of the numeric field instead of record counts",
+         "broken_if": "The chart still shows record counts"
+        },
+        {
+         "do": "Exclude one stage option via the settings",
+         "expect": "The excluded stage is not rendered in the chart",
+         "broken_if": "The excluded stage still appears"
+        }
+       ],
+       "recheck": [
+        "show_value_in_chart toggle",
+        "show_conversion_in_chart toggle",
+        "color_schema options"
+       ]
+      }
+     },
+     {
+      "file": "packages/nc-gui/lang/en.json",
+      "lines": "",
+      "function": "",
+      "journey": "The part of the app behind en.json",
+      "why": "A public endpoint or a response changed: its consumers may see something different.",
+      "what_to_test": [
+       {
+        "scenario": "Call the changed endpoint (packages/nc-gui/lang/en.json) as its existing clients do (web app, mobile app, integrations).",
+        "expected": "Existing clients still work; any new or removed field is handled."
+       }
+      ],
+      "rule": "api-contract"
+     },
+     {
+      "file": "packages/nc-gui/utils/dashboardUtils.ts",
+      "lines": "",
+      "function": "",
+      "journey": "The part of the app behind dashboardUtils.ts",
+      "why": "A public endpoint or a response changed: its consumers may see something different.",
+      "what_to_test": [
+       {
+        "scenario": "Call the changed endpoint (packages/nc-gui/utils/dashboardUtils.ts) as its existing clients do (web app, mobile app, integrations).",
+        "expected": "Existing clients still work; any new or removed field is handled."
+       }
+      ],
+      "rule": "api-contract"
+     }
+    ],
+    "story": {
+     "before": "The dashboard widget system did not support funnel charts.",
+     "after": "A new funnel chart type is added, allowing users to visualize drop-offs between stages of a SingleSelect field with support for different population modes and summary values.",
+     "file": "packages/nocodb-sdk/src/lib/dashboard/charts.ts",
+     "line": 15,
+     "consequence": "Users can now create funnel charts in their dashboards to visualize data drop-offs between stages of a SingleSelect field.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "dashboard widget creation",
+       "effect": "A new funnel chart option is available in the chart type selection with its own configuration panel",
+       "file": "packages/nocodb-sdk/src/lib/dashboard/charts.ts",
+       "line": 15
+      }
+     ],
+     "why": "This is a new feature introducing a new chart type with a specific configuration form and business calculations for conversion rates and population totals.",
+     "questions": [
+      "The swagger schema uses `field_id` while the SDK uses `column_id` for the category and value objects; which one is the correct API contract?",
+      "The rendering component is not in the diff; is it implemented in this PR?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-paperless-ngx-14953-fix-accept-an-app-logo-too",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "When an admin uploaded an app logo larger than Django's in-memory upload limit, the server crashed with a 500 error because the temporary file object had no field name to read.",
+     "after": "The server now accepts large logo uploads by using a fixed field name instead of reading one from the file object.",
+     "file": "src/paperless/serialisers.py",
+     "line": 308,
+     "consequence": "An admin uploading a large app logo (over ~2.5 MB) previously got a server error; now the upload succeeds and the logo is stored correctly.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "Application configuration \u2192 upload app logo",
+       "effect": "Large logos no longer cause a 500 error; they are accepted and stored as valid images.",
+       "file": "src/paperless/serialisers.py",
+       "line": 308
+      }
+     ],
+     "why": "This fixes a crash on a specific admin action (uploading a large logo). The change is small and deterministic \u2014 it replaces a dynamic attribute read with a constant. A tester should confirm the upload path works end-to-end with a file that exceeds the memory limit, since the fix is specifically for that edge case.",
+     "questions": [],
+     "not_agreed": true,
+     "look": {
+      "file": "src/paperless/serialisers.py",
+      "lines": "308",
+      "function": "ApplicationConfigurationSerializer",
+      "journey": "Admin uploads a large app logo via the app config API",
+      "why": "Admin gets a 500 error when uploading a logo larger than the in-memory limit, or the stored file is corrupted.",
+      "plan": {
+       "setup": [
+        "Admin account with permission to edit application configuration",
+        "A PNG image larger than FILE_UPLOAD_MAX_MEMORY_SIZE (e.g. a 1100\u00d71100 random-pixel PNG, several MB)"
+       ],
+       "steps": [
+        {
+         "do": "PATCH the app config endpoint with a PNG logo larger than FILE_UPLOAD_MAX_MEMORY_SIZE (e.g. 1100\u00d71100 random pixels saved as PNG)",
+         "expect": "Response is 200 OK and the stored logo file opens as a valid 1100\u00d71100 image",
+         "broken_if": "Response is 500 Internal Server Error"
+        },
+        {
+         "do": "PATCH the same endpoint with a small logo (e.g. 100\u00d7100 PNG, well under the limit)",
+         "expect": "Response is 200 OK and the stored logo is a valid 100\u00d7100 image",
+         "broken_if": "Response is 500 or the stored image is corrupted"
+        }
+       ],
+       "recheck": [
+        "Verify the logo renders correctly in the UI after upload",
+        "Check that the app_logo field in the database points to a valid file path"
+       ]
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "qa-paperless-ngx-14955-fix-reject-a-bulk-selection-whose",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C5",
+    "C2"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "src/documents/views.py"
+   ],
+   "hotspot_files": [
+    "src/documents/views.py"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "src/documents/views.py",
+      "lines": "3083",
+      "function": "",
+      "journey": "Bulk delete documents with invalid filter",
+      "why": "All documents are deleted",
+      "what_to_test": [
+       {
+        "scenario": "POST to `/api/documents/delete/` with `{\"all\": true, \"filters\": {\"created__year\": \"abc\"}}`",
+        "expected": "400 Bad Request"
+       }
+      ],
+      "rule": "model:R1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with documents"
+       ],
+       "steps": [
+        {
+         "do": "POST to `/api/documents/delete/` with `{\"all\": true, \"filters\": {\"created__year\": \"abc\"}}`",
+         "expect": "400 Bad Request",
+         "broken_if": "200 OK and documents are deleted"
+        }
+       ],
+       "recheck": [
+        "POST to `/api/documents/delete/` with `{\"all\": true, \"filters\": {}}` (empty filters) to ensure it still selects all documents"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Invalid filters in bulk operations were silently ignored, which caused the operation to be applied to all documents or objects in the user's permission set.",
+     "after": "Invalid filters now trigger a validation error, returning a 400 Bad Request response and preventing the operation from proceeding.",
+     "file": "src/documents/views.py",
+     "line": 3083,
+     "consequence": "Users who provide an invalid filter value during a bulk operation will see an error message instead of having the operation applied to all their documents or objects.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "bulk deletion or editing of documents/objects",
+       "effect": "The request is rejected with a 400 error if filters are invalid, instead of processing all items",
+       "file": "src/documents/views.py",
+       "line": 3083
+      }
+     ],
+     "why": "This change prevents a potentially catastrophic data loss scenario where a typo in a filter could lead to the deletion of all documents or objects.",
+     "questions": [
+      "Does the frontend (web UI) handle 400 responses from these bulk endpoints gracefully, or will users see a raw error dump?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-paperless-ngx-15001-fix-dev-respect-date-order-setting",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C5"
+   ],
+   "pred_rules": [
+    "C5"
+   ],
+   "gold_files": [
+    "src/documents/zone_ocr.py"
+   ],
+   "hotspot_files": [
+    "src/documents/zone_ocr.py"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "locale-ordering",
+      "label": "C5",
+      "level": "consider",
+      "why": "Dates, time zones, currencies, translations, sorting or pagination changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "src/documents/zone_ocr.py",
+      "lines": "943",
+      "function": "_dateparser_date",
+      "journey": "Numeric date extraction with language override",
+      "why": "Dates are parsed incorrectly based on global settings instead of zone language",
+      "what_to_test": [
+       {
+        "scenario": "Upload a document with text `05/12/2024` in the zone",
+        "expected": "The extracted date is December 5, 2024"
+       }
+      ],
+      "rule": "locale-ordering",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Account with PAPERLESS_DATE_ORDER=DMY",
+        "Document zone with language=eng"
+       ],
+       "steps": [
+        {
+         "do": "Upload a document with text `05/12/2024` in the zone",
+         "expect": "The extracted date is December 5, 2024",
+         "broken_if": "The extracted date is May 12, 2024"
+        }
+       ],
+       "recheck": []
+      }
+     }
+    ],
+    "story": {
+     "before": "Numeric dates in zones with a specified language used that language's default date order (e.g., English zones used month-first).",
+     "after": "Numeric dates in zones always follow the global `PAPERLESS_DATE_ORDER` setting, regardless of the zone's language.",
+     "file": "src/documents/zone_ocr.py",
+     "line": 943,
+     "consequence": "Numeric dates in zones will now be parsed according to the global setting instead of the zone's language, which may change the extracted date (e.g., 05/12/2024 may change from May 12 to December 5). Additionally, dates with month names first (e.g., 'June 8, 2026') are now recognized in labelled text.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "document date extraction",
+       "effect": "Numeric dates are parsed using the global setting instead of the zone language",
+       "file": "src/documents/zone_ocr.py",
+       "line": 943
+      }
+     ],
+     "why": "The change alters the interpretation of numeric dates, which directly affects the meaning of the extracted date metadata for documents.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-paperless-ngx-15008-fix-check-the-document-s-effective",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "src/documents/workflows/ai.py"
+   ],
+   "model_levels": [
+    "required",
+    "consider",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "src/documents/workflows/ai.py",
+      "lines": "141",
+      "function": "apply_ai_suggestions_to_document",
+      "journey": "AI suggestions for versioned documents",
+      "why": "AI suggestions are still skipped for documents with content only in versions.",
+      "what_to_test": [
+       {
+        "scenario": "Trigger the AI suggestion workflow for the document",
+        "expected": "The document title is updated by the AI"
+       },
+       {
+        "scenario": "Create a document where both root and latest version contain only whitespace, then trigger the AI workflow",
+        "expected": "The document title remains unchanged and the log shows 'has no content'"
+       }
+      ],
+      "rule": "model:R2",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Document with empty root content",
+        "One version with text content",
+        "AI workflow configured to suggest title"
+       ],
+       "steps": [
+        {
+         "do": "Trigger the AI suggestion workflow for the document",
+         "expect": "The document title is updated by the AI",
+         "broken_if": "The document title remains unchanged"
+        },
+        {
+         "do": "Create a document where both root and latest version contain only whitespace, then trigger the AI workflow",
+         "expect": "The document title remains unchanged and the log shows 'has no content'",
+         "broken_if": "The AI API is called or an error is raised"
+        }
+       ],
+       "recheck": [
+        "Verify that documents with no content in root or any version still skip AI suggestions",
+        "Verify that documents with content only in the root still get AI suggestions"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "AI suggestions were skipped if the root document's content was empty, even if a version had content.",
+     "after": "AI suggestions are now processed if either the root document or its latest version contains text.",
+     "file": "src/documents/workflows/ai.py",
+     "line": 141,
+     "consequence": "Documents that have content only in their latest version will now receive AI-generated suggestions (such as titles), whereas previously they were ignored.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "AI suggestion workflow",
+       "effect": "AI suggestions are now applied to documents where content exists in a version but not the root.",
+       "file": "src/documents/workflows/ai.py",
+       "line": 141
+      }
+     ],
+     "why": "This change determines whether a consequential workflow (AI metadata generation) is triggered for documents with versioned content.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-prestashop-42229-add-a-status-action-to-the",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "C4"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "src/PrestaShopBundle/Command/ModuleCommand.php"
+   ],
+   "model_levels": [
+    "consider",
+    "none",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "runtime-config",
+      "label": "C4",
+      "level": "consider",
+      "why": "A feature flag or a user-facing default changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "src/PrestaShopBundle/Command/ModuleCommand.php",
+      "lines": "124",
+      "function": "init",
+      "journey": "Check module status via CLI",
+      "why": "The admin receives incorrect module status or the command crashes",
+      "what_to_test": [
+       {
+        "scenario": "Run `php bin/console prestashop:module status ps_facetedsearch --json`",
+        "expected": "A JSON string is printed to the console"
+       }
+      ],
+      "rule": "runtime-config",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "A module installed on disk"
+       ],
+       "steps": [
+        {
+         "do": "Run `php bin/console prestashop:module status ps_facetedsearch --json`",
+         "expect": "A JSON string is printed to the console",
+         "broken_if": "A table is printed instead"
+        }
+       ],
+       "recheck": []
+      }
+     }
+    ],
+    "story": {
+     "before": "The `prestashop:module` CLI command did not have a status action.",
+     "after": "The `prestashop:module` CLI command now supports a `status` action to report if a module is installed and enabled, along with its versions.",
+     "file": "src/PrestaShopBundle/Command/ModuleCommand.php",
+     "line": 40,
+     "consequence": "Admins can now check the installation and version status of a module via the command line, with an option to receive the output as JSON.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "CLI module management",
+       "effect": "Can now use the 'status' action to retrieve module information",
+       "file": "src/PrestaShopBundle/Command/ModuleCommand.php",
+       "line": 123
+      }
+     ],
+     "why": "This adds a new visible feature to the CLI for admins, including a new output format (JSON), which requires manual verification of the output correctness.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-prestashop-43693-add-options-to-the-order-shipping",
+   "gold": "required",
+   "pred": "required",
+   "gold_rules": [
+    "R2",
+    "R6",
+    "R5"
+   ],
+   "pred_rules": [
+    "R1",
+    "R2",
+    "C1"
+   ],
+   "gold_files": [
+    "src/PrestaShopBundle/Resources/views/Admin/Sell/Order/Order/Blocks/View/Modal/update_shipping_modal.html.twig",
+    "src/Adapter/Order/CommandHandler/UpdateOrderShippingDetailsHandler.php",
+    "src/Adapter/Order/CommandHandler/UpdateOrderStatusHandler.php"
+   ],
+   "hotspot_files": [
+    "src/Adapter/Order/CommandHandler/UpdateOrderStatusHandler.php",
+    "src/Adapter/Order/OrderStatusUpdater.php",
+    "src/Adapter/Order/CommandHandler/UpdateOrderShippingDetailsHandler.php",
+    "src/Core/Domain/Order/Command/UpdateOrderShippingDetailsCommand.php",
+    "src/PrestaShopBundle/Resources/views/Admin/Sell/Order/Order/Blocks/View/Modal/update_shipping_modal.html.twig",
+    "src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "required",
+    "reasons": [
+     {
+      "rule": "critical-journey",
+      "label": "R1",
+      "level": "required",
+      "why": "A business-critical journey changed its behaviour."
+     },
+     {
+      "rule": "workflow",
+      "label": "R2",
+      "level": "required",
+      "why": "A workflow step or a status transition changed."
+     },
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "src/Adapter/Order/CommandHandler/UpdateOrderStatusHandler.php",
+      "lines": "30",
+      "function": "handle",
+      "journey": "Standard status change via dropdown",
+      "why": "The standard status change breaks, resulting in no history entry or no email being sent.",
+      "what_to_test": [
+       {
+        "scenario": "Open an order, use the status dropdown to change to a different status, and submit.",
+        "expected": "The order status changes, a history entry is recorded, and the customer receives the status-change email."
+       }
+      ],
+      "rule": "critical-journey",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Order in a valid non-terminal status"
+       ],
+       "steps": [
+        {
+         "do": "Open an order, use the status dropdown to change to a different status, and submit.",
+         "expect": "The order status changes, a history entry is recorded, and the customer receives the status-change email.",
+         "broken_if": "An error is shown, the status does not change, or the email is not sent."
+        }
+       ],
+       "recheck": [
+        "The mutation tracker records the order_history creation"
+       ]
+      }
+     },
+     {
+      "file": "src/Adapter/Order/OrderStatusUpdater.php",
+      "lines": "40-46",
+      "function": "update",
+      "journey": "Customer completes an order",
+      "why": "A business-critical journey changed its behaviour.",
+      "what_to_test": [
+       {
+        "scenario": "Complete Customer completes an order end to end with ordinary data.",
+        "expected": "Every step works and the final confirmation matches what was entered."
+       },
+       {
+        "scenario": "Go back a step, change an entry, then finish Customer completes an order.",
+        "expected": "The change is kept and shown consistently on every later step."
+       },
+       {
+        "scenario": "Interrupt Customer completes an order (reload or leave) and come back.",
+        "expected": "Nothing is lost or done twice; the user can finish or start again cleanly."
+       }
+      ],
+      "rule": "critical-journey"
+     },
+     {
+      "file": "src/Adapter/Order/CommandHandler/UpdateOrderShippingDetailsHandler.php",
+      "lines": "106",
+      "function": "__construct",
+      "journey": "Customer completes an order",
+      "why": "A business-critical journey changed its behaviour.",
+      "what_to_test": [
+       {
+        "scenario": "Complete Customer completes an order end to end with ordinary data.",
+        "expected": "Every step works and the final confirmation matches what was entered."
+       },
+       {
+        "scenario": "Go back a step, change an entry, then finish Customer completes an order.",
+        "expected": "The change is kept and shown consistently on every later step."
+       },
+       {
+        "scenario": "Interrupt Customer completes an order (reload or leave) and come back.",
+        "expected": "Nothing is lost or done twice; the user can finish or start again cleanly."
+       }
+      ],
+      "rule": "critical-journey"
+     },
+     {
+      "file": "src/Core/Domain/Order/Command/UpdateOrderShippingDetailsCommand.php",
+      "lines": "49",
+      "function": "__construct",
+      "journey": "Customer completes an order",
+      "why": "A business-critical journey changed its behaviour.",
+      "what_to_test": [
+       {
+        "scenario": "Complete Customer completes an order end to end with ordinary data.",
+        "expected": "Every step works and the final confirmation matches what was entered."
+       },
+       {
+        "scenario": "Go back a step, change an entry, then finish Customer completes an order.",
+        "expected": "The change is kept and shown consistently on every later step."
+       },
+       {
+        "scenario": "Interrupt Customer completes an order (reload or leave) and come back.",
+        "expected": "Nothing is lost or done twice; the user can finish or start again cleanly."
+       }
+      ],
+      "rule": "critical-journey"
+     },
+     {
+      "file": "src/PrestaShopBundle/Resources/views/Admin/Sell/Order/Order/Blocks/View/Modal/update_shipping_modal.html.twig",
+      "lines": "43",
+      "function": "",
+      "journey": "Customer completes an order",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (src/PrestaShopBundle/Resources/views/Admin/Sell/Order/Order/Blocks/View/Modal/update_shipping_modal.html.twig).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php",
+      "lines": "49",
+      "function": "",
+      "journey": "Mark order as shipped from shipping modal",
+      "why": "Order status is not updated to 'Shipped', affecting order tracking and customer expectations.",
+      "what_to_test": [
+       {
+        "scenario": "Open the shipping update modal, check 'Mark order as shipped', and save.",
+        "expected": "The order status changes to the 'Shipped' status."
+       },
+       {
+        "scenario": "Open the shipping update modal for an order already in 'Shipped' status, check 'Mark order as shipped', and save.",
+        "expected": "An error message 'The order has already been assigned this status' is shown."
+       }
+      ],
+      "rule": "model:R2",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Order in 'Payment accepted' status",
+        "PS_OS_SHIPPING configuration set to a valid status"
+       ],
+       "steps": [
+        {
+         "do": "Open the shipping update modal, check 'Mark order as shipped', and save.",
+         "expect": "The order status changes to the 'Shipped' status.",
+         "broken_if": "The order status remains 'Payment accepted'."
+        },
+        {
+         "do": "Open the shipping update modal for an order already in 'Shipped' status, check 'Mark order as shipped', and save.",
+         "expect": "An error message 'The order has already been assigned this status' is shown.",
+         "broken_if": "The form saves without error or the status is changed incorrectly."
+        }
+       ],
+       "recheck": [
+        "Order history records the status change"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The shipping details modal only allowed updating the carrier and tracking number, and always sent the in-transit email if the tracking number changed.",
+     "after": "The shipping details modal now includes checkboxes to automatically mark the order as shipped and to toggle the in-transit email notification.",
+     "file": "src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php",
+     "line": 49,
+     "consequence": "Admins can now trigger the 'Shipped' status change and control the in-transit email notification directly from the shipping details modal. The standard order status change dropdown also uses a refactored code path.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "updating order shipping details",
+       "effect": "Can now trigger a status change to 'Shipped'",
+       "file": "src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php",
+       "line": 49
+      },
+      {
+       "who": "Customer",
+       "workflow": "receiving shipping notifications",
+       "effect": "May no longer receive the in-transit email if the admin unchecks the option",
+       "file": "src/PrestaShopBundle/Form/Admin/Sell/Order/UpdateOrderShippingType.php",
+       "line": 52
+      },
+      {
+       "who": "Admin",
+       "workflow": "changing order status via dropdown",
+       "effect": "Uses the new shared OrderStatusUpdater logic",
+       "file": "src/Adapter/Order/CommandHandler/UpdateOrderStatusHandler.php",
+       "line": 30
+      }
+     ],
+     "why": "The change introduces a new automatic state transition (Order -> Shipped) and a way to suppress customer notifications, both of which are business-critical order operations.",
+     "questions": [
+      "When 'Mark order as shipped' is checked but the order is already in the shipped status, the OrderStatusUpdater throws an exception. Is this the intended UX, or should it be silently skipped?",
+      "Does the 'Send an in-transit email' checkbox only affect the email when the tracking number is changed, or does it affect other triggers?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-prestashop-43788-build-deps-bump-mysql2-from-3",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The UI test suite used mysql2 version 3.24.6.",
+     "after": "The UI test suite uses mysql2 version 3.26.1.",
+     "file": "tests/UI/package.json",
+     "line": 121,
+     "consequence": "Nothing.",
+     "affected": [],
+     "why": "This is a routine dependency update for the test suite and does not affect the production application.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-prestashop-43800-use-the-non-deprecated-name-of",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The Symfony container used a deprecated parameter name to disable the inline class loader.",
+     "after": "The Symfony container uses the current non-deprecated parameter name to disable the inline class loader.",
+     "file": "app/AppKernel.php",
+     "line": 197,
+     "consequence": "None",
+     "affected": [],
+     "why": "This is a behaviour-preserving rename of an internal Symfony container parameter to avoid a deprecation; it does not affect any user-facing functionality.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-saleor-20058-fix-missing-shipping-tax-in-order",
+   "gold": "required",
+   "pred": "required",
+   "gold_rules": [
+    "R3",
+    "R1"
+   ],
+   "pred_rules": [
+    "R1",
+    "R3"
+   ],
+   "gold_files": [
+    "saleor/checkout/complete_checkout.py",
+    "saleor/order/calculations.py"
+   ],
+   "hotspot_files": [
+    "saleor/order/calculations.py",
+    "saleor/checkout/complete_checkout.py"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "required",
+    "reasons": [
+     {
+      "rule": "critical-journey",
+      "label": "R1",
+      "level": "required",
+      "why": "A business-critical journey changed its behaviour."
+     },
+     {
+      "rule": "calculation",
+      "label": "R3",
+      "level": "required",
+      "why": "A business calculation changed (prices, totals, discounts, fees, balances)."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "saleor/order/calculations.py",
+      "lines": "548",
+      "function": "_recalculate_with_plugins",
+      "journey": "Admin triggers order recalculation",
+      "why": "Existing orders get recalculated with a wrong undiscounted total",
+      "what_to_test": [
+       {
+        "scenario": "Trigger a recalculation on an existing order",
+        "expected": "The order's undiscounted_total gross increases by the shipping tax amount compared to the pre-fix value"
+       }
+      ],
+      "rule": "critical-journey",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Existing order with a non-zero shipping price and a shipping tax rate",
+        "Plugin or admin action that triggers _recalculate_with_plugins"
+       ],
+       "steps": [
+        {
+         "do": "Trigger a recalculation on an existing order",
+         "expect": "The order's undiscounted_total gross increases by the shipping tax amount compared to the pre-fix value",
+         "broken_if": "The undiscounted_total remains unchanged or the net/gross are inconsistent"
+        }
+       ],
+       "recheck": [
+        "Orders with free shipping (zero shipping price) are unaffected"
+       ]
+      }
+     },
+     {
+      "file": "saleor/checkout/complete_checkout.py",
+      "lines": "715",
+      "function": "_prepare_order_data",
+      "journey": "Customer completes checkout with taxed shipping",
+      "why": "The order's undiscounted total is incorrect, leading to wrong financial records",
+      "what_to_test": [
+       {
+        "scenario": "Complete a checkout with a paid shipping method",
+        "expected": "The order's undiscounted_total gross equals the sum of line undiscounted gross prices plus the shipping gross (base price including tax)"
+       },
+       {
+        "scenario": "Repeat the same checkout but with prices_entered_with_tax = False on the channel's tax configuration",
+        "expected": "The order's undiscounted_total gross equals the sum of line undiscounted gross prices plus the shipping gross (base price + 20% tax)"
+       }
+      ],
+      "rule": "critical-journey",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Channel with prices_entered_with_tax = True",
+        "Shipping method with a price",
+        "Shipping tax rate of 20%"
+       ],
+       "steps": [
+        {
+         "do": "Complete a checkout with a paid shipping method",
+         "expect": "The order's undiscounted_total gross equals the sum of line undiscounted gross prices plus the shipping gross (base price including tax)",
+         "broken_if": "The undiscounted_total gross is lower than expected because shipping tax is missing"
+        },
+        {
+         "do": "Repeat the same checkout but with prices_entered_with_tax = False on the channel's tax configuration",
+         "expect": "The order's undiscounted_total gross equals the sum of line undiscounted gross prices plus the shipping gross (base price + 20% tax)",
+         "broken_if": "The net and gross are swapped or the tax is applied incorrectly"
+        }
+       ],
+       "recheck": [
+        "Order.subtotal (should not include shipping)"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The order's undiscounted total was calculated by adding the base shipping price without considering shipping tax.",
+     "after": "The order's undiscounted total now includes the shipping tax, calculated based on the channel's tax configuration.",
+     "file": "saleor/checkout/complete_checkout.py",
+     "line": 715,
+     "consequence": "The undiscounted total on an order will now show a higher (correct) gross amount for orders with taxed shipping, affecting the admin panel and financial reports.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "checkout completion",
+       "effect": "The undiscountedTotal in the API response now includes shipping tax",
+       "file": "saleor/checkout/complete_checkout.py",
+       "line": 1531
+      },
+      {
+       "who": "Admin",
+       "workflow": "order recalculation",
+       "effect": "Recalculated undiscounted total now correctly includes shipping tax",
+       "file": "saleor/order/calculations.py",
+       "line": 554
+      }
+     ],
+     "why": "This change modifies a business-critical financial calculation (undiscounted total) used for reporting and accounting, which is a required change.",
+     "questions": [
+      "Are there existing orders in production that were created with the old (incorrect) undiscounted total, and is there a migration planned to fix them?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-saleor-20082-update-security-md-with-warning-about",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The security policy did not contain a warning about impersonation websites.",
+     "after": "The security policy now warns readers that fake websites may impersonate Saleor and instructs them to use only official channels for reports.",
+     "file": "SECURITY.md",
+     "line": 14,
+     "consequence": "Users reading the security policy will see a warning about potential scams from fake websites.",
+     "affected": [
+      {
+       "who": "Security researchers",
+       "workflow": "Reading the security policy",
+       "effect": "They are alerted to avoid fake reporting sites.",
+       "file": "SECURITY.md",
+       "line": 14
+      }
+     ],
+     "why": "This is a documentation change in a markdown file with no impact on software behavior or business logic.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-saleor-20085-fix-search-crash-when-using-a",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "saleor/core/search.py"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "saleor/core/search.py",
+      "lines": "22",
+      "function": "_sanitize_word",
+      "journey": "Product search",
+      "why": "The search crashes with a 500 error when a backslash is used.",
+      "what_to_test": [
+       {
+        "scenario": "Search for `tee\\`",
+        "expected": "The search returns results without crashing"
+       },
+       {
+        "scenario": "Search for `\\`",
+        "expected": "The search returns an empty result without crashing"
+       },
+       {
+        "scenario": "Search for `tee`",
+        "expected": "The search returns results"
+       }
+      ],
+      "rule": "model:R1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "): a product named 'tee a b'"
+       ],
+       "steps": [
+        {
+         "do": "Search for `tee\\`",
+         "expect": "The search returns results without crashing",
+         "broken_if": "The system returns a 500 server error"
+        },
+        {
+         "do": "Search for `\\`",
+         "expect": "The search returns an empty result without crashing",
+         "broken_if": "The system returns a 500 server error"
+        },
+        {
+         "do": "Search for `tee`",
+         "expect": "The search returns results",
+         "broken_if": "The search returns no results or crashes"
+        }
+       ],
+       "recheck": [
+        "Search with a colon (e.g. `22:20`)",
+        "Search with an asterisk (e.g. `coffee*`)"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Search terms containing backslashes were not sanitized, which could cause the server to crash when processed by the database.",
+     "after": "Backslashes are now replaced with spaces during sanitization, preventing these crashes.",
+     "file": "saleor/core/search.py",
+     "line": 22,
+     "consequence": "Users can now search for products using terms that include backslashes without encountering a server error.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "product search",
+       "effect": "Search queries with backslashes no longer cause a crash",
+       "file": "saleor/core/search.py",
+       "line": 22
+      }
+     ],
+     "why": "The change fixes a crash in the product search functionality, which is a business-critical user journey.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-saleor-20105-fix-unsafe-writer-access-in-assignedattribute",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "consider",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "Dataloaders for assigned attributes were resolving their data using the default database connection, which could be read-only in some environments.",
+     "after": "Dataloaders for assigned attributes now explicitly use the writer database connection, ensuring they can read the most recent data during mutations.",
+     "file": "saleor/graphql/attribute/dataloaders/assigned_attributes.py",
+     "line": 139,
+     "consequence": "Users in environments with read/write database splitting will no longer see internal server errors or stale data when requesting assigned attributes in the response of a product, variant, or page update mutation.",
+     "affected": [
+      {
+       "who": "Staff admin",
+       "workflow": "updating a product, variant, or page",
+       "effect": "The response now reliably includes the requested attribute",
+       "file": "saleor/graphql/page/tests/mutations/test_page_update.py",
+       "line": 2095
+      }
+     ],
+     "why": "",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-solidus-6749-fix-order-state-docs",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The documentation described the shipment and payment state logic using a set of rules that did not accurately reflect the implementation order or conditions.",
+     "after": "The documentation now accurately describes the logic and the order in which the rules are evaluated in the code.",
+     "file": "core/app/models/spree/in_memory_order_updater.rb",
+     "line": 71,
+     "consequence": "None.",
+     "affected": [],
+     "why": "The changes are exclusively updates to comments and typo fixes; no executable code was modified.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-solidus-6767-promote-payment-methods-editor-out-of",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C4"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "admin/config/routes.rb"
+   ],
+   "hotspot_files": [
+    "admin/config/routes.rb"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "admin/config/routes.rb",
+      "lines": "55",
+      "function": "",
+      "journey": "Accessing payment methods editor without alpha features",
+      "why": "Admins without alpha features enabled get a 404 or cannot find the section in the menu",
+      "what_to_test": [
+       {
+        "scenario": "Log in to the admin panel",
+        "expected": "The admin dashboard is visible"
+       },
+       {
+        "scenario": "Navigate to the payment methods section in the admin menu",
+        "expected": "The payment methods index page is displayed"
+       },
+       {
+        "scenario": "Click on a payment method to edit it",
+        "expected": "The edit form loads with current values"
+       },
+       {
+        "scenario": "Update a field on the payment method and save",
+        "expected": "The payment method is updated and a success message is shown"
+       }
+      ],
+      "rule": "model:C4",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Admin account",
+        "Store with enable_alpha_features set to false"
+       ],
+       "steps": [
+        {
+         "do": "Log in to the admin panel",
+         "expect": "The admin dashboard is visible",
+         "broken_if": "Login fails"
+        },
+        {
+         "do": "Navigate to the payment methods section in the admin menu",
+         "expect": "The payment methods index page is displayed",
+         "broken_if": "The page returns a 404 or the menu item is missing"
+        },
+        {
+         "do": "Click on a payment method to edit it",
+         "expect": "The edit form loads with current values",
+         "broken_if": "The edit page returns an error"
+        },
+        {
+         "do": "Update a field on the payment method and save",
+         "expect": "The payment method is updated and a success message is shown",
+         "broken_if": "The save fails"
+        }
+       ],
+       "recheck": [
+        "The sortable functionality on the index page still works"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The payment methods admin section was only accessible if alpha features were enabled in the configuration.",
+     "after": "The payment methods admin section is now accessible to all administrators by default.",
+     "file": "admin/config/routes.rb",
+     "line": 55,
+     "consequence": "Administrators who did not have alpha features enabled will now see and be able to access the payment methods management pages in the admin panel.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "payment method management",
+       "effect": "The section is now accessible without a feature flag",
+       "file": "admin/config/routes.rb",
+       "line": 55
+      }
+     ],
+     "why": "A feature flag is removed, making a previously hidden admin section visible to all administrators (C4).",
+     "questions": [
+      "Are there any other places in the admin UI (navigation, sidebar, links) that conditionally show the payment methods entry based on the alpha flag, which would now be inconsistent with the route being always available?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-solidus-6783-relax-image-processing-gem-requirement",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C6",
+    "C4"
+   ],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [
+    "core/solidus_core.gemspec",
+    "core/lib/generators/solidus/install/install_generator.rb"
+   ],
+   "hotspot_files": [
+    "core/lib/generators/solidus/install/install_generator.rb"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "core/lib/generators/solidus/install/install_generator.rb",
+      "lines": "149",
+      "function": "",
+      "journey": "Installing Solidus with Active Storage",
+      "why": "The wrong image processing gem is added or none is added, causing image processing to fail at runtime.",
+      "what_to_test": [
+       {
+        "scenario": "Run the Solidus install generator",
+        "expected": "The Gemfile contains `gem 'ruby-vips', require: false`"
+       },
+       {
+        "scenario": "Change `config.active_storage.variant_processor` to `:mini_magick` and run the generator in a fresh app",
+        "expected": "The Gemfile contains `gem 'mini_magick', require: false`"
+       },
+       {
+        "scenario": "Add `gem 'ruby-vips'` to the Gemfile manually and run the generator",
+        "expected": "No duplicate `ruby-vips` line is added to the Gemfile"
+       },
+       {
+        "scenario": "Run the generator with `--active-storage=false`",
+        "expected": "No image processing gem is added to the Gemfile"
+       }
+      ],
+      "rule": "model:C4",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Fresh Rails app",
+        "Config.active_storage.variant_processor set to :vips"
+       ],
+       "steps": [
+        {
+         "do": "Run the Solidus install generator",
+         "expect": "The Gemfile contains `gem 'ruby-vips', require: false`",
+         "broken_if": "The Gemfile does not contain ruby-vips"
+        },
+        {
+         "do": "Change `config.active_storage.variant_processor` to `:mini_magick` and run the generator in a fresh app",
+         "expect": "The Gemfile contains `gem 'mini_magick', require: false`",
+         "broken_if": "The Gemfile does not contain mini_magick"
+        },
+        {
+         "do": "Add `gem 'ruby-vips'` to the Gemfile manually and run the generator",
+         "expect": "No duplicate `ruby-vips` line is added to the Gemfile",
+         "broken_if": "A second ruby-vips line appears in the Gemfile"
+        },
+        {
+         "do": "Run the generator with `--active-storage=false`",
+         "expect": "No image processing gem is added to the Gemfile",
+         "broken_if": "A gem is added despite Active Storage being disabled"
+        }
+       ],
+       "recheck": [
+        "The regex on line 146 correctly matches both single and double quotes in the Gemfile"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The `mini_magick` gem was a mandatory dependency of the core gem, meaning it was always installed for every user.",
+     "after": "The `mini_magick` gem is no longer a mandatory dependency; instead, the installation generator adds either `ruby-vips` or `mini_magick` to the Gemfile based on the configured image processor.",
+     "file": "core/solidus_core.gemspec",
+     "line": 45,
+     "consequence": "Developers installing Solidus will have the correct image processing gem added to their Gemfile automatically. Existing users upgrading the gem may need to manually add `mini_magick` to their Gemfile if they rely on it for image processing.",
+     "affected": [
+      {
+       "who": "Developer",
+       "workflow": "installing Solidus",
+       "effect": "The Gemfile is updated with the chosen image processing gem",
+       "file": "core/lib/generators/solidus/install/install_generator.rb",
+       "line": 149
+      }
+     ],
+     "why": "The installation generator now conditionally modifies the Gemfile based on configuration. If the wrong gem is added or the step is skipped, image processing will fail at runtime.",
+     "questions": [
+      "Is there a migration guide for existing users who were relying on `mini_magick` as a transitive dependency of `solidus_core`?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-solidus-6790-show-payments-for-orders-in-solidus",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [
+    "admin/app/components/solidus_admin/orders/show/payments/component.rb",
+    "admin/app/components/solidus_admin/orders/show/component.html.erb"
+   ],
+   "hotspot_files": [
+    "admin/app/components/solidus_admin/orders/show/payments/component.html.erb",
+    "admin/app/components/solidus_admin/orders/show/payments/component.rb",
+    "admin/app/components/solidus_admin/option_values/table/component.rb"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "admin/app/components/solidus_admin/orders/show/payments/component.html.erb",
+      "lines": "1",
+      "function": "",
+      "journey": "Customer completes an order",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (admin/app/components/solidus_admin/orders/show/payments/component.html.erb).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "admin/app/components/solidus_admin/orders/show/payments/component.rb",
+      "lines": "33",
+      "function": "initialize",
+      "journey": "View payments on order show page",
+      "why": "Payment details are missing, incorrect, or the state badges show the wrong color.",
+      "what_to_test": [
+       {
+        "scenario": "Open an order with payments in the admin",
+        "expected": "The 'Payments' panel is visible"
+       },
+       {
+        "scenario": "Check the payment list",
+        "expected": "All payments for the order are listed with correct number, method, transaction ID, and amount"
+       },
+       {
+        "scenario": "Verify the state badges",
+        "expected": "Completed payments are green, failed/invalid are red, void are graphite, others are yellow"
+       }
+      ],
+      "rule": "model:C1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Order with multiple payments in different states (completed, failed, void, pending)"
+       ],
+       "steps": [
+        {
+         "do": "Open an order with payments in the admin",
+         "expect": "The 'Payments' panel is visible",
+         "broken_if": "The panel is missing or the page crashes"
+        },
+        {
+         "do": "Check the payment list",
+         "expect": "All payments for the order are listed with correct number, method, transaction ID, and amount",
+         "broken_if": "Payments are missing or data is incorrect"
+        },
+        {
+         "do": "Verify the state badges",
+         "expect": "Completed payments are green, failed/invalid are red, void are graphite, others are yellow",
+         "broken_if": "The badge color does not match the payment state"
+        }
+       ],
+       "recheck": [
+        "Order payment state badge in the panel title"
+       ]
+      }
+     },
+     {
+      "file": "admin/app/components/solidus_admin/option_values/table/component.rb",
+      "lines": "12",
+      "function": "",
+      "journey": "View option values table",
+      "why": "The table renders with full-page chrome instead of being embedded",
+      "what_to_test": [
+       {
+        "scenario": "Navigate to the option values page",
+        "expected": "The table renders in embedded mode without standalone pagination or header"
+       }
+      ],
+      "rule": "model:C1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Admin account"
+       ],
+       "steps": [
+        {
+         "do": "Navigate to the option values page",
+         "expect": "The table renders in embedded mode without standalone pagination or header",
+         "broken_if": "The table shows full-page layout or throws an error"
+        }
+       ],
+       "recheck": [
+        "Orders index page still renders its table correctly"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "The order show page in the admin did not have a dedicated section to list the payments associated with the order.",
+     "after": "A \"Payments\" panel is now displayed on the order show page, listing all payments with their identifier, method, transaction ID, amount, and state.",
+     "file": "admin/app/components/solidus_admin/orders/show/component.html.erb",
+     "line": 15,
+     "consequence": "Admin users can now see a detailed list of payments for an order directly on the order show page, including the payment state and amount.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "order show page",
+       "effect": "Viewing payments",
+       "file": "admin/app/components/solidus_admin/orders/show/component.html.erb",
+       "line": 15
+      },
+      {
+       "who": "Admin",
+       "workflow": "any page using Index::Component",
+       "effect": "Table layout",
+       "file": "admin/app/components/solidus_admin/ui/pages/index/component.rb",
+       "line": 72
+      }
+     ],
+     "why": "This adds a new visible UI component and refactors the base class for table rendering, which affects the layout of multiple admin pages.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-sylius-19384-upmerge-2-2-2-3",
+   "gold": "consider",
+   "pred": "consider",
+   "gold_rules": [
+    "C1",
+    "C2"
+   ],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [
+    "src/Sylius/Bundle/AdminBundle/templates/shared/crud/common/content/header.html.twig",
+    "src/Sylius/Bundle/AdminBundle/Resources/assets/styles/_layout.scss",
+    "src/Sylius/Bundle/CoreBundle/Validator/Constraints/AllowedImageMimeTypesValidator.php"
+   ],
+   "hotspot_files": [
+    "src/Sylius/Bundle/AdminBundle/templates/shared/crud/common/content/header.html.twig",
+    "src/Sylius/Bundle/ApiBundle/Converter/IriToIdentifierConverter.php",
+    "src/Sylius/Bundle/CoreBundle/Validator/Constraints/AllowedImageMimeTypesValidator.php",
+    "src/Sylius/Bundle/AdminBundle/Resources/assets/styles/_layout.scss"
+   ],
+   "model_levels": [
+    "consider",
+    "consider",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "src/Sylius/Bundle/AdminBundle/templates/shared/crud/common/content/header.html.twig",
+      "lines": "1",
+      "function": "",
+      "journey": "The part of the app behind header.html.twig",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (src/Sylius/Bundle/AdminBundle/templates/shared/crud/common/content/header.html.twig).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "src/Sylius/Bundle/ApiBundle/Converter/IriToIdentifierConverter.php",
+      "lines": "101",
+      "function": "",
+      "journey": "Shop API review creation with colon in title",
+      "why": "Customer gets a 500 error instead of a successful creation when the title contains a colon.",
+      "what_to_test": [
+       {
+        "scenario": "POST to the shop product-review creation endpoint with a title of \"Wipes : great\"",
+        "expected": "Response is 201 Created"
+       }
+      ],
+      "rule": "model:C2",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "API client",
+        "Valid product IRI"
+       ],
+       "steps": [
+        {
+         "do": "POST to the shop product-review creation endpoint with a title of \"Wipes : great\"",
+         "expect": "Response is 201 Created",
+         "broken_if": "Response is 500 Internal Server Error"
+        }
+       ],
+       "recheck": [
+        "Standard IRIs (e.g. /shop/products/1) still resolve correctly"
+       ]
+      }
+     },
+     {
+      "file": "src/Sylius/Bundle/CoreBundle/Validator/Constraints/AllowedImageMimeTypesValidator.php",
+      "lines": "41",
+      "function": "",
+      "journey": "Admin upload of oversized image",
+      "why": "Admin sees both a 'file too large' error and an 'invalid MIME type' error.",
+      "what_to_test": [
+       {
+        "scenario": "In the admin product edit form, upload the oversized image and submit",
+        "expected": "The form shows only the upload-failure error"
+       }
+      ],
+      "rule": "model:C2",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Admin account",
+        "Image file exceeding upload limit"
+       ],
+       "steps": [
+        {
+         "do": "In the admin product edit form, upload the oversized image and submit",
+         "expect": "The form shows only the upload-failure error",
+         "broken_if": "The form shows both the upload-failure error and a MIME-type violation"
+        }
+       ],
+       "recheck": [
+        "Uploading a file with a genuinely wrong MIME type (e.g. .txt renamed to .png) still produces the MIME-type violation"
+       ]
+      }
+     },
+     {
+      "file": "src/Sylius/Bundle/AdminBundle/Resources/assets/styles/_layout.scss",
+      "lines": "16",
+      "function": "",
+      "journey": "Admin CRUD header stickiness",
+      "why": "The page header scrolls off-screen instead of staying at the top.",
+      "what_to_test": [
+       {
+        "scenario": "Navigate to the Products list page and scroll down",
+        "expected": "The page header stays at the top of the viewport"
+       }
+      ],
+      "rule": "model:C1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Admin account"
+       ],
+       "steps": [
+        {
+         "do": "Navigate to the Products list page and scroll down",
+         "expect": "The page header stays at the top of the viewport",
+         "broken_if": "The page header scrolls away with the content"
+        }
+       ],
+       "recheck": [
+        "Check if the header is still sticky on other CRUD pages"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Malformed URIs in API requests (such as a product review title containing a colon) could trigger an unhandled exception, resulting in a 500 server error.",
+     "after": "These exceptions are now caught and treated as non-identifiers, allowing the API to process the request normally.",
+     "file": "src/Sylius/Bundle/ApiBundle/Converter/IriToIdentifierConverter.php",
+     "line": 101,
+     "consequence": "Customers can now create product reviews with colons in the title without triggering a 500 error. Admins will no longer see a redundant 'invalid MIME type' error when an image upload fails for other reasons (e.g., file too large). The admin header stickiness is now controlled by a data attribute.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "Shop API review creation",
+       "effect": "Titles with colons no longer cause 500 errors",
+       "file": "src/Sylius/Bundle/ApiBundle/Converter/IriToIdentifierConverter.php",
+       "line": 101
+      },
+      {
+       "who": "Admin",
+       "workflow": "product image upload",
+       "effect": "Failed uploads no longer trigger a spurious MIME type violation",
+       "file": "src/Sylius/Bundle/CoreBundle/Validator/Constraints/AllowedImageMimeTypesValidator.php",
+       "line": 41
+      },
+      {
+       "who": "Admin",
+       "workflow": "CRUD page navigation",
+       "effect": "Header stickiness is now conditional on the `data-sticky-header` attribute",
+       "file": "src/Sylius/Bundle/AdminBundle/Resources/assets/styles/_layout.scss",
+       "line": 16
+      }
+     ],
+     "why": "The changes fix specific error-handling bugs and modify the admin layout's behavior, both of which are visible to the user.",
+     "questions": [
+      "The template variable changed from `hookable_configuration.sticky_header` to `hookable_metadata.configuration.sticky_header`. Is this a global rename across the project?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-sylius-19404-upmerge-2-2-2-3",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The upgrade guide contained instructions up to version 2.2.13.",
+     "after": "The upgrade guide now includes a section for version 2.2.14, explaining that telemetry was moved to a separate package.",
+     "file": "UPGRADE-2.2.md",
+     "line": 1,
+     "consequence": "Nothing.",
+     "affected": [],
+     "why": "This is a documentation-only change to an upgrade guide.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-sylius-19405-upmerge-2-2-2-3",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "Links to security procedures and release cycles pointed to old documentation URLs.",
+     "after": "Links now point to updated documentation URLs in the public open-source section.",
+     "file": ".github/CONTRIBUTING.md",
+     "line": 24,
+     "consequence": "People reading the project documentation or using GitHub issue templates will see updated links.",
+     "affected": [],
+     "why": "The changes are limited to documentation and GitHub configuration files, with no impact on software behavior.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-sylius-19407-corebundle-set-product-locale-in-order",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "When generating sample orders, products were added without ensuring their fallback locale matched their available translations.",
+     "after": "When generating sample orders, the product's fallback locale is now set to the locale of its first available translation.",
+     "file": "src/Sylius/Bundle/CoreBundle/Fixture/Factory/OrderExampleFactory.php",
+     "line": 174,
+     "consequence": "No effect on end-users. Developers or admins using sample data may see product names in generated orders resolve more reliably to a valid locale.",
+     "affected": [],
+     "why": "This change is located in a fixture factory used exclusively for generating sample data in development or test environments and does not affect production behavior.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-twenty-33161-bump-nodemailer-to-fix-cve-2026",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The server used nodemailer version 10.1.4 for sending emails.",
+     "after": "The server uses nodemailer version 10.4.1 for sending emails.",
+     "file": "packages/twenty-server/package.json",
+     "line": 155,
+     "consequence": "None.",
+     "affected": [],
+     "why": "This is a routine dependency update to address a security vulnerability with no change to visible behavior.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-twenty-33163-bump-qs-to-fix-cve-2026",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The application used version 6.15.2 of the qs library for query string parsing.",
+     "after": "The application uses version 6.16.2 of the qs library.",
+     "file": "packages/twenty-front/package.json",
+     "line": 128,
+     "consequence": "None.",
+     "affected": [],
+     "why": "This is a routine dependency update to address a security vulnerability with no change to visible behavior.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-twenty-33170-fetch-only-identifier-fields-for-records",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "C1"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "packages/twenty-front/src/modules/activities/emails/components/CampaignSentEnvelope.tsx",
+    "packages/twenty-front/src/modules/activities/timeline-activities/rows/main-object/components/EventRelationFieldDiffValues.tsx",
+    "packages/twenty-front/src/modules/object-record/record-field/ui/form-types/components/FormSingleRecordPicker.tsx",
+    "packages/twenty-front/src/modules/side-panel/pages/send-campaign/components/SendCampaignForm.tsx",
+    "packages/twenty-front/src/modules/activities/calendar/hooks/useCalendarEventComposer.ts",
+    "packages/twenty-front/src/modules/object-record/record-show/hooks/useRecordShowPageGroupByBreadcrumbInfo.ts"
+   ],
+   "model_levels": [
+    "consider",
+    "none",
+    "consider"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "ui-minor",
+      "label": "C1",
+      "level": "consider",
+      "why": "A visible control or link changed."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/twenty-front/src/modules/activities/emails/components/CampaignSentEnvelope.tsx",
+      "lines": "52",
+      "function": "",
+      "journey": "The part of the app behind CampaignSentEnvelope.tsx",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (packages/twenty-front/src/modules/activities/emails/components/CampaignSentEnvelope.tsx).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "packages/twenty-front/src/modules/activities/timeline-activities/rows/main-object/components/EventRelationFieldDiffValues.tsx",
+      "lines": "73",
+      "function": "",
+      "journey": "The part of the app behind EventRelationFieldDiffValues.tsx",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (packages/twenty-front/src/modules/activities/timeline-activities/rows/main-object/components/EventRelationFieldDiffValues.tsx).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "packages/twenty-front/src/modules/object-record/record-field/ui/form-types/components/FormSingleRecordPicker.tsx",
+      "lines": "140",
+      "function": "",
+      "journey": "Record selection in form",
+      "why": "User sees an ID or empty chip instead of the record name",
+      "what_to_test": [
+       {
+        "scenario": "Open a form with a `FormSingleRecordPicker`",
+        "expected": "The picker is visible"
+       },
+       {
+        "scenario": "Select a record",
+        "expected": "The chip displays the record's name"
+       }
+      ],
+      "rule": "ui-minor",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Record with a name"
+       ],
+       "steps": [
+        {
+         "do": "Open a form with a `FormSingleRecordPicker`",
+         "expect": "The picker is visible",
+         "broken_if": "The picker does not load"
+        },
+        {
+         "do": "Select a record",
+         "expect": "The chip displays the record's name",
+         "broken_if": "The chip displays a UUID or is empty"
+        }
+       ],
+       "recheck": [
+        "Search functionality in the picker"
+       ]
+      }
+     },
+     {
+      "file": "packages/twenty-front/src/modules/side-panel/pages/send-campaign/components/SendCampaignForm.tsx",
+      "lines": "74",
+      "function": "",
+      "journey": "The part of the app behind SendCampaignForm.tsx",
+      "why": "A visible control or link changed.",
+      "what_to_test": [
+       {
+        "scenario": "Open the changed screen and use the changed control or link (packages/twenty-front/src/modules/side-panel/pages/send-campaign/components/SendCampaignForm.tsx).",
+        "expected": "It does what its label says and leads to the right place."
+       }
+      ],
+      "rule": "ui-minor"
+     },
+     {
+      "file": "packages/twenty-front/src/modules/activities/calendar/hooks/useCalendarEventComposer.ts",
+      "lines": "131",
+      "function": "",
+      "journey": "Calendar event creation",
+      "why": "The context record is not identified by name",
+      "what_to_test": [
+       {
+        "scenario": "Open the calendar event composer from a Person record",
+        "expected": "The person's name is correctly displayed in the composer"
+       }
+      ],
+      "rule": "model:C1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Person record"
+       ],
+       "steps": [
+        {
+         "do": "Open the calendar event composer from a Person record",
+         "expect": "The person's name is correctly displayed in the composer",
+         "broken_if": "The person's name is missing or replaced by an ID"
+        }
+       ],
+       "recheck": [
+        "Attendee list display"
+       ]
+      }
+     },
+     {
+      "file": "packages/twenty-front/src/modules/object-record/record-show/hooks/useRecordShowPageGroupByBreadcrumbInfo.ts",
+      "lines": "59",
+      "function": "",
+      "journey": "Breadcrumb navigation",
+      "why": "Breadcrumbs show IDs instead of names",
+      "what_to_test": [
+       {
+        "scenario": "Navigate to a record show page with a group-by breadcrumb",
+        "expected": "The breadcrumb labels show the record names"
+       }
+      ],
+      "rule": "model:C1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "Record with a relation"
+       ],
+       "steps": [
+        {
+         "do": "Navigate to a record show page with a group-by breadcrumb",
+         "expect": "The breadcrumb labels show the record names",
+         "broken_if": "The breadcrumb labels show UUIDs"
+        }
+       ],
+       "recheck": [
+        "Clicking the breadcrumb to navigate back"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Components fetched a broader set of GraphQL fields when loading records used for labels, chips, or breadcrumbs.",
+     "after": "Components now use a specialized hook to fetch only the minimum identifier fields required to display the record's label.",
+     "file": "packages/twenty-front/src/modules/object-record/record-field/ui/form-types/components/FormSingleRecordPicker.tsx",
+     "line": 140,
+     "consequence": "If the identifier fields are insufficient, record labels in chips, breadcrumbs, and composers may be missing or show IDs instead of names.",
+     "affected": [
+      {
+       "who": "Customer",
+       "workflow": "form record selection",
+       "effect": "The selected record chip might show the wrong label or be empty",
+       "file": "packages/twenty-front/src/modules/object-record/record-field/ui/form-types/components/FormSingleRecordPicker.tsx",
+       "line": 140
+      },
+      {
+       "who": "Customer",
+       "workflow": "record page navigation",
+       "effect": "Breadcrumb labels might show IDs instead of record names",
+       "file": "packages/twenty-front/src/modules/activities/timeline-activities/rows/main-object/components/EventRelationFieldDiffValues.tsx",
+       "line": 73
+      },
+      {
+       "who": "Customer",
+       "workflow": "calendar event creation",
+       "effect": "The context record display in the composer might show the wrong label",
+       "file": "packages/twenty-front/src/modules/activities/calendar/hooks/useCalendarEventComposer.ts",
+       "line": 131
+      }
+     ],
+     "why": "The change modifies the GraphQL fields requested for record labels across multiple UI components. If the identifier fields are insufficient, labels will be missing or incorrect.",
+     "questions": [
+      "Does `buildIdentifierGqlFields` always include every field the chip or label component reads for all object types, including custom objects?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-twenty-33173-fix-datepicker-and-formfieldrow-keyboard-story",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The test checked for focus immediately after pressing Escape.",
+     "after": "The test now waits for the focus to return to the selector element.",
+     "file": "packages/twenty-ui/src/components/input/FormFieldRow/__stories__/FormFieldRow.stories.tsx",
+     "line": 206,
+     "consequence": "None.",
+     "affected": [],
+     "why": "The changes are exclusively in Storybook interaction tests to fix flakiness and do not affect production code.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-vendure-6220-perf-core-load-the-variants-of",
+   "gold": "none",
+   "pred": "consider",
+   "gold_rules": [],
+   "pred_rules": [
+    "model"
+   ],
+   "gold_files": [],
+   "hotspot_files": [
+    "packages/core/src/service/services/order.service.ts",
+    "packages/core/src/connection/with-eager-relation-paths.ts"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "consider",
+    "reasons": [
+     {
+      "rule": "model",
+      "label": "model",
+      "level": "consider",
+      "why": "the model review found a change a tester should try (every model agreed)"
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/core/src/service/services/order.service.ts",
+      "lines": "331",
+      "function": "",
+      "journey": "Admin loads an order with lines and product variants",
+      "why": "Order lines show missing variant data (name, price, tax category, translations) or the query fails",
+      "what_to_test": [
+       {
+        "scenario": "Fetch an order by ID with relations `['lines', 'lines.productVariant']`",
+        "expected": "Each line's `productVariant` is populated with its name (via translations), tax category, and prices"
+       }
+      ],
+      "rule": "model:R1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "An order with at least one line that has a product variant with translations, a tax category, and a price"
+       ],
+       "steps": [
+        {
+         "do": "Fetch an order by ID with relations `['lines', 'lines.productVariant']`",
+         "expect": "Each line's `productVariant` is populated with its name (via translations), tax category, and prices",
+         "broken_if": "productVariant is null, or translations/taxCategory are missing"
+        }
+       ],
+       "recheck": [
+        "Order list queries",
+        "Shop API order queries"
+       ]
+      }
+     },
+     {
+      "file": "packages/core/src/connection/with-eager-relation-paths.ts",
+      "lines": "29",
+      "function": "withEagerRelationPaths",
+      "journey": "Loading a variant with an eager relation custom field",
+      "why": "Eager relation custom fields on the variant are not loaded",
+      "what_to_test": [
+       {
+        "scenario": "Fetch an order with relations `['lines', 'lines.productVariant']`",
+        "expected": "The variant's eager relation custom field is populated with the related entity and its translations"
+       }
+      ],
+      "rule": "model:R1",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "A ProductVariant with an eager relation custom field pointing to another entity (e.g. a Product)"
+       ],
+       "steps": [
+        {
+         "do": "Fetch an order with relations `['lines', 'lines.productVariant']`",
+         "expect": "The variant's eager relation custom field is populated with the related entity and its translations",
+         "broken_if": "customFields.cfEagerProduct is null or"
+        }
+       ],
+       "recheck": [
+        "Nested eager relations (eager on eager)"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "Product variants for order lines were loaded using a join strategy in the same query as the order lines, which could cause row multiplication when variants had multiple prices or translations.",
+     "after": "Product variants are now loaded in a separate query using the 'query' strategy and then manually attached to the order lines, avoiding row multiplication while still loading all requested and eager relations.",
+     "file": "packages/core/src/service/services/order.service.ts",
+     "line": 331,
+     "consequence": "Users will see the same order data. However, if an order line references a product variant that has been deleted from the database, the order query will now fail with an error instead of returning the order with a null variant on that line.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "viewing an order",
+       "effect": "The order query fails if a variant is missing",
+       "file": "packages/core/src/service/services/order.service.ts",
+       "line": 2542
+      }
+     ],
+     "why": "This change affects the core order-loading path used by admins and customers. A failure would result in missing product information or a complete failure to load orders.",
+     "questions": [
+      "Is the `EntityNotFoundError` for a missing variant intentional, and should it be handled to avoid breaking order display for inconsistent data?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qa-vendure-6270-test-dashboard-wait-for-the-shipping",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "The test retried clicking the Test button and waiting for the dialog to appear to handle race conditions during page load.",
+     "after": "The test now waits for the page heading to confirm the detail page has loaded before clicking the Test button once.",
+     "file": "packages/dashboard/e2e/tests/settings/shipping-methods.spec.ts",
+     "line": 34,
+     "consequence": "Nothing.",
+     "affected": [],
+     "why": "This is a test-only change to improve the stability of an E2E test.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-vendure-6284-fix-core-record-the-quantity-added",
+   "gold": "consider",
+   "pred": "required",
+   "gold_rules": [
+    "C1"
+   ],
+   "pred_rules": [
+    "R1",
+    "R3"
+   ],
+   "gold_files": [
+    "packages/core/src/service/helpers/order-modifier/order-modifier.ts"
+   ],
+   "hotspot_files": [
+    "packages/core/src/service/helpers/order-modifier/order-modifier.ts"
+   ],
+   "model_levels": [
+    "required",
+    "required",
+    "required"
+   ],
+   "manual_qa": {
+    "level": "required",
+    "reasons": [
+     {
+      "rule": "critical-journey",
+      "label": "R1",
+      "level": "required",
+      "why": "A business-critical journey changed its behaviour."
+     },
+     {
+      "rule": "calculation",
+      "label": "R3",
+      "level": "required",
+      "why": "A business calculation changed (prices, totals, discounts, fees, balances)."
+     }
+    ],
+    "hotspots": [
+     {
+      "file": "packages/core/src/service/helpers/order-modifier/order-modifier.ts",
+      "lines": "469",
+      "function": "",
+      "journey": "Adding items to an existing single product variant line during modification",
+      "why": "The admin sees a negative or wrong number in the modification log making audits unreliable",
+      "what_to_test": [
+       {
+        "scenario": "Create an order with one item having quantity 2 and move it into 'modifying' state.",
+        "expected": "The item has total quality of 2"
+       }
+      ],
+      "rule": "critical-journey",
+      "source": "model",
+      "plan": {
+       "setup": [
+        "An account with admin role",
+        "- An active product variant with sufficient stock"
+       ],
+       "steps": [
+        {
+         "do": "Create an order with one item having quantity 2 and move it into 'modifying' state.",
+         "expect": "The item has total quality of 2",
+         "broken_if": "{!}\u71da\u71da\u71da\u71da\u71da\u71da\u71da\u71da\u4e00\u4e00\u4e00\u4e00\u4e00\u4e00\u4e00 \u4e00\u4e00 \u4e00\u4e00 \u4e00\u4e00 \u4e00\u4e00 \u4e00\u4e00 \u4e00\u4e00 \u4e00\u4e00 \u4e00\u4e00\u4e00\u4e00\u4e00\u4e00\u4e00\u4e00\u4e00\u4e00\u7b11\u4e00\u7b11\u4e00\u7b11\u4e00\u7b11\u4e00\u7b11\u4e00\u7b11\u7b11\u7b11\u7b11\u7b11\u7b11\u7b11\u7b11\u7b11\ud83d\ude42\ud83d\ude42\ud83d\ude42\ud83d\ude42\ud83d\ude42\ud83d\ude42\ud83d\ude42\ud83d\ude42\ud83d\ude0a\ud83d\ude0a\ud83d\ude0a\ud83d\ude0a\ud83d\ude0a\ud83d\ude0a \ud83d\ude0a \ud83d\ude0a \ud83d\ude0a \ud83d\ude0a \ud83d\ude0a \ud83d\ude0a \ud83d\ude0a \ud83d\ude42 \ud83d\ude42 \ud83d\ude42 \ud83d\ude42 \ud83d\ude42 \ud83d\ude42 :) :) :) :) :) :) :D :D :D :D :D :D XD XD XD XD XD XD <C <C <C <C <C <C >:) >:) >:) >:) >:) >:) \u00ad\u00ad\u00ad\u00ad\u00ad\u00ad $ ext{L}_i$ $ ext{L}_i$ $ e"
+        }
+       ],
+       "recheck": [
+        "The total updated balance reflects correctly",
+        "No other fields are accidentally modified"
+       ]
+      }
+     }
+    ],
+    "story": {
+     "before": "When adding items to an existing line during an order modification, the system recorded a potentially negative number based on subtracting current totals from requested additions.",
+     "after": "The system now records the actual number of units successfully added to the line after accounting for available stock.",
+     "file": "packages/core/src/service/helpers/order-modifier/order-modifier.ts",
+     "line": 469,
+     "consequence": "Admins viewing an order's modification history will now see accurate positive quantities for items added back into existing lines instead of incorrect or negative values.",
+     "affected": [
+      {
+       "who": "Admin",
+       "workflow": "order modification",
+       "effect": "The recorded amount added to a line item in history is now correct",
+       "file": "packages/core/src/service/helpers/order-modifier/order-modifier.ts",
+       "line": 469
+      }
+     ],
+     "why": "This corrects a business calculation stored as historical data for critical orders; previously it produced logically incorrect values.",
+     "questions": []
+    }
+   }
+  },
+  {
+   "id": "qa-vendure-6336-test-v4-upgrade-plugin-compare-the",
+   "gold": "none",
+   "pred": "none",
+   "gold_rules": [],
+   "pred_rules": [],
+   "gold_files": [],
+   "hotspot_files": [],
+   "model_levels": [
+    "none",
+    "none",
+    "none"
+   ],
+   "manual_qa": {
+    "level": "none",
+    "reasons": [],
+    "hotspots": [],
+    "story": {
+     "before": "An e2e test checked that the database table columns were returned in a specific order.",
+     "after": "The e2e test now checks that the columns have the correct properties regardless of the order they are returned by the database.",
+     "file": "packages/v4-upgrade-plugin/e2e/v4-upgrade-plugin.e2e-spec.ts",
+     "line": 161,
+     "consequence": "None",
+     "affected": [],
+     "why": "This is a test-only change that makes an assertion more robust; it does not affect application logic or user experience.",
+     "questions": []
+    }
+   }
+  }
+ ]
+}
