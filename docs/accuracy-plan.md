@@ -602,6 +602,39 @@ number is claimed.
 Budget: a QA pass on 60 cases cost about $0.06-0.08; with the added context estimated at up to three times that. About 8 runs
 of 3 passes, the sealed set and exploratory passes: at most $3.
 
+## Step 26: Improve every feature, weakest first (proposed 31 Dec by plan change, at Ahmed Tamer's request; at most $8)
+
+**Status:** proposed; needs the whole team's agreement. Nothing run.
+
+Why. What the saved runs say (31 Dec, $0, step 18 dev reference, 263 cases, 3 passes):
+- **Finding risky changes is near its ceiling:** 12 of the 176 risky cases are missed in at least one pass, 8 of them in all three.
+- **Naming the areas is the weak spot** (category F1 0.800; 0.705 on `holdout5`). Too often named: input_handling (48 runs), authorization
+  (36), authentication (34). Too often left out: crypto_secrets (35), input_handling (28), authorization (24).
+- **Pentest hotspots find most places** (`required` recall 92.6% on dev, 90.5% on `holdout5`), but about one `required` in four is wrong on
+  dev and one in three on `holdout5` (precision 74.2% and 67.9%), and the advice is a fixed text per rule, the same for every change.
+- **Risk level:** 61 medium-labelled runs are rated `high`, 41 high-labelled ones `medium`.
+- The models answer the security question with thinking off; on was never measured. For the QA question,
+  thinking and averaged scores helped on the old practice cases (step 25.8 is still to be checked on new ones).
+
+| Step | What | Kept only if | Depends on | Owner |
+|---|---|---|---|---|
+| 26.1 | **Thinking on for the security question**, default pair. One exploratory dev pass, then 3 passes only if it looks better | the bar below | 25.8 measured | Ahmed Tamer |
+| 26.2 | **A score per area** (0-100, one short extra question), averaged over the models, one cut-off per area. It changes only which areas are reported; an area under its cut-off moves to `unconfirmed_areas` and still selects the same tests | category F1 up by 0.03 or more with cut-offs from other projects; no test lost | 26.1 | Ahmed Tamer |
+| 26.3 | **A third voice for the security question.** Step 24 (PR #165) proposes Qwen3.5-122B; Qwen4-35B-A3B is smaller, cheaper and newer, so both get one exploratory pass and the better one goes to step 24.2's rule | step 24.2's rule | 26.1, PR #165 | Ahmed Tamer |
+| 26.4 | **Merge check:** Django `urls.py` routes and controls (not read today); planted pairs written first, then the 66 real pairs again | every new planted pair found; 0 findings on the 66 real pairs | - | Abdelrahman |
+| 26.5 | **Dependency check:** follow a method called on an object the package returned (`env = Environment(); env.from_string(...)`), and read template files | more projects right than 14 of 15 or fewer `unknown`; 0 reachable projects called safe | - | Abdelrahman |
+| 26.6 | **Automatic fixes and mitigations** with the current default model, thinking on for writing code | mitigations above Gemma's 13 of 15; upgrades not below 39 of 39 | - | Ahmed Tamer |
+| 26.7 | **Pentest hotspots that think like an attacker.** The fixed rules still choose the level and the places. For a change that needs a pentest, one more question, with the code around the change (as in 25.1), writes for each place: who the attacker is and what they control, the check that could be bypassed, 2-5 concrete tries with the result that means a hole and the result that means safe. Quotes must be real lines, made-up names are dropped as in 25.2. It is for testing the team's own change in a test environment and says so; no ready-made exploit code. Second part: scores (0-100) that may move a wrong `required` down to `consider`, never to `none`, and never a place that a fixed signal found. This lowers advice only, not risk, tests or review, and needs the team's explicit yes | text: a person prefers it over the fixed text on at least 15 of 20 dev changes, every false statement counted. Level: `required` precision up by 5 points or more (74.2% today), recall not below 90%, required on harmless not above 3.5% | 25.8, 26.1 | Ahmed Tamer |
+| 26.8 | **Score `holdout6` (step 23.2) once**, frozen code, today's version next to it, pentest lines included | reported whatever it shows | 23.2, 26.1-26.3, 26.7 | Ahmed Ibrahim |
+
+**The bar for 26.1:** dev, 3 passes, 0 fallbacks: detection and test recall not below the reference by more than 0.5 point, false alarms
+not above it by more than 1 point, and at least one of: category F1 up by 0.03, detection up by 1.5 points, exact risk up by 3 points. Median time per
+change at most 30 s. Otherwise it stays off and is recorded.
+
+**Rules kept:** the AI may only add tests and raise risk. Dev only until 26.8. One change at a time, measured alone. $3 of the key's limit stays
+untouched for the live demo, which stays on its frozen release. **Step 23.2's labels** may be made first by separate Claude sessions, two of them blind to
+each other; that is said wherever the number is shown, and a person's review (23.5) stays open.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
