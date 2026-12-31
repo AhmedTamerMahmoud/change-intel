@@ -542,9 +542,9 @@ touch no label, rule or prompt. `holdout6` is sealed: selection rule committed b
 Limits known now: this step measures better, it does not raise area naming (F1 0.68-0.79 on the hidden sets; steps 10 and 11
 showed more model questions do not help) and does not make the time saved larger.
 
-## Step 25: Manual QA that thinks like a senior tester (proposed 31 Dec by plan change, management's request; NOT YET AGREED by the team; at most $3)
+## Step 25: Manual QA that thinks like a senior tester (proposed 31 Dec by plan change, management's request; agreed by the team 31 Dec; at most $3)
 
-**Status:** proposed, waiting for the team's agreement. Step 24 is another open proposal (PR #165); neither depends on the other.
+**Status:** agreed by the team on 31 Dec, with the spending (reported by Ahmed Tamer). 25.1-25.3 first. Step 24 is another open proposal (PR #165); neither depends on the other.
 
 Management asked (31 Dec, reported by Ahmed Tamer) for manual QA that understands what changed, judges it, says whether a
 tester is needed, explains how the change may affect the project or a workflow, says exactly how to test it, and reads as if
