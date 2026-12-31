@@ -74,6 +74,7 @@ class OpenRouterSettings:
     prices: dict = field(default_factory=lambda: {
         "google/gemma-4-31b-it": (0.20, 0.40),
         "qwen/qwen3.8-27b": (0.04, 1.35),          # the default pair's second model (OpenRouter list price, 12 Dec)
+        "qwen/qwen4-35b-a3b": (0.02, 0.15),        # third voice of the manual QA scores only (31 Dec)
         "z-ai/glm-4.7": (0.60, 2.20),
         "z-ai/glm-4.6": (0.50, 2.00),
         "qwen/qwen3-235b-a22b-2507": (0.14, 0.80),
@@ -121,6 +122,13 @@ class AgentSettings:
     qa_thinking: bool = True          # hosted models think before they answer the QA question (plan step 25.2)
     qa_senior: bool = True            # then the first model checks both answers against the code and writes the final one
     qa_context_chars: int = 9000
+    # Plan step 25.8: the level comes from scores first (0-100: any manual look, a full test), averaged over these models and
+    # compared with fixed cut-offs; the text is written after. Used only when the assessment runs on OpenRouter with models
+    # of this panel: the cut-offs were fitted for it and mean nothing for another model. {model: weight}; empty = off
+    qa_panel: dict = field(default_factory=lambda: {
+        "google/gemma-4-31b-it": 1.0, "qwen/qwen3.8-27b": 1.0, "qwen/qwen4-35b-a3b": 1.0})
+    qa_need_at: float = 40.0
+    qa_must_at: float = 65.0
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     # Direct mode, large models: the enclosing function of each changed block (NEW version) and the file's imports,

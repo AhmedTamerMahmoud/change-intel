@@ -11,7 +11,7 @@ from .change import Change
 from .config import Settings, load_settings
 from .facts import extract as extract_facts
 from .guard import finalize
-from .llm import LLMError, PairProvider, Provider, provider_for
+from .llm import LLMError, OpenRouterProvider, PairProvider, Provider, provider_for
 from .policy import load_catalogue
 from .manual_qa import triage as qa_triage
 from . import qa_context, qa_model
@@ -97,7 +97,7 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     mq = qa_triage(assessment, change)               # plan step 19.3: advice only, reads no security output
     if mq is not None and provider is not None and s.agent.qa_model:
         mq = _qa_model(provider, change, signals, mq, meta, assessment.setdefault("errors", []),
-                       s.agent.qa_model_max_level, s.agent)
+                       s.agent.qa_model_max_level, s.agent, s.openrouter)
     if mq is not None:
         assessment["manual_qa"] = mq
     meta["guard"] = guard_notes
@@ -108,8 +108,45 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     return assessment, meta
 
 
+def _qa_panel(provider, cfg, openrouter) -> dict:
+    """{model: weight} to score with, or {} when this run's models are not the ones the cut-offs were fitted for."""
+    members = [m for m in (getattr(provider, "members", None) or [])]
+    panel = dict(getattr(cfg, "qa_panel", None) or {})
+    ok = members and all(isinstance(m, OpenRouterProvider) and m.model in panel for m in members)
+    return panel if ok and openrouter is not None and cfg.qa_thinking else {}
+
+
+def _qa_scores(panel: dict, change: Change, signals, ctx, cfg, openrouter, meta: dict, errors: list, size: int):
+    """The level from the panel's scores: (level, one answer to explain a "no test") or None when too few models answered."""
+    def one(model):
+        p = OpenRouterProvider(model, openrouter)
+        raw, usage, err = qa_model.score(p, change, signals, size, ctx)
+        return model, raw, usage, p.cost(usage) if usage else 0.0, err
+    got = []
+    for model, raw, usage, cost, err in ensemble.run_parallel([lambda m=m: one(m) for m in panel]):
+        _add_usage(meta, usage, cost)
+        if raw is None:
+            errors.append(f"manual QA scores ({model}): {err}")
+        else:
+            got.append((model, raw))
+    if len(got) < min(2, len(panel)):
+        return None
+    level, need, must = qa_model.level_of([(d, panel[m]) for m, d in got], cfg.qa_need_at, cfg.qa_must_at, cfg.qa_model_max_level)
+    meta["qa_scores"] = {"need": need, "must": must, "level": level, "models": {m: [d["need"], d["must"]] for m, d in got}}
+    nearest = min((d for _, d in got), key=lambda d: abs(d["need"] - need))
+    return level, nearest
+
+
+def _add_usage(meta: dict, usage: dict, cost) -> None:
+    u = meta.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+    for k in ("input_tokens", "output_tokens"):
+        u[k] = (u.get(k) or 0) + (usage.get(k) or 0)
+    if isinstance(cost, (int, float)) and isinstance(u.get("cost_usd"), (int, float)):
+        u["cost_usd"] = round(u["cost_usd"] + cost, 6)
+
+
 def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: list, max_level: str,
-              cfg=None) -> dict:
+              cfg=None, openrouter=None) -> dict:
     """Optional QA question to every model (each in its own thread for a pair); answers only add to `mq`."""
     n = getattr(provider, "pair_size", 0) or 0
     small = getattr(provider, "small", False)
@@ -122,30 +159,42 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
 
     think = bool(cfg is not None and getattr(cfg, "qa_thinking", False))
 
+    panel = _qa_panel(provider, cfg, openrouter) if cfg is not None else {}
+    scored = _qa_scores(panel, change, signals, ctx, cfg, openrouter, meta, errors, size) if panel else None
+    decided = ""
+    if scored:
+        decided = max(scored[0], mq["level"], key=qa_model.LEVELS.index)     # adds only: the fixed rules' level stays
+        if decided == "none":                           # no test: one plain reason, and no text to pay for
+            return qa_model.no_test(mq, scored[1], change, ctx)
+
     def one(i, drafts=None):
         PairProvider.member(i)
         try:
-            raw, usage, err = qa_model.ask(provider, change, signals, size, ctx, think, drafts)
+            raw, usage, err = qa_model.ask(provider, change, signals, size, ctx, think, drafts, decided)
             cost = provider.cost(usage) if hasattr(provider, "cost") and usage else 0.0
             return raw, usage, cost, err
         finally:
             PairProvider.member(None)
     results = ensemble.run_parallel([lambda i=i: one(i) for i in (range(n) if n else [None])])
-    u = meta.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
     drafts = [raw for raw, _, _, _ in results if raw is not None and not raw.get("cut")]
     senior = bool(n > 1 and cfg is not None and cfg.qa_senior and len(drafts) == n)
     if senior:                                  # one more look: the first model settles what the drafts say
         results = [*results, one(0, drafts)]
     answers = []
     for raw, usage, cost, err in results:
-        for k in ("input_tokens", "output_tokens"):
-            u[k] = (u.get(k) or 0) + (usage.get(k) or 0)
-        if isinstance(cost, (int, float)) and isinstance(u.get("cost_usd"), (int, float)):
-            u["cost_usd"] = round(u["cost_usd"] + cost, 6)
+        _add_usage(meta, usage, cost)
+        if decided and raw is not None:
+            raw["level"] = decided             # an answer that argues with the level still tells where to look
         if err:
             errors.append(f"manual QA model question: {err}")      # recorded; the rules' triage stands
         answers.append(qa_model.validate(raw, change, ctx, qa_model.author_words(change)) if raw is not None else None)
     meta["qa_model"] = answers
+    if decided:                                 # the scores set the level, the answers only carry the words
+        told = [a for a in answers if a]
+        final = answers[-1] if senior else None
+        final = qa_model.borrow_plans(final, told[:-1]) if final else max(
+            told, key=lambda a: sum(1 for h in a["hotspots"] if h.get("plan")), default=None)
+        return qa_model.settle(mq, final, scored[0], decided, change)
     if senior:
         final = answers[-1]
         meta["qa_drafts"] = [a["level"] if a else None for a in answers[:-1]]
