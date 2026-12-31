@@ -38,7 +38,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import merge_js
+from . import merge_django, merge_js
 from .change import Change, FilePatch
 from .config import Settings, load_settings, max_risk, risk_rank
 from .proc import BOT_IDENTITY, git, run_cmd, split_cmd
@@ -308,6 +308,84 @@ def _crosscheck_python(repo: Path, base: str, x: Side, y: Side) -> list[dict]:
 def _routes(src: str | None) -> dict[str, dict] | None:
     d = py_defs(src)
     return None if d is None else {q: v for q, v in d.items() if v["route"]}
+
+
+class _Django:
+    """The Django routes of a repository at one revision (plan step 26.4); url files are read once per revision."""
+
+    def __init__(self, repo: Path):
+        self.repo = repo
+        self._urls: dict[str, dict[str, dict[str, list[str]]]] = {}
+
+    def urls(self, rev: str) -> dict[str, dict[str, list[str]]]:
+        if rev not in self._urls:
+            r = _git(self.repo, "grep", "-l", "-z", "-I", "-E", r"django|rest_framework", rev, "--", "*urls*.py", "*urls/*.py",
+                     "*router*.py", check=False)
+            paths = [p.split(":", 1)[-1] for p in r.stdout.split("\0") if p]
+            self._urls[rev] = {p: merge_django.url_views(_show(self.repo, rev, p)) for p in paths if merge_django.is_urls(p)}
+        return self._urls[rev]
+
+    def routes(self, rev: str, path: str | None) -> dict[str, dict]:
+        urls = self.urls(rev) if path else {}
+        table = merge_django.nearest(path, urls) if urls else {}
+        return merge_django.routes(_show(self.repo, rev, path), table) if table else {}
+
+    def files(self, base: str, side: Side) -> list[tuple[str | None, str]]:
+        """(old path, new path) of the files that can hold a route this side changed: its Python files, and for a changed
+        urls.py the views next to it (wrapping a view in urls.py changes no view file)."""
+        out = {f.new_path: f.old_path for f in side.paths((".py",)) if f.new_path}
+        if not self.urls(side.sha):
+            return []
+        for u in [p for p in out if merge_django.is_urls(p)]:
+            here = str(PurePosixPath(u).parent)
+            ls = _git(self.repo, "ls-tree", "-r", "-z", "--name-only", side.sha, "--", *([] if here == "." else [here]), check=False)
+            names = "|".join(re.escape(n) for n in self.urls(side.sha).get(u, {}))
+            if not names:
+                continue
+            hit = _git(self.repo, "grep", "-l", "-z", "-E", rf"^(async )?(def|class) ({names})\b", side.sha, "--", *(
+                [here] if here != "." else ["*.py"]), check=False)
+            known = set(ls.stdout.split("\0"))
+            for p in [x.split(":", 1)[-1] for x in hit.stdout.split("\0") if x][:40]:
+                if p in known and p not in out:
+                    out[p] = p
+        return [(old, new) for new, old in out.items()]
+
+
+def _control_rollout_django(repo: Path, base: str, x: Side, y: Side, dj: _Django) -> list[dict]:
+    """The Django form of _control_rollout: X puts control D on >= 2 existing views, Y routes a view of the same app
+    without D (or anything that includes D)."""
+    gained: dict[tuple[str, str], dict] = {}          # (control, folder) -> views, methods, files
+    for old, new in dj.files(base, x):
+        before, after = dj.routes(base, old), dj.routes(x.sha, new)
+        for q, v in after.items():
+            if q in before and not before[q]["opaque"]:
+                for d in set(v["decos"]) - set(before[q]["decos"]):
+                    g = gained.setdefault((d, str(PurePosixPath(new).parent)), {"n": 0, "methods": frozenset(), "files": set()})
+                    g["n"] += 1
+                    g["methods"] = _any_method(g["methods"], v["methods"])
+                    g["files"].add(new)
+    gained = {k: g for k, g in gained.items() if g["n"] >= 2}
+    if not gained:
+        return []
+    out: list[dict] = []
+    for old, new in dj.files(base, y):
+        before, after = dj.routes(base, old), dj.routes(y.sha, new)
+        for q, v in after.items():
+            if q in before:
+                continue
+            for (d, folder), g in gained.items():
+                if folder != str(PurePosixPath(new).parent) or merge_django.has(v, d) or _method_exempt(g["methods"], v["methods"]):
+                    continue
+                out.append(_finding(
+                    "control_gap", "high",
+                    f"New view `{q}` on {y.name} lacks `{d}`, which {x.name} added to the existing views",
+                    f"Branch {x.name} protects {g['n']} existing views here with `{d}` (a decorator, a mixin, permission_classes or a "
+                    f"wrapper in urls.py); branch {y.name} adds the path to `{q}` without it. After the merge the new view is "
+                    f"the only one without the control, and git reports no conflict.",
+                    [{"branch": y.name, "file": new, "line": v["line"], "text": q},
+                     {"branch": x.name, "file": ", ".join(sorted(g["files"])[:3]), "text": f"{d} added to the existing views"}],
+                    "authorization" if SECURITY_WORDS.search(d) else "security_config"))
+    return out
 
 
 def _is_control(d: str) -> bool:
@@ -754,7 +832,9 @@ def check_merge(repo: str | Path, ref_a: str, ref_b: str, *, model: str = "none"
                     "clean_merge": None, "conflicts": [], "findings": [], "notes": []}
 
     findings: list[dict] = []
+    dj = _Django(repo)
     for x, y in ((a, b), (b, a)):
+        findings += _control_rollout_django(repo, base, x, y, dj)
         findings += _crosscheck_python(repo, base, x, y)
         findings += _control_rollout(repo, base, x, y)
         findings += _crosscheck_js(repo, base, x, y)
