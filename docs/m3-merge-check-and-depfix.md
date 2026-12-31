@@ -115,6 +115,13 @@ the version in the manifest (only the package name and version are sent to OSV):
 3. **Verdict per advisory**, worst first: `reachable` (file:line given), `unknown` (used, but nothing firm says which
    API is vulnerable: assume reachable), `test_only`, `imported_not_affected`, `not_imported`.
 
+   Two proofs come before the name match (plan step 26.5), only when every file the fix changed is known: the changed code sits in
+   modules that nothing the project imports loads (every import, module name in a string and computed import of the package
+   counts as loading), or it is a Jinja filter that no template of the project uses. A template that uses such a filter is
+   `reachable` at its own line, also in a Flask app that never imports `jinja2` itself. A template whose text is not in the
+   repository (`from_string`, a dict or function loader) can use any filter, so it proves nothing. In files that import Express,
+   calls on `req` / `res` count as uses. Limit: another dependency of the project may load the module by itself.
+
 **Safety rule:** names guessed from the advisory text can prove `reachable`, never "safe". `imported_not_affected`
 needs OSV's structured symbols, a complete fix-commit analysis, or the model's reading (not with `--model-adds-only`,
 which CI always passes: there the model can only add, so it never clears a review); otherwise the answer is `unknown`.

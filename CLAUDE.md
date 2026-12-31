@@ -1059,6 +1059,11 @@ shown; decisions and the gate are unchanged. In pipelines from the next release.
 0 of 6 clean pairs and 0 of the 66 real pairs flagged; 159 long history windows of 6 Django projects: 0 findings; a login check
 removed from 30 real views: noticed 30 times. Needs the next release.
 
+**Plan step 26.5, the dependency check reads templates and loaded modules (31 Dec, rules only, $0; Abdelrahman to review):** a Flask app
+with a vulnerable filter in a template was called `not_imported`; now `reachable` at the template's line. "Not affected" also when the
+fix changed only modules the project never loads, or a template filter no template uses. M3 reach: the 15 old projects still 14 right,
+the 5 new ones 4 (2 before); 0 reachable projects called safe. Needs the next release.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
