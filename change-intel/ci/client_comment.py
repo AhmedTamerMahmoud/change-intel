@@ -34,10 +34,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import load_assessment, safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load  # noqa: E402
-from client_gate import check_handover, evaluate, file_untrusted, trusted_answers  # noqa: E402
+from client_gate import check_handover, evaluate, file_untrusted, read_checks, trusted_answers  # noqa: E402
 from client_results import load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
-from render_comment import _CONTROL, MAX_CHARS, RISK_ICON, esc, esc_block  # noqa: E402
+import plain_words as plain  # noqa: E402
+from render_comment import _CONTROL, MAX_CHARS, RISK_ICON, esc  # noqa: E402
 
 MARKER = "<!-- change-intel:client-pr-comment -->"
 CHECK_KINDS = {"merge.json": "merge", "dependencies.json": "deps"}
@@ -51,6 +52,42 @@ def code(s: str) -> str:
 def job_state(needs: dict, job: str) -> str:
     j = needs.get(job)
     return str(j.get("result", "missing")) if isinstance(j, dict) else "missing"
+
+
+def _merge_section(pairs: list[dict], review: bool, reasons: list[str], full: list[str]) -> list[str]:
+    n = len(pairs) - 1
+    against = "the main branch as it is now" + (f" and {n} other open pull request{'s' if n > 1 else ''}" if n > 0 else "")
+    failed = [p for p in pairs if p["error"]]
+    clash = [p for p in pairs if not p["error"] and p["report"].get("clean_merge") is False]
+    found = [p for p in pairs if not p["error"] and p["report"]["findings"]]
+    out = ["### Merge check", ""]
+    if review:
+        out += ["⚠️ **Merged together, these changes can break in a way git does not show.** Run the full tests on the merged "
+                "result before merging."] + [f"- {say(r, 300)}" for r in reasons]
+    elif found:
+        out.append("ℹ️ Something to know before merging; it does not need a review.")
+    elif not failed:
+        out.append(f"✅ No hidden conflict with {against}.")
+    if failed:
+        out += ["", f"⚠️ {len(failed)} of {len(pairs)} comparisons could not be made, so this result is not complete."]
+    if clash:
+        out += ["", f"It edits the same lines as {', '.join(esc(p['label'], 60) for p in clash[:5])}: whoever merges second has to "
+                "resolve that in git."]
+    return [*out, "", *fold("What was compared", full)]
+
+
+def _deps_section(rep: dict | None, review: bool, reasons: list[str], error, full: list[str]) -> list[str]:
+    out = ["### Dependencies", ""]
+    if review:
+        out += ["⚠️ **A package needs attention:**"] + [f"- {say(plain.dependency_reason(r), 300)}" for r in reasons]
+    elif rep is None or error:
+        out.append(f"⚠️ The dependency check did not complete: {esc(error or 'no report', 300)}.")
+    else:
+        known = len(rep.get("packages") or [])
+        out.append("✅ This change brings in no package with a known vulnerability that your code uses."
+                   + (f" {known} package{'s' if known > 1 else ''} in the project {'have' if known > 1 else 'has'} known advisories; "
+                      "see the list." if known else ""))
+    return [*out, "", *fold("All packages checked", full)]
 
 
 def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
@@ -75,11 +112,13 @@ def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
     try:
         if kind == "merge" and isinstance(r.get("pairs"), list):
             import run_merge
-            return run_merge.render(r["pairs"], r["review_required"], reasons).splitlines() + [""]
+            return _merge_section(r["pairs"], r["review_required"], reasons,
+                                  run_merge.render(r["pairs"], r["review_required"], reasons).splitlines()[2:])
         if kind == "deps":
             import run_deps
             rep = r.get("report") if isinstance(r.get("report"), dict) else None
-            return run_deps.render(rep, r["review_required"], reasons, r.get("error")).splitlines() + [""]
+            return _deps_section(rep, r["review_required"], reasons, r.get("error"),
+                                 run_deps.render(rep, r["review_required"], reasons, r.get("error")).splitlines()[2:])
     except (KeyError, TypeError, AttributeError, ValueError):
         pass                                    # an odd report: fall back to the review line alone
     out = [f"### {title}", "", "Review required." if r["review_required"] else "Nothing that needs review."]
@@ -96,7 +135,7 @@ def render_shadow(cat: ClientCatalogue, d, rows: list[tuple] | None, changed) ->
     used = cat.contracts == "choose" and d.mode == "enforce"
     note = "An optional job that could not, and that counts only new findings, is not chosen (table above)." if used else \
         "Nothing is skipped because of this answer yet, and the gate does not use it."
-    out = ["### What the chosen jobs could find" if used else "### Job selection trial", "", "Could this change make the job report something new? " + note, "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
+    out = ["**What the chosen jobs could find**" if used else "**Job selection trial**", "", "Could this change make the job report something new? " + note, "", "| Job | Answer | Why | What the job found |", "|---|---|---|---|"]
     by_id = {r[0]: r for r in rows or []}
     for jid, a in shown.items():
         row, job = by_id.get(jid), cat.jobs[jid]
@@ -115,29 +154,39 @@ def render_shadow(cat: ClientCatalogue, d, rows: list[tuple] | None, changed) ->
     return out + [""]
 
 
-PENTEST_TITLE = {"required": "🎯 **Required**", "consider": "🔍 **Worth considering**"}
+PENTEST_TITLE = {"required": "🎯 **Yes, a security tester should try to break this.**",
+                 "consider": "🔍 **Worth a look by a security tester, if one is available.**"}
+PENTEST_TRIES = 5
+
+
+def fold(title: str, body: list[str]) -> list[str]:
+    """Detail that is there for whoever wants it, out of the way for everyone else. `title` is ours, never untrusted."""
+    return [f"<details><summary>{title}</summary>", "", *body, "", "</details>", ""] if body else []
 
 
 def render_pentest(mp) -> list[str]:
-    """The "Manual penetration test" section (plan step 17.2): advice only, from the assessment."""
+    """The "Manual penetration test" section (plan step 17.2): advice only, from the assessment. One entry per place in the
+    code, however many rules point at it."""
     if not isinstance(mp, dict) or mp.get("level") not in PENTEST_TITLE:
         return []
-    out = ["### Manual penetration test", "",
-           f"{PENTEST_TITLE[mp['level']]}: parts of this change that scanners cannot judge. Advice for the pentest "
-           "team; it does not block the merge.", ""]
-    for r in (mp.get("reasons") or [])[:6]:
-        if isinstance(r, dict):
-            out.append(f"- {esc(r.get('why', ''), 300)}")
-    spots = [h for h in mp.get("hotspots") or [] if isinstance(h, dict)][:8]
-    if spots:
-        out += ["", "| Where | Function | Area | What to try |", "|---|---|---|---|"]
-        for h in spots:
-            where = esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "")
-            tries = "<br>".join(esc(t, 120) for t in (h.get("what_to_try") or [])[:4] if isinstance(t, str))
-            out.append(f"| {where} | {code(h['function']) if h.get('function') else '—'} | "
-                       f"{esc(h.get('area') or '—', 40)} | {tries or '—'} |")
-    out.append("")
-    return out
+    out = ["### Manual penetration test", "", PENTEST_TITLE[mp["level"]] + " Scanners cannot judge these parts:", ""]
+    whys = [say(r.get("why"), 300) for r in (mp.get("reasons") or [])[:6] if isinstance(r, dict)]
+    out += [f"- {w}" for w in whys if w] + [""]
+    places: dict[tuple, dict] = {}
+    for h in [h for h in mp.get("hotspots") or [] if isinstance(h, dict)][:8]:
+        at = places.setdefault((h.get("file"), h.get("function")), {"lines": [], "tries": []})
+        if h.get("lines") and h["lines"] not in at["lines"]:
+            at["lines"].append(h["lines"])
+        at["tries"] += [t for t in (h.get("what_to_try") or [])[:4] if isinstance(t, str) and t not in at["tries"]]
+    for (file, fn), at in places.items():
+        lines = "" if not at["lines"] else ":" + ", ".join(esc(x, 20) for x in at["lines"][:4])
+        out += [f"**{'In ' + code(fn) if fn else 'In this file'}** <sub>({esc(file, 120)}{lines})</sub>"
+                + (", try:" if at["tries"] else ""), ""]
+        tries = [f"- {say(plain.cap(t), 160)}" for t in at["tries"]]
+        out += tries[:PENTEST_TRIES] + ([""] if tries else [])
+        rest = tries[PENTEST_TRIES:]
+        out += fold(f"{len(rest)} more idea{'s' if len(rest) != 1 else ''}", rest)
+    return [*out, "<sub>Advice for the pentest team. It does not block the merge.</sub>", ""]
 
 
 QA_VERDICT = {"required": "🧪 **Yes, have someone test this by hand before it is merged.**",
@@ -166,6 +215,13 @@ def say(text, limit: int) -> str:
         at = m.end()
     tail = t[at:]
     return "".join(out) + ((" " if at and tail[:1] == " " and tail.strip() else "") + esc(tail, limit) if tail.strip() else "")
+
+
+def _at(e: dict) -> str:
+    """file:line of one piece of evidence; a one-line range is one line."""
+    m = re.fullmatch(r"(\d+)-(\d+)", str(e.get("lines") or ""))
+    lines = m[1] if m and m[1] == m[2] else e.get("lines")
+    return esc(e.get("file", ""), 120) + (f":{esc(lines, 20)}" if lines else "")
 
 
 def _qa_where(h: dict) -> str:
@@ -277,106 +333,110 @@ def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict,
     gate_state = job_state(needs, gate_job)
     final = gate_state != "missing"
 
-    out = [MARKER]
-    title = f"## {icon} change-intel: **{d.risk.upper()}** risk"
-    if d.review_required:
-        title += " · human review required"
-    out += [title, ""]
+    problems, rows = [], None
+    if final and results_dir is not None:
+        problems, rows = evaluate(cat, assessment, a_problems, results_dir, needs, changed=changed,
+                                  decide_job=decide_job, review_job=review_job, require_fingerprints=require,
+                                  checks=list(checks), answers=shadow_answers)
+    asked, _, _ = read_checks(list(checks), needs, require)     # the merge or dependency check can ask for a review too
+    review = d.review_required or bool(asked)
+    # the answer first: how risky, what a person has to do now
+    out = [MARKER, f"## {icon} " + ("No security risk seen" if d.risk == "none" else f"{d.risk.capitalize()} risk")
+           + (": someone must approve this change before it merges" if review else ""), ""]
     if job_state(needs, decide_job) != "success":
         out += ["> [!WARNING]", f"> The {code(decide_job)} job did not succeed ({esc(job_state(needs, decide_job), 20)})"
                 ": every job runs, review is required and the gate fails.", ""]
     if d.problems:
         out += ["> [!WARNING]", "> The assessment or the catalogue has problems, so every job runs and a reviewer must "
                 "approve:"] + [f"> - {esc(p, 300)}" for p in d.problems[:10]] + [""]
-
-    if final:
-        verdict = {"success": "✅ **passed**", "failure": "❌ **failed**"}.get(gate_state, f"⚠️ {esc(gate_state, 20)}")
-        out += [f"**Gate:** {verdict} (the `change-intel gate` check is the one that blocks the merge)", ""]
-    else:
-        out += ["**Gate:** ⏳ waiting for the security jobs" + (" and a reviewer" if d.review_required else "")
-                + "; this comment is updated when it finishes.", ""]
-
-    ast = a.get("ast_rules")
-    if isinstance(ast, str) and ast not in ("ran", "off"):
-        out += ["> [!NOTE]", f"> The AST rules (Semgrep) did not run ({esc(ast, 60)}): only the text rules set "
-                "the minimum risk.", ""]
     if a.get("explanation"):
-        out += ["### What this change does to security", "", esc_block(a.get("explanation"), 2000), ""]
+        out += [say(a.get("explanation"), 2000), ""]
+
+    if final and gate_state == "success":
+        out += ["✅ **Passed:** every security check this change needs is green.", ""]
+    elif final and gate_state == "failure":
+        out += ["❌ **Not ready to merge.**" + (" To fix:" if problems else " Open the gate job's log for the reason."), ""]
+        out += [f"- {say(plain.problem(p), 400)}" for p in problems[:20]] + ([""] if problems else [])
+    elif final:
+        out += [f"⚠️ **The final check did not finish** ({esc(gate_state, 20)}), so this cannot merge yet.", ""]
+    else:
+        out += ["⏳ **Not ready to merge yet:** waiting for the security checks" + (" and an approval" if review
+                else "") + ". This comment updates by itself.", ""]
+
+    if review:
+        out += ["### Who must approve", "", f"One reviewer from `{esc(review_environment, 60)}`, not the author, approves the "
+                f"{code(review_job)} job."]
+        out += [f"- {say(r, 300)}" for r in plain.review_reasons(d.review_reasons)]
+        out += [f"- {say(plain.check_reason(r), 300)}" for r in asked[:5]] + [""]
+
     cats = [c for c in a.get("categories") or [] if isinstance(c, dict)]
     if cats:
-        out += ["| Category | Evidence |", "|---|---|"]
+        out += ["### What it touches", ""]
+        more = []
         for c in cats[:10]:
-            ev = []
-            for e in (c.get("evidence") or [])[:3]:
-                if isinstance(e, dict):
-                    where = esc(e.get("file", ""), 120) + (f":{esc(e.get('lines'), 20)}" if e.get("lines") else "")
-                    ev.append(f"{where} — {esc(e.get('why', ''), 200)}" if e.get("why") else where)
-            out.append(f"| {esc(c.get('name'), 40)} | {'<br>'.join(ev) or '—'} |")
-        out.append("")
+            name = say(plain.cap(plain.area(c.get("name"))), 60)
+            ev = [e for e in (c.get("evidence") or [])[:3] if isinstance(e, dict)]
+            shown = [f"{say(e.get('why'), 300)} <sub>({_at(e)})</sub>" if e.get("why") else f"<sub>{_at(e)}</sub>" for e in ev]
+            out.append(f"- **{name}**" + (f": {shown[0]}" if shown else ""))
+            more += [f"- {name}: {x}" for x in shown[1:]]
+        out += [""] + fold("More evidence", more)
 
-    out += ["### Human review", ""]
-    if d.review_required:
-        out.append(f"**Required.** A reviewer of the `{esc(review_environment, 60)}` environment (not the PR's "
-                   "author) must approve the *human-review* job.")
-        out += [f"- {esc(r, 300)}" for r in d.review_reasons]
-    else:
-        out.append("Not required by the assessment" + (" (the checks below may still ask for it)." if checks else "."))
-    out.append("")
-
-    out += render_pentest(a.get("manual_pentest"))
     out += render_manual_qa(a.get("manual_qa"))
-
-    advisory = d.mode == "advisory"
-    if advisory:
-        out += ["### Security jobs", "", "Mode **advisory**: every job in the catalogue runs; the last column is "
-                "what the selection rule would choose once it is switched on (plan step 14.4).", "",
-                "| Job | Kind | Would the selection rule run it? |", "|---|---|---|"]
-    else:            # whatever decide's mode is, never claim that every job runs
-        out += ["### Security jobs", "", f"Mode **{esc(d.mode, 20)}**: the jobs chosen for this change run; baseline "
-                "jobs always do. Skipped jobs still run in the nightly full scan.", "",
-                "| Job | Kind | Why |", "|---|---|---|"]
-    for jid in d.run:
-        why = d.would_run.get(jid)
-        out.append(f"| {code(cat.jobs[jid].job if jid in cat.jobs else jid)} | "
-                   f"{'baseline' if jid in d.baseline else 'optional'} | "
-                   + (f"{'yes: ' + esc(why, 200) if why else 'no (runs anyway)'} |" if advisory
-                      else f"{esc(why, 200) if why else ('baseline' if jid in d.baseline else '—')} |"))
-    if not advisory:
-        for jid in [j for j in cat.jobs if j not in d.run]:
-            why = f"not chosen: this change cannot make it report anything new ({esc(d.skipped[jid], 200)})" if jid in d.skipped else \
-                "skipped: not chosen for this change"
-            out.append(f"| {code(cat.jobs[jid].job)} | optional | {why} |")
-    out.append("")
-
+    out += render_pentest(a.get("manual_pentest"))
     for item in checks:
         job, _, path_s = item.partition("=")
         if job.strip() and path_s:
             out += render_check(job.strip(), Path(path_s), needs, require)
 
-    trial = len(out)
-    rows = None
-    if final and results_dir is not None:
-        problems, rows = evaluate(cat, assessment, a_problems, results_dir, needs, changed=changed,
-                                  decide_job=decide_job, review_job=review_job, require_fingerprints=require,
-                                  checks=list(checks), answers=shadow_answers)
-        out += ["### Gate", "", "| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
+    # how it was decided, for whoever wants to check it
+    advisory = d.mode == "advisory"
+    ran, left = [j for j in d.run], [j for j in cat.jobs if j not in d.run]
+    names = lambda ids: ", ".join(code(cat.jobs[j].job if j in cat.jobs else j) for j in ids)  # noqa: E731
+    out += ["### Security checks", "", f"Running: {names(ran) or 'none'}." + (f" Not needed for this change: {names(left)}." if left
+            else ""), ""]
+    if advisory:
+        jobs = ["Mode **advisory**: every job in the catalogue runs; the last column is what the selection rule would choose "
+                "once it is switched on.", "", "| Job | Kind | Would the selection rule run it? |", "|---|---|---|"]
+    else:            # whatever decide's mode is, never claim that every job runs
+        jobs = [f"Mode **{esc(d.mode, 20)}**: the jobs chosen for this change run; baseline jobs always do. Skipped jobs still run "
+                "in the nightly full scan.", "", "| Job | Kind | Why |", "|---|---|---|"]
+    for jid in d.run:
+        why = d.would_run.get(jid)
+        said = esc(plain.job_reason(why), 300) if why else ""
+        jobs.append(f"| {code(cat.jobs[jid].job if jid in cat.jobs else jid)} | "
+                    f"{'baseline' if jid in d.baseline else 'optional'} | "
+                    + (f"{'yes: ' + said if why else 'no (runs anyway)'} |" if advisory
+                       else f"{said or ('Runs on every change' if jid in d.baseline else '—')} |"))
+    if not advisory:
+        for jid in left:
+            why = f"Not chosen: this change cannot make it report anything new ({esc(d.skipped[jid], 200)})" if jid in d.skipped else \
+                "Not chosen: nothing in this change calls for it"
+            jobs.append(f"| {code(cat.jobs[jid].job)} | optional | {why} |")
+    ast = a.get("ast_rules")
+    if isinstance(ast, str) and ast not in ("ran", "off"):
+        out += [f"Semgrep's code rules did not run ({esc(ast, 60)}), so only the simpler text rules set the lowest risk allowed.", ""]
+    shadow = render_shadow(cat, d, rows, changed)
+    if any(": a miss**" in x for x in shadow):
+        out += ["⚠️ A job found something new that it was expected not to be able to find: see the list below.", ""]
+    out += fold("Why each check runs or not", jobs + ([""] + shadow if shadow else []))
+    if rows is not None:
+        table = ["| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
         for _jid, job, kind, status, _f, ok, shown in rows:
-            out.append(f"| {code(job)} | {esc(kind, 30)} | {esc(status, 40)} | {esc(shown, 40)} | "
-                       f"{'✅' if ok else '❌'} |")
-        out.append("")
+            table.append(f"| {code(job)} | {esc(kind, 30)} | {esc(status, 40)} | {esc(shown, 40)} | "
+                         f"{'✅' if ok else '❌'} |")
         if changed is None and diff_problem:
-            out += [f"Every finding counts: the changed lines are unknown ({esc(diff_problem, 200)}).", ""]
-        out += [f"- ❌ {esc(p, 300)}" for p in problems[:20]] or ["- ✅ all required checks passed"]
-        out.append("")
-    out[trial:trial] = render_shadow(cat, d, rows, changed)
+            table += ["", f"Every finding counts: the changed lines are unknown ({esc(diff_problem, 200)})."]
+        out += fold("Result of every check", table)
 
-    foot = "<sub>change-intel decides and explains; the gate re-checks everything itself. Baseline jobs always run."
+    foot = "<sub>Written by change-intel. The final check, `change-intel gate`, verifies everything again by itself."
     if run_url and re.fullmatch(r"https://[A-Za-z0-9._/-]+", run_url):
         foot += f" · [workflow run]({run_url})"
     out.append(foot + "</sub>")
     text = "\n".join(out) + "\n"
     if len(text) > MAX_CHARS:
-        text = text[: MAX_CHARS - 200] + "\n\n…(truncated; see the workflow run's job summaries)\n"
+        text = text[: MAX_CHARS - 200]
+        text += "\n\n</details>" * max(0, text.count("<details>") - text.count("</details>"))    # never hide the notice
+        text += "\n\n…(truncated; see the workflow run's job summaries)\n"
     return text
 
 
