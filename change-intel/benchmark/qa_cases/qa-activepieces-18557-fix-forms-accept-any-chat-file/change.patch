@@ -1,0 +1,422 @@
+diff --git a/bun.lock b/bun.lock
+index ee7c74b81..4c5fae316 100644
+--- a/bun.lock
++++ b/bun.lock
+@@ -10891,7 +10891,7 @@
+     },
+     "packages/pieces/core/forms": {
+       "name": "@activepieces/piece-forms",
+-      "version": "0.6.5",
++      "version": "0.7.0",
+       "dependencies": {
+         "@activepieces/core-piece-types": "workspace:*",
+         "@activepieces/core-utils": "workspace:*",
+@@ -10903,6 +10903,7 @@
+       "devDependencies": {
+         "@types/mime-types": "2.1.1",
+         "tslib": "2.6.2",
++        "vitest": "5.0.5",
+       },
+     },
+     "packages/pieces/core/graphql": {
+diff --git a/docs/install/reference/breaking-changes-unreleased.mdx b/docs/install/reference/breaking-changes-unreleased.mdx
+index e02c770c0..42b6181ef 100644
+--- a/docs/install/reference/breaking-changes-unreleased.mdx
++++ b/docs/install/reference/breaking-changes-unreleased.mdx
+@@ -8,6 +8,10 @@ Entries here move to [Breaking Changes](/install/reference/breaking-changes) aut
+ 
+ ## What has changed?
+ 
++#### Forms 0.7.0: direct posts missing a Required field no longer start a run
++
++When a **Web Form** submission is posted straight to the trigger URL (not through the hosted form page) and a Required text, text area or file field is missing or empty, the trigger now refuses it with "Field <name> is required" instead of starting a run with that field empty. Toggles that are missing count as off, and `on`, `yes`, `1`, `off`, `no` and `0` are now accepted as toggle values.
++
+ #### Microsoft Outlook 0.9.0: Download Attachment no longer returns the file's raw content
+ 
+ The **Download Attachment** action no longer includes `contentBytes` (the attachment's base64 content) in its output. The file is still returned as a stored file you can pass to later steps, and the other attachment details (name, content type, size) are unchanged.
+diff --git a/packages/pieces/core/forms/package.json b/packages/pieces/core/forms/package.json
+index 755b0d566..b49cbd458 100644
+--- a/packages/pieces/core/forms/package.json
++++ b/packages/pieces/core/forms/package.json
+@@ -1,12 +1,13 @@
+ {
+   "name": "@activepieces/piece-forms",
+-  "version": "0.6.5",
++  "version": "0.7.0",
+   "main": "./dist/src/index.js",
+   "types": "./dist/src/index.d.ts",
+   "scripts": {
+     "build": "tsc -p tsconfig.lib.json && cp package.json dist/",
+     "bundle": "node ../../../../dist/packages/cli/src/index.js pieces bundle",
+-    "lint": "eslint 'src/**/*.ts'"
++    "lint": "eslint 'src/**/*.ts'",
++    "test": "vitest run"
+   },
+   "dependencies": {
+     "@activepieces/pieces-common": "workspace:*",
+@@ -18,6 +19,7 @@
+   },
+   "devDependencies": {
+     "@types/mime-types": "2.1.1",
+-    "tslib": "2.6.2"
++    "tslib": "2.6.2",
++    "vitest": "5.0.5"
+   }
+ }
+diff --git a/packages/pieces/core/forms/src/lib/triggers/chat-trigger.ts b/packages/pieces/core/forms/src/lib/triggers/chat-trigger.ts
+index 5b16781a4..3f3bf86c8 100644
+--- a/packages/pieces/core/forms/src/lib/triggers/chat-trigger.ts
++++ b/packages/pieces/core/forms/src/lib/triggers/chat-trigger.ts
+@@ -10,6 +10,8 @@ import {
+ } from '@activepieces/pieces-framework';
+ import { chatSubmissionTriggerOutputSchema } from '../output-schemas';
+ 
++const FILE_KEY_PATTERN = /^file\[(\d+)\]$/;
++
+ const responseMarkdown = `The sender waits for a **Respond on UI** step in this flow.
+ Without one, they see an error after {{webhookTimeoutSeconds}} seconds.`;
+ 
+@@ -69,13 +71,12 @@ export const onChatSubmission = createTrigger({
+       throw new Error('Message is required');
+     }
+     const files = Object.entries(item)
+-      .filter(([key]) => key.startsWith('file'))
+-      .map(([key, value]) => {
+-        const index = Number(key.split('[')[1].split(']')[0]);
+-        return [index, value] as const;
++      .flatMap(([key, value]) => {
++        const match = FILE_KEY_PATTERN.exec(key);
++        return match ? [[Number(match[1]), value] as const] : [];
+       })
+       .sort(([indexA], [indexB]) => indexA - indexB)
+-      .map(([_, value]) => value);
++      .flatMap(([_, value]) => (Array.isArray(value) ? value : [value]));
+ 
+     const response: ChatFormResponse = {
+       sessionId: item.chatId,
+diff --git a/packages/pieces/core/forms/src/lib/triggers/form-trigger.ts b/packages/pieces/core/forms/src/lib/triggers/form-trigger.ts
+index 8de724edf..576380841 100644
+--- a/packages/pieces/core/forms/src/lib/triggers/form-trigger.ts
++++ b/packages/pieces/core/forms/src/lib/triggers/form-trigger.ts
+@@ -32,17 +32,37 @@ type FormInput = {
+   required: boolean;
+ };
+ 
++const TRUE_VALUES = ['true', '1', 'yes', 'on'];
++const FALSE_VALUES = ['false', '0', 'no', 'off'];
++
++const isMissing = (value: unknown): boolean =>
++  value === undefined || value === null || value === '';
++
++const isMissingRequired = (value: unknown): boolean =>
++  isMissing(value) || (Array.isArray(value) && value.every(isMissing));
++
+ const parseBoolean = (value: unknown, fieldName: string): boolean => {
+   if (typeof value === 'boolean') {
+     return value;
+   }
+-  if (typeof value === 'string') {
+-    const lowerValue = value.toLowerCase();
+-    if (lowerValue === 'true' || lowerValue === 'false') {
+-      return lowerValue === 'true';
++  if (isMissing(value)) {
++    return false;
++  }
++  if (Array.isArray(value) && value.length > 0) {
++    return value.map((entry) => parseBoolean(entry, fieldName)).includes(true);
++  }
++  if (typeof value === 'number' || typeof value === 'string') {
++    const lowerValue = String(value).trim().toLowerCase();
++    if (TRUE_VALUES.includes(lowerValue)) {
++      return true;
++    }
++    if (FALSE_VALUES.includes(lowerValue)) {
++      return false;
+     }
+   }
+-  throw new Error(`Field ${fieldName} must be a boolean or 'true'/'false' string`);
++  throw new Error(
++    `Field ${fieldName} must be a boolean or one of: ${[...TRUE_VALUES, ...FALSE_VALUES].join(', ')}`,
++  );
+ };
+ 
+ export const onFormSubmission = createTrigger({
+@@ -123,7 +143,7 @@ export const onFormSubmission = createTrigger({
+     const processedPayload: Record<string, unknown> = {};
+     for (const input of inputs) {
+       const key = createKeyForFormInput(input.displayName);
+-      const value = payload[key];
++      const value = Object.prototype.hasOwnProperty.call(payload, key) ? payload[key] : undefined;
+ 
+       switch (input.type) {
+         case 'toggle':
+@@ -132,6 +152,9 @@ export const onFormSubmission = createTrigger({
+         case 'text':
+         case 'text_area':
+         case 'file':
++          if (input.required && isMissingRequired(value)) {
++            throw new Error(`Field ${input.displayName} is required`);
++          }
+           processedPayload[key] = value;
+           break;
+       }
+diff --git a/packages/pieces/core/forms/test/helpers.ts b/packages/pieces/core/forms/test/helpers.ts
+new file mode 100644
+index 000000000..6607b6eaa
+--- /dev/null
++++ b/packages/pieces/core/forms/test/helpers.ts
+@@ -0,0 +1,26 @@
++import { createMockPollingTriggerContext } from '../../../framework/src/lib/test';
++import { onChatSubmission } from '../src/lib/triggers/chat-trigger';
++import { onFormSubmission } from '../src/lib/triggers/form-trigger';
++
++export const runChat = (body: Record<string, unknown>) =>
++  onChatSubmission.run(webhookContext({ propsValue: {}, body }));
++
++export const runForm = ({ inputs, body }: { inputs: FormInput[]; body: Record<string, unknown> }) =>
++  onFormSubmission.run(webhookContext({ propsValue: { inputs }, body }));
++
++export const firstRecord = (output: unknown): Record<string, unknown> => {
++  if (!Array.isArray(output) || !isRecord(output[0])) {
++    throw new Error('trigger returned no record');
++  }
++  return output[0];
++};
++
++const isRecord = (value: unknown): value is Record<string, unknown> =>
++  typeof value === 'object' && value !== null && !Array.isArray(value);
++
++const webhookContext = ({ propsValue, body }: { propsValue: Record<string, unknown>; body: Record<string, unknown> }) => ({
++  ...createMockPollingTriggerContext({ propsValue }),
++  payload: { body, headers: {}, queryParams: {} },
++});
++
++type FormInput = { displayName: string; type: string; required: boolean };
+diff --git a/packages/pieces/core/forms/test/pie-1119-chat-files-flat.test.ts b/packages/pieces/core/forms/test/pie-1119-chat-files-flat.test.ts
+new file mode 100644
+index 000000000..54d633425
+--- /dev/null
++++ b/packages/pieces/core/forms/test/pie-1119-chat-files-flat.test.ts
+@@ -0,0 +1,9 @@
++import { describe, expect, test } from 'vitest';
++import { runChat } from './helpers';
++
++describe('PIE-1119 chat trigger flattens repeated file[n] parts', () => {
++  test('array value under one key gives a flat list', async () => {
++    const [out] = await runChat({ chatId: 'c1', message: 'hi', 'file[0]': ['a', 'b'], 'file[1]': 'c' });
++    expect(out).toEqual({ sessionId: 'c1', message: 'hi', files: ['a', 'b', 'c'] });
++  });
++});
+diff --git a/packages/pieces/core/forms/test/pie-1119-form-required.test.ts b/packages/pieces/core/forms/test/pie-1119-form-required.test.ts
+new file mode 100644
+index 000000000..cf4889a7a
+--- /dev/null
++++ b/packages/pieces/core/forms/test/pie-1119-form-required.test.ts
+@@ -0,0 +1,32 @@
++import { describe, expect, test } from 'vitest';
++import { runForm } from './helpers';
++
++describe('PIE-1119 Web Form refuses missing Required fields', () => {
++  test.each(['text', 'text_area', 'file'])('required %s missing or empty is refused', async (type) => {
++    const inputs = [{ displayName: 'Field A', type, required: true }];
++    await expect(runForm({ inputs, body: {} })).rejects.toThrow('Field Field A is required');
++    await expect(runForm({ inputs, body: { fieldA: '' } })).rejects.toThrow('Field Field A is required');
++    await expect(runForm({ inputs, body: { fieldA: [] } })).rejects.toThrow('Field Field A is required');
++    await expect(runForm({ inputs, body: { fieldA: null } })).rejects.toThrow('Field Field A is required');
++  });
++
++  test.each(['text', 'text_area', 'file'])('optional %s missing is passed through', async (type) => {
++    const inputs = [{ displayName: 'Field A', type, required: false }];
++    expect(await runForm({ inputs, body: {} })).toEqual([{ fieldA: undefined }]);
++  });
++
++  test('required text present is kept', async () => {
++    const inputs = [{ displayName: 'Field A', type: 'text', required: true }];
++    expect(await runForm({ inputs, body: { fieldA: 'x' } })).toEqual([{ fieldA: 'x' }]);
++  });
++
++  test('required text whitespace-only is kept', async () => {
++    const inputs = [{ displayName: 'Field A', type: 'text', required: true }];
++    expect(await runForm({ inputs, body: { fieldA: ' ' } })).toEqual([{ fieldA: ' ' }]);
++  });
++
++  test('toggle given [] is still refused', async () => {
++    const inputs = [{ displayName: 'Field A', type: 'toggle', required: false }];
++    await expect(runForm({ inputs, body: { fieldA: [] } })).rejects.toThrow('must be a boolean');
++  });
++});
+diff --git a/packages/pieces/core/forms/test/pie-1119-form-toggle-parse.test.ts b/packages/pieces/core/forms/test/pie-1119-form-toggle-parse.test.ts
+new file mode 100644
+index 000000000..e42bafd1c
+--- /dev/null
++++ b/packages/pieces/core/forms/test/pie-1119-form-toggle-parse.test.ts
+@@ -0,0 +1,37 @@
++import { describe, expect, test } from 'vitest';
++import { runForm } from './helpers';
++
++const inputs = [
++  { displayName: 'Full Name', type: 'text', required: true },
++  { displayName: 'Subscribe', type: 'toggle', required: false },
++];
++
++describe('PIE-1119 (C0240) Web Form toggle parsing', () => {
++  test('control: toggle sent as "true" starts a run', async () => {
++    expect(await runForm({ inputs, body: { fullName: 'Ann Lee', subscribe: 'true' } })).toEqual([{ fullName: 'Ann Lee', subscribe: true }]);
++  });
++
++  test('omitted optional toggle gives subscribe=false', async () => {
++    expect(await runForm({ inputs, body: { fullName: 'Ann Lee' } })).toEqual([{ fullName: 'Ann Lee', subscribe: false }]);
++  });
++
++  test('ticked HTML checkbox "on" gives subscribe=true', async () => {
++    expect(await runForm({ inputs, body: { fullName: 'Ann Lee', subscribe: 'on' } })).toEqual([{ fullName: 'Ann Lee', subscribe: true }]);
++  });
++
++  test.each([
++    ['1', true], ['YES', true], [' On ', true], [true, true],
++    ['0', false], ['no', false], ['OFF', false], ['false', false], [false, false], [null, false], ['', false],
++  ])('value %j parses to %s', async (value, expected) => {
++    expect(await runForm({ inputs, body: { fullName: 'A', subscribe: value } })).toEqual([{ fullName: 'A', subscribe: expected }]);
++  });
++
++  test('unknown value is refused', async () => {
++    await expect(runForm({ inputs, body: { fullName: 'A', subscribe: 'maybe' } })).rejects.toThrow('Field Subscribe must be a boolean');
++  });
++
++  test('missing required toggle gives false like the hosted form', async () => {
++    const req = [{ displayName: 'Agree', type: 'toggle', required: true }];
++    expect(await runForm({ inputs: req, body: {} })).toEqual([{ agree: false }]);
++  });
++});
+diff --git a/packages/pieces/core/forms/test/pie-1481-chat-file-keys.test.ts b/packages/pieces/core/forms/test/pie-1481-chat-file-keys.test.ts
+new file mode 100644
+index 000000000..f529ad0de
+--- /dev/null
++++ b/packages/pieces/core/forms/test/pie-1481-chat-file-keys.test.ts
+@@ -0,0 +1,14 @@
++import { describe, expect, test } from 'vitest';
++import { runChat } from './helpers';
++
++describe('PIE-1481 chat trigger ignores non file[n] keys', () => {
++  test.each(['file', 'files', 'fileName', 'file[]', 'file[x]'])('key %s does not crash and is ignored', async (key) => {
++    const [out] = await runChat({ chatId: 'c1', message: 'hi', [key]: 'v' });
++    expect(out).toEqual({ sessionId: 'c1', message: 'hi', files: [] });
++  });
++
++  test('file[n] keys are kept in index order', async () => {
++    const [out] = await runChat({ chatId: 'c1', message: 'hi', 'file[10]': 'b', 'file[2]': 'a', fileName: 'x' });
++    expect(out).toEqual({ sessionId: 'c1', message: 'hi', files: ['a', 'b'] });
++  });
++});
+diff --git a/packages/pieces/core/forms/test/preflight-bug-hunt.test.ts b/packages/pieces/core/forms/test/preflight-bug-hunt.test.ts
+new file mode 100644
+index 000000000..7e2f572c2
+--- /dev/null
++++ b/packages/pieces/core/forms/test/preflight-bug-hunt.test.ts
+@@ -0,0 +1,31 @@
++import { describe, expect, it } from 'vitest';
++import { firstRecord, runForm } from './helpers';
++
++const toggle = (value: unknown) =>
++  runForm({ inputs: [{ displayName: 'Agree', type: 'toggle', required: false }], body: { agree: value } });
++
++describe('preflight bug hunt: form', () => {
++  it.each([[1, true], [0, false]])('toggle number %j -> %j', async (value, expected) => {
++    expect(firstRecord(await toggle(value))['agree']).toBe(expected);
++  });
++  it('toggle posted twice as hidden off plus ticked on is true', async () => {
++    expect(firstRecord(await toggle(['off', 'on']))['agree']).toBe(true);
++  });
++  it('toggle posted twice as hidden off only is false', async () => {
++    expect(firstRecord(await toggle(['off']))['agree']).toBe(false);
++  });
++  it('field named Constructor left out reads as missing', async () => {
++    const out = firstRecord(
++      await runForm({ inputs: [{ displayName: 'Constructor', type: 'toggle', required: false }], body: {} }),
++    );
++    expect(out['constructor']).toBe(false);
++  });
++  it('required field named Constructor left out is refused', async () => {
++    const run = runForm({ inputs: [{ displayName: 'Constructor', type: 'text', required: true }], body: {} });
++    await expect(run).rejects.toThrow('Field Constructor is required');
++  });
++  it('required file with only empty parts is refused', async () => {
++    const run = runForm({ inputs: [{ displayName: 'Doc', type: 'file', required: true }], body: { doc: [''] } });
++    await expect(run).rejects.toThrow('Field Doc is required');
++  });
++});
+diff --git a/packages/pieces/core/forms/test/qa-edges.test.ts b/packages/pieces/core/forms/test/qa-edges.test.ts
+new file mode 100644
+index 000000000..165d9ecd2
+--- /dev/null
++++ b/packages/pieces/core/forms/test/qa-edges.test.ts
+@@ -0,0 +1,44 @@
++import { describe, expect, it } from 'vitest';
++import { firstRecord, runChat, runForm } from './helpers';
++
++const files = async (body: Record<string, unknown>) =>
++  firstRecord(await runChat(body))['files'];
++
++describe('QA edges: chat files', () => {
++  it('orders file[10] after file[2] numerically', async () => {
++    expect(await files({ chatId: 'c', message: 'm', 'file[10]': 'ten', 'file[2]': 'two' })).toEqual(['two', 'ten']);
++  });
++  it('flattens array file[0] with string file[1]', async () => {
++    expect(await files({ chatId: 'c', message: 'm', 'file[1]': 'c', 'file[0]': ['a', 'b'] })).toEqual(['a', 'b', 'c']);
++  });
++  it('hosted chat payload (file[i] + chatId + message) still accepted', async () => {
++    expect(await files({ chatId: 'c', message: 'm', 'file[0]': { name: 'x' } })).toEqual([{ name: 'x' }]);
++  });
++});
++
++const toggle = ({ value, required = false }: { value: unknown; required?: boolean }) =>
++  runForm({ inputs: [{ displayName: 'Agree', type: 'toggle', required }], body: { agree: value } });
++
++describe('QA edges: form', () => {
++  it.each([[true, true], [false, false], ['ON ', true], [' off', false]])('toggle %j -> %j', async (v, exp) => {
++    expect(firstRecord(await toggle({ value: v }))['agree']).toBe(exp);
++  });
++  it('rejects garbage toggle', async () => {
++    await expect(toggle({ value: 'maybe' })).rejects.toThrow();
++  });
++  it('hosted form JSON payload (toggle false, optional text/file empty) accepted', async () => {
++    const out = firstRecord(await runForm({
++      inputs: [
++        { displayName: 'Name', type: 'text', required: true },
++        { displayName: 'Agree', type: 'toggle', required: true },
++        { displayName: 'Doc', type: 'file', required: false },
++      ],
++      body: { name: 'Ann', agree: false, doc: '' },
++    }));
++    expect(out).toMatchObject({ name: 'Ann', agree: false });
++  });
++  it('required file as empty array is refused', async () => {
++    const r = runForm({ inputs: [{ displayName: 'Doc', type: 'file', required: true }], body: { doc: [] } });
++    await expect(r).rejects.toThrow('Field Doc is required');
++  });
++});
+diff --git a/packages/pieces/core/forms/vitest.config.ts b/packages/pieces/core/forms/vitest.config.ts
+new file mode 100644
+index 000000000..1bd3d1e5f
+--- /dev/null
++++ b/packages/pieces/core/forms/vitest.config.ts
+@@ -0,0 +1,19 @@
++import path from 'path'
++import { defineConfig } from 'vitest/config'
++
++const repoRoot = path.resolve(__dirname, '../../../..')
++
++export default defineConfig({
++  test: {
++    globals: true,
++    environment: 'node',
++  },
++  resolve: {
++    alias: {
++      '@activepieces/pieces-framework': path.resolve(repoRoot, 'packages/pieces/framework/src/index.ts'),
++      '@activepieces/pieces-common': path.resolve(repoRoot, 'packages/pieces/common/src/index.ts'),
++      '@activepieces/core-piece-types': path.resolve(repoRoot, 'packages/core/piece-types/src/index.ts'),
++      '@activepieces/core-utils': path.resolve(repoRoot, 'packages/core/utils/src/index.ts'),
++    },
++  },
++})

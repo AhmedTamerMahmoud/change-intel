@@ -1,0 +1,74 @@
+diff --git a/decidim-collaborative_texts/app/commands/decidim/collaborative_texts/admin/publish_document.rb b/decidim-collaborative_texts/app/commands/decidim/collaborative_texts/admin/publish_document.rb
+index 90c7e17..255b4f8 100644
+--- a/decidim-collaborative_texts/app/commands/decidim/collaborative_texts/admin/publish_document.rb
++++ b/decidim-collaborative_texts/app/commands/decidim/collaborative_texts/admin/publish_document.rb
+@@ -42,6 +42,7 @@ module Decidim
+             current_user,
+             visibility: "all"
+           ) do
++            document.coauthorships = [Decidim::Coauthorship.new(author: document.component.organization)] if document.coauthorships.blank?
+             document.publish!
+             document
+           end
+diff --git a/decidim-collaborative_texts/app/commands/decidim/collaborative_texts/admin/unpublish_document.rb b/decidim-collaborative_texts/app/commands/decidim/collaborative_texts/admin/unpublish_document.rb
+index 87d226b..faeb8c9 100644
+--- a/decidim-collaborative_texts/app/commands/decidim/collaborative_texts/admin/unpublish_document.rb
++++ b/decidim-collaborative_texts/app/commands/decidim/collaborative_texts/admin/unpublish_document.rb
+@@ -29,6 +29,7 @@ module Decidim
+             document,
+             current_user
+           ) do
++            document.coauthorships = [Decidim::Coauthorship.new(author: document.component.organization)] if document.coauthorships.blank?
+             document.unpublish!
+             document
+           end
+diff --git a/decidim-collaborative_texts/spec/commands/decidim/collaborative_texts/admin/publish_document_spec.rb b/decidim-collaborative_texts/spec/commands/decidim/collaborative_texts/admin/publish_document_spec.rb
+index a0a226a..faded54 100644
+--- a/decidim-collaborative_texts/spec/commands/decidim/collaborative_texts/admin/publish_document_spec.rb
++++ b/decidim-collaborative_texts/spec/commands/decidim/collaborative_texts/admin/publish_document_spec.rb
+@@ -26,6 +26,20 @@ module Decidim
+             end
+           end
+ 
++          context "when the document has been trashed and restored" do
++            before do
++              document.destroy!
++              document.restore
++            end
++
++            it "publishes and recreates the organization coauthorship" do
++              expect { command.call }.to change(Decidim::Coauthorship, :count).by(1)
++
++              expect(document.reload).to be_published
++              expect(document.coauthorships.map(&:author)).to contain_exactly(document.component.organization)
++            end
++          end
++
+           context "when the collaborative text document is already published" do
+             before do
+               document.update!(published_at: Time.current)
+diff --git a/decidim-collaborative_texts/spec/commands/decidim/collaborative_texts/admin/unpublish_document_spec.rb b/decidim-collaborative_texts/spec/commands/decidim/collaborative_texts/admin/unpublish_document_spec.rb
+index 3c825b7..2b8aa73 100644
+--- a/decidim-collaborative_texts/spec/commands/decidim/collaborative_texts/admin/unpublish_document_spec.rb
++++ b/decidim-collaborative_texts/spec/commands/decidim/collaborative_texts/admin/unpublish_document_spec.rb
+@@ -25,6 +25,20 @@ module Decidim
+             end
+           end
+ 
++          context "when the document has been trashed and restored" do
++            before do
++              document.destroy!
++              document.restore
++            end
++
++            it "unpublishes and recreates the organization coauthorship" do
++              expect { command.call }.to change(Decidim::Coauthorship, :count).by(1)
++
++              expect(document.reload).not_to be_published
++              expect(document.coauthorships.map(&:author)).to contain_exactly(document.component.organization)
++            end
++          end
++
+           context "when the collaborative text document is not published" do
+             before do
+               document.update!(published_at: nil)

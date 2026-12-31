@@ -1,0 +1,72 @@
+diff --git a/changelog/entries/unreleased/bug/7303_xml_export_can_be_opened_when_a_field_name_contains_special_char.json b/changelog/entries/unreleased/bug/7303_xml_export_can_be_opened_when_a_field_name_contains_special_char.json
+new file mode 100644
+index 00000000..10e65225
+--- /dev/null
++++ b/changelog/entries/unreleased/bug/7303_xml_export_can_be_opened_when_a_field_name_contains_special_char.json
+@@ -0,0 +1,9 @@
++{
++    "type": "bug",
++    "message": "XML exports now open when field names contain characters like ², º or ½. Check any mappings that rely on tag names, especially units. For example, “Dose µg” now exports as “Dose-g” without changing the value.",
++    "issue_origin": "github",
++    "issue_number": 7303,
++    "domain": "database",
++    "bullet_points": [],
++    "created_at": "2026-12-23"
++}
+diff --git a/premium/backend/src/baserow_premium/export/utils.py b/premium/backend/src/baserow_premium/export/utils.py
+index 543ebc1a..ea1e8ea1 100644
+--- a/premium/backend/src/baserow_premium/export/utils.py
++++ b/premium/backend/src/baserow_premium/export/utils.py
+@@ -37,6 +37,10 @@ def get_unique_name(
+     return get_unique_name(data, base_name, count + 1 if count else 2, separator)
+ 
+ 
++# The two ranges exclude alphanumerics like ², º and ① that XML names cannot contain.
++XML_TAG_SEPARATORS_RE = re.compile(r"[\W_\x80-\xbf\u2190-\u2bff]+")
++
++
+ def safe_xml_tag_name(
+     name: str, numeric_prefix: str = "tag-", empty_fallback: str = "empty-tag"
+ ) -> str:
+@@ -51,22 +55,7 @@ def safe_xml_tag_name(
+     :return: A safe name that can be used as xml tag.
+     """
+ 
+-    safe_name = ""
+-
+-    for char in name:
+-        if char.isalnum():
+-            safe_name += char
+-        else:
+-            safe_name += "-"
+-
+-    while "--" in safe_name:
+-        safe_name = safe_name.replace("--", "-")
+-
+-    if safe_name.startswith("-"):
+-        safe_name = safe_name[1:]
+-
+-    if safe_name.endswith("-"):
+-        safe_name = safe_name[:-1]
++    safe_name = XML_TAG_SEPARATORS_RE.sub("-", name).strip("-")
+ 
+     if len(safe_name) > 0 and safe_name[0].isnumeric():
+         safe_name = f"{numeric_prefix}{safe_name}"
+diff --git a/premium/backend/tests/baserow_premium_tests/export/test_premium_export_utils.py b/premium/backend/tests/baserow_premium_tests/export/test_premium_export_utils.py
+index 07776b2e..01f5fba2 100644
+--- a/premium/backend/tests/baserow_premium_tests/export/test_premium_export_utils.py
++++ b/premium/backend/tests/baserow_premium_tests/export/test_premium_export_utils.py
+@@ -23,6 +23,13 @@ def test_safe_xml_tag_name():
+     assert safe_xml_tag_name("123") == "tag-123"
+     assert safe_xml_tag_name("123", "prefix-") == "prefix-123"
+     assert safe_xml_tag_name("/", "prefix-", "empty") == "empty"
++    assert safe_xml_tag_name("Area m²") == "Area-m"
++    assert safe_xml_tag_name("m²s") == "m-s"
++    assert safe_xml_tag_name("Dose_\N{MICRO SIGN}g") == "Dose-g"
++    assert safe_xml_tag_name("Dose_\N{GREEK SMALL LETTER MU}g") == "Dose-μg"
++    assert safe_xml_tag_name("Nº pedido") == "N-pedido"
++    assert safe_xml_tag_name("Step ① Größe 名前") == "Step-Größe-名前"
++    assert safe_xml_tag_name("½", "prefix-", "empty") == "empty"
+ 
+ 
+ def test_to_xml():

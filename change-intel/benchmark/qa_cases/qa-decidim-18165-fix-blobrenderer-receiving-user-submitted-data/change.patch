@@ -1,0 +1,456 @@
+diff --git a/decidim-comments/spec/models/comment_spec.rb b/decidim-comments/spec/models/comment_spec.rb
+index 1cc8d9d..128ae8e 100644
+--- a/decidim-comments/spec/models/comment_spec.rb
++++ b/decidim-comments/spec/models/comment_spec.rb
+@@ -281,6 +281,18 @@ module Decidim
+         end
+       end
+ 
++      describe "#formatted_body with an unsafe blob variation" do
++        let(:blob) { create(:blob, :image) }
++        let(:encoded_variation) do
++          Base64.strict_encode64(ActiveSupport::JSON.encode("instance_eval" => "1", "format" => "png"))
++        end
++        let(:comment) { create(:comment, body: "hello ![x](#{blob.to_global_id}/#{encoded_variation})") }
++
++        it "does not render a representation URL" do
++          expect(comment.formatted_body).not_to include("/rails/active_storage/representations/")
++        end
++      end
++
+       describe "#comment_threads count" do
+         let!(:parent) { create(:comment, commentable:) }
+         let!(:comments) { create_list(:comment, 3, commentable: parent, root_commentable: commentable) }
+diff --git a/decidim-core/lib/decidim/blob_variation.rb b/decidim-core/lib/decidim/blob_variation.rb
+new file mode 100644
+index 0000000..fb9fcba
+--- /dev/null
++++ b/decidim-core/lib/decidim/blob_variation.rb
+@@ -0,0 +1,99 @@
++# frozen_string_literal: true
++
++require "base64"
++
++module Decidim
++  # Validates and normalizes the image transformation hashes that Decidim
++  # stores inside blob references.
++  #
++  # The transformations are persisted as unsigned Base64 encoded JSON so that
++  # they do not expire together with the Active Storage signed variation keys.
++  # Because the renderer can encounter this format in user supplied content, it
++  # must only accept operations that are known to be safe and supported.
++  module BlobVariation
++    MAX_KEY_LENGTH = 2048
++    MAX_DIMENSION = 3840
++    MAX_TRANSFORMATIONS = 8
++    ALLOWED_FORMATS = %w(png jpg jpeg gif webp).freeze
++    # The image_processing operations that accept a nil dimension through
++    # `default_dimensions`. The other resize operations require both
++    # dimensions to be positive integers.
++    NILABLE_DIMENSION_KEYS = [:resize_to_fit, :resize_to_limit].freeze
++    ALLOWED_KEYS = {
++      "format" => :format,
++      "resize_to_fit" => :resize_to_fit,
++      "resize_to_fill" => :resize_to_fill,
++      "resize_to_limit" => :resize_to_limit,
++      "resize_and_pad" => :resize_and_pad
++    }.freeze
++
++    module_function
++
++    # Parses an unsigned Base64 encoded JSON variation. Returns a hash with
++    # symbol keys containing only supported transformations, or nil when the
++    # value is invalid or contains anything that is not explicitly allowed.
++    def parse(key)
++      return if key.blank? || key.length > MAX_KEY_LENGTH
++
++      decoded = Base64.strict_decode64(key)
++      normalize_hash(ActiveSupport::JSON.decode(decoded))
++    rescue ArgumentError, JSON::ParserError
++      nil
++    end
++
++    # Normalizes an already decoded variation hash. Used by the parser before
++    # storing a variation to ensure the persisted value only contains
++    # supported transformations.
++    def normalize_hash(hash)
++      return unless hash.is_a?(Hash)
++      return if hash.empty? || hash.size > MAX_TRANSFORMATIONS
++
++      hash.each_with_object({}) do |(raw_key, raw_value), normalized|
++        key = ALLOWED_KEYS[raw_key.to_s]
++        break unless key
++
++        valid, value = normalize_value(key, raw_value)
++        break unless valid
++
++        normalized[key] = value
++      end
++    end
++
++    def normalize_value(key, value)
++      case key
++      when :format
++        normalize_format(value)
++      when :resize_to_fit, :resize_to_fill, :resize_to_limit, :resize_and_pad
++        normalize_dimensions(key, value)
++      else
++        [false, nil]
++      end
++    end
++
++    def normalize_format(value)
++      return [false, nil] unless value.is_a?(String) || value.is_a?(Symbol)
++
++      format = value.to_s.downcase
++      return [false, nil] unless ALLOWED_FORMATS.include?(format)
++
++      [true, format]
++    end
++
++    # All the resize operations are called with exactly two positional
++    # arguments, so a variation with a different number of dimensions would
++    # raise an ArgumentError when the representation is built.
++    def normalize_dimensions(key, value)
++      return [false, nil] unless value.is_a?(Array) && value.length == 2
++      return [false, nil] if value.all?(&:nil?)
++      return [false, nil] unless value.all? { |dimension| valid_dimension?(key, dimension) }
++
++      [true, value]
++    end
++
++    def valid_dimension?(key, value)
++      return NILABLE_DIMENSION_KEYS.include?(key) if value.nil?
++
++      value.is_a?(Integer) && value.positive? && value <= MAX_DIMENSION
++    end
++  end
++end
+diff --git a/decidim-core/lib/decidim/content_parsers/blob_parser.rb b/decidim-core/lib/decidim/content_parsers/blob_parser.rb
+index 6f60c72..9e52db6 100644
+--- a/decidim-core/lib/decidim/content_parsers/blob_parser.rb
++++ b/decidim-core/lib/decidim/content_parsers/blob_parser.rb
+@@ -80,6 +80,9 @@ module Decidim
+         variation = ActiveStorage.verifier.verify(variation_part, purpose: :variation)
+         return unless variation
+ 
++        variation = Decidim::BlobVariation.normalize_hash(variation)
++        return unless variation
++
+         # Convert to base64 encoded JSON string for better representation within
+         # the URLs. This manually encoded part will not expire as it is
+         # persisted to the database.
+diff --git a/decidim-core/lib/decidim/content_renderers/blob_renderer.rb b/decidim-core/lib/decidim/content_renderers/blob_renderer.rb
+index 76ea83d..535cf8c 100644
+--- a/decidim-core/lib/decidim/content_renderers/blob_renderer.rb
++++ b/decidim-core/lib/decidim/content_renderers/blob_renderer.rb
+@@ -39,16 +39,10 @@ module Decidim
+           variation_key = match_data[3]
+ 
+           blob = GlobalID::Locator.locate(blob_gid)
+-          if variation_key
+-            variation = begin
+-              ActiveSupport::JSON.decode(Base64.strict_decode64(variation_key))
+-            rescue JSON::ParseError
+-              variation_key
+-            end
+-            blob_url(blob, variation)
+-          else
+-            blob_url(blob)
+-          end
++          variation = Decidim::BlobVariation.parse(variation_key)
++          variation = nil unless variation && blob.respond_to?(:variable?) && blob.variable?
++
++          blob_url(blob, variation)
+         end
+       end
+ 
+diff --git a/decidim-core/lib/decidim/core.rb b/decidim-core/lib/decidim/core.rb
+index f91d2fa..aec3c31 100644
+--- a/decidim-core/lib/decidim/core.rb
++++ b/decidim-core/lib/decidim/core.rb
+@@ -8,6 +8,7 @@ require "decidim/core/version"
+ module Decidim
+   autoload :Env, "decidim/env"
+   autoload :Deprecations, "decidim/deprecations"
++  autoload :BlobVariation, "decidim/blob_variation"
+   autoload :ActsAsAuthor, "decidim/acts_as_author"
+   autoload :ActsAsTree, "decidim/acts_as_tree"
+   autoload :TranslatableAttributes, "decidim/translatable_attributes"
+diff --git a/decidim-core/spec/content_parsers/decidim/blob_parser_spec.rb b/decidim-core/spec/content_parsers/decidim/blob_parser_spec.rb
+index dc6c172..76d9fb4 100644
+--- a/decidim-core/spec/content_parsers/decidim/blob_parser_spec.rb
++++ b/decidim-core/spec/content_parsers/decidim/blob_parser_spec.rb
+@@ -105,6 +105,16 @@ module Decidim
+           expect(subject).to eq(parsed_content_with_url)
+         end
+       end
++
++      context "when the representation contains an unsupported transformation" do
++        let(:variation_key) { ActiveStorage.verifier.generate({ instance_eval: "1", format: "png" }, purpose: :variation) }
++        let(:unsupported_url) { routes.rails_blob_representation_proxy_path(image_blob.signed_id, variation_key, image_blob.filename, only_path: true) }
++        let(:content) { %(<p><img src="#{unsupported_url}" alt="Unsupported variation"></p>) }
++
++        it "stores only the blob reference without the variation" do
++          expect(subject).to eq(%(<p><img src="#{image_blob.to_global_id}" alt="Unsupported variation"></p>))
++        end
++      end
+     end
+   end
+ end
+diff --git a/decidim-core/spec/content_renderers/decidim/blob_renderer_spec.rb b/decidim-core/spec/content_renderers/decidim/blob_renderer_spec.rb
+index 5784a14..651ac3f 100644
+--- a/decidim-core/spec/content_renderers/decidim/blob_renderer_spec.rb
++++ b/decidim-core/spec/content_renderers/decidim/blob_renderer_spec.rb
+@@ -138,6 +138,84 @@ module Decidim
+ 
+         it_behaves_like "correctly rendered blob URLs"
+       end
++
++      context "when the variation contains an unsafe transformation" do
++        let(:unsafe_transforms) do
++          {
++            "instance_eval" => "-> { File.write(\"/tmp/decidim_blob_rce_marker\", \"pwned\") }",
++            "format" => "png"
++          }
++        end
++        let(:unsafe_encoded) { Base64.strict_encode64(ActiveSupport::JSON.encode(unsafe_transforms)) }
++        let(:content) { %(<p><img src="#{image_blob.to_global_id}/#{unsafe_encoded}" alt="Unsafe variation"></p>) }
++
++        it "does not render a representation URL" do
++          expect(subject).not_to include("/rails/active_storage/representations/")
++        end
++
++        it "renders the original blob URL" do
++          doc = Nokogiri::HTML(subject)
++          expect(doc.at("img[alt='Unsafe variation']").attr(:src)).to be_blob_url(image_blob)
++        end
++      end
++
++      context "when the variation contains an unsupported format" do
++        let(:unsupported_encoded) { Base64.strict_encode64(ActiveSupport::JSON.encode(format: "html")) }
++        let(:content) { %(<p><img src="#{image_blob.to_global_id}/#{unsupported_encoded}" alt="Unsupported format"></p>) }
++
++        it "falls back to the original blob URL" do
++          expect(subject).not_to include("/rails/active_storage/representations/")
++        end
++      end
++
++      context "when the variation has an oversized dimension" do
++        let(:oversized_encoded) { Base64.strict_encode64(ActiveSupport::JSON.encode(resize_to_limit: [100, 99_999])) }
++        let(:content) { %(<p><img src="#{image_blob.to_global_id}/#{oversized_encoded}" alt="Oversized"></p>) }
++
++        it "falls back to the original blob URL" do
++          expect(subject).not_to include("/rails/active_storage/representations/")
++        end
++      end
++
++      context "when the variation has an incomplete resize_and_pad dimension" do
++        let(:incomplete_encoded) { Base64.strict_encode64(ActiveSupport::JSON.encode(resize_and_pad: [100, nil])) }
++        let(:content) { %(<p><img src="#{image_blob.to_global_id}/#{incomplete_encoded}" alt="Incomplete padding"></p>) }
++
++        it "falls back to the original blob URL" do
++          expect(subject).not_to include("/rails/active_storage/representations/")
++
++          doc = Nokogiri::HTML(subject)
++          expect(doc.at("img[alt='Incomplete padding']").attr(:src)).to be_blob_url(image_blob)
++        end
++      end
++
++      context "when the variation is not valid base64" do
++        let(:content) { %(<p><img src="#{image_blob.to_global_id}/a" alt="Invalid base64"></p>) }
++
++        it "falls back to the original blob URL without raising" do
++          expect { subject }.not_to raise_error
++          expect(subject).not_to include("/rails/active_storage/representations/")
++        end
++      end
++
++      context "when the variation is applied to a non-image blob" do
++        let(:variation_encoded) { Base64.strict_encode64(ActiveSupport::JSON.encode(format: "png", resize_to_limit: [100, 100])) }
++        let(:content) { %(<p><img src="#{document_blob.to_global_id}/#{variation_encoded}" alt="Non-image"></p>) }
++
++        it "falls back to the original blob URL without raising" do
++          expect { subject }.not_to raise_error
++          expect(subject).not_to include("/rails/active_storage/representations/")
++        end
++      end
++
++      context "when the variation uses a supported transformation" do
++        let(:supported_encoded) { Base64.strict_encode64(ActiveSupport::JSON.encode(format: "png", resize_to_fit: [100, 100])) }
++        let(:content) { %(<p><img src="#{image_blob.to_global_id}/#{supported_encoded}" alt="Supported"></p>) }
++
++        it "renders a representation URL" do
++          expect(subject).to include("/rails/active_storage/representations/")
++        end
++      end
+     end
+   end
+ end
+diff --git a/decidim-core/spec/lib/attributes/rich_text_spec.rb b/decidim-core/spec/lib/attributes/rich_text_spec.rb
+index a29da7d..dcb31ea 100644
+--- a/decidim-core/spec/lib/attributes/rich_text_spec.rb
++++ b/decidim-core/spec/lib/attributes/rich_text_spec.rb
+@@ -80,6 +80,28 @@ module Decidim
+           expect(image_src).to be_blob_url(image_blob)
+         end
+       end
++
++      context "when the string includes an unsafe blob variation" do
++        let(:current_host) { "https://example.lvh.me" }
++        let(:image_blob) { create(:blob, :image) }
++        let(:unsafe_variation) do
++          Base64.strict_encode64(ActiveSupport::JSON.encode("instance_eval" => "1", "format" => "png"))
++        end
++        let(:value) do
++          <<~HTML.squish
++            <p><img src="#{image_blob.to_global_id}/#{unsafe_variation}" alt="Image blob"></p>
++          HTML
++        end
++
++        before do
++          ActiveStorage::Current.url_options = { host: current_host }
++        end
++
++        it "falls back to the original blob URL" do
++          expect(subject).not_to include("/rails/active_storage/representations/")
++          expect(Nokogiri::HTML(subject).at("img").attr(:src)).to be_blob_url(image_blob)
++        end
++      end
+     end
+   end
+ end
+diff --git a/decidim-core/spec/lib/blob_variation_spec.rb b/decidim-core/spec/lib/blob_variation_spec.rb
+new file mode 100644
+index 0000000..60f8785
+--- /dev/null
++++ b/decidim-core/spec/lib/blob_variation_spec.rb
+@@ -0,0 +1,128 @@
++# frozen_string_literal: true
++
++require "spec_helper"
++
++module Decidim
++  describe BlobVariation do
++    def encode(value)
++      Base64.strict_encode64(ActiveSupport::JSON.encode(value))
++    end
++
++    describe ".parse" do
++      it "accepts the supported transformations" do
++        expect(described_class.parse(encode(format: "png", resize_to_limit: [100, 100]))).to eq(
++          format: "png",
++          resize_to_limit: [100, 100]
++        )
++      end
++
++      it "normalizes string keys and formats" do
++        expect(described_class.parse(encode("format" => "PNG", "resize_to_fit" => [100, 200]))).to eq(
++          format: "png",
++          resize_to_fit: [100, 200]
++        )
++      end
++
++      it "accepts a nil dimension for resize_to_fit and resize_to_limit" do
++        expect(described_class.parse(encode(resize_to_fit: [nil, 1000]))).to eq(
++          resize_to_fit: [nil, 1000]
++        )
++        expect(described_class.parse(encode(resize_to_limit: [nil, 1000]))).to eq(
++          resize_to_limit: [nil, 1000]
++        )
++      end
++
++      it "accepts two dimensions for resize_to_fill and resize_and_pad" do
++        expect(described_class.parse(encode(resize_to_fill: [100, 100]))).to eq(
++          resize_to_fill: [100, 100]
++        )
++        expect(described_class.parse(encode(resize_and_pad: [100, 100]))).to eq(
++          resize_and_pad: [100, 100]
++        )
++      end
++
++      it "rejects unknown transformations" do
++        expect(described_class.parse(encode("instance_eval" => "1", "format" => "png"))).to be_nil
++      end
++
++      it "rejects loader and saver options" do
++        expect(described_class.parse(encode(loader: { page: 0 }, format: "png"))).to be_nil
++        expect(described_class.parse(encode(saver: { quality: 90 }, format: "png"))).to be_nil
++      end
++
++      it "rejects combine_options" do
++        expect(described_class.parse(encode(combine_options: { resize: "100x100" }))).to be_nil
++      end
++
++      it "rejects non-hash values" do
++        expect(described_class.parse(encode(["resize_to_limit", [100, 100]]))).to be_nil
++        expect(described_class.parse(encode("hello"))).to be_nil
++      end
++
++      it "rejects empty transformations" do
++        expect(described_class.parse(encode({}))).to be_nil
++      end
++
++      it "rejects invalid dimensions" do
++        expect(described_class.parse(encode(resize_to_limit: [0, 100]))).to be_nil
++        expect(described_class.parse(encode(resize_to_limit: [100, 5000]))).to be_nil
++        expect(described_class.parse(encode(resize_to_limit: ["100", 100]))).to be_nil
++        expect(described_class.parse(encode(resize_to_limit: [nil, nil]))).to be_nil
++      end
++
++      it "rejects a variation with a single dimension" do
++        expect(described_class.parse(encode(resize_to_fit: [100]))).to be_nil
++        expect(described_class.parse(encode(resize_to_limit: [100]))).to be_nil
++        expect(described_class.parse(encode(resize_to_fill: [100]))).to be_nil
++        expect(described_class.parse(encode(resize_and_pad: [100]))).to be_nil
++      end
++
++      it "rejects a variation with more than two dimensions" do
++        expect(described_class.parse(encode(resize_to_limit: [100, 100, 100]))).to be_nil
++      end
++
++      it "rejects nil dimensions for resize_to_fill and resize_and_pad" do
++        expect(described_class.parse(encode(resize_to_fill: [100, nil]))).to be_nil
++        expect(described_class.parse(encode(resize_to_fill: [nil, 100]))).to be_nil
++        expect(described_class.parse(encode(resize_and_pad: [100, nil]))).to be_nil
++        expect(described_class.parse(encode(resize_and_pad: [nil, 100]))).to be_nil
++      end
++
++      it "rejects unsupported formats" do
++        expect(described_class.parse(encode(format: "html"))).to be_nil
++      end
++
++      it "rejects invalid base64" do
++        expect(described_class.parse("!!!")).to be_nil
++      end
++
++      it "rejects invalid JSON" do
++        expect(described_class.parse(Base64.strict_encode64("{"))).to be_nil
++      end
++
++      it "rejects keys that are too long" do
++        expect(described_class.parse("a" * (described_class::MAX_KEY_LENGTH + 1))).to be_nil
++      end
++
++      it "rejects too many transformations" do
++        value = { format: "png" }
++        10.times { |index| value[:"resize_to_fit#{index}"] = [100, 100] }
++
++        expect(described_class.parse(encode(value))).to be_nil
++      end
++    end
++
++    describe ".normalize_hash" do
++      it "accepts symbol keys" do
++        expect(described_class.normalize_hash(format: "png", resize_to_limit: [100, 100])).to eq(
++          format: "png",
++          resize_to_limit: [100, 100]
++        )
++      end
++
++      it "rejects unsafe keys" do
++        expect(described_class.normalize_hash(instance_eval: "1")).to be_nil
++      end
++    end
++  end
++end

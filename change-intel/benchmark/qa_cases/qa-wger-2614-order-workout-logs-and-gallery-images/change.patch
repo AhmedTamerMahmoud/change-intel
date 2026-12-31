@@ -1,0 +1,85 @@
+diff --git a/wger/gallery/migrations/0002_alter_image_date_alter_image_image.py b/wger/gallery/migrations/0002_alter_image_date_alter_image_image.py
+index 1cdc5e5..5f7af73 100644
+--- a/wger/gallery/migrations/0002_alter_image_date_alter_image_image.py
++++ b/wger/gallery/migrations/0002_alter_image_date_alter_image_image.py
+@@ -28,4 +28,8 @@ class Migration(migrations.Migration):
+                 width_field='width',
+             ),
+         ),
++        migrations.AlterModelOptions(
++            name='image',
++            options={'ordering': ['-date', '-id']},
++        ),
+     ]
+diff --git a/wger/gallery/models/image.py b/wger/gallery/models/image.py
+index 545ffe8..a2fc2df 100644
+--- a/wger/gallery/models/image.py
++++ b/wger/gallery/models/image.py
+@@ -36,8 +36,10 @@ def gallery_upload_dir(instance, filename):
+ 
+ class Image(models.Model):
+     class Meta:
++        # id breaks ties between images of the same day
+         ordering = [
+             '-date',
++            '-id',
+         ]
+ 
+     date = models.DateField(
+diff --git a/wger/gallery/tests/test_gallery_image.py b/wger/gallery/tests/test_gallery_image.py
+index 4012bc9..efe48ff 100644
+--- a/wger/gallery/tests/test_gallery_image.py
++++ b/wger/gallery/tests/test_gallery_image.py
+@@ -174,3 +174,9 @@ class AddGalleryImageAnonymousTestCase(WgerTestCase):
+ 
+         self.assertEqual(response.status_code, 302)
+         self.assertEqual(Image.objects.count(), count_before)
++
++
++class ImageOrderingTestCase(WgerTestCase):
++    def test_ties_are_ordered_by_id(self):
++        """Images of the same day keep one order, so API pages don't repeat or skip"""
++        self.assertTrue(str(Image.objects.all().query).endswith('"gallery_image"."id" DESC'))
+diff --git a/wger/manager/migrations/0031_add_notes_to_workout_log.py b/wger/manager/migrations/0031_add_notes_to_workout_log.py
+index e754b21..7106ae6 100644
+--- a/wger/manager/migrations/0031_add_notes_to_workout_log.py
++++ b/wger/manager/migrations/0031_add_notes_to_workout_log.py
+@@ -14,4 +14,8 @@ class Migration(migrations.Migration):
+             name='notes',
+             field=models.TextField(blank=True, null=True, verbose_name='Notes'),
+         ),
++        migrations.AlterModelOptions(
++            name='workoutlog',
++            options={'ordering': ['date', 'repetitions', 'weight', 'id']},
++        ),
+     ]
+diff --git a/wger/manager/models/log.py b/wger/manager/models/log.py
+index a140aa5..86009c0 100644
+--- a/wger/manager/models/log.py
++++ b/wger/manager/models/log.py
+@@ -238,7 +238,9 @@ class WorkoutLog(models.Model):
+ 
+     # Metaclass to set some other properties
+     class Meta:
+-        ordering = ['date', 'repetitions', 'weight']
++        # id breaks ties between sets logged with the same values,
++        # so pages of the API list don't repeat or skip entries
++        ordering = ['date', 'repetitions', 'weight', 'id']
+ 
+     def __str__(self):
+         """
+diff --git a/wger/manager/tests/test_log_model.py b/wger/manager/tests/test_log_model.py
+index 551c181..583926f 100644
+--- a/wger/manager/tests/test_log_model.py
++++ b/wger/manager/tests/test_log_model.py
+@@ -349,3 +349,10 @@ class LogModelTestCase(WgerTestCase):
+         log1.save()
+ 
+         self.assertEqual(log1.next_log, log2)
++
++
++class LogOrderingTestCase(WgerTestCase):
++    def test_ties_are_ordered_by_id(self):
++        """Sets logged with the same values keep one order, so API pages don't repeat or skip"""
++        query = str(WorkoutLog.objects.all().query)
++        self.assertTrue(query.endswith('"manager_workoutlog"."id" ASC'))

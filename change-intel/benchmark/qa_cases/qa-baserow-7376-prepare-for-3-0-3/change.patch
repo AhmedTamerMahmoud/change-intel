@@ -1,0 +1,1707 @@
+diff --git a/README.md b/README.md
+index 9a20e0e2..b3f0c048 100644
+--- a/README.md
++++ b/README.md
+@@ -35,7 +35,7 @@ Why teams choose Baserow:
+ [![Deploy to Heroku](https://www.herokucdn.com/deploy/button.svg)](https://www.heroku.com/deploy/?template=https://github.com/baserow/baserow/tree/master)
+ 
+ ```bash
+-docker run -v baserow_data:/baserow/data -p 80:80 -p 443:443 baserow/baserow:3.0.2
++docker run -v baserow_data:/baserow/data -p 80:80 -p 443:443 baserow/baserow:3.0.3
+ ```
+ 
+ ![Baserow database builder](docs/assets/screenshot.png "Baserow database builder screenshot")
+@@ -107,7 +107,7 @@ Created by Baserow B.V. - bram@baserow.io.
+ 
+ Distributes under the MIT license. See `LICENSE` for more information.
+ 
+-Version: 3.0.2
++Version: 3.0.3
+ 
+ The official repository can be found at https://github.com/baserow/baserow.
+ 
+diff --git a/backend/docker/docker-entrypoint.sh b/backend/docker/docker-entrypoint.sh
+index 4d563845..90477cea 100755
+--- a/backend/docker/docker-entrypoint.sh
++++ b/backend/docker/docker-entrypoint.sh
+@@ -6,7 +6,7 @@ set -euo pipefail
+ # ENVIRONMENT VARIABLES USED DIRECTLY BY THIS ENTRYPOINT
+ # ======================================================
+ 
+-export BASEROW_VERSION="3.0.2"
++export BASEROW_VERSION="3.0.3"
+ 
+ # Used by docker-entrypoint.sh to start the dev server
+ # If not configured you'll receive this: CommandError: "0.0.0.0:" is not a valid port number or address:port pair.
+diff --git a/backend/src/baserow/config/settings/base.py b/backend/src/baserow/config/settings/base.py
+index b5d710e8..1d77ed5b 100644
+--- a/backend/src/baserow/config/settings/base.py
++++ b/backend/src/baserow/config/settings/base.py
+@@ -734,7 +734,7 @@ SPECTACULAR_SETTINGS = {
+         "name": "MIT",
+         "url": "https://github.com/baserow/baserow/blob/develop/LICENSE",
+     },
+-    "VERSION": "3.0.2",
++    "VERSION": "3.0.3",
+     "SERVE_INCLUDE_SCHEMA": False,
+     "REDOC_DIST": f"./{sidecar_version}",
+     "TAGS": [
+diff --git a/backend/src/baserow/version.py b/backend/src/baserow/version.py
+index a2ded2fc..6e47318c 100644
+--- a/backend/src/baserow/version.py
++++ b/backend/src/baserow/version.py
+@@ -1 +1 @@
+-VERSION = "3.0.2"
++VERSION = "3.0.3"
+diff --git a/changelog.md b/changelog.md
+index af3e0f12..6851b213 100644
+--- a/changelog.md
++++ b/changelog.md
+@@ -1,5 +1,73 @@
+ # Changelog
+ 
++## Released 3.0.3
++
++### New features
++* [Core] Connect Claude and ChatGPT from the MCP settings
++* [Core] Encrypt more stored credentials with a new setting
++  * Covers AI, SSO, SMTP, Slack, data syncs and more
++  * Changing an AI provider's URL needs its key again
++  * Exports without secrets leave out the iCal URL
++  * Webhook call logs hide your header values
++  * The webhook form says which headers can't be read
++  * The next release requires BASEROW_ENCRYPTION_KEY
++* [Core] Make threaded background workers production-ready [#6931](https://github.com/baserow/baserow/issues/6931)
++  * Active Agent and Kuma chats can run 30 minutes
++  * A webhook call ends after twice its timeout
++  * Tasks stop outbound requests at their time limit
++
++### Bug fixes
++* [Database] Fix a grid column or row, or a gallery card, being moved by the next click without a mouse move after its drag release was lost [#7152](https://github.com/baserow/baserow/issues/7152)
++* [Database] Calendar event cards, the calendar's day add button and the previous and next arrows of calendar and timeline views can now be reached and used with the keyboard. [#7213](https://github.com/baserow/baserow/issues/7213)
++* [Core] Links form fields to their labels, hints and validation errors for screen readers [#7213](https://github.com/baserow/baserow/issues/7213)
++* [Core] Makes view toolbar actions and icon buttons accessible by keyboard [#7213](https://github.com/baserow/baserow/issues/7213)
++* [Database] Lookups of lookups and files follow the row order [#7214](https://github.com/baserow/baserow/issues/7214)
++  * Save a lookup again to reorder existing values
++* [Database] Listing rows through the MCP server or an agent no longer runs extra database queries for every row with select, collaborator, link or lookup values. [#7217](https://github.com/baserow/baserow/issues/7217)
++* [Database] Closing the expanded row no longer fails when the table has a formula that shows a single file, and an empty single file formula shows nothing in the expanded row. [#7219](https://github.com/baserow/baserow/issues/7219)
++* [Core] Outside AI clients and apps connected through the MCP server keep working after the database closes Baserow's connections, instead of failing until the server restarts. [#7250](https://github.com/baserow/baserow/issues/7250)
++* [Database] Renaming, converting, deleting or restoring a field that an AI field uses, in its prompt or as its file field, no longer shows an error, and other users see the change right away. [#7256](https://github.com/baserow/baserow/issues/7256)
++* [Database] Changing a view and opening another table before the change is saved no longer raises an error or hides the message that the change was refused, and creating, duplicating or deleting a view that way no longer changes the other table's list of views. [#7264](https://github.com/baserow/baserow/issues/7264)
++* [Automation] Undoing a change to a live automation workflow no longer stops the workflow [#7269](https://github.com/baserow/baserow/issues/7269)
++* [Database] AI fields keep generating values after the database connection of the background worker was dropped. [#7276](https://github.com/baserow/baserow/issues/7276)
++* [Database] Listing views or view filters no longer runs extra database queries for every "has" or "doesn't have" filter on a link to table field. [#7280](https://github.com/baserow/baserow/issues/7280)
++* [Database] Restoring rows that were deleted together now says a field constraint is violated, instead of failing with an unknown error, when one of their unique values is used by another row [#7284](https://github.com/baserow/baserow/issues/7284)
++* [Database] Exporting a table to Excel no longer fails when a cell or field name contains an invisible character that Excel files can't hold, and such a character in a cell no longer breaks the XML export. [#7286](https://github.com/baserow/baserow/issues/7286)
++* [Database] Fix enlarged rows that couldn't be closed [#7288](https://github.com/baserow/baserow/issues/7288)
++* [Database] Importing a file no longer loses its loading text or leaves the file settings greyed out when the browser translates the page. [#7290](https://github.com/baserow/baserow/issues/7290)
++* [Database] Saving a field that is being changed to a single or multiple select while its options are still loading no longer raises an error. [#7292](https://github.com/baserow/baserow/issues/7292)
++* [Database] XML exports now open when field names contain characters like ², º or ½. Check any mappings that rely on tag names, especially units. For example, “Dose µg” now exports as “Dose-g” without changing the value. [#7303](https://github.com/baserow/baserow/issues/7303)
++* [Database] Generating AI field values now shows the provider's message instead of a generic error when the selected model or provider URL doesn't exist anymore.
++* [Core] Aligns the workspace sidebar divider with the table header
++* [Database] Clicking a button whose formula computes an invalid path for the get function now says which field's formula is wrong instead of failing with an unknown error
++* [Database] Creating or updating rows no longer runs an extra database query for every single or multiple select field that gets a value.
++* [Core] Enable the pgvector extension in the embedded database of the all-in-one image
++* [Database] Updating a row is faster when formulas in many linked tables depend on it.
++* [Builder] Fixes a page freeze when an element's visibility depends on itself through form elements
++* [Builder] Fixes an issue with record names in published applications
++* [Builder] Formulas in an application only read form inputs of their own page or the shared page
++* [Database] Getting a single row no longer runs an extra database query for every single select field and every linked row.
++* [Core] Helm chart: the bundled MinIO bucket has its own policy, which only allows opening files by their link. Upgrading replaces custom rules of the bucket, and some installs must set the policy themselves. See "Bundled MinIO bucket policy" in the README of the chart
++* [Database] Improve URL handling on public pages
++* [Core] Kuma no longer gets stuck at the end of long conversations when PostHog analytics is enabled
++* [Core] Kuma's progress stays visible during onboarding
++* [Database] Loading several groups of a grouped grid view at once no longer runs extra database queries for every group.
++* [Builder] Previewing an application requires permission to edit it
++* [Database] Refreshing rows of a restricted grid view only returns the rows that match its filters
++* [Database] Requesting the invalid rows of a table that never had a field rule no longer fails and returns an empty list.
++* [Database] Search updates no longer fail when a field's type is changed at the same time
++* [Core] Signing in with SSO always goes through the workspaces page before opening the page that was requested
++* [Database] The storage usage calculation no longer stops when a table is permanently deleted while it runs.
++* [Database] Creating, updating and deleting rows no longer runs extra queries for every table with formulas that depend on them.
++* [Builder] Workflow actions can only be added to an element of their own page, and only read previous results of their own application
++
++### Refactors
++* [Core] Loading the list of workspaces is faster for people who are in many workspaces [#7282](https://github.com/baserow/baserow/issues/7282)
++* [Core] Reduce the number of database queries when cleaning up expired jobs
++* [Database] Reduce memory usage when creating a snapshot or duplicating a database with large tables
++* [Core] Update Node.js to 24.24.0 for the November and December 2026 security releases
++
++
+ ## Released 3.0.2
+ 
+ ### New features
+diff --git a/changelog/entries/unreleased/bug/7152_fix_a_grid_column_or_row_or_a_gallery_card_being_moved_by_th.json b/changelog/entries/3.0.3/bug/7152_fix_a_grid_column_or_row_or_a_gallery_card_being_moved_by_th.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7152_fix_a_grid_column_or_row_or_a_gallery_card_being_moved_by_th.json
+rename to changelog/entries/3.0.3/bug/7152_fix_a_grid_column_or_row_or_a_gallery_card_being_moved_by_th.json
+diff --git a/changelog/entries/unreleased/bug/7213_calendar_event_cards_the_calendars_day_add_button_and_the_pr.json b/changelog/entries/3.0.3/bug/7213_calendar_event_cards_the_calendars_day_add_button_and_the_pr.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7213_calendar_event_cards_the_calendars_day_add_button_and_the_pr.json
+rename to changelog/entries/3.0.3/bug/7213_calendar_event_cards_the_calendars_day_add_button_and_the_pr.json
+diff --git a/changelog/entries/unreleased/bug/7213_links_form_fields_to_their_labels_hints_and_validation_error.json b/changelog/entries/3.0.3/bug/7213_links_form_fields_to_their_labels_hints_and_validation_error.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7213_links_form_fields_to_their_labels_hints_and_validation_error.json
+rename to changelog/entries/3.0.3/bug/7213_links_form_fields_to_their_labels_hints_and_validation_error.json
+diff --git a/changelog/entries/unreleased/bug/7213_makes_view_toolbar_actions_and_icon_buttons_accessible_by_keyboard.json b/changelog/entries/3.0.3/bug/7213_makes_view_toolbar_actions_and_icon_buttons_accessible_by_keyboard.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7213_makes_view_toolbar_actions_and_icon_buttons_accessible_by_keyboard.json
+rename to changelog/entries/3.0.3/bug/7213_makes_view_toolbar_actions_and_icon_buttons_accessible_by_keyboard.json
+diff --git a/changelog/entries/unreleased/bug/7214_lookups_of_lookups_and_files_follow_the_row_order.json b/changelog/entries/3.0.3/bug/7214_lookups_of_lookups_and_files_follow_the_row_order.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7214_lookups_of_lookups_and_files_follow_the_row_order.json
+rename to changelog/entries/3.0.3/bug/7214_lookups_of_lookups_and_files_follow_the_row_order.json
+diff --git a/changelog/entries/unreleased/bug/7217_listing_rows_through_the_mcp_server_or_an_agent_no_longer_ru.json b/changelog/entries/3.0.3/bug/7217_listing_rows_through_the_mcp_server_or_an_agent_no_longer_ru.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7217_listing_rows_through_the_mcp_server_or_an_agent_no_longer_ru.json
+rename to changelog/entries/3.0.3/bug/7217_listing_rows_through_the_mcp_server_or_an_agent_no_longer_ru.json
+diff --git a/changelog/entries/unreleased/bug/7219_closing_the_expanded_row_no_longer_fails_when_the_table_has_.json b/changelog/entries/3.0.3/bug/7219_closing_the_expanded_row_no_longer_fails_when_the_table_has_.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7219_closing_the_expanded_row_no_longer_fails_when_the_table_has_.json
+rename to changelog/entries/3.0.3/bug/7219_closing_the_expanded_row_no_longer_fails_when_the_table_has_.json
+diff --git a/changelog/entries/unreleased/bug/7250_outside_ai_clients_and_apps_connected_through_the_mcp_server.json b/changelog/entries/3.0.3/bug/7250_outside_ai_clients_and_apps_connected_through_the_mcp_server.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7250_outside_ai_clients_and_apps_connected_through_the_mcp_server.json
+rename to changelog/entries/3.0.3/bug/7250_outside_ai_clients_and_apps_connected_through_the_mcp_server.json
+diff --git a/changelog/entries/unreleased/bug/7256_renaming_converting_deleting_or_restoring_a_field_that_is_us.json b/changelog/entries/3.0.3/bug/7256_renaming_converting_deleting_or_restoring_a_field_that_is_us.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7256_renaming_converting_deleting_or_restoring_a_field_that_is_us.json
+rename to changelog/entries/3.0.3/bug/7256_renaming_converting_deleting_or_restoring_a_field_that_is_us.json
+diff --git a/changelog/entries/unreleased/bug/7264_changing_a_view_and_opening_another_table_before_the_change_.json b/changelog/entries/3.0.3/bug/7264_changing_a_view_and_opening_another_table_before_the_change_.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7264_changing_a_view_and_opening_another_table_before_the_change_.json
+rename to changelog/entries/3.0.3/bug/7264_changing_a_view_and_opening_another_table_before_the_change_.json
+diff --git a/changelog/entries/unreleased/bug/7269_undoing_a_change_to_a_live_automation_workflow_no_longer_sto.json b/changelog/entries/3.0.3/bug/7269_undoing_a_change_to_a_live_automation_workflow_no_longer_sto.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7269_undoing_a_change_to_a_live_automation_workflow_no_longer_sto.json
+rename to changelog/entries/3.0.3/bug/7269_undoing_a_change_to_a_live_automation_workflow_no_longer_sto.json
+diff --git a/changelog/entries/unreleased/bug/7276_ai_fields_keep_generating_values_after_the_database_connecti.json b/changelog/entries/3.0.3/bug/7276_ai_fields_keep_generating_values_after_the_database_connecti.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7276_ai_fields_keep_generating_values_after_the_database_connecti.json
+rename to changelog/entries/3.0.3/bug/7276_ai_fields_keep_generating_values_after_the_database_connecti.json
+diff --git a/changelog/entries/unreleased/bug/7280_listing_views_or_view_filters_no_longer_runs_extra_database_.json b/changelog/entries/3.0.3/bug/7280_listing_views_or_view_filters_no_longer_runs_extra_database_.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7280_listing_views_or_view_filters_no_longer_runs_extra_database_.json
+rename to changelog/entries/3.0.3/bug/7280_listing_views_or_view_filters_no_longer_runs_extra_database_.json
+diff --git a/changelog/entries/unreleased/bug/7284_restoring_rows_that_were_deleted_together_now_says_a_field_c.json b/changelog/entries/3.0.3/bug/7284_restoring_rows_that_were_deleted_together_now_says_a_field_c.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7284_restoring_rows_that_were_deleted_together_now_says_a_field_c.json
+rename to changelog/entries/3.0.3/bug/7284_restoring_rows_that_were_deleted_together_now_says_a_field_c.json
+diff --git a/changelog/entries/unreleased/bug/7286_exporting_a_table_to_excel_no_longer_fails_when_a_cell_or_fi.json b/changelog/entries/3.0.3/bug/7286_exporting_a_table_to_excel_no_longer_fails_when_a_cell_or_fi.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7286_exporting_a_table_to_excel_no_longer_fails_when_a_cell_or_fi.json
+rename to changelog/entries/3.0.3/bug/7286_exporting_a_table_to_excel_no_longer_fails_when_a_cell_or_fi.json
+diff --git a/changelog/entries/unreleased/bug/7288_fix_enlarged_rows_that_couldnt_be_closed_in_tables_with_a_fi.json b/changelog/entries/3.0.3/bug/7288_fix_enlarged_rows_that_couldnt_be_closed_in_tables_with_a_fi.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7288_fix_enlarged_rows_that_couldnt_be_closed_in_tables_with_a_fi.json
+rename to changelog/entries/3.0.3/bug/7288_fix_enlarged_rows_that_couldnt_be_closed_in_tables_with_a_fi.json
+diff --git a/changelog/entries/unreleased/bug/7290_importing_a_file_no_longer_loses_its_loading_text_or_leaves.json b/changelog/entries/3.0.3/bug/7290_importing_a_file_no_longer_loses_its_loading_text_or_leaves.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7290_importing_a_file_no_longer_loses_its_loading_text_or_leaves.json
+rename to changelog/entries/3.0.3/bug/7290_importing_a_file_no_longer_loses_its_loading_text_or_leaves.json
+diff --git a/changelog/entries/unreleased/bug/7292_saving_a_field_that_is_being_changed_to_a_single_or_multiple.json b/changelog/entries/3.0.3/bug/7292_saving_a_field_that_is_being_changed_to_a_single_or_multiple.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7292_saving_a_field_that_is_being_changed_to_a_single_or_multiple.json
+rename to changelog/entries/3.0.3/bug/7292_saving_a_field_that_is_being_changed_to_a_single_or_multiple.json
+diff --git a/changelog/entries/unreleased/bug/7303_xml_export_can_be_opened_when_a_field_name_contains_special_char.json b/changelog/entries/3.0.3/bug/7303_xml_export_can_be_opened_when_a_field_name_contains_special_char.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/7303_xml_export_can_be_opened_when_a_field_name_contains_special_char.json
+rename to changelog/entries/3.0.3/bug/7303_xml_export_can_be_opened_when_a_field_name_contains_special_char.json
+diff --git a/changelog/entries/unreleased/bug/ai_fields_say_why_when_the_provider_no_longer_offers_the_model.json b/changelog/entries/3.0.3/bug/ai_fields_say_why_when_the_provider_no_longer_offers_the_model.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/ai_fields_say_why_when_the_provider_no_longer_offers_the_model.json
+rename to changelog/entries/3.0.3/bug/ai_fields_say_why_when_the_provider_no_longer_offers_the_model.json
+diff --git a/changelog/entries/unreleased/bug/aligns_the_workspace_sidebar_divider_with_the_table_header.json b/changelog/entries/3.0.3/bug/aligns_the_workspace_sidebar_divider_with_the_table_header.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/aligns_the_workspace_sidebar_divider_with_the_table_header.json
+rename to changelog/entries/3.0.3/bug/aligns_the_workspace_sidebar_divider_with_the_table_header.json
+diff --git a/changelog/entries/unreleased/bug/clicking_a_button_whose_formula_computes_an_invalid_get_path.json b/changelog/entries/3.0.3/bug/clicking_a_button_whose_formula_computes_an_invalid_get_path.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/clicking_a_button_whose_formula_computes_an_invalid_get_path.json
+rename to changelog/entries/3.0.3/bug/clicking_a_button_whose_formula_computes_an_invalid_get_path.json
+diff --git a/changelog/entries/unreleased/bug/creating_or_updating_rows_no_longer_runs_an_extra_database_q.json b/changelog/entries/3.0.3/bug/creating_or_updating_rows_no_longer_runs_an_extra_database_q.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/creating_or_updating_rows_no_longer_runs_an_extra_database_q.json
+rename to changelog/entries/3.0.3/bug/creating_or_updating_rows_no_longer_runs_an_extra_database_q.json
+diff --git a/changelog/entries/unreleased/bug/enable_the_pgvector_extension_in_the_embedded_database_of_th.json b/changelog/entries/3.0.3/bug/enable_the_pgvector_extension_in_the_embedded_database_of_th.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/enable_the_pgvector_extension_in_the_embedded_database_of_th.json
+rename to changelog/entries/3.0.3/bug/enable_the_pgvector_extension_in_the_embedded_database_of_th.json
+diff --git a/changelog/entries/unreleased/bug/faster_row_updates_when_formulas_in_many_linked_tables_depend.json b/changelog/entries/3.0.3/bug/faster_row_updates_when_formulas_in_many_linked_tables_depend.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/faster_row_updates_when_formulas_in_many_linked_tables_depend.json
+rename to changelog/entries/3.0.3/bug/faster_row_updates_when_formulas_in_many_linked_tables_depend.json
+diff --git a/changelog/entries/unreleased/bug/fixes_a_page_freeze_when_an_elements_visibility_depends_on_i.json b/changelog/entries/3.0.3/bug/fixes_a_page_freeze_when_an_elements_visibility_depends_on_i.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/fixes_a_page_freeze_when_an_elements_visibility_depends_on_i.json
+rename to changelog/entries/3.0.3/bug/fixes_a_page_freeze_when_an_elements_visibility_depends_on_i.json
+diff --git a/changelog/entries/unreleased/bug/fixes_an_issue_with_record_names_in_published_applications.json b/changelog/entries/3.0.3/bug/fixes_an_issue_with_record_names_in_published_applications.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/fixes_an_issue_with_record_names_in_published_applications.json
+rename to changelog/entries/3.0.3/bug/fixes_an_issue_with_record_names_in_published_applications.json
+diff --git a/changelog/entries/unreleased/bug/formulas_only_read_form_inputs_of_their_own_page.json b/changelog/entries/3.0.3/bug/formulas_only_read_form_inputs_of_their_own_page.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/formulas_only_read_form_inputs_of_their_own_page.json
+rename to changelog/entries/3.0.3/bug/formulas_only_read_form_inputs_of_their_own_page.json
+diff --git a/changelog/entries/unreleased/bug/getting_a_single_row_no_longer_runs_extra_database_queries.json b/changelog/entries/3.0.3/bug/getting_a_single_row_no_longer_runs_extra_database_queries.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/getting_a_single_row_no_longer_runs_extra_database_queries.json
+rename to changelog/entries/3.0.3/bug/getting_a_single_row_no_longer_runs_extra_database_queries.json
+diff --git a/changelog/entries/unreleased/bug/helm_chart_the_bundled_minio_bucket_has_its_own_policy.json b/changelog/entries/3.0.3/bug/helm_chart_the_bundled_minio_bucket_has_its_own_policy.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/helm_chart_the_bundled_minio_bucket_has_its_own_policy.json
+rename to changelog/entries/3.0.3/bug/helm_chart_the_bundled_minio_bucket_has_its_own_policy.json
+diff --git a/changelog/entries/unreleased/bug/improve_url_handling_on_public_pages.json b/changelog/entries/3.0.3/bug/improve_url_handling_on_public_pages.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/improve_url_handling_on_public_pages.json
+rename to changelog/entries/3.0.3/bug/improve_url_handling_on_public_pages.json
+diff --git a/changelog/entries/unreleased/bug/kuma_no_longer_gets_stuck_at_the_end_of_long_conversations.json b/changelog/entries/3.0.3/bug/kuma_no_longer_gets_stuck_at_the_end_of_long_conversations.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/kuma_no_longer_gets_stuck_at_the_end_of_long_conversations.json
+rename to changelog/entries/3.0.3/bug/kuma_no_longer_gets_stuck_at_the_end_of_long_conversations.json
+diff --git a/changelog/entries/unreleased/bug/kumas_progress_stays_visible_during_onboarding.json b/changelog/entries/3.0.3/bug/kumas_progress_stays_visible_during_onboarding.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/kumas_progress_stays_visible_during_onboarding.json
+rename to changelog/entries/3.0.3/bug/kumas_progress_stays_visible_during_onboarding.json
+diff --git a/changelog/entries/unreleased/bug/loading_several_groups_of_a_grouped_grid_view_at_once_no_long.json b/changelog/entries/3.0.3/bug/loading_several_groups_of_a_grouped_grid_view_at_once_no_long.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/loading_several_groups_of_a_grouped_grid_view_at_once_no_long.json
+rename to changelog/entries/3.0.3/bug/loading_several_groups_of_a_grouped_grid_view_at_once_no_long.json
+diff --git a/changelog/entries/unreleased/bug/previewing_an_application_requires_permission_to_edit_it.json b/changelog/entries/3.0.3/bug/previewing_an_application_requires_permission_to_edit_it.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/previewing_an_application_requires_permission_to_edit_it.json
+rename to changelog/entries/3.0.3/bug/previewing_an_application_requires_permission_to_edit_it.json
+diff --git a/changelog/entries/unreleased/bug/refreshing_rows_of_a_restricted_grid_view_applies_its_filters.json b/changelog/entries/3.0.3/bug/refreshing_rows_of_a_restricted_grid_view_applies_its_filters.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/refreshing_rows_of_a_restricted_grid_view_applies_its_filters.json
+rename to changelog/entries/3.0.3/bug/refreshing_rows_of_a_restricted_grid_view_applies_its_filters.json
+diff --git a/changelog/entries/unreleased/bug/requesting_the_invalid_rows_of_a_table_that_never_had_a_fiel.json b/changelog/entries/3.0.3/bug/requesting_the_invalid_rows_of_a_table_that_never_had_a_fiel.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/requesting_the_invalid_rows_of_a_table_that_never_had_a_fiel.json
+rename to changelog/entries/3.0.3/bug/requesting_the_invalid_rows_of_a_table_that_never_had_a_fiel.json
+diff --git a/changelog/entries/unreleased/bug/search_updates_no_longer_fail_when_a_fields_type_is_changed_.json b/changelog/entries/3.0.3/bug/search_updates_no_longer_fail_when_a_fields_type_is_changed_.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/search_updates_no_longer_fail_when_a_fields_type_is_changed_.json
+rename to changelog/entries/3.0.3/bug/search_updates_no_longer_fail_when_a_fields_type_is_changed_.json
+diff --git a/changelog/entries/unreleased/bug/signing_in_with_sso_always_goes_through_the_workspaces_page.json b/changelog/entries/3.0.3/bug/signing_in_with_sso_always_goes_through_the_workspaces_page.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/signing_in_with_sso_always_goes_through_the_workspaces_page.json
+rename to changelog/entries/3.0.3/bug/signing_in_with_sso_always_goes_through_the_workspaces_page.json
+diff --git a/changelog/entries/unreleased/bug/the_storage_usage_calculation_no_longer_stops_when_a_table_i.json b/changelog/entries/3.0.3/bug/the_storage_usage_calculation_no_longer_stops_when_a_table_i.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/the_storage_usage_calculation_no_longer_stops_when_a_table_i.json
+rename to changelog/entries/3.0.3/bug/the_storage_usage_calculation_no_longer_stops_when_a_table_i.json
+diff --git a/changelog/entries/unreleased/bug/updating_rows_no_longer_runs_extra_queries_for_every_table_wi.json b/changelog/entries/3.0.3/bug/updating_rows_no_longer_runs_extra_queries_for_every_table_wi.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/updating_rows_no_longer_runs_extra_queries_for_every_table_wi.json
+rename to changelog/entries/3.0.3/bug/updating_rows_no_longer_runs_extra_queries_for_every_table_wi.json
+diff --git a/changelog/entries/unreleased/bug/workflow_actions_can_only_be_added_to_an_element_of_their_page.json b/changelog/entries/3.0.3/bug/workflow_actions_can_only_be_added_to_an_element_of_their_page.json
+similarity index 100%
+rename from changelog/entries/unreleased/bug/workflow_actions_can_only_be_added_to_an_element_of_their_page.json
+rename to changelog/entries/3.0.3/bug/workflow_actions_can_only_be_added_to_an_element_of_their_page.json
+diff --git a/changelog/entries/unreleased/feature/add_chatgpt_and_claude_buttons_to_the_mcp_settings.json b/changelog/entries/3.0.3/feature/add_chatgpt_and_claude_buttons_to_the_mcp_settings.json
+similarity index 100%
+rename from changelog/entries/unreleased/feature/add_chatgpt_and_claude_buttons_to_the_mcp_settings.json
+rename to changelog/entries/3.0.3/feature/add_chatgpt_and_claude_buttons_to_the_mcp_settings.json
+diff --git a/changelog/entries/unreleased/feature/encrypt_more_stored_credentials_with_a_new_setting.json b/changelog/entries/3.0.3/feature/encrypt_more_stored_credentials_with_a_new_setting.json
+similarity index 100%
+rename from changelog/entries/unreleased/feature/encrypt_more_stored_credentials_with_a_new_setting.json
+rename to changelog/entries/3.0.3/feature/encrypt_more_stored_credentials_with_a_new_setting.json
+diff --git a/changelog/entries/unreleased/feature/make_threaded_background_workers_productionready.json b/changelog/entries/3.0.3/feature/make_threaded_background_workers_productionready.json
+similarity index 100%
+rename from changelog/entries/unreleased/feature/make_threaded_background_workers_productionready.json
+rename to changelog/entries/3.0.3/feature/make_threaded_background_workers_productionready.json
+diff --git a/changelog/entries/unreleased/refactor/7282_loading_the_list_of_workspaces_is_faster_for_people_who_are_.json b/changelog/entries/3.0.3/refactor/7282_loading_the_list_of_workspaces_is_faster_for_people_who_are_.json
+similarity index 100%
+rename from changelog/entries/unreleased/refactor/7282_loading_the_list_of_workspaces_is_faster_for_people_who_are_.json
+rename to changelog/entries/3.0.3/refactor/7282_loading_the_list_of_workspaces_is_faster_for_people_who_are_.json
+diff --git a/changelog/entries/unreleased/refactor/reduce_database_queries_when_cleaning_up_expired_jobs.json b/changelog/entries/3.0.3/refactor/reduce_database_queries_when_cleaning_up_expired_jobs.json
+similarity index 100%
+rename from changelog/entries/unreleased/refactor/reduce_database_queries_when_cleaning_up_expired_jobs.json
+rename to changelog/entries/3.0.3/refactor/reduce_database_queries_when_cleaning_up_expired_jobs.json
+diff --git a/changelog/entries/unreleased/refactor/reduce_memory_usage_when_creating_a_snapshot_or_duplicating_.json b/changelog/entries/3.0.3/refactor/reduce_memory_usage_when_creating_a_snapshot_or_duplicating_.json
+similarity index 100%
+rename from changelog/entries/unreleased/refactor/reduce_memory_usage_when_creating_a_snapshot_or_duplicating_.json
+rename to changelog/entries/3.0.3/refactor/reduce_memory_usage_when_creating_a_snapshot_or_duplicating_.json
+diff --git a/changelog/entries/unreleased/refactor/update_nodejs_to_24240.json b/changelog/entries/3.0.3/refactor/update_nodejs_to_24240.json
+similarity index 100%
+rename from changelog/entries/unreleased/refactor/update_nodejs_to_24240.json
+rename to changelog/entries/3.0.3/refactor/update_nodejs_to_24240.json
+diff --git a/changelog/releases.json b/changelog/releases.json
+index daaf046a..5a02eff3 100644
+--- a/changelog/releases.json
++++ b/changelog/releases.json
+@@ -1,5 +1,9 @@
+ {
+     "releases": [
++        {
++            "name": "3.0.3",
++            "created_at": "2026-12-30"
++        },
+         {
+             "name": "3.0.2",
+             "created_at": "2026-12-17"
+diff --git a/deploy/all-in-one/README.md b/deploy/all-in-one/README.md
+index b74b8829..cd777ce5 100644
+--- a/deploy/all-in-one/README.md
++++ b/deploy/all-in-one/README.md
+@@ -21,7 +21,7 @@ run it all on your own server.
+   [Vue.js](https://vuejs.org/) and [PostgreSQL](https://www.postgresql.org/).
+ 
+ ```bash
+-docker run -v baserow_data:/baserow/data -p 80:80 -p 443:443 baserow/baserow:3.0.2
++docker run -v baserow_data:/baserow/data -p 80:80 -p 443:443 baserow/baserow:3.0.3
+ ```
+ 
+ ## Quick Reference
+@@ -58,7 +58,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ * Change `BASEROW_PUBLIC_URL` to `https://YOUR_DOMAIN` or `http://YOUR_IP` to enable
+@@ -81,7 +81,7 @@ docker run \
+ 
+ ## Image Feature Overview
+ 
+-The `baserow/baserow:3.0.2` image by default runs all of Baserow's various services in
++The `baserow/baserow:3.0.3` image by default runs all of Baserow's various services in
+ a single container for maximum ease of use.
+ 
+ > This image is designed for simple single server deployments or simple container
+@@ -183,7 +183,7 @@ Depending on how old your installation is, a couple of extra steps apply:
+   external PostgreSQL server this does not apply.
+ * **No intermediate Baserow versions are needed.** You can jump straight to the latest
+   version; Baserow applies all migrations in between on startup. For example, 1.23.2 to
+-  3.0.2 works in one step after the PostgreSQL upgrade above.
++  3.0.3 works in one step after the PostgreSQL upgrade above.
+ 
+ Upgrades across many versions take longer than usual. While the backend is still applying
+ migrations, the background workers in the same container may log errors such as
+@@ -260,7 +260,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### Behind a reverse proxy already handling ssl
+@@ -273,7 +273,7 @@ docker run \
+   -v baserow_data:/baserow/data \
+   -p 80:80 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### On a nonstandard HTTP port
+@@ -286,7 +286,7 @@ docker run \
+   -v baserow_data:/baserow/data \
+   -p 3001:80 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With an external PostgresSQL server
+@@ -305,7 +305,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With an external Redis server
+@@ -326,7 +326,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With an external email server
+@@ -346,7 +346,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With a Postgresql server running on the same host as the Baserow docker container
+@@ -384,7 +384,7 @@ docker run \
+   -v baserow_data:/baserow/data \
+   -p 80:80 \
+   -p 443:443 \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### Supply secrets using files
+@@ -411,7 +411,7 @@ docker run \
+   -v baserow_data:/baserow/data \
+   -p 80:80 \
+   -p 443:443 \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### Start just the embedded database
+@@ -424,7 +424,7 @@ docker run -it \
+   --name baserow \
+   -p 5432:5432 \
+   -v baserow_data:/baserow/data \
+-  baserow/baserow:3.0.2 \
++  baserow/baserow:3.0.3 \
+   start-only-db
+ # Now get the password from
+ docker exec -it baserow cat /baserow/data/.pgpass
+@@ -456,7 +456,7 @@ docker run -it \
+   --rm \
+   --name baserow \
+   -v baserow_data:/baserow/data \
+-  baserow/baserow:3.0.2 \
++  baserow/baserow:3.0.3 \
+   backend-cmd-with-db manage dbshell
+ ```
+ 
+@@ -579,19 +579,19 @@ the command below.
+ 
+ ```bash
+ # First read the help message for this command
+-docker run -it --rm -v baserow_data:/baserow/data baserow/baserow:3.0.2 \
++docker run -it --rm -v baserow_data:/baserow/data baserow/baserow:3.0.3 \
+    backend-cmd-with-db backup --help
+ 
+ # Stop Baserow instance
+ docker stop baserow
+ 
+ # The command below backs up Baserow to the backups folder in the baserow_data volume:
+-docker run -it --rm -v baserow_data:/baserow/data baserow/baserow:3.0.2 \
++docker run -it --rm -v baserow_data:/baserow/data baserow/baserow:3.0.3 \
+    backend-cmd-with-db backup -f /baserow/data/backups/backup.tar.gz
+ 
+ # Or backup to a file on your host instead run something like:
+ docker run -it --rm -v baserow_data:/baserow/data -v $PWD:/baserow/host \
+-   baserow/baserow:3.0.2 backend-cmd-with-db backup -f /baserow/host/backup.tar.gz
++   baserow/baserow:3.0.3 backend-cmd-with-db backup -f /baserow/host/backup.tar.gz
+ ```
+ 
+ ### Restore only Baserow's Postgres Database
+@@ -607,13 +607,13 @@ docker stop baserow
+ docker run -it --rm \
+   -v old_baserow_data_volume_containing_the_backup_tar_gz:/baserow/old_data \
+   -v new_baserow_data_volume_to_restore_into:/baserow/data \
+-  baserow/baserow:3.0.2 backend-cmd-with-db restore -f /baserow/old_data/backup.tar.gz
++  baserow/baserow:3.0.3 backend-cmd-with-db restore -f /baserow/old_data/backup.tar.gz
+ 
+ # Or to restore from a file on your host instead run something like:
+ docker run -it --rm \
+   -v baserow_data:/baserow/data -v \
+   $(pwd):/baserow/host \
+-  baserow/baserow:3.0.2 backend-cmd-with-db restore -f /baserow/host/backup.tar.gz
++  baserow/baserow:3.0.3 backend-cmd-with-db restore -f /baserow/host/backup.tar.gz
+ ```
+ 
+ ## Running healthchecks on Baserow
+@@ -664,7 +664,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ Or you can just store it directly in the volume at `baserow_data/env` meaning it will be
+@@ -673,7 +673,7 @@ loaded whenever you mount in this data volume.
+ ### Building your own image from Baserow
+ 
+ ```dockerfile
+-FROM baserow/baserow:3.0.2
++FROM baserow/baserow:3.0.3
+ 
+ # Any .sh files found in /baserow/supervisor/env/ will be sourced and loaded at startup
+ # useful for storing your own environment variable overrides.
+diff --git a/deploy/all-in-one/supervisor/start.sh b/deploy/all-in-one/supervisor/start.sh
+index e6fa411c..6374cbe9 100755
+--- a/deploy/all-in-one/supervisor/start.sh
++++ b/deploy/all-in-one/supervisor/start.sh
+@@ -14,7 +14,7 @@ cat << EOF
+ ██████╔╝██║  ██║███████║███████╗██║  ██║╚██████╔╝╚███╔███╔╝
+ ╚═════╝ ╚═╝  ╚═╝╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝  ╚══╝╚══╝
+ 
+-Version 3.0.2
++Version 3.0.3
+ 
+ =========================================================================================
+ EOF
+diff --git a/deploy/cloudron/CloudronManifest.json b/deploy/cloudron/CloudronManifest.json
+index f52a8af1..896f9e6d 100644
+--- a/deploy/cloudron/CloudronManifest.json
++++ b/deploy/cloudron/CloudronManifest.json
+@@ -8,7 +8,7 @@
+   "contactEmail": "bram@baserow.io",
+   "icon": "file://logo.png",
+   "tags": ["no-code", "nocode", "database", "data", "collaborate", "airtable"],
+-  "version": "3.0.2",
++  "version": "3.0.3",
+   "healthCheckPath": "/api/_health/",
+   "httpPort": 80,
+   "addons": {
+diff --git a/deploy/cloudron/Dockerfile b/deploy/cloudron/Dockerfile
+index 970bc46f..da03929f 100644
+--- a/deploy/cloudron/Dockerfile
++++ b/deploy/cloudron/Dockerfile
+@@ -1,4 +1,4 @@
+-ARG FROM_IMAGE=baserow/baserow:3.0.2
++ARG FROM_IMAGE=baserow/baserow:3.0.3
+ # This is pinned as version pinning is done by the CI setting FROM_IMAGE.
+ # hadolint ignore=DL3006
+ FROM $FROM_IMAGE AS image_base
+diff --git a/deploy/helm/baserow/Chart.lock b/deploy/helm/baserow/Chart.lock
+index 36a02908..7f1d3ba1 100644
+--- a/deploy/helm/baserow/Chart.lock
++++ b/deploy/helm/baserow/Chart.lock
+@@ -1,31 +1,31 @@
+ dependencies:
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: baserow
+   repository: file://charts/baserow-common
+-  version: 1.1.6
++  version: 1.1.7
+ - name: redis
+   repository: https://charts.bitnami.com/bitnami
+   version: 19.5.5
+@@ -38,5 +38,5 @@ dependencies:
+ - name: caddy-ingress-controller
+   repository: https://caddyserver.github.io/ingress
+   version: 1.1.0
+-digest: sha256:c1476c96b68d3e46d882f0d9b649c13a3bd0725e7828b8f344bf16126ab91c3f
+-generated: "2026-12-09T14:59:11.46057+01:00"
++digest: sha256:1ee48a32c17d80f260428ecfb69b6952c5e35b0ae90e54742753a33d013c7f95
++generated: "2026-12-30T15:01:06.802662+01:00"
+diff --git a/deploy/helm/baserow/Chart.yaml b/deploy/helm/baserow/Chart.yaml
+index 3e114a26..e57158c1 100644
+--- a/deploy/helm/baserow/Chart.yaml
++++ b/deploy/helm/baserow/Chart.yaml
+@@ -2,8 +2,8 @@ apiVersion: v2
+ name: baserow
+ description: The open-source no-code platform to build databases, applications, dashboards, automations, and AI agents.
+ type: application
+-version: 1.1.6
+-appVersion: "3.0.2"
++version: 1.1.7
++appVersion: "3.0.3"
+ home: https://github.com/baserow/baserow/blob/develop/deploy/helm/baserow?ref_type=heads
+ icon: https://baserow.io/img/favicon_192.png
+ sources:
+@@ -13,49 +13,49 @@ sources:
+ dependencies:
+   - name: baserow
+     alias: baserow-email-receiver
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+     condition: baserow-email-receiver.enabled
+ 
+   - name: baserow
+     alias: baserow-backend-asgi
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+ 
+   - name: baserow
+     alias: baserow-backend-wsgi
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+ 
+   - name: baserow
+     alias: baserow-frontend
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+ 
+   - name: baserow
+     alias: baserow-celery-beat-worker
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+ 
+   - name: baserow
+     alias: baserow-celery-export-worker
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+ 
+   - name: baserow
+     alias: baserow-celery-worker
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+ 
+   - name: baserow
+     alias: baserow-celery-flower
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+     condition: baserow-celery-flower.enabled
+ 
+   - name: baserow
+     alias: baserow-embeddings
+-    version: "1.1.6"
++    version: "1.1.7"
+     repository: "file://charts/baserow-common"
+     condition: baserow-embeddings.enabled
+ 
+diff --git a/deploy/helm/baserow/README.md b/deploy/helm/baserow/README.md
+index 993aa28f..eec787e2 100644
+--- a/deploy/helm/baserow/README.md
++++ b/deploy/helm/baserow/README.md
+@@ -303,7 +303,7 @@ caddy:
+ | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | ----------------------- |
+ | `global.baserow.imageRegistry`                                     | Global Docker image registry                                                            | `baserow`               |
+ | `global.baserow.imagePullSecrets`                                  | Global Docker registry secret names as an array                                         | `[]`                    |
+-| `global.baserow.image.tag`                                         | Global Docker image tag                                                                 | `3.0.2`                |
++| `global.baserow.image.tag`                                         | Global Docker image tag                                                                 | `3.0.3`                |
+ | `global.baserow.serviceAccount.shared`                             | Set to true to share the service account between all application components.            | `true`                  |
+ | `global.baserow.serviceAccount.create`                             | Set to true to create a service account to share between all application components.    | `true`                  |
+ | `global.baserow.serviceAccount.name`                               | Configure a name for service account to share between all application components.       | `baserow`               |
+diff --git a/deploy/helm/baserow/charts/baserow-common/Chart.yaml b/deploy/helm/baserow/charts/baserow-common/Chart.yaml
+index d75aa782..e86fbd9d 100644
+--- a/deploy/helm/baserow/charts/baserow-common/Chart.yaml
++++ b/deploy/helm/baserow/charts/baserow-common/Chart.yaml
+@@ -15,10 +15,10 @@ type: application
+ # This is the chart version. This version number should be incremented each time you make changes
+ # to the chart and its templates, including the app version.
+ # Versions are expected to follow Semantic Versioning (https://semver.org/)
+-version: 1.1.6
++version: 1.1.7
+ 
+ # This is the version number of the application being deployed. This version number should be
+ # incremented each time you make changes to the application. Versions are not expected to
+ # follow Semantic Versioning. They should reflect the version the application is using.
+ # It is recommended to use it with quotes.
+-appVersion: "3.0.2"
++appVersion: "3.0.3"
+diff --git a/deploy/helm/baserow/charts/baserow-common/README.md b/deploy/helm/baserow/charts/baserow-common/README.md
+index cb2c4680..04e171a6 100644
+--- a/deploy/helm/baserow/charts/baserow-common/README.md
++++ b/deploy/helm/baserow/charts/baserow-common/README.md
+@@ -6,7 +6,7 @@
+ | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+ | `global.baserow.imageRegistry`                                     | Global Docker image registry                                                                                                                                                                                                                                                                                          | `baserow`                                                                               |
+ | `global.baserow.imagePullSecrets`                                  | Global Docker registry secret names as an array                                                                                                                                                                                                                                                                       | `[]`                                                                                    |
+-| `global.baserow.image.tag`                                         | Global Docker image tag                                                                                                                                                                                                                                                                                               | `3.0.2`                                                                                |
++| `global.baserow.image.tag`                                         | Global Docker image tag                                                                                                                                                                                                                                                                                               | `3.0.3`                                                                                |
+ | `global.baserow.serviceAccount.shared`                             | Set to true to share the service account between all application components.                                                                                                                                                                                                                                          | `true`                                                                                  |
+ | `global.baserow.serviceAccount.create`                             | Set to true to create a service account to share between all application components.                                                                                                                                                                                                                                  | `true`                                                                                  |
+ | `global.baserow.serviceAccount.name`                               | Configure a name for service account to share between all application components.                                                                                                                                                                                                                                     | `baserow`                                                                               |
+diff --git a/deploy/helm/baserow/charts/baserow-common/values.yaml b/deploy/helm/baserow/charts/baserow-common/values.yaml
+index 128ed65c..f0b1f933 100644
+--- a/deploy/helm/baserow/charts/baserow-common/values.yaml
++++ b/deploy/helm/baserow/charts/baserow-common/values.yaml
+@@ -38,7 +38,7 @@ global:
+   baserow:
+     imageRegistry: baserow
+     image:
+-      tag: 3.0.2
++      tag: 3.0.3
+     imagePullSecrets: []
+     serviceAccount:
+       shared: true
+diff --git a/deploy/helm/baserow/values.yaml b/deploy/helm/baserow/values.yaml
+index c2c8889d..3a22b4cd 100644
+--- a/deploy/helm/baserow/values.yaml
++++ b/deploy/helm/baserow/values.yaml
+@@ -46,7 +46,7 @@ global:
+   baserow:
+     imageRegistry: baserow
+     image:
+-      tag: 3.0.2
++      tag: 3.0.3
+     imagePullSecrets: []
+     serviceAccount:
+       shared: true
+diff --git a/deploy/render/Dockerfile b/deploy/render/Dockerfile
+index 691655a6..36fe74ac 100644
+--- a/deploy/render/Dockerfile
++++ b/deploy/render/Dockerfile
+@@ -1,4 +1,4 @@
+-ARG FROM_IMAGE=baserow/baserow:3.0.2
++ARG FROM_IMAGE=baserow/baserow:3.0.3
+ # This is pinned as version pinning is done by the CI setting FROM_IMAGE.
+ # hadolint ignore=DL3006
+ FROM $FROM_IMAGE AS image_base
+diff --git a/docker-compose.all-in-one.yml b/docker-compose.all-in-one.yml
+index e1337ec2..0b12002d 100644
+--- a/docker-compose.all-in-one.yml
++++ b/docker-compose.all-in-one.yml
+@@ -3,7 +3,7 @@
+ services:
+   baserow:
+     container_name: baserow
+-    image: baserow/baserow:${BASEROW_VERSION:-3.0.2}
++    image: baserow/baserow:${BASEROW_VERSION:-3.0.3}
+     environment:
+       BASEROW_PUBLIC_URL: 'http://localhost'
+       BASEROW_FRONTEND_COOKIE_PREFIX:
+diff --git a/docker-compose.no-caddy.yml b/docker-compose.no-caddy.yml
+index 32123d0f..da1ad27e 100644
+--- a/docker-compose.no-caddy.yml
++++ b/docker-compose.no-caddy.yml
+@@ -332,7 +332,7 @@ x-backend-variables:
+ 
+ services:
+   backend:
+-    image: baserow/backend:3.0.2
++    image: baserow/backend:3.0.3
+     restart: unless-stopped
+     ports:
+       - "${HOST_PUBLISH_IP:-127.0.0.1}:8000:8000"
+@@ -347,7 +347,7 @@ services:
+       local:
+ 
+   web-frontend:
+-    image: baserow/web-frontend:3.0.2
++    image: baserow/web-frontend:3.0.3
+     restart: unless-stopped
+     ports:
+       - "${HOST_PUBLISH_IP:-127.0.0.1}:3000:3000"
+@@ -421,7 +421,7 @@ services:
+       local:
+ 
+   celery:
+-    image: baserow/backend:3.0.2
++    image: baserow/backend:3.0.3
+     restart: unless-stopped
+     environment:
+       <<: *backend-variables
+@@ -442,7 +442,7 @@ services:
+       local:
+ 
+   celery-export-worker:
+-    image: baserow/backend:3.0.2
++    image: baserow/backend:3.0.3
+     restart: unless-stopped
+     command: celery-exportworker
+     # Lets Celery's warm shutdown finish most Kuma runs before the container is killed.
+@@ -465,7 +465,7 @@ services:
+       local:
+ 
+   celery-beat-worker:
+-    image: baserow/backend:3.0.2
++    image: baserow/backend:3.0.3
+     restart: unless-stopped
+     command: celery-beat
+     environment:
+@@ -495,7 +495,7 @@ services:
+   # BASEROW_INBOUND_EMAIL_HOST_PUBLISH_IP=0.0.0.0 to publish only this port on all
+   # interfaces without also exposing the backend and web-frontend ports.
+   email-receiver:
+-    image: baserow/backend:3.0.2
++    image: baserow/backend:3.0.3
+     profiles: ["inbound-email"]
+     restart: unless-stopped
+     user: root
+diff --git a/docker-compose.yml b/docker-compose.yml
+index c1da22f8..9a690ccd 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -395,7 +395,7 @@ services:
+       local:
+ 
+   backend:
+-    image: baserow/backend:${BASEROW_VERSION:-3.0.2}
++    image: baserow/backend:${BASEROW_VERSION:-3.0.3}
+     restart: unless-stopped
+ 
+     environment:
+@@ -409,7 +409,7 @@ services:
+       local:
+ 
+   web-frontend:
+-    image: baserow/web-frontend:${BASEROW_VERSION:-3.0.2}
++    image: baserow/web-frontend:${BASEROW_VERSION:-3.0.3}
+     restart: unless-stopped
+     environment:
+       BASEROW_PUBLIC_URL: ${BASEROW_PUBLIC_URL-http://localhost}
+@@ -490,7 +490,7 @@ services:
+       local:
+ 
+   celery:
+-    image: baserow/backend:${BASEROW_VERSION:-3.0.2}
++    image: baserow/backend:${BASEROW_VERSION:-3.0.3}
+     restart: unless-stopped
+     environment:
+       <<: *backend-variables
+@@ -512,7 +512,7 @@ services:
+       local:
+ 
+   celery-export-worker:
+-    image: baserow/backend:${BASEROW_VERSION:-3.0.2}
++    image: baserow/backend:${BASEROW_VERSION:-3.0.3}
+     restart: unless-stopped
+     command: celery-exportworker
+     # Lets Celery's warm shutdown finish most Kuma runs before the container is killed.
+@@ -536,7 +536,7 @@ services:
+       local:
+ 
+   celery-beat-worker:
+-    image: baserow/backend:${BASEROW_VERSION:-3.0.2}
++    image: baserow/backend:${BASEROW_VERSION:-3.0.3}
+     restart: unless-stopped
+     command: celery-beat
+     healthcheck:
+@@ -570,7 +570,7 @@ services:
+   # present. Runs as root because mox binds its sockets as root and then drops
+   # privileges itself.
+   email-receiver:
+-    image: baserow/backend:${BASEROW_VERSION:-3.0.2}
++    image: baserow/backend:${BASEROW_VERSION:-3.0.3}
+     profiles: ["inbound-email"]
+     restart: unless-stopped
+     user: root
+diff --git a/docs/installation/install-behind-apache.md b/docs/installation/install-behind-apache.md
+index add0fa85..2aacabff 100644
+--- a/docs/installation/install-behind-apache.md
++++ b/docs/installation/install-behind-apache.md
+@@ -3,7 +3,7 @@
+ If you have an [Apache server](https://www.apache.com/) this guide will explain how to
+ configure it to pass requests through to Baserow.
+ 
+-We strongly recommend you use our `baserow/baserow:3.0.2` image or the example
++We strongly recommend you use our `baserow/baserow:3.0.3` image or the example
+ `docker-compose.yml` files (excluding the `.no-caddy.yml` variant) provided in
+ our [git repository](https://github.com/baserow/baserow/tree/master/deploy/apache/).
+ 
+@@ -18,8 +18,8 @@ simplifies your life by:
+ > If you do not want to use our embedded Caddy service behind your Apache then
+ > make sure you are using one of the two following deployment methods: 
+ >
+-> * Your own container setup with our single service `baserow/backend:3.0.2`
+-    and `baserow/web-frontend:3.0.2` images.
++> * Your own container setup with our single service `baserow/backend:3.0.3`
++    and `baserow/web-frontend:3.0.3` images.
+ > * Or our `docker-compose.no-caddy.yml` example file in our [git repository](https://github.com/baserow/baserow/tree/master/deploy/apache/).
+ > 
+ > Then you should use **Option 2: Without our embedded Caddy** section instead.
+@@ -32,7 +32,7 @@ simplifies your life by:
+ 
+ Follow this option if you are using:
+ 
+-* The all-in-one Baserow image `baserow/baserow:3.0.2`
++* The all-in-one Baserow image `baserow/baserow:3.0.3`
+ * Any of the example compose files found in the root of our git
+   repository `docker-compose.yml`/`docker-compose.all-in-one.yml`
+ 
+@@ -115,7 +115,7 @@ You should now be able to access Baserow on you configured subdomain.
+ 
+ Follow this option if you are using:
+ 
+-* Our standalone `baserow/backend:3.0.2` and `baserow/web-frontend:3.0.2` images with
++* Our standalone `baserow/backend:3.0.3` and `baserow/web-frontend:3.0.3` images with
+   your own container orchestrator.
+ * Or the `docker-compose.no-caddy.yml` example docker compose file in the root of our
+   git repository.
+@@ -147,7 +147,7 @@ sudo systemctl restart apache2
+ You need to ensure user uploaded files are accessible in a folder for Apache to serve. In
+ the rest of the guide we will use the example `/var/web` folder for this purpose.
+ 
+-If you are using the `baserow/backend:3.0.2` image then you can do this by adding
++If you are using the `baserow/backend:3.0.3` image then you can do this by adding
+ `-v /var/web:/baserow/data/media` to your normal `docker run` command used to launch the
+ Baserow backend.
+ 
+diff --git a/docs/installation/install-behind-nginx.md b/docs/installation/install-behind-nginx.md
+index 32e6d1ee..40c673fa 100644
+--- a/docs/installation/install-behind-nginx.md
++++ b/docs/installation/install-behind-nginx.md
+@@ -3,7 +3,7 @@
+ If you have an [Nginx server](https://www.nginx.com/) this guide will explain how to
+ configure it to pass requests through to Baserow.
+ 
+-We strongly recommend you use our `baserow/baserow:3.0.2` image or the example
++We strongly recommend you use our `baserow/baserow:3.0.3` image or the example
+ `docker-compose.yml` files (excluding the `.no-caddy.yml` variant) provided in
+ our [git repository](https://github.com/baserow/baserow/tree/master/deploy/nginx/).
+ 
+@@ -18,8 +18,8 @@ simplifies your life by:
+ > If you do not want to use our embedded Caddy service behind your Nginx then
+ > make sure you are using one of the two following deployment methods: 
+ >
+-> * Your own container setup with our single service `baserow/backend:3.0.2`
+-    and `baserow/web-frontend:3.0.2` images.
++> * Your own container setup with our single service `baserow/backend:3.0.3`
++    and `baserow/web-frontend:3.0.3` images.
+ > * Or our `docker-compose.no-caddy.yml` example file in our [git repository](https://github.com/baserow/baserow/tree/master/deploy/nginx/).
+ > 
+ > Then you should use **Option 2: Without our embedded Caddy** section instead.
+@@ -32,7 +32,7 @@ simplifies your life by:
+ 
+ Follow this option if you are using:
+ 
+-* The all-in-one Baserow image `baserow/baserow:3.0.2`
++* The all-in-one Baserow image `baserow/baserow:3.0.3`
+ * Any of the example compose files found in the root of our git
+   repository `docker-compose.yml`/`docker-compose.all-in-one.yml`
+ 
+@@ -112,7 +112,7 @@ You should now be able to access Baserow on you configured subdomain.
+ 
+ Follow this option if you are using:
+ 
+-* Our standalone `baserow/backend:3.0.2` and `baserow/web-frontend:3.0.2` images with
++* Our standalone `baserow/backend:3.0.3` and `baserow/web-frontend:3.0.3` images with
+   your own container orchestrator.
+ * Or the `docker-compose.no-caddy.yml` example docker compose file in the root of our
+   git repository.
+@@ -131,7 +131,7 @@ but you might have to run different commands.
+ You need to ensure user uploaded files are accessible in a folder for Nginx to serve. In
+ the rest of the guide we will use the example `/var/web` folder for this purpose.
+ 
+-If you are using the `baserow/backend:3.0.2` image then you can do this by adding
++If you are using the `baserow/backend:3.0.3` image then you can do this by adding
+ `-v /var/web:/baserow/data/media` to your normal `docker run` command used to launch the
+ Baserow backend.
+ 
+diff --git a/docs/installation/install-on-aws.md b/docs/installation/install-on-aws.md
+index 892ef378..0bdd4dd9 100644
+--- a/docs/installation/install-on-aws.md
++++ b/docs/installation/install-on-aws.md
+@@ -49,7 +49,7 @@ overview this is what any AWS deployment of Baserow will need:
+ 
+ ## Option 1) Deploying the all-in-one image to Fargate/ECS
+ 
+-The `baserow/baserow:3.0.2` image runs all of Baserow’s various services inside the
++The `baserow/baserow:3.0.3` image runs all of Baserow’s various services inside the
+ container for ease of use.
+ 
+ This image is designed for single server deployments or simple deployments to
+@@ -67,7 +67,7 @@ Run.
+     * You don't need to worry about configuring and linking together the different
+       services that make up a Baserow deployment.
+     * Configuring load balancers is easier as you can just directly route through all
+-      requests to any horizontally scaled container running `baserow/baserow:3.0.2`.
++      requests to any horizontally scaled container running `baserow/baserow:3.0.3`.
+ 
+ #### Cons
+ 
+@@ -75,7 +75,7 @@ Run.
+ * Potentially higher resource usage overall as each of the all-in-one containers will
+   come with its internal services, so you have less granular control over scaling
+   specific services.
+-    * For example if you deploy 10 `baserow/baserow:3.0.2` containers horizontally you
++    * For example if you deploy 10 `baserow/baserow:3.0.3` containers horizontally you
+       by default end up with:
+         * 10 web-frontend services
+         * 10 backend services
+@@ -189,18 +189,18 @@ Generally, the Redis server is not the bottleneck in Baserow deployments as they
+ Now create a target group on port 80 and ALB ready to route traffic to the Baserow
+ containers.
+ 
+-When setting up the health check for the ALB the `baserow/baserow:3.0.2` container
++When setting up the health check for the ALB the `baserow/baserow:3.0.3` container
+ ,which you'll be deploying next, choose port `80` and health check
+ URL `/api/_health/`. We recommend a long grace period of 900 seconds to account for
+ first-time migrations being run on the first container's startup.
+ 
+ #### 5) Launching Baserow on ECS/Fargate
+ 
+-Now we are ready to spin up our `baserow/baserow:3.0.2` containers. See below for a
++Now we are ready to spin up our `baserow/baserow:3.0.3` containers. See below for a
+ full task definition and environment variables. We recommend launching the containers
+ with 2vCPUs and 4 GB of RAM each to start with. In short, you will want to:
+ 
+-1. Select the `baserow/baserow:3.0.2` image.
++1. Select the `baserow/baserow:3.0.3` image.
+ 2. Add a port mapping of `80` on TCP as this is where this images HTTP server is
+    listening by default.
+ 3. Mark the container as essential.
+@@ -245,7 +245,7 @@ container_definitions    = <<DEFINITION
+   [
+     {
+       "name": "baserow_task",
+-      "image": "baserow/baserow:3.0.2", 
++      "image": "baserow/baserow:3.0.3", 
+       "logConfiguration": {                     #logs are not mandatory
+                 "logDriver": "awslogs",
+                 "options": {
+@@ -369,7 +369,7 @@ in-tool settings, active enterprise licenses, promote other users to being staff
+ 
+ ## Option 2) Deploying Baserow as separate services to Fargate/ECS
+ 
+-The `baserow/backend:3.0.2` and `baserow/web-frontend:3.0.2` images allow you to run
++The `baserow/backend:3.0.3` and `baserow/web-frontend:3.0.3` images allow you to run
+ Baserow's various services as separate containers.
+ 
+ These images are used by the Official Helm chart, our various docker-compose.yml
+@@ -450,7 +450,7 @@ Alternatively [this docker-compose](https://github.com/baserow/baserow/blob/deve
+ 
+ This service is our HTTP REST API service. When creating the task definition you should:
+ 
+-1. In the task defintion use the `baserow/backend:3.0.2` image
++1. In the task defintion use the `baserow/backend:3.0.3` image
+ 2. Under docker configuration set `gunicorn-wsgi,--timeout,60` as the Command.
+ 
+ > We recommend setting the timeout of each HTTP API request to 60 seconds in the
+@@ -493,7 +493,7 @@ This service is our HTTP REST API service. When creating the task definition you
+ This service is our Websocket API service and when configuring the task definition you
+ should:
+ 
+-1. Use the `baserow/backend:3.0.2`
++1. Use the `baserow/backend:3.0.3`
+ 2. Under docker configuration set `gunicorn` as the Command.
+ 3. We recommend 2vCPUs and 4 GB of RAM per container to start with.
+ 4. Map the container port `8000`/`TCP`
+@@ -505,7 +505,7 @@ should:
+ This service is our asynchronous high priority task worker queue used for realtime
+ collaboration and sending emails.
+ 
+-1. Use the `baserow/backend:3.0.2` image with `celery-worker` as the image command.
++1. Use the `baserow/backend:3.0.3` image with `celery-worker` as the image command.
+ 2. Under docker configuration set `celery-worker` as the Command.
+ 3. No port mappings needed.
+ 4. We recommend 2vCPUs and 4 GB of RAM per container to start with.
+@@ -518,7 +518,7 @@ This service is our asynchronous slow/low priority task worker queue for batch
+ processes and running potentially slow operations for users like table exports and
+ imports etc.
+ 
+-1. Use the `baserow/backend:3.0.2` image.
++1. Use the `baserow/backend:3.0.3` image.
+ 2. Under docker configuration set `celery-exportworker` as the Command.
+ 3. No port mappings needed.
+ 4. We recommend 2vCPUs and 4 GB of RAM per container to start with.
+@@ -529,7 +529,7 @@ imports etc.
+ 
+ This service is our CRON task scheduler that can have multiple replicas deployed.
+ 
+-1. Use the `baserow/backend:3.0.2` image.
++1. Use the `baserow/backend:3.0.3` image.
+ 2. Under docker configuration set `celery-beat` as the Command.
+ 3. No port mapping needed.
+ 4. We recommend 1vCPUs and 3 GB of RAM per container to start with.
+@@ -546,7 +546,7 @@ This service is our CRON task scheduler that can have multiple replicas deployed
+ Finally, this service is used for server side rendering and serving the frontend of
+ Baserow.
+ 
+-1. Use the `baserow/web-frontend:3.0.2` image with no arguments needed.
++1. Use the `baserow/web-frontend:3.0.3` image with no arguments needed.
+ 2. Map the container port `3000`
+ 3. We recommend 2vCPUs and 4 GB of RAM per container to start with.
+ 4. Mark the container as essential.
+diff --git a/docs/installation/install-on-cloudron.md b/docs/installation/install-on-cloudron.md
+index e24e4de6..3595a7fb 100644
+--- a/docs/installation/install-on-cloudron.md
++++ b/docs/installation/install-on-cloudron.md
+@@ -46,7 +46,7 @@ $ cd baserow/deploy/cloudron
+ After that you can install the Baserow Cloudron app by executing the following commands.
+ 
+ ```
+-$ cloudron install -l baserow.{YOUR_DOMAIN} --image baserow/cloudron:3.0.2
++$ cloudron install -l baserow.{YOUR_DOMAIN} --image baserow/cloudron:3.0.3
+ App is being installed.
+ ...
+ App is installed.
+@@ -89,7 +89,7 @@ the `baserow/deploy/cloudron` folder, you can upgrade your cloudron baserow serv
+ the latest version by running the following command:
+ 
+ ```
+-cloudron update --app {YOUR_APP_ID} --image baserow/cloudron:3.0.2
++cloudron update --app {YOUR_APP_ID} --image baserow/cloudron:3.0.3
+ ```
+ 
+ > Note that you must replace the image with the most recent image of Baserow. The
+diff --git a/docs/installation/install-on-digital-ocean.md b/docs/installation/install-on-digital-ocean.md
+index 757c7d7c..331d5fe4 100644
+--- a/docs/installation/install-on-digital-ocean.md
++++ b/docs/installation/install-on-digital-ocean.md
+@@ -51,7 +51,7 @@ Navigate to the `Apps` page in the left sidebar of your Digital Ocean dashboard.
+ on `Create App`, select `Docker Hub`, and fill out the following:
+ 
+ Repository: `baserow/baserow`
+-Image tag or digest: `3.0.2`
++Image tag or digest: `3.0.3`
+ 
+ Click on `Next`, then on the `Edit` button of the `baserow-baserow` web service. Here
+ you must change the HTTP Port to 80, and then click on `Back`. Click on the `Next`
+@@ -124,7 +124,7 @@ environment.
+ In order to update the Baserow version, you simply need to replace the image tag.
+ Navigate to the `Settings` tag of your created app, click on the `baserow-baserow`
+ component, then click on the `Edit` button next to source, change the `Image tag` into
+-the desired version (latest is `3.0.2`), and click on save. The app will redeploy
++the desired version (latest is `3.0.3`), and click on save. The app will redeploy
+ with the latest version.
+ 
+ ## External email server
+diff --git a/docs/installation/install-on-ubuntu.md b/docs/installation/install-on-ubuntu.md
+index ed0b00eb..74834aa9 100644
+--- a/docs/installation/install-on-ubuntu.md
++++ b/docs/installation/install-on-ubuntu.md
+@@ -34,7 +34,7 @@ docker run -e BASEROW_PUBLIC_URL=http://localhost \
+ -v baserow_data:/baserow/data \
+ -p 80:80 \
+ -p 443:443 \
+-baserow/baserow:3.0.2
++baserow/baserow:3.0.3
+ # Watch the logs for Baserow to come available by running:
+ docker logs baserow
+ ```
+@@ -147,7 +147,7 @@ docker run \
+   -v /baserow/media:/baserow/data/media \
+   -p 80:80 \
+   -p 443:443 \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ # Check the logs and wait for Baserow to become available
+ docker logs baserow
+ ```
+diff --git a/docs/installation/install-using-standalone-images.md b/docs/installation/install-using-standalone-images.md
+index 09b7fe81..7d03b140 100644
+--- a/docs/installation/install-using-standalone-images.md
++++ b/docs/installation/install-using-standalone-images.md
+@@ -10,9 +10,9 @@
+ 
+ Baserow consists of a number of services, two of which are built and provided as 
+ separate standalone images by us:
+-* `baserow/backend:3.0.2` which by default starts the Gunicorn Django backend server 
++* `baserow/backend:3.0.3` which by default starts the Gunicorn Django backend server 
+   for Baserow but is also used to start the celery workers and celery beat services.
+-* `baserow/web-frontend:3.0.2` which is a Nuxt server providing Server Side rendering 
++* `baserow/web-frontend:3.0.3` which is a Nuxt server providing Server Side rendering 
+   for the website.
+ 
+ If you want to use your own container orchestration software like Kubernetes then these
+@@ -27,10 +27,10 @@ in the root of our repository.
+ These are all the services you need to set up to run a Baserow using the standalone 
+ images:
+ 
+-* `baserow/backend:3.0.2` (default command is `gunicorn`)
+-* `baserow/backend:3.0.2` with command `celery-worker`
+-* `baserow/backend:3.0.2` with command `celery-export-worker`
+-* `baserow/web-frontend:3.0.2` (default command is `nuxt-prod`)
++* `baserow/backend:3.0.3` (default command is `gunicorn`)
++* `baserow/backend:3.0.3` with command `celery-worker`
++* `baserow/backend:3.0.3` with command `celery-export-worker`
++* `baserow/web-frontend:3.0.3` (default command is `nuxt-prod`)
+ * A postgres database 
+ * A redis server
+ 
+diff --git a/docs/installation/install-with-docker-compose.md b/docs/installation/install-with-docker-compose.md
+index 646e87e1..d71a2b9a 100644
+--- a/docs/installation/install-with-docker-compose.md
++++ b/docs/installation/install-with-docker-compose.md
+@@ -15,7 +15,7 @@ guide on the specifics of how to work with this image.
+ services:
+   baserow:
+     container_name: baserow
+-    image: baserow/baserow:3.0.2
++    image: baserow/baserow:3.0.3
+     environment:
+       BASEROW_PUBLIC_URL: 'http://localhost'
+     ports:
+diff --git a/docs/installation/install-with-docker.md b/docs/installation/install-with-docker.md
+index 3b0aa8b0..d27e8e0d 100644
+--- a/docs/installation/install-with-docker.md
++++ b/docs/installation/install-with-docker.md
+@@ -29,7 +29,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ * Change `BASEROW_PUBLIC_URL` to `https://YOUR_DOMAIN` or `http://YOUR_IP` to enable
+@@ -52,7 +52,7 @@ docker run \
+ 
+ ## Image Feature Overview
+ 
+-The `baserow/baserow:3.0.2` image by default runs all of Baserow's various services in
++The `baserow/baserow:3.0.3` image by default runs all of Baserow's various services in
+ a single container for maximum ease of use.
+ 
+ > This image is designed for simple single server deployments or simple container
+@@ -154,7 +154,7 @@ Depending on how old your installation is, a couple of extra steps apply:
+   external PostgreSQL server this does not apply.
+ * **No intermediate Baserow versions are needed.** You can jump straight to the latest
+   version; Baserow applies all migrations in between on startup. For example, 1.23.2 to
+-  3.0.2 works in one step after the PostgreSQL upgrade above.
++  3.0.3 works in one step after the PostgreSQL upgrade above.
+ 
+ Upgrades across many versions take longer than usual. While the backend is still applying
+ migrations, the background workers in the same container may log errors such as
+@@ -231,7 +231,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### Behind a reverse proxy already handling ssl
+@@ -244,7 +244,7 @@ docker run \
+   -v baserow_data:/baserow/data \
+   -p 80:80 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### On a nonstandard HTTP port
+@@ -257,7 +257,7 @@ docker run \
+   -v baserow_data:/baserow/data \
+   -p 3001:80 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With an external PostgresSQL server
+@@ -276,7 +276,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With an external Redis server
+@@ -297,7 +297,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With an external email server
+@@ -317,7 +317,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With inbound email triggers enabled
+@@ -353,7 +353,7 @@ docker run \
+   -p 443:443 \
+   -p 25:25 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### With a Postgresql server running on the same host as the Baserow docker container
+@@ -391,7 +391,7 @@ docker run \
+   -v baserow_data:/baserow/data \
+   -p 80:80 \
+   -p 443:443 \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### Supply secrets using files
+@@ -418,7 +418,7 @@ docker run \
+   -v baserow_data:/baserow/data \
+   -p 80:80 \
+   -p 443:443 \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ ### Start just the embedded database
+@@ -431,7 +431,7 @@ docker run -it \
+   --name baserow \
+   -p 5432:5432 \
+   -v baserow_data:/baserow/data \
+-  baserow/baserow:3.0.2 \
++  baserow/baserow:3.0.3 \
+   start-only-db
+ # Now get the password from
+ docker exec -it baserow cat /baserow/data/.pgpass
+@@ -463,7 +463,7 @@ docker run -it \
+   --rm \
+   --name baserow \
+   -v baserow_data:/baserow/data \
+-  baserow/baserow:3.0.2 \
++  baserow/baserow:3.0.3 \
+   backend-cmd-with-db manage dbshell
+ ```
+ 
+@@ -586,19 +586,19 @@ the command below.
+ 
+ ```bash
+ # First read the help message for this command
+-docker run -it --rm -v baserow_data:/baserow/data baserow/baserow:3.0.2 \
++docker run -it --rm -v baserow_data:/baserow/data baserow/baserow:3.0.3 \
+    backend-cmd-with-db backup --help
+ 
+ # Stop Baserow instance
+ docker stop baserow
+ 
+ # The command below backs up Baserow to the backups folder in the baserow_data volume:
+-docker run -it --rm -v baserow_data:/baserow/data baserow/baserow:3.0.2 \
++docker run -it --rm -v baserow_data:/baserow/data baserow/baserow:3.0.3 \
+    backend-cmd-with-db backup -f /baserow/data/backups/backup.tar.gz
+ 
+ # Or backup to a file on your host instead run something like:
+ docker run -it --rm -v baserow_data:/baserow/data -v $PWD:/baserow/host \
+-   baserow/baserow:3.0.2 backend-cmd-with-db backup -f /baserow/host/backup.tar.gz
++   baserow/baserow:3.0.3 backend-cmd-with-db backup -f /baserow/host/backup.tar.gz
+ ```
+ 
+ ### Restore only Baserow's Postgres Database
+@@ -619,13 +619,13 @@ docker stop baserow
+ docker run -it --rm \
+   -v old_baserow_data_volume_containing_the_backup_tar_gz:/baserow/old_data \
+   -v new_baserow_data_volume_to_restore_into:/baserow/data \
+-  baserow/baserow:3.0.2 backend-cmd-with-db restore -f /baserow/old_data/backup.tar.gz
++  baserow/baserow:3.0.3 backend-cmd-with-db restore -f /baserow/old_data/backup.tar.gz
+ 
+ # Or to restore from a file on your host instead run something like:
+ docker run -it --rm \
+   -v baserow_data:/baserow/data -v \
+   $(pwd):/baserow/host \
+-  baserow/baserow:3.0.2 backend-cmd-with-db restore -f /baserow/host/backup.tar.gz
++  baserow/baserow:3.0.3 backend-cmd-with-db restore -f /baserow/host/backup.tar.gz
+ ```
+ 
+ ## Running healthchecks on Baserow
+@@ -676,7 +676,7 @@ docker run \
+   -p 80:80 \
+   -p 443:443 \
+   --restart unless-stopped \
+-  baserow/baserow:3.0.2
++  baserow/baserow:3.0.3
+ ```
+ 
+ Or you can just store it directly in the volume at `baserow_data/env` meaning it will be
+@@ -685,7 +685,7 @@ loaded whenever you mount in this data volume.
+ ### Building your own image from Baserow
+ 
+ ```dockerfile
+-FROM baserow/baserow:3.0.2
++FROM baserow/baserow:3.0.3
+ 
+ # Any .sh files found in /baserow/supervisor/env/ will be sourced and loaded at startup
+ # useful for storing your own environment variable overrides.
+diff --git a/docs/installation/install-with-helm.md b/docs/installation/install-with-helm.md
+index a03184a6..01935dc7 100644
+--- a/docs/installation/install-with-helm.md
++++ b/docs/installation/install-with-helm.md
+@@ -133,7 +133,7 @@ You can specify a particular Baserow version by updating your `config.yaml`:
+ ```yaml
+ global:
+   baserow:
+-    image: 3.0.2
++    image: 3.0.3
+ ```
+ 
+ Or specify the chart version directly:
+diff --git a/docs/installation/install-with-k8s.md b/docs/installation/install-with-k8s.md
+index 553e9ae8..3e3172cd 100644
+--- a/docs/installation/install-with-k8s.md
++++ b/docs/installation/install-with-k8s.md
+@@ -190,7 +190,7 @@ spec:
+                 topologyKey: "kubernetes.io/hostname"
+       containers:
+         - name: backend-asgi
+-          image: baserow/backend:3.0.2
++          image: baserow/backend:3.0.3
+           workingDir: /baserow
+           args:
+             - "gunicorn"
+@@ -247,7 +247,7 @@ spec:
+                 topologyKey: "kubernetes.io/hostname"
+       containers:
+         - name: backend-wsgi
+-          image: baserow/backend:3.0.2
++          image: baserow/backend:3.0.3
+           workingDir: /baserow
+           args:
+             - "gunicorn-wsgi"
+@@ -306,7 +306,7 @@ spec:
+                 topologyKey: "kubernetes.io/hostname"
+       containers:
+         - name: backend-worker
+-          image: baserow/backend:3.0.2
++          image: baserow/backend:3.0.3
+           args:
+             - "celery-worker"
+           imagePullPolicy: Always
+@@ -323,7 +323,7 @@ spec:
+             - secretRef:
+                 name: YOUR_ENV_SECRET_REF
+         - name: backend-export-worker
+-          image: baserow/backend:3.0.2
++          image: baserow/backend:3.0.3
+           args:
+             - "celery-exportworker"
+           imagePullPolicy: Always
+@@ -340,7 +340,7 @@ spec:
+             - secretRef:
+                 name: YOUR_ENV_SECRET_REF
+         - name: backend-beat-worker
+-          image: baserow/backend:3.0.2
++          image: baserow/backend:3.0.3
+           args:
+             - "celery-beat"
+           imagePullPolicy: Always
+@@ -381,7 +381,7 @@ spec:
+                 topologyKey: "kubernetes.io/hostname"
+       containers:
+         - name: web-frontend
+-          image: baserow/web-frontend:3.0.2
++          image: baserow/web-frontend:3.0.3
+           args:
+             - nuxt
+           ports:
+diff --git a/docs/installation/install-with-traefik.md b/docs/installation/install-with-traefik.md
+index 3fa20d22..9b79c8f5 100644
+--- a/docs/installation/install-with-traefik.md
++++ b/docs/installation/install-with-traefik.md
+@@ -10,7 +10,7 @@ See below for an example docker-compose file that will enable Baserow with Traef
+ ```
+ services:
+   baserow:
+-    image: baserow/baserow:3.0.2
++    image: baserow/baserow:3.0.3
+     container_name: baserow
+     labels:
+         # Explicitly tell Traefik to expose this container
+diff --git a/docs/installation/supported.md b/docs/installation/supported.md
+index 83db7967..065a4677 100644
+--- a/docs/installation/supported.md
++++ b/docs/installation/supported.md
+@@ -8,7 +8,7 @@ Software versions are divided into the following groups:
+   before the release.
+ * `Recommended`: Recommended software for the best experience.  
+ 
+-## Baserow 3.0.2
++## Baserow 3.0.3
+ 
+ 
+ | Dependency     | Supported versions | Tested versions | Recommended versions | 
+diff --git a/docs/plugins/creation.md b/docs/plugins/creation.md
+index 6546bc6a..4d6f0ab8 100644
+--- a/docs/plugins/creation.md
++++ b/docs/plugins/creation.md
+@@ -122,7 +122,7 @@ containing metadata about your plugin. It should have the following JSON structu
+ {
+   "name": "TODO",
+   "version": "TODO",
+-  "supported_baserow_versions": "3.0.2",
++  "supported_baserow_versions": "3.0.3",
+   "plugin_api_version": "0.0.1-alpha",
+   "description": "TODO",
+   "author": "TODO",
+diff --git a/docs/plugins/installation.md b/docs/plugins/installation.md
+index cdd9504a..c976b0f6 100644
+--- a/docs/plugins/installation.md
++++ b/docs/plugins/installation.md
+@@ -36,7 +36,7 @@ build your own image based off the Baserow all-in-one image.
+ 4. Next copy the contents shown into your `Dockerfile`
+ 
+ ```dockerfile
+-FROM baserow/baserow:3.0.2
++FROM baserow/baserow:3.0.3
+ 
+ # You can install a plugin found in a git repo:
+ RUN /baserow/plugins/install_plugin.sh \
+@@ -70,9 +70,9 @@ RUN /baserow/plugins/install_plugin.sh \
+ 5. Choose which of the `RUN` commands you'd like to use to install your plugins and
+    delete the rest, replace the example URLs with ones pointing to your plugin.
+ 6. Now build your custom Baserow with the plugin installed by running:
+-   `docker build -t my-customized-baserow:3.0.2 .`
++   `docker build -t my-customized-baserow:3.0.3 .`
+ 7. Finally, you can run your new customized image just like the normal Baserow image:
+-   `docker run -p 80:80 -v baserow_data:/baserow/data my-customized-baserow:3.0.2`
++   `docker run -p 80:80 -v baserow_data:/baserow/data my-customized-baserow:3.0.3`
+ 
+ ### Installing in an existing Baserow all-in-one container
+ 
+@@ -111,7 +111,7 @@ docker run \
+   -v baserow_data:/baserow/data \ 
+   # ...  All your normal launch args go here
+   -e BASEROW_PLUGIN_GIT_REPOS=https://example.com/example/plugin1.git,https://example.com/example/plugin2.git
+-  baserow:3.0.2
++  baserow:3.0.3
+ ```
+ 
+ These variables will only trigger and installation when found on startup of the
+@@ -120,7 +120,7 @@ container. To uninstall a plugin you must still manually follow the instructions
+ ### Caveats when installing into an existing container
+ 
+ If you ever delete the container you've installed plugins into at runtime and re-create
+-it, the new container is created from the `baserow/baserow:3.0.2` image which does not
++it, the new container is created from the `baserow/baserow:3.0.3` image which does not
+ have any plugins installed.
+ 
+ However, when a plugin is installed at runtime or build time it is stored in the
+@@ -135,7 +135,7 @@ scratch.
+ 
+ ### Installing into standalone Baserow service images
+ 
+-Baserow also provides `baserow/backend:3.0.2` and `baserow/web-frontend:3.0.2` images
++Baserow also provides `baserow/backend:3.0.3` and `baserow/web-frontend:3.0.3` images
+ which only run the respective backend/celery/web-frontend services. These images are
+ used for more advanced self-hosted deployments like a multi-service docker-compose, k8s
+ etc.
+@@ -145,8 +145,8 @@ used with docker run and a specified command and the plugin env vars shown above
+ example:
+ 
+ ```
+-docker run --rm baserow/backend:3.0.2 install-plugin ... 
+-docker run -e BASEROW_PLUGIN_GIT_REPOS=https://example.com/example/plugin1.git,https://example.com/example/plugin2.git --rm baserow/backend:3.0.2
++docker run --rm baserow/backend:3.0.3 install-plugin ... 
++docker run -e BASEROW_PLUGIN_GIT_REPOS=https://example.com/example/plugin1.git,https://example.com/example/plugin2.git --rm baserow/backend:3.0.3
+ ```
+ 
+ You can use these scripts exactly as you would in the sections above to install a plugin
+@@ -169,13 +169,13 @@ associated data permanently.
+    [Docker install guide backup section](../installation/install-with-docker.md)
+    for more details on how to do this.
+ 2. Stop your Baserow server first - `docker stop baserow`
+-3. `docker run --rm -v baserow_data:/baserow/data baserow:3.0.2 uninstall-plugin plugin_name`
++3. `docker run --rm -v baserow_data:/baserow/data baserow:3.0.3 uninstall-plugin plugin_name`
+ 4. Now the plugin has uninstalled itself and all associated data has been removed.
+ 5. Edit your custom `Dockerfile` and remove the plugin.
+-6. Rebuild your image - `docker build -t my-customized-baserow:3.0.2 .`
++6. Rebuild your image - `docker build -t my-customized-baserow:3.0.3 .`
+ 7. Remove the old container using the old image - `docker rm baserow`
+ 8. Run your new image with the plugin removed
+-    - `docker run -p 80:80 -v baserow_data:/baserow/data my-customized-baserow:3.0.2`
++    - `docker run -p 80:80 -v baserow_data:/baserow/data my-customized-baserow:3.0.3`
+ 9. If you fail to do this if you ever recreate the container, your custom image still
+    has the plugin installed and the new container will start up again with the plugin
+    re-installed.
+@@ -207,7 +207,7 @@ associated data permanently.
+    restart as the environment variable will still contain the old plugin. To do this you
+    must:
+     1. `docker stop baserow`
+-    2. `docker run --rm -v baserow_data:/baserow/data baserow:3.0.2 uninstall-plugin plugin_name`
++    2. `docker run --rm -v baserow_data:/baserow/data baserow:3.0.3 uninstall-plugin plugin_name`
+     3. Now the plugin has uninstalled itself and all associated data has been removed.
+     4. Finally, recreate your Baserow container by using the same `docker run` command
+        you launched it with, just make sure the plugin you uninstalled has been removed
+@@ -222,7 +222,7 @@ check what plugins are currently installed.
+ docker run \
+   --rm \
+   -v baserow_data:/baserow/data \ 
+-  baserow:3.0.2 list-plugins 
++  baserow:3.0.3 list-plugins 
+ 
+ # or on a running container
+ 
+diff --git a/enterprise/backend/pyproject.toml b/enterprise/backend/pyproject.toml
+index 8baf274a..afa49e49 100644
+--- a/enterprise/backend/pyproject.toml
++++ b/enterprise/backend/pyproject.toml
+@@ -12,7 +12,7 @@ description = """Baserow is an open-source no-code platform and Airtable \
+ # mixed license
+ license = { file = "../LICENSE" }
+ requires-python = "==3.14.*"
+-version = "3.0.2"
++version = "3.0.3"
+ classifiers = []
+ 
+ [project.urls]
+diff --git a/enterprise/backend/website_export.csv b/enterprise/backend/website_export.csv
+index 5403b367..4557dd06 100644
+--- a/enterprise/backend/website_export.csv
++++ b/enterprise/backend/website_export.csv
+@@ -36591,7 +36591,7 @@ These actions work as the agent's identity, so they need one, and they can only
+ 
+ **Why use an action instead of a workspace tool?** An action is limited to one table and the inputs you define, so the agent can do exactly one thing. Workspace tools let it work anywhere its identity can.
+ 
+-#### Semantic search
++### Semantic search
+ 
+ Semantic search finds rows by meaning, even when they don't contain the exact words. For example, *""customer can't log in""* also finds a ticket that says *""password reset link doesn't work""*.
+ 
+diff --git a/heroku.Dockerfile b/heroku.Dockerfile
+index fa848a07..513185ce 100644
+--- a/heroku.Dockerfile
++++ b/heroku.Dockerfile
+@@ -1,4 +1,4 @@
+-ARG FROM_IMAGE=baserow/baserow:3.0.2
++ARG FROM_IMAGE=baserow/baserow:3.0.3
+ # This is pinned as version pinning is done by the CI setting FROM_IMAGE.
+ # hadolint ignore=DL3006
+ FROM $FROM_IMAGE AS image_base
+diff --git a/premium/backend/pyproject.toml b/premium/backend/pyproject.toml
+index b4642b19..b65fa333 100644
+--- a/premium/backend/pyproject.toml
++++ b/premium/backend/pyproject.toml
+@@ -12,7 +12,7 @@ description = """Baserow is an open-source no-code platform and Airtable \
+ # mixed license
+ license = { file = "../LICENSE" }
+ requires-python = "==3.14.*"
+-version = "3.0.2"
++version = "3.0.3"
+ classifiers = []
+ 
+ [project.urls]
+diff --git a/web-frontend/docker/docker-entrypoint.sh b/web-frontend/docker/docker-entrypoint.sh
+index fc274aba..9d6926bc 100755
+--- a/web-frontend/docker/docker-entrypoint.sh
++++ b/web-frontend/docker/docker-entrypoint.sh
+@@ -2,7 +2,7 @@
+ # Bash strict mode: http://redsymbol.net/articles/unofficial-bash-strict-mode/
+ set -euo pipefail
+ 
+-export BASEROW_VERSION="3.0.2"
++export BASEROW_VERSION="3.0.3"
+ BASEROW_WEBFRONTEND_PORT="${BASEROW_WEBFRONTEND_PORT:-3000}"
+ 
+ show_help() {
+diff --git a/web-frontend/package.json b/web-frontend/package.json
+index 9762458d..ff6d9fe5 100644
+--- a/web-frontend/package.json
++++ b/web-frontend/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "baserow",
+-  "version": "3.0.2",
++  "version": "3.0.3",
+   "private": true,
+   "type": "module",
+   "scripts": {

@@ -1,0 +1,705 @@
+diff --git a/app/controllers/api/v1/mentions_controller.rb b/app/controllers/api/v1/mentions_controller.rb
+index f50b4316..57d73a1b 100644
+--- a/app/controllers/api/v1/mentions_controller.rb
++++ b/app/controllers/api/v1/mentions_controller.rb
+@@ -132,7 +132,7 @@ class Api::V1::MentionsController < Api::V1::RestfulController
+   end
+ 
+   def mentionable_users_ordered
+-    users = mentionable_users.search(params_query).with_attached_uploaded_avatar
++    users = mentionable_users.where.not(username: nil).search(params_query).with_attached_uploaded_avatar
+     users = users.where.not(id: current_user.id) if params_query.blank?
+     return users.limit(50).to_a unless @topic
+ 
+diff --git a/app/extras/user_inviter.rb b/app/extras/user_inviter.rb
+index c6991a57..0672c0e5 100644
+--- a/app/extras/user_inviter.rb
++++ b/app/extras/user_inviter.rb
+@@ -323,13 +323,11 @@ class UserInviter
+         date_time_pref: actor.date_time_pref,
+         detected_locale: actor.locale
+       )
+-      user.username = username_for_insert(email)
+       user.key = key_for_insert
+       user.set_avatar_initials
+ 
+       user.attributes.slice(
+         'email',
+-        'username',
+         'key',
+         'avatar_initials',
+         'unsubscribe_token',
+@@ -346,13 +344,6 @@ class UserInviter
+     User.insert_all(rows)
+   end
+ 
+-  def self.username_for_insert(email)
+-    base = ActiveSupport::Inflector.transliterate(email.split('@').first)
+-                                           .downcase
+-                                           .gsub(/[^a-z0-9]+/, '')[0, 18]
+-    "#{base}#{SecureRandom.alphanumeric(12).downcase}"
+-  end
+-
+   def self.key_for_insert
+     loop do
+       key = SecureRandom.alphanumeric(ReadableUnguessableUrls::KEY_LENGTH)
+diff --git a/app/extras/username_generator.rb b/app/extras/username_generator.rb
+index 1bcbe5a4..c80d90ec 100644
+--- a/app/extras/username_generator.rb
++++ b/app/extras/username_generator.rb
+@@ -20,19 +20,14 @@ class UsernameGenerator
+   private
+ 
+   def base_username
+-    if user.name.present?
+-      user.name
+-    elsif user.email.present?
+-      user.email.split('@').first
+-    else
+-      'unknownuser'
+-    end
++    user.name.presence || 'user'
+   end
+ 
+   def safe_username
+-    ActiveSupport::Inflector.transliterate(base_username)
+-                            .downcase
+-                            .gsub(/[^a-z0-9]+/, '')[0,18]
++    base = ActiveSupport::Inflector.transliterate(base_username)
++                                   .downcase
++                                   .gsub(/[^a-z0-9]+/, '')[0, 18]
++    base.presence || 'user'
+   end
+ 
+   def conflict_exists?(username)
+diff --git a/app/models/user.rb b/app/models/user.rb
+index e1bb9baf..a19a5435 100644
+--- a/app/models/user.rb
++++ b/app/models/user.rb
+@@ -44,12 +44,12 @@ class User < ApplicationRecord
+   has_one_attached :uploaded_avatar
+ 
+   validates_uniqueness_of :email
+-  validates_uniqueness_of :username, if: :email
+-  before_validation :generate_username, if: :email
++  validates_uniqueness_of :username, allow_nil: true
++  before_validation :generate_username, if: -> { self[:name].present? }
+   validates_length_of :name, maximum: 100
+-  validates_length_of :username, maximum: 30
++  validates_length_of :username, maximum: 30, allow_nil: true
+   validates_length_of :short_bio, maximum: 5000
+-  validates_format_of :username, with: MentionParser::USERNAME_PATTERN, message: I18n.t(:'user.error.username_must_use_valid_characters')
++  validates_format_of :username, with: MentionParser::USERNAME_PATTERN, allow_nil: true, message: I18n.t(:'user.error.username_must_use_valid_characters')
+   validates_confirmation_of :password, if: :password_required?
+ 
+   validates_length_of :password, minimum: 8, allow_nil: true
+diff --git a/app/serializers/author_serializer.rb b/app/serializers/author_serializer.rb
+index da46b4fb..b959e117 100644
+--- a/app/serializers/author_serializer.rb
++++ b/app/serializers/author_serializer.rb
+@@ -42,7 +42,7 @@ class AuthorSerializer < ApplicationSerializer
+   end
+ 
+   def placeholder_name
+-    I18n.t("user.placeholder_name", hostname: object.email.to_s.split('@').last, locale: object.locale)
++    I18n.t("user.placeholder_name", locale: object.locale)
+   end
+ 
+   def include_placeholder_name?
+diff --git a/config/locales/server.be.yml b/config/locales/server.be.yml
+index 0cf4b1b7..fa8b145a 100644
+--- a/config/locales/server.be.yml
++++ b/config/locales/server.be.yml
+@@ -468,7 +468,7 @@ be:
+         time: Апытанне пра час
+   user:
+     deleted_user: Выдалены карыстальнік
+-    placeholder_name: Запрошаны карыстальнік (%{hostname})
++    placeholder_name: Запрошаны карыстальнік
+     error:
+       sign_in_required_html: Каб працягнуць, вы павінны ўвайсці ў сістэму. Калі ласка, <a href="/dashboard" target="_blank">увайдзіце ў сістэму,</a> а затым перазагрузіце гэту старонку.
+       bad_login: Прабачце, гэты пароль не супадае з тым, які ў нас ёсць
+diff --git a/config/locales/server.ca.yml b/config/locales/server.ca.yml
+index d1d5abd7..d802180c 100644
+--- a/config/locales/server.ca.yml
++++ b/config/locales/server.ca.yml
+@@ -191,7 +191,7 @@ ca:
+         time: Enquesta d'horari
+   user:
+     deleted_user: Usuari suprimit
+-    placeholder_name: Usuari convidat (%{hostname})
++    placeholder_name: Usuari convidat
+     error:
+       sign_in_required_html: Heu d'iniciar la sessió per continuar. <a href="/dashboard" target="_blank">Inicieu la sessió</a> i torneu a carregar aquesta pàgina per continuar.
+       recaptcha: No hem pogut verificar que no sou un robot. Siusplau torna-ho a provar!
+diff --git a/config/locales/server.cs.yml b/config/locales/server.cs.yml
+index b265e713..aa8b6c49 100644
+--- a/config/locales/server.cs.yml
++++ b/config/locales/server.cs.yml
+@@ -502,7 +502,7 @@ cs:
+         time: Výběr termínu
+   user:
+     deleted_user: Smazaný uživatel
+-    placeholder_name: Pozvaný uživatel (%{hostname})
++    placeholder_name: Pozvaný uživatel
+     error:
+       sign_in_required_html: |
+         Pro pokračování se musíš přihlásit.
+diff --git a/config/locales/server.da.yml b/config/locales/server.da.yml
+index 21d29206..41652d9b 100644
+--- a/config/locales/server.da.yml
++++ b/config/locales/server.da.yml
+@@ -191,7 +191,7 @@ da:
+         time: Find et tidspunkt
+   user:
+     deleted_user: Slettet bruger
+-    placeholder_name: Inviteret bruger (%{hostname})
++    placeholder_name: Inviteret bruger
+     error:
+       sign_in_required_html: Du skal være logget ind for at fortsætte. <a href="/dashboard" target="_blank">Log ind</a> og genindlæs siden for at fortsætte.
+       recaptcha: Vi var ikke i stand til at bekræfte, at du ikke er en robot. Prøv igen!
+diff --git a/config/locales/server.de.yml b/config/locales/server.de.yml
+index 05b56773..63826655 100644
+--- a/config/locales/server.de.yml
++++ b/config/locales/server.de.yml
+@@ -194,7 +194,7 @@ de:
+         time: Terminfindung
+   user:
+     deleted_user: gelöschter Nutzer
+-    placeholder_name: eingeladener Nutzer (%{hostname})
++    placeholder_name: eingeladener Nutzer
+     error:
+       sign_in_required_html: |
+         Du musst angemeldet sein, um fortfahren zu können.
+diff --git a/config/locales/server.el.yml b/config/locales/server.el.yml
+index 15bc2e0a..538ac056 100644
+--- a/config/locales/server.el.yml
++++ b/config/locales/server.el.yml
+@@ -191,7 +191,7 @@ el:
+         time: Δημοσκόπηση ώρας
+   user:
+     deleted_user: Διαγραμμένος χρήστης
+-    placeholder_name: Προσκεκλημένος χρήστης (%{hostname})
++    placeholder_name: Προσκεκλημένος χρήστης
+     error:
+       sign_in_required_html: Πρέπει να συνδεθείτε για να συνεχίσετε. <a href="/dashboard" target="_blank">Συνδεθείτε και,</a> στη συνέχεια, φορτώστε ξανά αυτήν τη σελίδα για να συνεχίσετε.
+       recaptcha: Δεν μπορέσαμε να επαληθεύσουμε ότι δεν είστε ρομπότ. ΠΑΡΑΚΑΛΩ προσπαθησε ξανα!
+diff --git a/config/locales/server.en.yml b/config/locales/server.en.yml
+index 6d692f7f..8e87df24 100644
+--- a/config/locales/server.en.yml
++++ b/config/locales/server.en.yml
+@@ -503,7 +503,7 @@ en:
+         time: Time poll
+   user:
+     deleted_user: Deleted User
+-    placeholder_name: Invited user (%{hostname})
++    placeholder_name: Invited user
+     error:
+       sign_in_required_html: |
+         You must be signed in to proceed.
+diff --git a/config/locales/server.es.yml b/config/locales/server.es.yml
+index 1d1e8577..ce7b8d2f 100644
+--- a/config/locales/server.es.yml
++++ b/config/locales/server.es.yml
+@@ -190,7 +190,7 @@ es:
+         time: Coordinar horario
+   user:
+     deleted_user: Usuario Eliminado
+-    placeholder_name: Usuario invitado (%{hostname})
++    placeholder_name: Usuario invitado
+     error:
+       sign_in_required_html: |
+         Debes estar registrado para proceder.
+diff --git a/config/locales/server.et.yml b/config/locales/server.et.yml
+index fa028c66..4cb48aa6 100644
+--- a/config/locales/server.et.yml
++++ b/config/locales/server.et.yml
+@@ -502,7 +502,7 @@ et:
+         time: Ajahääletus
+   user:
+     deleted_user: Kustutatud kasutaja
+-    placeholder_name: Kutsutud kasutaja (%{hostname})
++    placeholder_name: Kutsutud kasutaja
+     error:
+       sign_in_required_html: |
+         Jätkamiseks pead olema sisse logitud.
+diff --git a/config/locales/server.fi.yml b/config/locales/server.fi.yml
+index 76cc9d6b..a8bdd0b0 100644
+--- a/config/locales/server.fi.yml
++++ b/config/locales/server.fi.yml
+@@ -191,7 +191,7 @@ fi:
+         time: Aikakysely
+   user:
+     deleted_user: Poistettu käyttäjä
+-    placeholder_name: Kutsuttu käyttäjä (%{hostname})
++    placeholder_name: Kutsuttu käyttäjä
+     error:
+       sign_in_required_html: Sinun on kirjauduttava sisään jatkaaksesi. Ole hyvä <a href="/dashboard" target="_blank">ja kirjaudu sisään</a> ja lataa tämä sivu uudelleen jatkaaksesi.
+       recaptcha: Emme voineet vahvistaa, että et ole robotti. Yritä uudelleen!
+diff --git a/config/locales/server.fr.yml b/config/locales/server.fr.yml
+index 50c6eb19..b2609188 100644
+--- a/config/locales/server.fr.yml
++++ b/config/locales/server.fr.yml
+@@ -194,7 +194,7 @@ fr:
+         time: Sondage horaire de réunion
+   user:
+     deleted_user: Utilisateur supprimé
+-    placeholder_name: Utilisateur invité (%{hostname})
++    placeholder_name: Utilisateur invité
+     error:
+       sign_in_required_html: |
+         Vous devez être connecté pour commencer.
+diff --git a/config/locales/server.he.yml b/config/locales/server.he.yml
+index 82a1731d..f2176571 100644
+--- a/config/locales/server.he.yml
++++ b/config/locales/server.he.yml
+@@ -191,7 +191,7 @@ he:
+         time: סקר זמן
+   user:
+     deleted_user: משתמש מחוק
+-    placeholder_name: משתמש מוזמן (%{hostname})
++    placeholder_name: משתמש מוזמן
+     error:
+       sign_in_required_html: עליך להיות מחובר כדי להמשיך. אנא <a href="/dashboard" target="_blank">היכנס</a> ואז טען מחדש את הדף הזה כדי להמשיך.
+       recaptcha: לא הצלחנו לאשר שאינך רובוט. אנא נסה שוב!
+diff --git a/config/locales/server.hr.yml b/config/locales/server.hr.yml
+index 6eb33b00..a51f4504 100644
+--- a/config/locales/server.hr.yml
++++ b/config/locales/server.hr.yml
+@@ -191,7 +191,7 @@ hr:
+         time: Anketa o terminu
+   user:
+     deleted_user: Izbrisani korisnik
+-    placeholder_name: Pozvani korisnik (%{hostname})
++    placeholder_name: Pozvani korisnik
+     error:
+       sign_in_required_html: Morate biti prijavljeni da biste nastavili. <a href="/dashboard" target="_blank">Prijavite se</a> i ponovno učitajte ovu stranicu za nastavak.
+       recaptcha: Nismo uspjeli potvrditi da niste robot. Molim te pokušaj ponovno!
+diff --git a/config/locales/server.hu.yml b/config/locales/server.hu.yml
+index 65b5196d..46d5119e 100644
+--- a/config/locales/server.hu.yml
++++ b/config/locales/server.hu.yml
+@@ -191,7 +191,7 @@ hu:
+         time: Időpont választás
+   user:
+     deleted_user: Törölt felhasználó
+-    placeholder_name: Meghívott felhasználó (%{hostname})
++    placeholder_name: Meghívott felhasználó
+     error:
+       sign_in_required_html: |
+         A folytatáshoz be kell jelentkeznie.
+diff --git a/config/locales/server.it.yml b/config/locales/server.it.yml
+index 01f34f2c..e2d1aa68 100644
+--- a/config/locales/server.it.yml
++++ b/config/locales/server.it.yml
+@@ -195,7 +195,7 @@ it:
+         time: Sondaggio per incontro
+   user:
+     deleted_user: Utente eliminato
+-    placeholder_name: Utente invitato %{hostname}
++    placeholder_name: Utente invitato
+     error:
+       sign_in_required_html: |
+         È necessario avere effettuato l'accesso per procedere.
+diff --git a/config/locales/server.ja.yml b/config/locales/server.ja.yml
+index 9729cddd..422d31ac 100644
+--- a/config/locales/server.ja.yml
++++ b/config/locales/server.ja.yml
+@@ -186,7 +186,7 @@ ja:
+         time: 日程調整
+   user:
+     deleted_user: 削除されたユーザー
+-    placeholder_name: 招待されたユーザー (%{hostname})
++    placeholder_name: 招待されたユーザー
+     error:
+       sign_in_required_html: 続行するにはサインインする必要があります。続行するには<a href="/dashboard" target="_blank">、サインインし</a>てこのページをリロードしてください。
+       recaptcha: あなたがロボットではないことを確認できませんでした。もう一度試してください。
+diff --git a/config/locales/server.ko.yml b/config/locales/server.ko.yml
+index 36deaad8..79254746 100644
+--- a/config/locales/server.ko.yml
++++ b/config/locales/server.ko.yml
+@@ -392,7 +392,7 @@ ko:
+         time: 일정 투표
+   user:
+     deleted_user: 삭제된 사용자
+-    placeholder_name: 초대된 사용자(%{hostname})
++    placeholder_name: 초대된 사용자
+     error:
+       sign_in_required_html: |
+         계속하려면 로그인해야 합니다.
+diff --git a/config/locales/server.lt.yml b/config/locales/server.lt.yml
+index d2b3bbe1..828ee214 100644
+--- a/config/locales/server.lt.yml
++++ b/config/locales/server.lt.yml
+@@ -502,7 +502,7 @@ lt:
+         time: Laiko apklausa
+   user:
+     deleted_user: Ištrintas naudotojas
+-    placeholder_name: Pakviestas naudotojas (%{hostname})
++    placeholder_name: Pakviestas naudotojas
+     error:
+       sign_in_required_html: |
+         Norint tęsti, reikia prisijungti.
+diff --git a/config/locales/server.lv.yml b/config/locales/server.lv.yml
+index b0ed051a..9dfc0f56 100644
+--- a/config/locales/server.lv.yml
++++ b/config/locales/server.lv.yml
+@@ -502,7 +502,7 @@ lv:
+         time: Laika aptauja
+   user:
+     deleted_user: Dzēsts lietotājs
+-    placeholder_name: Uzaicināts lietotājs (%{hostname})
++    placeholder_name: Uzaicināts lietotājs
+     error:
+       sign_in_required_html: |
+         Lai turpinātu, tev jāpierakstās.
+diff --git a/config/locales/server.nb.yml b/config/locales/server.nb.yml
+index 0bd8d3db..f4c822f4 100644
+--- a/config/locales/server.nb.yml
++++ b/config/locales/server.nb.yml
+@@ -502,7 +502,7 @@ nb:
+         time: Tidsavstemning
+   user:
+     deleted_user: Slettet bruker
+-    placeholder_name: Invitert bruker (%{hostname})
++    placeholder_name: Invitert bruker
+     error:
+       sign_in_required_html: |
+         Du må være logget inn for å fortsette.
+diff --git a/config/locales/server.nl_NL.yml b/config/locales/server.nl_NL.yml
+index 86b14d6d..31caf298 100644
+--- a/config/locales/server.nl_NL.yml
++++ b/config/locales/server.nl_NL.yml
+@@ -195,7 +195,7 @@ nl_NL:
+         time: Tijdpeiling
+   user:
+     deleted_user: Verwijderde gebruiker
+-    placeholder_name: Uitgenodigde gebruiker (%{hostname})
++    placeholder_name: Uitgenodigde gebruiker
+     error:
+       sign_in_required_html: |
+         Je moet ingelogd zijn om door te gaan.
+diff --git a/config/locales/server.pl.yml b/config/locales/server.pl.yml
+index 0578c6a6..ad012634 100644
+--- a/config/locales/server.pl.yml
++++ b/config/locales/server.pl.yml
+@@ -195,7 +195,7 @@ pl:
+         time: Wybór terminu
+   user:
+     deleted_user: Usunięty użytkownik
+-    placeholder_name: Zaproszony użytkownik (%{hostname})
++    placeholder_name: Zaproszony użytkownik
+     error:
+       sign_in_required_html: |
+         Musisz być zalogowany, aby kontynuować.
+diff --git a/config/locales/server.pt_BR.yml b/config/locales/server.pt_BR.yml
+index d99f7636..843ce618 100644
+--- a/config/locales/server.pt_BR.yml
++++ b/config/locales/server.pt_BR.yml
+@@ -194,7 +194,7 @@ pt_BR:
+         time: Enquete de horário
+   user:
+     deleted_user: Usuário excluído
+-    placeholder_name: Usuário convidado (%{hostname})
++    placeholder_name: Usuário convidado
+     error:
+       sign_in_required_html: |
+         Você deve entrar para seguir.
+diff --git a/config/locales/server.ro.yml b/config/locales/server.ro.yml
+index 2eaf4eee..b936281f 100644
+--- a/config/locales/server.ro.yml
++++ b/config/locales/server.ro.yml
+@@ -191,7 +191,7 @@ ro:
+         time: Sondaj de timp
+   user:
+     deleted_user: Utilizator șters
+-    placeholder_name: Utilizator invitat (%{hostname})
++    placeholder_name: Utilizator invitat
+     error:
+       sign_in_required_html: Trebuie să fiți conectat pentru a continua. <a href="/dashboard" target="_blank">Conectați-vă</a> , apoi reîncărcați această pagină pentru a continua.
+       recaptcha: Nu am putut verifica dacă nu ești un robot. Vă rugăm să încercați din nou!
+diff --git a/config/locales/server.ru.yml b/config/locales/server.ru.yml
+index 4253099c..3d490f42 100644
+--- a/config/locales/server.ru.yml
++++ b/config/locales/server.ru.yml
+@@ -191,7 +191,7 @@ ru:
+         time: Опрос времени
+   user:
+     deleted_user: Удаленный пользователь
+-    placeholder_name: Приглашенный пользователь (%{hostname})
++    placeholder_name: Приглашенный пользователь
+     error:
+       sign_in_required_html: |
+         Вы должны войти в систему, чтобы продолжить.
+diff --git a/config/locales/server.sl.yml b/config/locales/server.sl.yml
+index 9b6e9424..78e87f60 100644
+--- a/config/locales/server.sl.yml
++++ b/config/locales/server.sl.yml
+@@ -191,7 +191,7 @@ sl:
+         time: Časovna anketa
+   user:
+     deleted_user: Izbrisan uporabnik
+-    placeholder_name: Povabljen uporabnik (%{hostname})
++    placeholder_name: Povabljen uporabnik
+     error:
+       sign_in_required_html: Za nadaljevanje morate biti prijavljeni. Za nadaljevanje <a href="/dashboard" target="_blank">se prijavite</a> in znova naložite to stran.
+       recaptcha: Nismo mogli preveriti, da niste robot. Prosim poskusite ponovno!
+diff --git a/config/locales/server.sv.yml b/config/locales/server.sv.yml
+index d6e70d35..9bace8dd 100644
+--- a/config/locales/server.sv.yml
++++ b/config/locales/server.sv.yml
+@@ -191,7 +191,7 @@ sv:
+         time: Tidsröstning
+   user:
+     deleted_user: Ta bort användare
+-    placeholder_name: Inbjuden användare (%{hostname})
++    placeholder_name: Inbjuden användare
+     error:
+       sign_in_required_html: Du måste vara inloggad för att fortsätta. <a href="/dashboard" target="_blank">Logga in</a> och ladda sedan om sidan för att fortsätta.
+       recaptcha: Vi kunde inte verifiera att du inte är en robot. Var god försök igen!
+diff --git a/config/locales/server.tr.yml b/config/locales/server.tr.yml
+index e46af981..b4912fe8 100644
+--- a/config/locales/server.tr.yml
++++ b/config/locales/server.tr.yml
+@@ -191,7 +191,7 @@ tr:
+         time: Zaman anketi
+   user:
+     deleted_user: Silinmiş kullanıcı
+-    placeholder_name: Davet edilen kullanıcı (%{hostname})
++    placeholder_name: Davet edilen kullanıcı
+     error:
+       sign_in_required_html: Devam etmek için oturum açmalısınız. Lütfen <a href="/dashboard" target="_blank">oturum açın</a> ve devam etmek için bu sayfayı yeniden yükleyin.
+       recaptcha: Robot olmadığınızı doğrulayamadık. Lütfen tekrar deneyin!
+diff --git a/config/locales/server.uk.yml b/config/locales/server.uk.yml
+index bc652c14..c1378900 100644
+--- a/config/locales/server.uk.yml
++++ b/config/locales/server.uk.yml
+@@ -191,7 +191,7 @@ uk:
+         time: Опитування щодо часу
+   user:
+     deleted_user: Видалені користувачі
+-    placeholder_name: Запрошено користувача (%{hostname})
++    placeholder_name: Запрошено користувача
+     error:
+       sign_in_required_html: |
+         Ви повинні увійти, щоб продовжити.
+diff --git a/config/locales/server.zh_CN.yml b/config/locales/server.zh_CN.yml
+index da17fad6..2d567d14 100644
+--- a/config/locales/server.zh_CN.yml
++++ b/config/locales/server.zh_CN.yml
+@@ -468,7 +468,7 @@ zh_CN:
+         time: 时间投票
+   user:
+     deleted_user: 已删除用户
+-    placeholder_name: 受邀用户 (%{hostname})
++    placeholder_name: 受邀用户
+     error:
+       sign_in_required_html: 您必须登录才能继续。请<a href="/dashboard" target="_blank">登录</a>后重新加载此页面以继续。
+       bad_login: 抱歉，您提供的密码与我们存档的密码不符。
+diff --git a/config/locales/server.zh_TW.yml b/config/locales/server.zh_TW.yml
+index 10c2a387..fa8ac434 100644
+--- a/config/locales/server.zh_TW.yml
++++ b/config/locales/server.zh_TW.yml
+@@ -194,7 +194,7 @@ zh_TW:
+       members: 成員
+   user:
+     deleted_user: 已刪除的使用者
+-    placeholder_name: 已邀請的使用者 (%{hostname})
++    placeholder_name: 已邀請的使用者
+     error:
+       sign_in_required_html: |
+         您必須登入以繼續。
+diff --git a/test/controllers/api/v1/announcements_controller_test.rb b/test/controllers/api/v1/announcements_controller_test.rb
+index 839f68f9..2e0faba7 100644
+--- a/test/controllers/api/v1/announcements_controller_test.rb
++++ b/test/controllers/api/v1/announcements_controller_test.rb
+@@ -1795,5 +1795,13 @@ class Api::V1::AnnouncementsControllerTest < ActionController::TestCase
+     assert_response :success
+     new_membership = response.parsed_body.fetch("memberships").first
+     assert_equal new_email, new_membership.fetch("user_email")
++
++    invited_user = User.find_by!(email: new_email)
++    assert_nil invited_user.username
++    serialized_for_member = AuthorSerializer.new(invited_user, scope: { current_user_id: users(:user).id }).as_json(root: false)
++    assert_nil serialized_for_member[:username]
++    assert_equal "Invited user", serialized_for_member[:placeholder_name]
++    refute_includes serialized_for_member.to_json, "example.org"
++    refute_includes serialized_for_member.to_json, "brand.new"
+   end
+ end
+diff --git a/test/controllers/api/v1/mentions_controller_test.rb b/test/controllers/api/v1/mentions_controller_test.rb
+index 8ba27abe..20d2dbd0 100644
+--- a/test/controllers/api/v1/mentions_controller_test.rb
++++ b/test/controllers/api/v1/mentions_controller_test.rb
+@@ -949,4 +949,20 @@ class Api::V1::MentionsControllerTest < ActionController::TestCase
+     assert_response :success
+     assert_equal ["Onboarding Checklist"], JSON.parse(response.body).map { |h| h["name"] }
+   end
++
++  test "excludes unnamed invited users with nil username from user mentions" do
++    group = groups(:group)
++    member = users(:member_normal)
++    invited = User.create!(email: "nameless-mention@example.com")
++    assert_nil invited.username
++    Membership.create!(user: invited, group: group, accepted_at: Time.current)
++
++    sign_in member
++    get :index, params: { group_id: group.id }
++    assert_response :success
++
++    user_mentions = JSON.parse(response.body).select { |row| row["type"] == "user" }
++    refute_includes user_mentions.map { |row| row["id"] }, invited.id
++    assert user_mentions.all? { |row| row["handle"].present? }
++  end
+ end
+diff --git a/test/extras/user_inviter_test.rb b/test/extras/user_inviter_test.rb
+index d0dc63ed..245c3a5f 100644
+--- a/test/extras/user_inviter_test.rb
++++ b/test/extras/user_inviter_test.rb
+@@ -110,8 +110,7 @@ class UserInviterTest < ActiveSupport::TestCase
+       actor: @actor
+     ).find_by!(email: email)
+ 
+-    username_base = email.split('@').first.delete('-')[0, 18]
+-    assert_match(/\A#{Regexp.escape(username_base)}[a-z0-9]{12}\z/, user.username)
++    assert_nil user.username
+     assert_match(/\A[A-Za-z0-9]{8}\z/, user.key)
+     assert_equal email.first(2).upcase, user.avatar_initials
+     assert_equal @actor.time_zone, user.time_zone
+diff --git a/test/extras/username_generator_test.rb b/test/extras/username_generator_test.rb
+index 1475e50a..1f588df6 100644
+--- a/test/extras/username_generator_test.rb
++++ b/test/extras/username_generator_test.rb
+@@ -22,4 +22,11 @@ class UsernameGeneratorTest < ActiveSupport::TestCase
+     result = UsernameGenerator.new(user).generate
+     assert_match(/\Ahowdyho\d+\z/, result)
+   end
++
++  test "never derives a username from email when name is blank" do
++    user = User.new(email: "secret.person@confidential.example.org")
++    result = UsernameGenerator.new(user).generate
++    assert_match(/\Auser\d*\z/, result)
++    refute_includes result, "secret"
++  end
+ end
+diff --git a/test/models/user_test.rb b/test/models/user_test.rb
+index 9f6053cb..1d75d2d7 100644
+--- a/test/models/user_test.rb
++++ b/test/models/user_test.rb
+@@ -389,6 +389,21 @@ class UserTest < ActiveSupport::TestCase
+     assert_equal 18, user.username.length
+   end
+ 
++  test "nameless accounts keep username nil until a name is set" do
++    hex = SecureRandom.hex(4)
++    first = User.create!(email: "secret.local.#{hex}@confidential.example.org", email_verified: false)
++    second = User.create!(email: "another.local.#{hex}@confidential.example.org", email_verified: false)
++
++    assert_nil first.username
++    assert_nil second.username
++
++    first.update!(name: "Alice Example")
++    assert_match(/\Aaliceexample\d*\z/, first.username)
++
++    second.update!(deactivated_at: Time.current)
++    assert_nil second.reload.username
++  end
++
+   private
+ 
+   def restore_env(key, value)
+diff --git a/test/services/thread_markdown_service_test.rb b/test/services/thread_markdown_service_test.rb
+index d7e0d6fe..b3bd8f87 100644
+--- a/test/services/thread_markdown_service_test.rb
++++ b/test/services/thread_markdown_service_test.rb
+@@ -361,23 +361,28 @@ class ThreadMarkdownServiceTest < ActiveSupport::TestCase
+     assert_equal 3, TopicItem.find_by!(itemable: nested).depth
+   end
+ 
+-  test "lists voters who have not set a name by their username" do
+-    nameless = User.create!(email: "nameless-voter@example.com", email_verified: true)
+-    @group.add_member!(nameless)
++  test "lists voters who have not set a name by their username or anonymous fallback" do
++    nameless_with_username = User.create!(email: "nameless-voter@example.com", username: "namelessvoter", email_verified: true)
++    nameless_invited = User.create!(email: "secret-invitee@example.com", email_verified: false)
++    assert_nil nameless_invited.username
++    @group.add_member!(nameless_with_username)
++    @group.add_member!(nameless_invited)
+     discussion = create_discussion
+     poll = create_poll(discussion)
+ 
+     markdown_uncast = render(discussion.topic)
+-    assert_match(/\| Not voted\s+\|[^\n]*#{nameless.username}/, markdown_uncast)
++    assert_match(/\| Not voted\s+\|[^\n]*#{nameless_with_username.username}/, markdown_uncast)
++    assert_match(/\| Not voted\s+\|[^\n]*Anonymous/, markdown_uncast)
++    refute_includes markdown_uncast, "secret-invitee"
+ 
+-    stance = poll.stances.latest.find_by!(participant_id: nameless.id)
++    stance = poll.stances.latest.find_by!(participant_id: nameless_with_username.id)
+     stance.choice = "Agree"
+     stance.reason = "Works for me."
+-    StanceService.create(stance: stance, actor: nameless)
++    StanceService.create(stance: stance, actor: nameless_with_username)
+ 
+     voted_markdown = render(discussion.topic)
+-    assert_match(/\| Agree\s+\|[^\n]*#{nameless.username}/, voted_markdown)
+-    assert_match(/^> \*\*#{nameless.username}\*\* voted \*\*Agree\*\* · /, voted_markdown)
++    assert_match(/\| Agree\s+\|[^\n]*#{nameless_with_username.username}/, voted_markdown)
++    assert_match(/^> \*\*#{nameless_with_username.username}\*\* voted \*\*Agree\*\* · /, voted_markdown)
+   end
+ 
+   test "keeps replies to a removed comment nested under a placeholder" do
+diff --git a/vue/src/components/group/user_name_modal.vue b/vue/src/components/group/user_name_modal.vue
+index 24c515c1..421bce30 100644
+--- a/vue/src/components/group/user_name_modal.vue
++++ b/vue/src/components/group/user_name_modal.vue
+@@ -33,8 +33,8 @@ v-card.user-name-modal(:title="$t('membership_dropdown.set_name_and_username')")
+     v-text-field(:label="$t('profile_page.email_label')" v-model="user.email" disabled)
+     v-text-field(:label="$t('profile_page.name_label')" v-model="user.name")
+     validation-errors(:subject='user' field='name')
+-    v-text-field(:label="$t('profile_page.username_label')" v-model="user.username")
+-    validation-errors(:subject='user', field='username')
++    v-text-field(v-if="user.username != null" :label="$t('profile_page.username_label')" v-model="user.username")
++    validation-errors(v-if="user.username != null" :subject='user', field='username')
+   v-card-actions
+     v-spacer
+     v-btn(color="primary" variant="elevated" @click="submit" v-t="'common.action.save'")
+diff --git a/vue/src/components/topic/reply_form.vue b/vue/src/components/topic/reply_form.vue
+index 9b03442e..aad73faa 100644
+--- a/vue/src/components/topic/reply_form.vue
++++ b/vue/src/components/topic/reply_form.vue
+@@ -24,7 +24,7 @@ export default {
+         } else {
+           let body = ""; 
+           const op = itemable.author();
+-          if (op.id !== Session.userId) {
++          if (op.id !== Session.userId && op.username) {
+             if (Session.defaultFormat() === 'html') {
+               body = `<p><span class=\"mention\" data-mention-id=\"${op.username}\" label=\"${op.name}\">@${op.nameOrUsername()}</span>&thinsp;</p>`;
+             } else {
+diff --git a/vue/src/components/user/page.vue b/vue/src/components/user/page.vue
+index 1ece85c1..865d51db 100644
+--- a/vue/src/components/user/page.vue
++++ b/vue/src/components/user/page.vue
+@@ -250,7 +250,7 @@ v-main.user-page__profile
+           user-avatar(:user="user" :size="72" :no-link="true")
+           .min-width-0
+             h1.text-headline-large {{ user.name }}
+-            .text-body-medium.text-medium-emphasis @{{ user.username }}
++            .text-body-medium.text-medium-emphasis(v-if="user.username") @{{ user.username }}
+             formatted-text.mt-2(v-if="user.shortBio" :model="user" field="shortBio")
+             .d-flex.flex-wrap.ga-3.mt-2.text-body-small.text-medium-emphasis
+               span(v-if="user.location") {{ t('user_page.location_field', { value: user.location }) }}
+diff --git a/vue/src/shared/models/user_model.js b/vue/src/shared/models/user_model.js
+index 4bc03147..7e206a20 100644
+--- a/vue/src/shared/models/user_model.js
++++ b/vue/src/shared/models/user_model.js
+@@ -33,7 +33,7 @@ export default class UserModel extends BaseModel {
+   }
+ 
+   nameOrUsername() {
+-    return this.name || this.username;
++    return this.name || this.username || this.placeholderName;
+   }
+ 
+   simpleBio() {

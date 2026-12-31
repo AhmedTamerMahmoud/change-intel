@@ -1,0 +1,246 @@
+diff --git a/package.json b/package.json
+index ecc1554..2d1cfad 100644
+--- a/package.json
++++ b/package.json
+@@ -16,6 +16,7 @@
+     "@testing-library/jest-dom": "7.0.1",
+     "@testing-library/react": "16.3.3",
+     "@testing-library/user-event": "14.6.7",
++    "@types/chrome": "0.3.7",
+     "@types/dompurify": "3.0.5",
+     "@types/escape-html": "1.0.4",
+     "@types/loadable__component": "5.13.10",
+diff --git a/src/apps/dashboard/features/devices/components/DeviceCard.tsx b/src/apps/dashboard/features/devices/components/DeviceCard.tsx
+index 72a2504..113fb09 100644
+--- a/src/apps/dashboard/features/devices/components/DeviceCard.tsx
++++ b/src/apps/dashboard/features/devices/components/DeviceCard.tsx
+@@ -18,7 +18,7 @@ import LinearProgress from '@mui/material/LinearProgress';
+ import CardActions from '@mui/material/CardActions';
+ import IconButton from '@mui/material/IconButton';
+ import SimpleAlert from 'components/SimpleAlert';
+-import playmethodhelper from 'components/playback/playmethodhelper';
++import playMethodHelper from 'components/playback/playMethodHelper';
+ import globalize from 'lib/globalize';
+ import getSessionNowPlayingStreamInfo from '../../sessions/utils/getSessionNowPlayingStreamInfo';
+ import { useSendPlayStateCommand } from '../../sessions/api/usePlayPauseSession';
+@@ -82,7 +82,7 @@ const DeviceCard = ({ device }: DeviceCardProps) => {
+     }, []);
+ 
+     const showPlaybackInfo = useCallback(() => {
+-        const displayPlayMethod = playmethodhelper.getDisplayPlayMethod(device);
++        const displayPlayMethod = playMethodHelper.getDisplayPlayMethod(device);
+ 
+         switch (displayPlayMethod) {
+             case 'Remux':
+diff --git a/src/apps/dashboard/features/sessions/utils/getSessionNowPlayingStreamInfo.ts b/src/apps/dashboard/features/sessions/utils/getSessionNowPlayingStreamInfo.ts
+index 18e690d..fccac18 100644
+--- a/src/apps/dashboard/features/sessions/utils/getSessionNowPlayingStreamInfo.ts
++++ b/src/apps/dashboard/features/sessions/utils/getSessionNowPlayingStreamInfo.ts
+@@ -1,12 +1,12 @@
+ import type { SessionInfoDto } from '@jellyfin/sdk/lib/generated-client/models/session-info-dto';
+-import playmethodhelper from 'components/playback/playmethodhelper';
++import playMethodHelper from 'components/playback/playMethodHelper';
+ import globalize from 'lib/globalize';
+ 
+ // eslint-disable-next-line sonarjs/cognitive-complexity
+ const getSessionNowPlayingStreamInfo = (session: SessionInfoDto): string => {
+     let text = '';
+     let showTranscodingInfo = false;
+-    const displayPlayMethod = playmethodhelper.getDisplayPlayMethod(session);
++    const displayPlayMethod = playMethodHelper.getDisplayPlayMethod(session);
+ 
+     if (displayPlayMethod === 'DirectPlay') {
+         text += globalize.translate('DirectPlaying');
+diff --git a/src/components/lazyLoader/lazyLoaderIntersectionObserver.js b/src/components/lazyLoader/lazyLoaderIntersectionObserver.ts
+similarity index 63%
+rename from src/components/lazyLoader/lazyLoaderIntersectionObserver.js
+rename to src/components/lazyLoader/lazyLoaderIntersectionObserver.ts
+index 8a3835d..6caefde 100644
+--- a/src/components/lazyLoader/lazyLoaderIntersectionObserver.js
++++ b/src/components/lazyLoader/lazyLoaderIntersectionObserver.ts
+@@ -1,11 +1,21 @@
++import type { Nullable } from '@/types/nullable';
++
++export type LazyLoaderCallback = (entry: IntersectionObserverEntry, observer: IntersectionObserver) => void;
++
++export interface LazyLoaderOptions {
++    callback: LazyLoaderCallback;
++}
+ 
+ export class LazyLoader {
+-    constructor(options) {
++    options: Nullable<LazyLoaderOptions>;
++    observer: Nullable<IntersectionObserver> = null;
++
++    constructor(options: LazyLoaderOptions) {
+         this.options = options;
+     }
+ 
+     createObserver() {
+-        const callback = this.options.callback;
++        const callback = this.options!.callback;
+ 
+         const newObserver = new IntersectionObserver(
+             (entries, observer) => {
+@@ -21,12 +31,12 @@ export class LazyLoader {
+         this.observer = newObserver;
+     }
+ 
+-    addElements(elements) {
++    addElements(elements: ArrayLike<Element>) {
+         let observer = this.observer;
+ 
+         if (!observer) {
+             this.createObserver();
+-            observer = this.observer;
++            observer = this.observer!;
+         }
+ 
+         Array.from(elements).forEach(element => {
+@@ -49,7 +59,11 @@ export class LazyLoader {
+     }
+ }
+ 
+-function unveilElements(elements, root, callback) {
++function unveilElements(
++    elements: ArrayLike<Element>,
++    root: Element,
++    callback: LazyLoaderCallback
++) {
+     if (!elements.length) {
+         return;
+     }
+@@ -59,7 +73,10 @@ function unveilElements(elements, root, callback) {
+     lazyLoader.addElements(elements);
+ }
+ 
+-export function lazyChildren(elem, callback) {
++export function lazyChildren(
++    elem: Element,
++    callback: LazyLoaderCallback
++) {
+     unveilElements(elem.getElementsByClassName('lazy'), elem, callback);
+ }
+ 
+diff --git a/src/components/playback/playMethodHelper.ts b/src/components/playback/playMethodHelper.ts
+new file mode 100644
+index 0000000..90f1ec2
+--- /dev/null
++++ b/src/components/playback/playMethodHelper.ts
+@@ -0,0 +1,48 @@
++import type { SessionInfoDto } from '@jellyfin/sdk/lib/generated-client/models/session-info-dto';
++import { PlayMethod } from '@jellyfin/sdk/lib/generated-client/models/play-method';
++import type { Nullable } from '@/types/nullable';
++
++export type DisplayPlayMethod =
++    | 'Remux'
++    | 'DirectStream'
++    | 'Transcode'
++    | 'DirectPlay';
++
++export function getDisplayPlayMethod(
++    session: SessionInfoDto
++): Nullable<DisplayPlayMethod> {
++    if (!session.NowPlayingItem) {
++        return null;
++    }
++
++    const transcodingInfo = session.TranscodingInfo;
++
++    if (transcodingInfo) {
++        if (
++            (transcodingInfo.IsVideoDirect
++                || !transcodingInfo.VideoCodec)
++            && transcodingInfo.IsAudioDirect
++        ) {
++            return 'Remux';
++        } else if (transcodingInfo.IsVideoDirect) {
++            return 'DirectStream';
++        }
++    }
++
++    const playMethod = session.PlayState?.PlayMethod;
++
++    if (playMethod === PlayMethod.Transcode) {
++        return 'Transcode';
++    } else if (
++        playMethod === PlayMethod.DirectStream
++        || playMethod === PlayMethod.DirectPlay
++    ) {
++        return 'DirectPlay';
++    }
++
++    return null;
++}
++
++export default {
++    getDisplayPlayMethod
++};
+diff --git a/src/components/playback/playmethodhelper.js b/src/components/playback/playmethodhelper.js
+deleted file mode 100644
+index 3330f34..0000000
+--- a/src/components/playback/playmethodhelper.js
++++ /dev/null
+@@ -1,21 +0,0 @@
+-export function getDisplayPlayMethod(session) {
+-    if (!session.NowPlayingItem) {
+-        return null;
+-    }
+-
+-    if ((session.TranscodingInfo?.IsVideoDirect || !session.TranscodingInfo?.VideoCodec) && session.TranscodingInfo?.IsAudioDirect) {
+-        return 'Remux';
+-    } else if (session.TranscodingInfo?.IsVideoDirect) {
+-        return 'DirectStream';
+-    } else if (session.PlayState.PlayMethod === 'Transcode') {
+-        return 'Transcode';
+-    } else if (session.PlayState.PlayMethod === 'DirectStream') {
+-        return 'DirectPlay';
+-    } else if (session.PlayState.PlayMethod === 'DirectPlay') {
+-        return 'DirectPlay';
+-    }
+-}
+-
+-export default {
+-    getDisplayPlayMethod: getDisplayPlayMethod
+-};
+diff --git a/src/components/playerstats/playerstats.js b/src/components/playerstats/playerstats.js
+index b475d07..1ea5b62 100644
+--- a/src/components/playerstats/playerstats.js
++++ b/src/components/playerstats/playerstats.js
+@@ -6,7 +6,7 @@ import { getReadableSize } from 'utils/file';
+ 
+ import layoutManager from '../layoutManager';
+ import { playbackManager } from '../playback/playbackmanager';
+-import playMethodHelper from '../playback/playmethodhelper';
++import playMethodHelper from '../playback/playMethodHelper';
+ import { pluginManager } from '../pluginManager';
+ 
+ import 'elements/emby-button/paper-icon-button-light';
+diff --git a/src/plugins/chromecastPlayer/castSenderApi.js b/src/plugins/chromecastPlayer/castSenderApi.ts
+similarity index 80%
+rename from src/plugins/chromecastPlayer/castSenderApi.js
+rename to src/plugins/chromecastPlayer/castSenderApi.ts
+index c7fd5df..38b9d40 100644
+--- a/src/plugins/chromecastPlayer/castSenderApi.js
++++ b/src/plugins/chromecastPlayer/castSenderApi.ts
+@@ -1,7 +1,9 @@
++/// <reference types="chrome" />
++
+ class CastSenderApi {
+-    load() {
++    load(): Promise<void> {
+         if (window.appMode === 'cordova' || window.appMode === 'android') {
+-            window.chrome = window.chrome || {};
++            window.chrome = window.chrome || ({} as typeof chrome);
+             return Promise.resolve();
+         } else {
+             let ccLoaded = false;
+@@ -19,7 +21,7 @@ class CastSenderApi {
+                 };
+ 
+                 fileref.setAttribute('src', 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js');
+-                document.querySelector('head').appendChild(fileref);
++                document.head.appendChild(fileref);
+             });
+         }
+     }

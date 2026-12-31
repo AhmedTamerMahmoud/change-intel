@@ -1,0 +1,408 @@
+diff --git a/src/lib/legacy/domParserTextHtml.js b/src/lib/legacy/domParserTextHtml.ts
+similarity index 70%
+rename from src/lib/legacy/domParserTextHtml.js
+rename to src/lib/legacy/domParserTextHtml.ts
+index 9cace5d..35c5edf 100644
+--- a/src/lib/legacy/domParserTextHtml.js
++++ b/src/lib/legacy/domParserTextHtml.ts
+@@ -24,13 +24,15 @@
+         }
+     } catch { /* noop */ }
+ 
+-    DOMParserPrototype.parseFromString = function (markup, type) {
++    DOMParserPrototype.parseFromString = function (this: DOMParser, markup: string, type: DOMParserSupportedType) {
+         if (/^\s*text\/html\s*(?:;|$)/i.test(type)) {
+             const doc = document.implementation.createHTMLDocument('');
+             doc.documentElement.innerHTML = markup;
+             return doc;
+         } else {
+-            return realParseFromString.apply(this, arguments);
++            // Forward the original arguments (including their count) to the native implementation
++            // eslint-disable-next-line prefer-rest-params
++            return realParseFromString.apply(this, arguments as unknown as Parameters<typeof realParseFromString>);
+         }
+     };
+ }(DOMParser));
+diff --git a/src/lib/legacy/elementAppendPrepend.js b/src/lib/legacy/elementAppendPrepend.ts
+similarity index 88%
+rename from src/lib/legacy/elementAppendPrepend.js
+rename to src/lib/legacy/elementAppendPrepend.ts
+index 53039f4..be6aa62 100644
+--- a/src/lib/legacy/elementAppendPrepend.js
++++ b/src/lib/legacy/elementAppendPrepend.ts
+@@ -34,8 +34,9 @@
+             configurable: true,
+             enumerable: true,
+             writable: true,
+-            value: function append() {
+-                const argArr = Array.prototype.slice.call(arguments);
++            value: function append(this: Node) {
++                // eslint-disable-next-line prefer-rest-params
++                const argArr: unknown[] = Array.prototype.slice.call(arguments);
+                 const docFrag = document.createDocumentFragment();
+ 
+                 argArr.forEach(function (argItem) {
+@@ -59,8 +60,9 @@
+             configurable: true,
+             enumerable: true,
+             writable: true,
+-            value: function prepend() {
+-                const argArr = Array.prototype.slice.call(arguments);
++            value: function prepend(this: Node) {
++                // eslint-disable-next-line prefer-rest-params
++                const argArr: unknown[] = Array.prototype.slice.call(arguments);
+                 const docFrag = document.createDocumentFragment();
+ 
+                 argArr.forEach(function (argItem) {
+diff --git a/src/lib/legacy/focusPreventScroll.js b/src/lib/legacy/focusPreventScroll.ts
+similarity index 70%
+rename from src/lib/legacy/focusPreventScroll.js
+rename to src/lib/legacy/focusPreventScroll.ts
+index f21cce2..c1bc0da 100644
+--- a/src/lib/legacy/focusPreventScroll.js
++++ b/src/lib/legacy/focusPreventScroll.ts
+@@ -1,6 +1,11 @@
+ // Polyfill to add support for preventScroll by focus function
+ 
+-if (HTMLElement.prototype.nativeFocus === undefined) {
++/** `HTMLElement` with the native `focus` saved by this polyfill */
++interface NativeFocusElement extends HTMLElement {
++    nativeFocus?: HTMLElement['focus'];
++}
++
++if ((HTMLElement.prototype as NativeFocusElement).nativeFocus === undefined) {
+     (function () {
+         let supportsPreventScrollOption = false;
+         try {
+@@ -24,9 +29,9 @@ if (HTMLElement.prototype.nativeFocus === undefined) {
+         }
+ 
+         if (!supportsPreventScrollOption) {
+-            HTMLElement.prototype.nativeFocus = HTMLElement.prototype.focus;
++            (HTMLElement.prototype as NativeFocusElement).nativeFocus = HTMLElement.prototype.focus;
+ 
+-            HTMLElement.prototype.focus = function(options) {
++            HTMLElement.prototype.focus = function(this: Required<NativeFocusElement>, options) {
+                 const scrollX = window.scrollX;
+                 const scrollY = window.scrollY;
+ 
+@@ -40,3 +45,5 @@ if (HTMLElement.prototype.nativeFocus === undefined) {
+         }
+     })();
+ }
++
++export {};
+diff --git a/src/lib/legacy/htmlMediaElement.js b/src/lib/legacy/htmlMediaElement.js
+deleted file mode 100644
+index 9c76389..0000000
+--- a/src/lib/legacy/htmlMediaElement.js
++++ /dev/null
+@@ -1,27 +0,0 @@
+-/**
+- * Polyfill for HTMLMediaElement
+- * - HTMLMediaElement.play
+- *   Return a `Promise`.
+- */
+-
+-(function (HTMLMediaElement) {
+-    'use strict';
+-
+-    const HTMLMediaElementPrototype = HTMLMediaElement.prototype;
+-    const realPlay = HTMLMediaElementPrototype.play;
+-
+-    HTMLMediaElementPrototype.play = function () {
+-        // eslint-disable-next-line sonarjs/no-try-promise
+-        try {
+-            const promise = realPlay.apply(this, arguments);
+-
+-            if (typeof promise?.then === 'function') {
+-                return promise;
+-            }
+-
+-            return Promise.resolve();
+-        } catch (err) {
+-            return Promise.reject(err);
+-        }
+-    };
+-}(HTMLMediaElement));
+diff --git a/src/lib/legacy/htmlMediaElement.ts b/src/lib/legacy/htmlMediaElement.ts
+new file mode 100644
+index 0000000..3ae2857
+--- /dev/null
++++ b/src/lib/legacy/htmlMediaElement.ts
+@@ -0,0 +1,29 @@
++/**
++ * Polyfill for HTMLMediaElement
++ * - HTMLMediaElement.play
++ *   Return a `Promise`.
++ */
++
++(function (HTMLMediaElement) {
++    'use strict';
++
++    const HTMLMediaElementPrototype = HTMLMediaElement.prototype;
++    // Old implementations of `play` don't return a `Promise`
++    const realPlay: (this: HTMLMediaElement) => Promise<void> | undefined = HTMLMediaElementPrototype.play;
++
++    HTMLMediaElementPrototype.play = function (this: HTMLMediaElement) {
++        try {
++            // Forward the original arguments to the native implementation
++            // eslint-disable-next-line prefer-rest-params
++            const promise = realPlay.apply(this, arguments as unknown as Parameters<typeof realPlay>);
++
++            if (typeof promise?.then === 'function') {
++                return promise;
++            }
++
++            return Promise.resolve();
++        } catch (err) {
++            return Promise.reject(err);
++        }
++    };
++}(HTMLMediaElement));
+diff --git a/src/lib/legacy/keyboardEvent.js b/src/lib/legacy/keyboardEvent.ts
+similarity index 70%
+rename from src/lib/legacy/keyboardEvent.js
+rename to src/lib/legacy/keyboardEvent.ts
+index 2132b06..c88e51f 100644
+--- a/src/lib/legacy/keyboardEvent.js
++++ b/src/lib/legacy/keyboardEvent.ts
+@@ -5,6 +5,27 @@
+  * - 'key' property.
+  */
+ 
++/** Init options accepted by the `KeyboardEvent` constructor shim (includes legacy `char`/`keyLocation`) */
++interface LegacyKeyboardEventInit extends KeyboardEventInit {
++    char?: string;
++    keyLocation?: number;
++}
++
++/** Plain `Event` with the keyboard properties set by the constructor shim */
++interface LegacyKeyboardEvent extends Event {
++    view: Window | null;
++    keyCode: number;
++    charCode: number;
++    char: string;
++    which: number;
++    location: number;
++    ctrlKey: boolean;
++    altKey: boolean;
++    shiftKey: boolean;
++    metaKey: boolean;
++    repeat: boolean;
++}
++
+ (function (window) {
+     'use strict';
+ 
+@@ -16,17 +37,22 @@
+         // are read-only.
+         const KeyboardEventOriginal = window.Event;
+ 
+-        const KeyboardEvent = function (eventName, options) {
++        // NOTE: Must not be named `KeyboardEvent`: `transpileOnly` emits it as a function-scoped `var`
++        // that would shadow the global `KeyboardEvent` used below.
++        const KeyboardEventShim = function (eventName: string, options?: LegacyKeyboardEventInit) {
+             options = options || {};
+ 
+-            const event = new Event(eventName, { bubbles: !!options.bubbles, cancelable: !!options.cancelable });
++            const event = new Event(eventName, { bubbles: !!options.bubbles, cancelable: !!options.cancelable }) as LegacyKeyboardEvent;
+ 
+             event.view = options.view || document.defaultView;
+ 
+             // Don't populate 'key' and 'code' with dummy values
++            // eslint-disable-next-line @typescript-eslint/no-deprecated
+             event.keyCode = options.keyCode || 0;
++            // eslint-disable-next-line @typescript-eslint/no-deprecated
+             event.charCode = options.charCode || 0;
+             event.char = options.char || '';
++            // eslint-disable-next-line @typescript-eslint/no-deprecated
+             event.which = options.which || 0;
+ 
+             event.location = options.location || options.keyLocation || 0;
+@@ -41,15 +67,16 @@
+             return event;
+         };
+ 
+-        KeyboardEvent.prototype = KeyboardEventOriginal.prototype;
+-        window.KeyboardEvent = KeyboardEvent;
++        KeyboardEventShim.prototype = KeyboardEventOriginal.prototype;
++        // The shim returns a plain `Event`, so it isn't a full `KeyboardEvent` constructor type
++        window.KeyboardEvent = KeyboardEventShim as unknown as typeof window.KeyboardEvent;
+     }
+ 
+     if (!('code' in KeyboardEvent.prototype)) {
+         /**
+          * Key code mapping.
+          */
+-        const KeyCodes = {
++        const KeyCodes: Record<number, string> = {
+             13: 'Enter',
+             19: 'Pause',
+             27: 'Escape',
+@@ -85,7 +112,8 @@
+         }
+ 
+         Object.defineProperty(KeyboardEvent.prototype, 'code', {
+-            get: function () {
++            get: function (this: KeyboardEvent) {
++                // eslint-disable-next-line @typescript-eslint/no-deprecated
+                 return KeyCodes[this.keyCode] || '';
+             },
+             enumerable: true,
+@@ -97,7 +125,7 @@
+         /**
+          * Key mapping.
+          */
+-        const Keys = {
++        const Keys: Record<number, string | string[]> = {
+             13: 'Enter',
+             19: 'Pause',
+             27: 'Escape',
+@@ -145,7 +173,8 @@
+         }
+ 
+         Object.defineProperty(KeyboardEvent.prototype, 'key', {
+-            get: function () {
++            get: function (this: KeyboardEvent) {
++                // eslint-disable-next-line @typescript-eslint/no-deprecated
+                 const key = Keys[this.keyCode] || '';
+                 return Array.isArray(key) ? key[+this.shiftKey] : key;
+             },
+@@ -154,3 +183,5 @@
+         });
+     }
+ }(window));
++
++export {};
+diff --git a/src/lib/legacy/mediaQueryList.js b/src/lib/legacy/mediaQueryList.js
+deleted file mode 100644
+index 54000a1..0000000
+--- a/src/lib/legacy/mediaQueryList.js
++++ /dev/null
+@@ -1,23 +0,0 @@
+-/**
+- * Polyfill for `MediaQueryList` event listeners.
+- * Affected platforms:
+- *   - iOS 12, 13
+- * Refs: https://caniuse.com/mdn-api_mediaquerylist_change_event
+- */
+-(function (window) {
+-    const mediaQueryAll = window.matchMedia('all');
+-    if (typeof mediaQueryAll.addEventListener == 'function') return;
+-
+-    const defaultMatchMedia = window.matchMedia;
+-
+-    window.matchMedia = function (query) {
+-        const mediaQuery = defaultMatchMedia(query);
+-
+-        // eslint-disable-next-line @typescript-eslint/no-deprecated
+-        mediaQuery.addEventListener = (_, listener) => mediaQuery.addListener(listener);
+-        // eslint-disable-next-line @typescript-eslint/no-deprecated
+-        mediaQuery.removeEventListener = (_, listener) => mediaQuery.removeListener(listener);
+-
+-        return mediaQuery;
+-    };
+-})(window);
+diff --git a/src/lib/legacy/mediaQueryList.ts b/src/lib/legacy/mediaQueryList.ts
+new file mode 100644
+index 0000000..dc9a591
+--- /dev/null
++++ b/src/lib/legacy/mediaQueryList.ts
+@@ -0,0 +1,34 @@
++/**
++ * Polyfill for `MediaQueryList` event listeners.
++ * Affected platforms:
++ *   - iOS 12, 13
++ * Refs: https://caniuse.com/mdn-api_mediaquerylist_change_event
++ */
++
++type MediaQueryListListener = Parameters<MediaQueryList['addListener']>[0];
++
++/** The `EventTarget` methods patched onto `MediaQueryList` (which doesn't inherit from `EventTarget` on affected platforms) */
++interface MediaQueryListEventMethods {
++    addEventListener(type: string, listener: MediaQueryListListener): void;
++    removeEventListener(type: string, listener: MediaQueryListListener): void;
++}
++
++(function (window) {
++    const mediaQueryAll = window.matchMedia('all');
++    if (typeof mediaQueryAll.addEventListener == 'function') return;
++
++    const defaultMatchMedia = window.matchMedia;
++
++    window.matchMedia = function (query) {
++        const mediaQuery = defaultMatchMedia(query);
++
++        // eslint-disable-next-line @typescript-eslint/no-deprecated
++        (mediaQuery as MediaQueryListEventMethods).addEventListener = (_, listener) => mediaQuery.addListener(listener);
++        // eslint-disable-next-line @typescript-eslint/no-deprecated
++        (mediaQuery as MediaQueryListEventMethods).removeEventListener = (_, listener) => mediaQuery.removeListener(listener);
++
++        return mediaQuery;
++    };
++})(window);
++
++export {};
+diff --git a/src/lib/legacy/patchHeaders.js b/src/lib/legacy/patchHeaders.ts
+similarity index 71%
+rename from src/lib/legacy/patchHeaders.js
+rename to src/lib/legacy/patchHeaders.ts
+index e8d7c80..8bffa19 100644
+--- a/src/lib/legacy/patchHeaders.js
++++ b/src/lib/legacy/patchHeaders.ts
+@@ -18,9 +18,10 @@
+ 
+             const _Headers = window.Headers;
+ 
+-            window.Headers = function (init) {
++            // A plain function returning an object works with `new`, but isn't a full `Headers` constructor type
++            window.Headers = function (init?: HeadersInit) {
+                 return init ? new _Headers(init) : new _Headers();
+-            };
++            } as unknown as typeof Headers;
+         }
+     }
+ }(window));
+diff --git a/src/lib/legacy/vendorStyles.js b/src/lib/legacy/vendorStyles.ts
+similarity index 66%
+rename from src/lib/legacy/vendorStyles.js
+rename to src/lib/legacy/vendorStyles.ts
+index 74a90ba..6d2c74a 100644
+--- a/src/lib/legacy/vendorStyles.js
++++ b/src/lib/legacy/vendorStyles.ts
+@@ -1,22 +1,24 @@
+ // Polyfill for vendor prefixed style properties
+ 
++type VendorStyleProperty = 'webkitTransform' | 'webkitTransition';
++
+ (function () {
+-    const vendorProperties = {
++    const vendorProperties: Partial<Record<string, VendorStyleProperty[]>> = {
+         'transform': ['webkitTransform'],
+         'transition': ['webkitTransition']
+     };
+ 
+     const elem = document.createElement('div');
+ 
+-    function polyfillProperty(name) {
++    function polyfillProperty(name: string) {
+         if (!(name in elem.style)) {
+             (vendorProperties[name] || []).every((vendorName) => {
+                 if (vendorName in elem.style) {
+                     console.debug(`polyfill '${name}' with '${vendorName}'`);
+ 
+                     Object.defineProperty(CSSStyleDeclaration.prototype, name, {
+-                        get: function () { return this[vendorName]; },
+-                        set: function (val) { this[vendorName] = val; }
++                        get: function (this: CSSStyleDeclaration) { return this[vendorName]; },
++                        set: function (this: CSSStyleDeclaration, val: string) { this[vendorName] = val; }
+                     });
+ 
+                     return false;
+@@ -32,3 +34,5 @@
+         polyfillProperty('transition');
+     }
+ })();
++
++export {};

@@ -1,0 +1,66 @@
+diff --git a/app/services/work_packages/import/csv/import_service.rb b/app/services/work_packages/import/csv/import_service.rb
+index 2de2604af..81ca5233b 100644
+--- a/app/services/work_packages/import/csv/import_service.rb
++++ b/app/services/work_packages/import/csv/import_service.rb
+@@ -48,7 +48,7 @@ module WorkPackages
+ 
+         COUNTED = %i[type status priority category].freeze
+ 
+-        CONTRACT_ATTRIBUTES = { target_versions: :version }.freeze
++        CONTRACT_ATTRIBUTES = { target_versions: :version, categories: :category }.freeze
+ 
+         # What a run accumulates while it walks the rows, before it is turned into a Report.
+         Progress = Struct.new(
+diff --git a/app/services/work_packages/import/csv/row_mapper.rb b/app/services/work_packages/import/csv/row_mapper.rb
+index 110d8dabd..378059b09 100644
+--- a/app/services/work_packages/import/csv/row_mapper.rb
++++ b/app/services/work_packages/import/csv/row_mapper.rb
+@@ -122,7 +122,7 @@ module WorkPackages
+         def mapped(resolved, problems)
+           direct, attributes = resolved.partition { |attribute, _| DIRECT.include?(attribute) }
+ 
+-          Mapped.new(attributes: with_target_version(attributes.to_h),
++          Mapped.new(attributes: with_category(with_target_version(attributes.to_h)),
+                      columns: with_author_id(direct.to_h),
+                      problems:)
+         end
+@@ -142,6 +142,13 @@ module WorkPackages
+           attributes.merge(target_version_ids: [version.id])
+         end
+ 
++        def with_category(attributes)
++          category = attributes.delete(:category)
++          return attributes if category.nil?
++
++          attributes.merge(category_ids: [category.id])
++        end
++
+         def problem(row, attribute, raw, message)
+           Problem.new(row: row.number, attribute: attribute.to_s, value: raw, message:)
+         end
+diff --git a/spec/services/work_packages/import/csv/import_service_spec.rb b/spec/services/work_packages/import/csv/import_service_spec.rb
+index 04937a657..bb868891d 100644
+--- a/spec/services/work_packages/import/csv/import_service_spec.rb
++++ b/spec/services/work_packages/import/csv/import_service_spec.rb
+@@ -78,7 +78,7 @@ RSpec.describe WorkPackages::Import::CSV::ImportService do
+       import(rows)
+ 
+       expect(WorkPackage.find_by(subject: "Write the docs"))
+-        .to have_attributes(type:, category:, project:, author: user)
++        .to have_attributes(type:, categories: [category], project:, author: user)
+     end
+ 
+     it "assigns the accountable and the version the row names" do
+diff --git a/spec/services/work_packages/import/csv/row_mapper_spec.rb b/spec/services/work_packages/import/csv/row_mapper_spec.rb
+index d029bfd99..7e08421b3 100644
+--- a/spec/services/work_packages/import/csv/row_mapper_spec.rb
++++ b/spec/services/work_packages/import/csv/row_mapper_spec.rb
+@@ -95,7 +95,7 @@ RSpec.describe WorkPackages::Import::CSV::RowMapper do
+       result = map(type: " task ", status: "NEW", priority: "normal", category: "backend")
+ 
+       expect(result).to be_success
+-      expect(result.result.attributes).to eq(type:, status:, priority:, category:)
++      expect(result.result.attributes).to eq(type:, status:, priority:, category_ids: [category.id])
+     end
+ 
+     it "resolves the assignee by email, ignoring case" do

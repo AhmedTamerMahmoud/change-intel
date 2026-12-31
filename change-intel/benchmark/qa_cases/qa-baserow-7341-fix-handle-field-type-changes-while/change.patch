@@ -1,0 +1,368 @@
+diff --git a/backend/src/baserow/core/db.py b/backend/src/baserow/core/db.py
+index 31b686ed..91d74841 100644
+--- a/backend/src/baserow/core/db.py
++++ b/backend/src/baserow/core/db.py
+@@ -17,6 +17,7 @@ from typing import (
+     Optional,
+     Set,
+     Tuple,
++    Type,
+     TypeVar,
+ )
+ 
+@@ -37,6 +38,7 @@ from django.db.transaction import Atomic, get_connection
+ 
+ from loguru import logger
+ 
++from baserow.cachalot_patch import cachalot_disabled
+ from baserow.core.exceptions import DeadlockException
+ from baserow.core.psycopg import is_deadlock_error, sql
+ from baserow.core.task_limits import task_checkpoint, task_timeout
+@@ -192,6 +194,54 @@ class LockedAtomicTransaction(Atomic):
+ T = TypeVar("T", bound=Model)
+ 
+ 
++# How often `specific_iterator` reads the objects again when their type changes.
++SPECIFIC_ITERATOR_MAX_RETRIES = 3
++
++
++def _fetch_specific_objects(
++    items: Iterable[T],
++    base_model: Type[T],
++    per_content_type_queryset_hook: Callable[[T, QuerySet[T]], QuerySet[T]]
++    | None = None,
++) -> Tuple[Dict[int, T], Set[Tuple[int, int]]]:
++    """
++    Fetches the specific objects of the base objects, with one query per content type.
++
++    :param items: The base objects to fetch the specific objects of.
++    :param base_model: The model used for content types without a model class.
++    :param per_content_type_queryset_hook: If provided, it will be called for every
++        specific queryset to allow extending it.
++    :return: The specific objects by id, and the id and content type id of the base
++        objects without a specific object.
++    """
++
++    types_and_pks = defaultdict(list)
++    for item in items:
++        content_type = ContentType.objects.get_for_id(item.content_type_id)
++        types_and_pks[content_type].append(item.id)
++
++    specific_objects = {}
++    for content_type, pks in types_and_pks.items():
++        model = content_type.model_class() or base_model
++        # We deliberately want to use the `_base_manager` here so it's works exactly
++        # the same as the `.specific` property and so that trashed objects will still
++        # be fetched.
++        objects = model._base_manager.filter(pk__in=pks)
++
++        if per_content_type_queryset_hook is not None:
++            objects = per_content_type_queryset_hook(model, objects)
++
++        for obj in objects:
++            specific_objects[obj.id] = obj
++
++    missing = {
++        (item.id, item.content_type_id)
++        for item in items
++        if item.id not in specific_objects
++    }
++    return specific_objects, missing
++
++
+ def specific_iterator(
+     queryset_or_list: QuerySet[T] | Iterable[T],
+     per_content_type_queryset_hook: Callable[[T, QuerySet[T]], QuerySet[T]]
+@@ -264,26 +314,29 @@ def specific_iterator(
+         select_related_keys = [] if select_related is None else select_related
+         resolved_queryset = queryset_or_list
+ 
+-    types_and_pks = defaultdict(list)
+-    for item in resolved_queryset:
+-        content_type = ContentType.objects.get_for_id(item.content_type_id)
+-        types_and_pks[content_type].append(item.id)
+-
+-    # Fetch the specific objects by executing a single query for each unique content
+-    # type and construct a mapping containing them by id.
+-    specific_objects = {}
+-    for content_type, pks in types_and_pks.items():
+-        model = content_type.model_class() or base_model
+-        # We deliberately want to use the `_base_manager` here so it's works exactly
+-        # the same as the `.specific` property and so that trashed objects will still
+-        # be fetched.
+-        objects = model._base_manager.filter(pk__in=pks)
+-
+-        if per_content_type_queryset_hook is not None:
+-            objects = per_content_type_queryset_hook(model, objects)
++    specific_objects, missing = _fetch_specific_objects(
++        resolved_queryset, base_model, per_content_type_queryset_hook
++    )
+ 
+-        for obj in objects:
+-            specific_objects[obj.id] = obj
++    # The base and specific objects are read by separate queries, so another
++    # transaction can change the type of an object or delete it in between. Read them
++    # again until nothing is missing, an object is still missing with the same type, or
++    # the retries are used up. Without a queryset, there is nothing to read again.
++    retries = 0
++    while (
++        missing
++        and retries < SPECIFIC_ITERATOR_MAX_RETRIES
++        and isinstance(queryset_or_list, QuerySet)
++    ):
++        retries += 1
++        previously_missing = missing
++        with cachalot_disabled():
++            resolved_queryset = list(queryset_or_list.all())
++            specific_objects, missing = _fetch_specific_objects(
++                resolved_queryset, base_model, per_content_type_queryset_hook
++            )
++        if missing & previously_missing:
++            break
+ 
+     # Create an array with specific objects in the right order.
+     ordered_specific_objects = []
+@@ -367,27 +420,14 @@ def specific_queryset(
+     """
+ 
+     clone = queryset._clone()
++    base_iterable_class = clone._iterable_class
+ 
+-    class SpecificIterable(clone._iterable_class):
++    class SpecificIterable(base_iterable_class):
+         def __iter__(self):
+-            queryset = self.queryset
+-
+-            select_related = queryset.query.select_related
+-
+-            if isinstance(select_related, bool):
+-                select_related_keys = []
+-            else:
+-                select_related_keys = select_related.keys()
+-
+-            model = queryset.model
+-            rows = list(super().__iter__())
+-            for specific_row in specific_iterator(
+-                queryset_or_list=rows,
+-                per_content_type_queryset_hook=per_content_type_queryset_hook,
+-                base_model=model,
+-                select_related=select_related_keys,
+-            ):
+-                yield specific_row
++            # Django runs the prefetches on the specific objects afterwards.
++            base_queryset = self.queryset.prefetch_related(None)
++            base_queryset._iterable_class = base_iterable_class
++            yield from specific_iterator(base_queryset, per_content_type_queryset_hook)
+ 
+     clone._iterable_class = SpecificIterable
+ 
+diff --git a/backend/tests/baserow/contrib/database/search/test_search_tasks.py b/backend/tests/baserow/contrib/database/search/test_search_tasks.py
+index ebd6b523..abeb9c45 100644
+--- a/backend/tests/baserow/contrib/database/search/test_search_tasks.py
++++ b/backend/tests/baserow/contrib/database/search/test_search_tasks.py
+@@ -9,6 +9,8 @@ from celery.exceptions import Retry
+ from freezegun import freeze_time
+ from kombu.exceptions import OperationalError as BrokerError
+ 
++from baserow.contrib.database.fields.handler import FieldHandler
++from baserow.contrib.database.fields.registries import field_type_registry
+ from baserow.contrib.database.rows.handler import RowHandler
+ from baserow.contrib.database.search.handler import SearchHandler
+ from baserow.contrib.database.search.models import PendingSearchValueUpdate
+@@ -24,6 +26,7 @@ from baserow.contrib.database.search.tasks import (
+     schedule_update_search_data,
+     update_search_data,
+ )
++from baserow.contrib.database.table.cache import invalidate_table_in_model_cache
+ from baserow.contrib.database.table.handler import TableHandler
+ 
+ pytestmark = pytest.mark.enable_signals(
+@@ -282,3 +285,49 @@ def test_update_task_finishes_while_the_same_cells_are_queued_again(
+         for value in ("golf", "hotel", "tango")
+     ] == [[row.id] for row in rows]
+     assert not PendingSearchValueUpdate.objects.exists()
++
++
++@pytest.mark.django_db(transaction=True)
++@pytest.mark.parametrize("linked", [False, True])
++def test_update_task_finishes_while_a_field_type_is_changed(
++    data_fixture, settings, linked
++):
++    settings.PG_FULLTEXT_SEARCH_ENABLED = True
++    user = data_fixture.create_user()
++    table = data_fixture.create_database_table(user=user)
++    field = data_fixture.create_text_field(table=table, primary=True)
++    updated_field = field
++    if linked:
++        # The primary field of a linked table is read along with the link row field.
++        table = data_fixture.create_database_table(user=user, database=table.database)
++        updated_field = data_fixture.create_link_row_field(
++            table=table, link_row_table=field.table, primary=False
++        )
++    update_search_data(table.id)
++    updater_type = search_data_updater_registry.get(FullTextSearchDataUpdaterType.type)
++    updater_type.queue(table, [updated_field.id], None)
++    invalidate_table_in_model_cache(table.id)
++    text_field_type = field_type_registry.get("text")
++    enhance_field_queryset = text_field_type.enhance_field_queryset
++    changed = []
++
++    def change_type():
++        FieldHandler().update_field(user, field, new_type_name="long_text")
++
++    # Called after the base fields are selected, but before the text fields are.
++    def change_type_after_base_query(queryset, model):
++        if not changed:
++            changed.append(True)
++            with ThreadPoolExecutor(max_workers=1) as pool:
++                pool.submit(_in_thread, change_type).result()
++        return enhance_field_queryset(queryset, model)
++
++    with patch.object(
++        text_field_type, "enhance_field_queryset", change_type_after_base_query
++    ):
++        update_search_data(table.id)
++
++    assert changed
++    assert not PendingSearchValueUpdate.objects.filter(
++        field_id=updated_field.id
++    ).exists()
+diff --git a/backend/tests/baserow/core/test_core_db.py b/backend/tests/baserow/core/test_core_db.py
+index 778e2225..5aa234b0 100644
+--- a/backend/tests/baserow/core/test_core_db.py
++++ b/backend/tests/baserow/core/test_core_db.py
+@@ -834,6 +834,119 @@ def test_specific_iterator_skip_missing_specific_objects(data_fixture):
+     )
+ 
+ 
++@pytest.mark.django_db
++@pytest.mark.parametrize("skip_missing_specific_objects", [False, True])
++def test_specific_iterator_when_type_changes_between_queries(
++    data_fixture, skip_missing_specific_objects
++):
++    user = data_fixture.create_user()
++    table = data_fixture.create_database_table(user=user)
++    field_1 = data_fixture.create_text_field(table=table, order=1)
++    field_2 = data_fixture.create_text_field(table=table, order=2)
++    hook_models = []
++
++    def change_type_after_base_query(model, queryset):
++        if not hook_models:
++            FieldHandler().update_field(user, field_1, new_type_name="long_text")
++        hook_models.append(model)
++        return queryset
++
++    with patch("baserow.core.db.logger") as mock_logger:
++        specific_objects = specific_iterator(
++            Field.objects.filter(table=table).select_related("content_type"),
++            per_content_type_queryset_hook=change_type_after_base_query,
++            skip_missing_specific_objects=skip_missing_specific_objects,
++        )
++
++    assert [(type(field), field.id) for field in specific_objects] == [
++        (LongTextField, field_1.id),
++        (TextField, field_2.id),
++    ]
++    # The related objects must not come from the outdated base object.
++    assert specific_objects[0].content_type == ContentType.objects.get_for_model(
++        LongTextField
++    )
++    mock_logger.error.assert_not_called()
++
++
++@pytest.mark.django_db
++def test_specific_iterator_stops_when_the_type_changes_on_every_read(data_fixture):
++    user = data_fixture.create_user()
++    field = data_fixture.create_text_field(user=user)
++    hook_models = []
++
++    def change_type_after_base_query(model, queryset):
++        hook_models.append(model)
++        assert len(hook_models) < 10, "specific_iterator keeps retrying"
++        FieldHandler().update_field(
++            user,
++            Field.objects.get(id=field.id).specific,
++            new_type_name="long_text" if model == TextField else "text",
++        )
++        return queryset
++
++    with pytest.raises(Field.DoesNotExist):
++        specific_iterator(
++            Field.objects.filter(id=field.id),
++            per_content_type_queryset_hook=change_type_after_base_query,
++        )
++
++    assert hook_models == [TextField, LongTextField, TextField, LongTextField]
++
++
++@pytest.mark.django_db
++def test_specific_queryset_when_type_changes_between_queries(data_fixture):
++    user = data_fixture.create_user()
++    table = data_fixture.create_database_table(user=user)
++    field = data_fixture.create_text_field(table=table)
++    hook_models = []
++
++    def change_type_after_base_query(model, queryset):
++        if not hook_models:
++            FieldHandler().update_field(user, field, new_type_name="long_text")
++        hook_models.append(model)
++        return queryset
++
++    queryset = specific_queryset(
++        Field.objects.all(),
++        per_content_type_queryset_hook=change_type_after_base_query,
++    ).filter(id=field.id)
++
++    assert [type(specific_field) for specific_field in queryset] == [LongTextField]
++
++
++@pytest.mark.django_db
++def test_specific_queryset_runs_prefetches_once(
++    data_fixture, django_assert_num_queries
++):
++    field = data_fixture.create_text_field()
++    queryset = specific_queryset(
++        Field.objects.filter(id=field.id).prefetch_related("select_options")
++    )
++
++    # The base field, the text field and its select options.
++    with django_assert_num_queries(3):
++        assert list(queryset[0].select_options.all()) == []
++
++
++@pytest.mark.django_db
++def test_specific_iterator_when_object_is_deleted_between_queries(data_fixture):
++    table = data_fixture.create_database_table()
++    field_1 = data_fixture.create_text_field(table=table)
++    field_2 = data_fixture.create_text_field(table=table)
++
++    def delete_after_base_query(model, queryset):
++        TextField.objects.filter(id=field_1.id).delete()
++        return queryset
++
++    specific_objects = specific_iterator(
++        Field.objects.filter(table=table),
++        per_content_type_queryset_hook=delete_after_base_query,
++    )
++
++    assert [field.id for field in specific_objects] == [field_2.id]
++
++
+ @pytest.mark.django_db
+ def test_get_approximate_row_count_falls_back_to_exact_for_small_tables():
+     queryset = Workspace.objects.all()
+diff --git a/changelog/entries/unreleased/bug/search_updates_no_longer_fail_when_a_fields_type_is_changed_.json b/changelog/entries/unreleased/bug/search_updates_no_longer_fail_when_a_fields_type_is_changed_.json
+new file mode 100644
+index 00000000..5cb1a316
+--- /dev/null
++++ b/changelog/entries/unreleased/bug/search_updates_no_longer_fail_when_a_fields_type_is_changed_.json
+@@ -0,0 +1,9 @@
++{
++    "type": "bug",
++    "message": "Search updates no longer fail when a field's type is changed at the same time",
++    "issue_origin": "github",
++    "issue_number": null,
++    "domain": "database",
++    "bullet_points": [],
++    "created_at": "2026-12-28"
++}
