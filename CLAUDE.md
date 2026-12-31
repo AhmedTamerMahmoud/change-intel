@@ -1050,6 +1050,10 @@ checks both drafts against the code and writes the final answer, which replaces 
 `consider`. 3 passes, means: macro F1 0.702, file hit@3 85.7%, any level on `none` 35.4%, about $0.0055 per change: better than
 #167, still slightly below step 21.2 (0.715 / 88.1% / 34.4%); 25.5's bar is not met.
 
+**Plan step 26 agreed, 26.9 first part (31 Dec, $0):** step 26 improves every feature, weakest first, for at most $8. The client PR
+comment is rewritten for people: risk and what to do now first, plain words (`ci/plain_words.py`), details folded, failures always
+shown; decisions and the gate are unchanged. In pipelines from the next release.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
