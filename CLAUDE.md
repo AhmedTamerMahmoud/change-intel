@@ -2,7 +2,7 @@
 
 Read this first. It is the shared context for everyone on the team and for their Claude sessions:
 what we are building, the rules we work under, how to run everything, and where we stand.
-Last updated: 28 Dec 2026.
+Last updated: 31 Dec 2026.
 
 > **Binding: the accuracy plan.** All work that changes the engine's accuracy follows
 > [docs/accuracy-plan.md](docs/accuracy-plan.md), step by step and in order (agreed 19 Nov 2026).
@@ -194,7 +194,7 @@ Labelling guide: `change-intel/benchmark/README.md`.
 Repeat model runs 3 times (exploratory runs may use 1 pass, marked `1 pass, exploratory`, never for a decision). Add new cases with `benchmark/new_case.py` and check them with
 `benchmark/validate.py`.
 
-## 6. Status (history, newest at the end; last entry 28 Dec 2026)
+## 6. Status (history, newest at the end; last entry 31 Dec 2026)
 
 **Built and merged:** engine, rules, test catalogue, CI templates, demo, benchmark, Linux + Windows CI.
 **New (18 Nov, branch `phase5-minutes-saved`):** minutes-saved metric in the benchmark report (estimates, see
@@ -1038,6 +1038,13 @@ old "test-selection recall" is now **"policy test recall"** (it follows from the
 Saved runs rescored: dev pair opens a hole **95.2%** of 273 runs (95% 92.0-97.2), fixes a hole 92.9% of 255; `holdout5` 21 of
 21 and 82 of 84; review on dev cases labelled `high` or more 77.4% of runs, and **5 of 84 cases get review in some runs
 only** (23.3). Not started: 23.2, 23.3, 23.5. Details: the plan's progress log.
+
+**Plan step 25.1-25.3, manual QA like a senior tester (31 Dec, management's request, about $2):** the QA question now reads the
+function around the change, where it is used and the PR's own words; the PR comment says what changed, who will notice, how to
+test it step by step and what broken looks like; claims without a real line and plans with made-up names are dropped. `qa_dev`,
+default pair, 3 passes: macro F1 0.691-0.693 (0.706-0.719 before), file hit@3 78.6-82.1% (85.7-89.3%), any level on `none`
+31-34%: **better text, slightly lower scores**, to be won back in 25.5. Security measures unchanged. Not in a release yet. Next:
+the team reads 10 comments (25.3), then 25.4 (new practice cases and a sealed set, a separate session).
 
 ## 7. Milestones
 

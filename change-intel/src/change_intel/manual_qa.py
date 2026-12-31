@@ -318,7 +318,7 @@ def triage(assessment: dict, change: Change, policy: Policy | None = None) -> di
             lines = sorted({e["line"] for e in mine if e.get("line")})
             first = lines[0] if lines else None
             fn = _function_of(fp, first) if fp and first else ""
-            name = journey or (f"Flows that use {fn}" if fn else f"Flows that use {PurePosixPath(path).name}")
+            name = journey or (f"The feature behind {fn}" if fn else f"The part of the app behind {PurePosixPath(path).name}")
             scen = [{"scenario": s["scenario"].replace("{journey}", name).replace("{where}", fn or path),
                      "expected": s["expected"].replace("{journey}", name).replace("{where}", fn or path)}
                     for s in pol.templates.get(rule.template, [])][:MAX_SCENARIOS]

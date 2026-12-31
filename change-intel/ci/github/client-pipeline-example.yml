@@ -110,9 +110,13 @@ jobs:
             printf '[%s]\nurl = "%s"\n' "$section" "$CHANGE_INTEL_MODEL_URL" > "$RUNNER_TEMP/model.toml"
             config=(--config "$RUNNER_TEMP/model.toml")
           fi
+          # the title and description, for the manual QA question only (untrusted text: read from the event file, never
+          # put into a command). An image without this question ignores it.
+          jq -r '[.pull_request.title // "", .pull_request.body // ""] | join("\n\n")' "${GITHUB_EVENT_PATH:-/dev/null}" > "$RUNNER_TEMP/qa-pr.txt" || true
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e OPENROUTER_API_KEY \
             --add-host=host.docker.internal:host-gateway \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" \
+            -e CHANGE_INTEL_QA_PR_TEXT="$RUNNER_TEMP/qa-pr.txt" \
             "$CHANGE_INTEL_IMAGE" assess --repo . --base "$BASE" --head HEAD --model "$model" "${config[@]}" \
             --out "$RUNNER_TEMP/ci/assessment.json" --summary "$RUNNER_TEMP/ci/summary.md"
       # Accuracy-plan steps 22.4 / 22.5: could this change make each job report something new? Decide chooses by the answer

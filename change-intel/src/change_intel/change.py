@@ -147,6 +147,7 @@ class Change:
     repo: Path | None = None
     head: str | None = None          # git ref to read files from; None = read the checkout on disk
     description: str = ""            # PR title/body (untrusted)
+    qa_description: str = ""         # the same for the manual QA question only (plan step 25.1): never in the security question
     # NEW-side files (the benchmark's fetched files): the model's code context (plan step 10) and, where there is no
     # repository, the AST rules (plan step 16.1, `ast_source`). Text rules never read them.
     context_dir: Path | None = None

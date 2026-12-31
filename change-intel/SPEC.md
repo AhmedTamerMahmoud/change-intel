@@ -129,6 +129,16 @@ or more and it would otherwise have no category; signal categories are always ke
   `policy/manual_qa.toml` (`src/change_intel/manual_qa.py`): does the change need a human QA tester, where, and what to
   check. It reads only the change and the facts flags, never the security risk, categories or model verdict, and it
   changes no risk, test, review or gate. The client PR comment shows a "Manual QA" section (at most three journeys).
+  With a model (plan steps 20 and 25) two optional parts are added, both only with what the change or the project backs:
+  - a hotspot of the model (`source: "model"`) has `plan = {setup: [..], steps: [{do, expect, broken_if}], recheck: [..]}`. A plan
+    that names a path or code found neither in what the model was shown nor in the project is dropped whole.
+  - `story = {before, after, file, line, consequence, affected: [{who, workflow, effect, file, line}], why, questions: [..]}`, the
+    words of one model, never a mix; `sees_no_need` (a rule asks for a look, the model saw nothing), `not_agreed` (one model
+    wanted a test, the level stays `none`) with `look` = that model's first planned hotspot. All text here is model output:
+    escape it before showing it.
+  The QA question reads the function around each change and where its names are used (`qa_context.py`, at most
+  `agent.qa_context_chars`; private files never), and the pull request's title and description from the file named by
+  `CHANGE_INTEL_QA_PR_TEXT`, as untrusted text. The security question gets none of this.
 
 **Field `ast_rules` (9 Dec, optional, schema version stays 1):** whether the Semgrep (AST) rules in `rules/semgrep/` ran: `ran`, `off` (switched off in the config), `not installed`, `no repository checkout` (a `--diff` without `--repo`), `rules not found` or `failed`. When they did not run, only the path and content (text) rules set `deterministic_floor`; the client PR comment says so. Informational: it changes no risk, test or review.
 

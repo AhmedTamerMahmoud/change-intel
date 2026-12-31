@@ -100,6 +100,9 @@ change-intel-decide:
       else base=$(git merge-base "$target" HEAD); fi
       model=none
       if [ -n "${CHANGE_INTEL_MODEL_KEY:-}" ]; then model="openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"; fi
+      # the merge request's own words, for the manual QA question only (untrusted text)
+      printf '%s\n\n%s\n' "${CI_MERGE_REQUEST_TITLE:-}" "${CI_MERGE_REQUEST_DESCRIPTION:-}" > /tmp/ci/qa-pr.txt
+      export CHANGE_INTEL_QA_PR_TEXT=/tmp/ci/qa-pr.txt
       OPENROUTER_API_KEY="${CHANGE_INTEL_MODEL_KEY:-}" change-intel assess --repo . --base "$base" --head HEAD \
         --model "$model" --out "$out/assessment.json" --summary "$out/summary.md"
       # changed lines of the scanned tree (findings = "new"); without them the gate counts every finding

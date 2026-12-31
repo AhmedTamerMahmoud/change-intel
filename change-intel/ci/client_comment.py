@@ -37,7 +37,7 @@ from client_catalogue import ClientCatalogue, load  # noqa: E402
 from client_gate import check_handover, evaluate, file_untrusted, trusted_answers  # noqa: E402
 from client_results import load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
-from render_comment import MAX_CHARS, RISK_ICON, esc, esc_block  # noqa: E402
+from render_comment import _CONTROL, MAX_CHARS, RISK_ICON, esc, esc_block  # noqa: E402
 
 MARKER = "<!-- change-intel:client-pr-comment -->"
 CHECK_KINDS = {"merge.json": "merge", "dependencies.json": "deps"}
@@ -140,35 +140,129 @@ def render_pentest(mp) -> list[str]:
     return out
 
 
-QA_TITLE = {"required": "🧪 **Recommended**", "consider": "🔍 **Worth considering**"}
+QA_VERDICT = {"required": "🧪 **Yes, have someone test this by hand before it is merged.**",
+              "consider": "🔍 **Worth a quick test by hand.**",
+              "none": "✅ **No manual test needed.**"}
 QA_JOURNEYS = 3
 QA_SCENARIOS = 3
+QA_STEPS = 6
+_CODE_SPAN = re.compile(r"`([^`]{1,100})`")
+
+
+def say(text, limit: int) -> str:
+    """Escaped prose that keeps short pieces of code as code (nothing inside backticks is markup, and a piece
+    cannot hold a backtick)."""
+    t = re.sub(r"\s+", " ", _CONTROL.sub("", str(text or ""))).strip()
+    if len(t) > limit:
+        t = t[: limit - 1].rstrip() + "…"
+    out, at = [], 0
+    for m in _CODE_SPAN.finditer(t):
+        out += [esc(t[at:m.start()], limit) if t[at:m.start()].strip() else "", f"`{m[1].strip()}`" if m[1].strip() else ""]
+        # esc() trims: give back the spaces around the code
+        if at < m.start() and t[m.start() - 1] == " " and out[-2]:
+            out[-2] += " "
+        if out[-2] and at and t[at] == " ":
+            out[-2] = " " + out[-2]
+        at = m.end()
+    tail = t[at:]
+    return "".join(out) + ((" " if at and tail[:1] == " " and tail.strip() else "") + esc(tail, limit) if tail.strip() else "")
+
+
+def _qa_where(h: dict) -> str:
+    return esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "") + \
+        (f" ({code(h['function'])})" if h.get("function") else "")
+
+
+def _qa_steps(plan: dict) -> list[str]:
+    out = []
+    setup = [say(x, 200) for x in plan.get("setup") or [] if x]
+    if setup:
+        out += ["You need:"] + [f"- {x}" for x in setup] + [""]
+    for i, st in enumerate([x for x in plan.get("steps") or [] if isinstance(x, dict)][:QA_STEPS], 1):
+        out.append(f"{i}. {say(st.get('do'), 300)}")
+        out.append(f"   - You should see: {say(st.get('expect'), 300)}")
+        if st.get("broken_if"):
+            out.append(f"   - It is broken if: {say(st['broken_if'], 240)}")
+    recheck = [say(x, 200) for x in plan.get("recheck") or [] if x]
+    if recheck:
+        out += ["", "Worth a second look nearby:"] + [f"- {x}" for x in recheck]
+    return [*out, ""]
+
+
+def _qa_spot(h: dict) -> list[str]:
+    return [f"**{say(h.get('journey') or 'The changed code', 120)}**: {say(h.get('why'), 300)}", "",
+            f"<sub>Code: {_qa_where(h)}</sub>", "", *_qa_steps(h["plan"])]
 
 
 def render_manual_qa(mq) -> list[str]:
-    """The "Manual QA" section (plan step 19.4): advice only, from the assessment. At most three journeys with three
-    scenarios each; the full list stays in the assessment."""
-    if not isinstance(mq, dict) or mq.get("level") not in QA_TITLE:
+    """The "Manual QA" section (plan steps 19.4 and 25.3), written for the person who tests: the verdict, what changed,
+    who feels it, how to test it. Advice only. Without the model's story only the rules' findings are shown, and a `none`
+    without a reason shows nothing."""
+    if not isinstance(mq, dict) or mq.get("level") not in QA_VERDICT:
         return []
-    out = ["### Manual QA", "",
-           f"{QA_TITLE[mq['level']]}: user journeys this change may affect, for a human tester. Advice for the QA team; "
-           "it does not block the merge and does not say the change works.", ""]
+    level = mq["level"]
+    story = mq.get("story") if isinstance(mq.get("story"), dict) else {}
+    why = say(story.get("why"), 400)
+    if level == "none" and not story:
+        return []
+    if story.get("not_agreed"):
+        seen = say(story.get("why") or story.get("consequence"), 400)
+        out = ["### Manual QA", "", "✅ **Probably no manual test needed.**" +
+               (f" One of the AI reviews would still take a quick look: {seen}" if seen else ""), ""]
+        look = story.get("look")
+        if isinstance(look, dict) and isinstance(look.get("plan"), dict) and look["plan"].get("steps"):
+            out += ["<details><summary>If you have a few minutes, this is how it would test it</summary>", "",
+                    *_qa_spot(look), "</details>", ""]
+        return out
+    out = ["### Manual QA", "", f"{QA_VERDICT[level]} {why}".rstrip(), ""]
+    if level == "none":
+        return out
+    if story.get("after"):
+        before = say(story.get("before"), 500)
+        out += ["**What changed**", ""] + ([f"- Before: {before}"] if before else []) + \
+               [f"- Now: {say(story['after'], 500)}", ""]
+    rows = [x for x in story.get("affected") or [] if isinstance(x, dict) and x.get("effect")]
+    if rows:
+        out += ["**Who will notice**", ""]
+        for x in rows[:3]:
+            who = ", ".join(y for y in (say(x.get("who"), 80), say(x.get("workflow"), 160)) if y)
+            out.append(f"- {who + ': ' if who else ''}{say(x['effect'], 300)} "
+                       f"<sub>({esc(x.get('file', ''), 120)}:{esc(x.get('line'), 10)})</sub>")
+        out.append("")
+    elif story.get("consequence"):
+        out += [say(story["consequence"], 400), ""]
+    if story.get("sees_no_need"):
+        out += ["Reading the change, the AI saw nothing a user would notice. A fixed rule still asks for a look, for the reason "
+                "below.", ""]
     spots = [h for h in mq.get("hotspots") or [] if isinstance(h, dict)]
-    journeys: dict[str, list[dict]] = {}
-    for h in spots:
-        journeys.setdefault(str(h.get("journey") or "—"), []).append(h)
-    for name, hs in list(journeys.items())[:QA_JOURNEYS]:
-        where = ", ".join(esc(h.get("file", ""), 120) + (f":{esc(h.get('lines'), 20)}" if h.get("lines") else "")
-                          + (f" ({code(h['function'])})" if h.get("function") else "") for h in hs[:3])
-        out += [f"**{esc(name, 120)}**: {esc(hs[0].get('why', ''), 200)}", f"Where: {where}", ""]
-        scen = [s for h in hs for s in (h.get("what_to_test") or []) if isinstance(s, dict)][:QA_SCENARIOS]
-        if scen:
-            out += ["| Try | Expect |", "|---|---|"]
-            out += [f"| {esc(s.get('scenario', ''), 200)} | {esc(s.get('expected', ''), 200)} |" for s in scen]
-            out.append("")
-    if len(journeys) > QA_JOURNEYS:
-        out += [f"*{len(journeys) - QA_JOURNEYS} more in the assessment (`manual_qa`).*", ""]
-    return out
+    planned = [h for h in spots if isinstance(h.get("plan"), dict) and h["plan"].get("steps")]
+    other = [h for h in spots if h not in planned]
+    if spots:
+        out += ["**How to test it**" if planned or any(h.get("what_to_test") for h in spots) else "**Where to look**", ""]
+    for h in planned[:QA_JOURNEYS]:
+        out += _qa_spot(h)
+    if planned and other:           # exact steps are there: a rule's general advice would only bury them
+        out += ["<sub>Also changed, worth opening once: " + ", ".join(_qa_where(h) for h in other[:4]) + "</sub>", ""]
+    if not planned:
+        groups: dict[str, list[dict]] = {}
+        for h in other:             # the same general advice for several files is said once
+            groups.setdefault(str(h.get("journey") if h.get("source") == "model" else h.get("rule")), []).append(h)
+        for hs in list(groups.values())[:QA_JOURNEYS]:
+            out += [f"**{say(hs[0].get('journey') or 'The changed code', 120)}**: {say(hs[0].get('why'), 300)}", "",
+                    f"<sub>Code: {', '.join(_qa_where(h) for h in hs[:4])}</sub>", ""]
+            scen = [s for s in hs[0].get("what_to_test") or [] if isinstance(s, dict)][:QA_SCENARIOS]
+            for i, s in enumerate(scen, 1):
+                out += [f"{i}. {say(s.get('scenario'), 300)}", f"   - You should see: {say(s.get('expected'), 300)}"]
+            out += [""] if scen else []
+        more = len(groups) - QA_JOURNEYS
+    else:
+        more = len(planned) - QA_JOURNEYS
+    if more > 0:
+        out += [f"*{more} more in the assessment (`manual_qa`).*", ""]
+    asks = [say(q, 300) for q in story.get("questions") or [] if q]
+    if asks:
+        out += ["**Questions for the author**", ""] + [f"- {q}" for q in asks[:2]] + [""]
+    return [*out, "<sub>Advice for whoever tests this. It does not block the merge, and it does not say the change works.</sub>", ""]
 
 
 def render(cat: ClientCatalogue, assessment, a_problems: list[str], needs: dict, *, results_dir=None, changed=None,
