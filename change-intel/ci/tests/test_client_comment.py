@@ -318,6 +318,9 @@ def test_manual_qa_none_says_why_in_one_line_and_disagreement_is_said(tmp_path):
     a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": none})
     text = run(tmp_path, a, needs, checks)
     assert "**No manual test needed.** Only comments changed." in text and "How to test it" not in text
+    (tmp_path / "d").mkdir()
+    a, needs, checks = setup_run(tmp_path / "d", {**load_fixture("none.json"), "manual_qa": {**none, "story": {**STORY, "why": ""}}})
+    assert "**No manual test needed.** The AI reviews read the change" in run(tmp_path / "d", a, needs, checks)
     none["story"]["not_agreed"] = True
     (tmp_path / "b").mkdir()
     tmp_path = tmp_path / "b"

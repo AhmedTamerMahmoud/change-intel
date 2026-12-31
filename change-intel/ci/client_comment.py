@@ -214,6 +214,8 @@ def render_manual_qa(mq) -> list[str]:
             out += ["<details><summary>If you have a few minutes, this is how it would test it</summary>", "",
                     *_qa_spot(look), "</details>", ""]
         return out
+    if level == "none" and not why:
+        why = "The AI reviews read the change and did not ask for a test."
     out = ["### Manual QA", "", f"{QA_VERDICT[level]} {why}".rstrip(), ""]
     if level == "none":
         return out
