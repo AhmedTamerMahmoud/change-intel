@@ -120,16 +120,22 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
         ctx = qa_context.QaContext()
     size = cfg.small_inline_diff_chars if small and cfg is not None else 12000
 
-    def one(i):
+    think = bool(cfg is not None and getattr(cfg, "qa_thinking", False))
+
+    def one(i, drafts=None):
         PairProvider.member(i)
         try:
-            raw, usage, err = qa_model.ask(provider, change, signals, size, ctx)
+            raw, usage, err = qa_model.ask(provider, change, signals, size, ctx, think, drafts)
             cost = provider.cost(usage) if hasattr(provider, "cost") and usage else 0.0
             return raw, usage, cost, err
         finally:
             PairProvider.member(None)
     results = ensemble.run_parallel([lambda i=i: one(i) for i in (range(n) if n else [None])])
     u = meta.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+    drafts = [raw for raw, _, _, _ in results if raw is not None and not raw.get("cut")]
+    senior = bool(n > 1 and cfg is not None and cfg.qa_senior and len(drafts) == n)
+    if senior:                                  # one more look: the first model settles what the drafts say
+        results = [*results, one(0, drafts)]
     answers = []
     for raw, usage, cost, err in results:
         for k in ("input_tokens", "output_tokens"):
@@ -140,6 +146,12 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
             errors.append(f"manual QA model question: {err}")      # recorded; the rules' triage stands
         answers.append(qa_model.validate(raw, change, ctx, qa_model.author_words(change)) if raw is not None else None)
     meta["qa_model"] = answers
+    if senior:
+        final = answers[-1]
+        meta["qa_drafts"] = [a["level"] if a else None for a in answers[:-1]]
+        if final is not None:
+            return qa_model.merge(mq, [qa_model.borrow_plans(final, answers[:-1])], max_level)
+        answers = answers[:-1]                  # no final answer: what both drafts agree on, as before
     return qa_model.merge(mq, answers, max_level)
 
 

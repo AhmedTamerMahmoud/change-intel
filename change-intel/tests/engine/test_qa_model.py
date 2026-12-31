@@ -135,7 +135,9 @@ def test_pair_asks_each_member_and_needs_agreement():
     one = FakeProvider([{"text": json.dumps({"level": "none", "hotspots": []})}], name="a")
     two = FakeProvider([answer(level="required", rule="R5")], name="b")
     rules_a, _ = assess_change(change(), "none", settings(on=False))
-    a, meta = assess_change(change(), "a+b", settings(), provider=PairProvider([one, two]), security_model=False)
+    s = settings()
+    s.agent.qa_senior = False
+    a, meta = assess_change(change(), "a+b", s, provider=PairProvider([one, two]), security_model=False)
     assert len(one.requests) == 1 and len(two.requests) == 1 and len(meta["qa_model"]) == 2
     assert a["manual_qa"]["level"] == rules_a["manual_qa"]["level"]                 # they disagree: level not raised
 
