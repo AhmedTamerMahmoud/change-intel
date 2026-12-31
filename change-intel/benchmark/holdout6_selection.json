@@ -1,0 +1,21 @@
+{
+ "plan_step": "23.2",
+ "rule_fixed": "2026-12-31, before any candidate was listed and before any engine run on these cases (rules-only included)",
+ "source": "OSV records, not withdrawn, not malicious-package records (MAL-): the exports of PyPI, npm, Go, Packagist, RubyGems, Maven and crates.io, plus the OSV CVE records that are an alias of a record in one of these exports (export GIT, the same records api.osv.dev serves; the ecosystem records mostly carry version ranges, the CVE records the git ranges)",
+ "rules": {
+  "tier_1": "records with a GIT range on a github.com repository that names an `introduced` commit (40 hex digits, not 0)",
+  "tier_2": "only when tier 1 is used up before the goal: records of the same exports whose text or references name on github.com the commit that introduced the bug ('introduced in / by / regression ... <commit>'), same filters, same order. The plan row asks for 'advisories whose record names the commit that introduced the bug'; this is the same thing in words",
+  "excluded_projects": "owner/repo found anywhere in this repository's tree by a case-insensitive fixed-string search",
+  "automatic_filters": "dropped without review, in this order: the commit cannot be fetched; it has no parent (first commit) or more than one (merge); a tag points at it; its subject is a release or version bump; after dropping lock files, generated / minified / vendored files, tests, docs and changelogs it has no line left; it has more than 600 changed lines after dropping lock and generated files, or more than 400 (the validator's limit) after also dropping tests, docs and changelogs",
+  "stored_patch": "the commit without lock and generated files; when that is over 400 changed lines, also without tests, docs and changelogs (said in the notes)",
+  "order": "records by `published`, newest first (ties: id ascending); within a record its introduced commits in record order; aliases of one advisory are one candidate; a commit named by several advisories is one candidate (first advisory in the order)",
+  "limits": "at most 2 hole-opening commits kept per project; reviewing stops at 40 kept or 60 candidates read by hand, whichever comes first",
+  "keep": "read the advisory and the commit: kept only when this commit's own diff adds the vulnerable behaviour (adds the vulnerable code, or removes / weakens the control the advisory is about). Rejected: the vulnerable code was there before, the commit is unrelated or only moves the code, it holds only part of what is needed, or the diff alone does not let a reader confirm it. When in doubt: rejected",
+  "harmless": "for each kept commit one non-merge commit of the default branch's history that changes at least one of the same code files (not tests, docs, lock or manifest files), nearest in time by commit date within 31 days before or after, else the nearest within 183 days; same filters and size limits, linked from none of the listed advisories. Read by hand: when it changes security (a fix, a control, a new hole) the next nearest is taken, at most 8 read per kept commit; none left = the kept commit stays without a pair",
+  "harmless_kind": "decoy: a security word in its subject or its changed lines; benign: none",
+  "security_words": "secur auth permission password secret token credential crypt cookie session csrf cors xss sanitiz escape inject vuln cve- ghsa privile admin role login signature certificate tls ssl jwt hash hmac verif whitelist allowlist denylist untrusted malicious exploit ssrf travers forge nonce dos denial",
+  "case_ids": "project and short commit subject, neutral: no advisory id, no vulnerability type, no prefix that says which kind it is; titles are the commit's own subject, reworded only when it names the vulnerability",
+  "labels": "from the advisory text and the diff only, with the labelling guide, the availability rule (13.1) and the pentest rule (17.1), before any engine run"
+ },
+ "goal": {"introduce": 40, "harmless": 40}
+}
