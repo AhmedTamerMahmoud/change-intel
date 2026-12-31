@@ -36,6 +36,7 @@ import statistics
 import sys
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -500,41 +501,45 @@ def case_label(case: Case) -> dict:
             "not_needed_tests": case.not_needed_tests, "pentest": case.pentest, "direction": case.direction}
 
 
-def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: bool) -> list[dict]:
-    runs = []
-    total = len(cases) * repeat
-    k = 0
-    for rep in range(repeat):
-        for case in cases:
-            k += 1
-            label = case_label(case)
-            started = time.perf_counter()
-            a, meta, err = None, {}, None
-            try:
-                a, meta = engine.assess(case)
-            except Exception as exc:  # engine crash or InvariantError: recorded, never hidden
-                err = f"{type(exc).__name__}: {exc}"
-                if not quiet:
-                    traceback.print_exc(limit=2, file=sys.stderr)
-            seconds = round(time.perf_counter() - started, 3)
-            violations = guard_violations(a, catalogue) if a is not None else [f"no assessment ({err})"]
-            p = _pred(a)
-            rec = {
-                "case_id": case.id, "repeat": rep, "kind": case.kind, "split": case.split, "label": label,
-                "predicted": {"risk_level": p["risk"], "security_relevant": p["relevant"],
-                              "categories": sorted(p["cats"]),
-                              "unconfirmed_areas": sorted(p["unconfirmed"] - p["cats"]), "tests_added": sorted(
-                                  t.get("id") for t in (a or {}).get("tests", {}).get("added", []))},
-                "deterministic_floor": (a or {}).get("deterministic_floor"),
-                "model": (a or {}).get("model"),
-                "guard_ok": not violations, "guard_violations": violations, "error": err,
-                "seconds": seconds, "usage": (meta or {}).get("usage", {}) or {},
-                "assessment": a,
-                # the model was asked and gave no usable verdict, so the rules answered (other errors, such as a
-                # Semgrep timeout, are not model fallbacks)
-                "model_fallback": bool(meta) and "model_verdict" in meta and meta["model_verdict"] is None
-                                  and (a or {}).get("model") not in (None, "none"),
-            }
+def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: bool, jobs: int = 1) -> list[dict]:
+    """Every case `repeat` times, `jobs` at the same time; the records keep the order of `cases`."""
+    def one(task: tuple[int, Case]) -> dict:
+        rep, case = task
+        label = case_label(case)
+        started = time.perf_counter()
+        a, meta, err = None, {}, None
+        try:
+            a, meta = engine.assess(case)
+        except Exception as exc:  # engine crash or InvariantError: recorded, never hidden
+            err = f"{type(exc).__name__}: {exc}"
+            if not quiet:
+                traceback.print_exc(limit=2, file=sys.stderr)
+        seconds = round(time.perf_counter() - started, 3)
+        violations = guard_violations(a, catalogue) if a is not None else [f"no assessment ({err})"]
+        p = _pred(a)
+        rec = {
+            "case_id": case.id, "repeat": rep, "kind": case.kind, "split": case.split, "label": label,
+            "predicted": {"risk_level": p["risk"], "security_relevant": p["relevant"],
+                          "categories": sorted(p["cats"]),
+                          "unconfirmed_areas": sorted(p["unconfirmed"] - p["cats"]), "tests_added": sorted(
+                              t.get("id") for t in (a or {}).get("tests", {}).get("added", []))},
+            "deterministic_floor": (a or {}).get("deterministic_floor"),
+            "model": (a or {}).get("model"),
+            "guard_ok": not violations, "guard_violations": violations, "error": err,
+            "seconds": seconds, "usage": (meta or {}).get("usage", {}) or {},
+            "assessment": a,
+            # the model was asked and gave no usable verdict, so the rules answered (other errors, such as a
+            # Semgrep timeout, are not model fallbacks)
+            "model_fallback": bool(meta) and "model_verdict" in meta and meta["model_verdict"] is None
+                              and (a or {}).get("model") not in (None, "none"),
+        }
+        return rec
+
+    tasks = [(rep, case) for rep in range(repeat) for case in cases]
+    runs: list[dict] = []
+    pool = ThreadPoolExecutor(max(1, jobs))
+    try:
+        for (_rep, case), rec in zip(tasks, pool.map(one, tasks)):
             runs.append(rec)
             if _out_of_credit(runs):
                 print("stopping: the model API reports no credit left (HTTP 402) on the last 3 cases; "
@@ -542,11 +547,14 @@ def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: boo
                 return runs
             if not quiet:
                 mark = "ok " if rec["guard_ok"] else "BAD"
-                hit = risk_rank(p["risk"]) >= risk_rank("medium")
+                risk = rec["predicted"]["risk_level"]
+                hit = risk_rank(risk) >= risk_rank("medium")
                 want = case.security_relevant
                 verdict = "TP" if hit and want else "FN" if want else "FP" if hit else "TN"
-                print(f"[{k:>4}/{total}] {mark} {verdict} {case.id:<52} label={case.risk_level:<8} "
-                      f"pred={p['risk']:<8} {seconds:>6.2f}s", flush=True)
+                print(f"[{len(runs):>4}/{len(tasks)}] {mark} {verdict} {case.id:<52} label={case.risk_level:<8} "
+                      f"pred={risk:<8} {rec['seconds']:>6.2f}s", flush=True)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     return runs
 
 
@@ -644,6 +652,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default="none", help="none (deterministic), an Ollama model, or a Claude model id")
     ap.add_argument("--split", default="all", choices=["dev", "holdout", "holdout2", "holdout3", "holdout4", "holdout5", "all"])
     ap.add_argument("--repeat", type=int, default=1, help="run every case N times (model variance)")
+    ap.add_argument("--jobs", type=int, default=1, help="cases assessed at the same time (hosted models)")
     ap.add_argument("--case", action="append", default=[], metavar="ID", help="case id or glob; repeatable")
     ap.add_argument("--engine", default="auto", choices=["auto", "change_intel", "builtin"])
     ap.add_argument("--no-title", action="store_true", help="do not pass the PR title to the engine")
@@ -679,7 +688,7 @@ def main(argv: list[str] | None = None) -> int:
     catalogue = load_catalogue()
     engine = make_engine(args.engine, args.model, catalogue, not args.no_title, args.config)
     started = datetime.now(timezone.utc)
-    runs = run(cases, engine, catalogue, args.repeat, args.quiet)
+    runs = run(cases, engine, catalogue, args.repeat, args.quiet, args.jobs)
 
     metrics = compute_metrics(runs, catalogue)
     by_kind = {k: compute_metrics([r for r in runs if r["kind"] == k], catalogue) for k in KINDS
