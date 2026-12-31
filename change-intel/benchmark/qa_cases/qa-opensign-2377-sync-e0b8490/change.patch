@@ -1,0 +1,224 @@
+diff --git a/apps/OpenSign/src/components/pdf/Placeholder.jsx b/apps/OpenSign/src/components/pdf/Placeholder.jsx
+index 1926dd9..4e420b5 100644
+--- a/apps/OpenSign/src/components/pdf/Placeholder.jsx
++++ b/apps/OpenSign/src/components/pdf/Placeholder.jsx
+@@ -19,7 +19,6 @@ import {
+   months,
+   years,
+   getDefaultDate,
+-  getDefaultFormat,
+   handleBackground,
+   isEmptyValue
+ } from "../../constant/Utils";
+@@ -27,7 +26,7 @@ import PlaceholderType from "./PlaceholderType";
+ import moment from "moment";
+ import "../../styles/opensigndrive.css";
+ import { useTranslation } from "react-i18next";
+-import { useDispatch } from "react-redux";
++import { useDispatch, useSelector } from "react-redux";
+ import { setIsShowModal } from "../../redux/reducers/widgetSlice";
+ import { themeColor } from "../../constant/const";
+ import { useGuidelinesContext } from "../../context/GuidelinesContext";
+@@ -54,7 +53,18 @@ DatePickerCustomInput.displayName = "DatePickerCustomInput";
+ function Placeholder(props) {
+   const { t } = useTranslation();
+   const dispatch = useDispatch();
++  const { userInfo } = useSelector((state) => state.user);
+   const { showGuidelines } = useGuidelinesContext();
++  const extUser = JSON.parse(localStorage.getItem("Extand_Class") || "[]")?.[0];
++  const documentOwner = props.pdfDetails?.[0]?.ExtUserPtr;
++  const dateWidgetPreference =
++    documentOwner?.WidgetPreferences?.find((widget) => widget.type === "date") ||
++    userInfo?.WidgetPreferences?.find((widget) => widget.type === "date") ||
++    extUser?.WidgetPreferences?.find((widget) => widget.type === "date");
++  const preferredDateFormat = dateWidgetPreference?.format || "MM/dd/yyyy";
++  const widgetFormat =
++    props.pos?.options?.validation?.format || preferredDateFormat;
++  const dateFieldFormat = widgetFormat;
+   const statusArr = ["Required", "Optional"];
+   const widgetData =
+     props.pos?.options?.defaultValue || props.pos?.options?.response;
+@@ -73,9 +83,7 @@ function Placeholder(props) {
+     props.pos?.options?.response === "today" ? true : false
+   );
+   const selectedFormatIndex = dateFormatList?.findIndex(
+-    (item) =>
+-      item.format === selectDate?.format ||
+-      item?.format === props.pos?.options?.validation?.format
++    (item) => item.format === selectDate?.format
+   );
+ 
+   const isSelfSign = props.isSignYourself || props.isSelfSign;
+@@ -97,7 +105,7 @@ function Placeholder(props) {
+   const startDate = props?.pos?.options?.response
+     ? getDefaultDate(
+         props?.pos?.options?.response,
+-        props.pos?.options?.validation?.format
++        dateFieldFormat
+       )
+     : "";
+   useEffect(() => {
+@@ -112,7 +120,7 @@ function Placeholder(props) {
+       const isDateChange = true;
+       const dateObj = {
+         date: startDate,
+-        format: getDefaultFormat(props.pos?.options?.validation?.format)
++        format: dateFieldFormat
+       };
+       handleSaveDate(dateObj, isDateChange); //function to save date and format in local array
+     }
+@@ -758,6 +766,15 @@ function Placeholder(props) {
+   };
+   const resetDateFormState = () => {
+     const isTodayDate = props.pos?.options?.response === "today";
++    const response = props.pos?.options?.response || "";
++    const parsedDate =
++      response && response !== "today" && dateFieldFormat !== widgetFormat
++        ? getDefaultDate(response, widgetFormat) || new Date(response)
++        : null;
++    const date =
++      parsedDate && !Number.isNaN(parsedDate.getTime())
++        ? moment(parsedDate).format(changeDateToMomentFormat(dateFieldFormat))
++        : response;
+     setFormdata({
+       status: props?.pos?.options?.status || "required",
+       isReadOnly: props?.pos?.options?.isReadOnly || false,
+@@ -766,8 +783,8 @@ function Placeholder(props) {
+     });
+     setIsToday(isTodayDate);
+     setSelectDate({
+-      date: isTodayDate ? "" : props.pos?.options?.response || "",
+-      format: props.pos?.options?.validation?.format || "MM/dd/yyyy"
++      date: isTodayDate ? "" : date,
++      format: dateFieldFormat
+     });
+   };
+ 
+diff --git a/apps/OpenSign/src/components/pdf/WidgetsValueModal.jsx b/apps/OpenSign/src/components/pdf/WidgetsValueModal.jsx
+index e052d3a..b804821 100644
+--- a/apps/OpenSign/src/components/pdf/WidgetsValueModal.jsx
++++ b/apps/OpenSign/src/components/pdf/WidgetsValueModal.jsx
+@@ -23,7 +23,6 @@ import {
+   convertBase64ToFile,
+   generatePdfName,
+   getDefaultDate,
+-  getDefaultFormat,
+   getBase64MimeType,
+   drawWidget,
+   getBase64FromUrl,
+@@ -87,9 +86,11 @@ function WidgetsValueModal(props) {
+     saveSignCheckbox: mysign,
+     myStamp
+   } = useSelector((state) => state.widget);
++  const { userInfo } = useSelector((state) => state.user);
+   const { t } = useTranslation();
+   const canvasRef = useRef(null);
+   const {
++    signerInfo,
+     xyPosition,
+     uniqueId,
+     pageNumber,
+@@ -99,6 +100,15 @@ function WidgetsValueModal(props) {
+     signatureTypes,
+     penColors
+   } = props;
++  const extUser = JSON.parse(localStorage.getItem("Extand_Class") || "[]")?.[0];
++  const documentOwner = props.pdfDetails?.[0]?.ExtUserPtr || signerInfo;
++  const dateWidgetPreference =
++    documentOwner?.WidgetPreferences?.find((widget) => widget.type === "date") ||
++    userInfo?.WidgetPreferences?.find((widget) => widget.type === "date") ||
++    extUser?.WidgetPreferences?.find((widget) => widget.type === "date");
++  const preferredDateFormat = dateWidgetPreference?.format || "MM/dd/yyyy";
++  const selectedDateFormat =
++    currWidgetsDetails?.options?.validation?.format || preferredDateFormat;
+   const previousWidgetRes = signatureResponse?.find(
+     (item) => item.type === currWidgetsDetails?.type
+   );
+@@ -137,7 +147,7 @@ function WidgetsValueModal(props) {
+     currWidgetsDetails?.options?.response
+       ? getDefaultDate(
+           currWidgetsDetails?.options?.response,
+-          currWidgetsDetails?.options?.validation?.format
++          selectedDateFormat
+         )
+       : ""
+   );
+@@ -250,9 +260,7 @@ function WidgetsValueModal(props) {
+       const isDateChange = true;
+       const dateObj = {
+         date: startDate,
+-        format: getDefaultFormat(
+-          currWidgetsDetails?.options?.validation?.format
+-        )
++        format: selectedDateFormat
+       };
+       handleSaveDate(dateObj, isDateChange); //function to save date and format in local array
+     }
+@@ -1553,17 +1561,13 @@ function WidgetsValueModal(props) {
+                   onChange={handleOnDateChange}
+                   popperPlacement="top-end"
+                   customInput={<ExampleCustomInput />}
+-                  dateFormat={
+-                    selectDate?.format ||
+-                    currWidgetsDetails?.options?.validation?.format ||
+-                    "MM/dd/yyyy"
+-                  }
++                  dateFormat={selectDate?.format || selectedDateFormat}
+                   portalId="root-portal"
+                 />
+               </div>
+               {/* Format */}
+               <span className="mt-1 text-gray-300 uppercase">
+-                {currWidgetsDetails?.options?.validation?.format}
++                {selectDate?.format || selectedDateFormat}
+               </span>
+             </div>
+             {/* hint */}
+diff --git a/apps/OpenSign/src/utils/widgetUtils.js b/apps/OpenSign/src/utils/widgetUtils.js
+index dccfcfb..cb63795 100644
+--- a/apps/OpenSign/src/utils/widgetUtils.js
++++ b/apps/OpenSign/src/utils/widgetUtils.js
+@@ -239,7 +239,7 @@ export const addPreferenceOpt = (owner, type, role, isSignyourself) => {
+       const isReadOnly = widget?.isReadOnly || false;
+       const isPrefill = role && role === "prefill";
+       const format =
+-        widget?.format || selectFormat(owner?.DateFormat) || "MM/DD/YYYY";
++        widget?.format || selectFormat(owner?.DateFormat) || "MM/dd/yyyy";
+       const prefillDate = new Date();
+       const response = isPrefill
+         ? formatDate({ date: prefillDate, format: format })
+@@ -249,7 +249,7 @@ export const addPreferenceOpt = (owner, type, role, isSignyourself) => {
+       return {
+         response: response,
+         ...option,
+-        format: widget?.format || "MM/dd/yyyy"
++        format
+       };
+     }
+     default:
+diff --git a/apps/OpenSignServer/cloud/parsefunction/getDocumentResponse.js b/apps/OpenSignServer/cloud/parsefunction/getDocumentResponse.js
+index 051317c..7b096b9 100644
+--- a/apps/OpenSignServer/cloud/parsefunction/getDocumentResponse.js
++++ b/apps/OpenSignServer/cloud/parsefunction/getDocumentResponse.js
+@@ -62,6 +62,7 @@ const extUserResponseFields = [
+   'LastEmailCountReset',
+   'Timezone',
+   'DateFormat',
++  'WidgetPreferences',
+   'UseNameAsSender',
+   'DownloadFilenameFormat',
+   'MailBody',
+@@ -142,6 +143,13 @@ export function projectDocumentResponse(document, include = '') {
+ 
+   if (response.ExtUserPtr) {
+     response.ExtUserPtr = pickFields(response.ExtUserPtr, extUserResponseFields);
++    if (Array.isArray(response.ExtUserPtr.WidgetPreferences)) {
++      response.ExtUserPtr.WidgetPreferences = response.ExtUserPtr.WidgetPreferences.filter(
++        preference => preference?.type === 'date'
++      ).map(preference =>
++        pickFields(preference, ['type', 'format', 'date', 'isSigningDate', 'isReadOnly'])
++      );
++    }
+     if (response.ExtUserPtr.TenantId) {
+       response.ExtUserPtr.TenantId = pickFields(response.ExtUserPtr.TenantId, tenantResponseFields);
+     }

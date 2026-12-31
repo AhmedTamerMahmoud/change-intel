@@ -1,0 +1,183 @@
+diff --git a/backend/src/baserow/contrib/builder/data_providers/data_provider_types.py b/backend/src/baserow/contrib/builder/data_providers/data_provider_types.py
+index 314c8873..78f1e3d2 100644
+--- a/backend/src/baserow/contrib/builder/data_providers/data_provider_types.py
++++ b/backend/src/baserow/contrib/builder/data_providers/data_provider_types.py
+@@ -1,9 +1,10 @@
+ import re
+ from contextvars import ContextVar
+-from typing import Any, Dict, List, Optional, Type, Union
++from typing import Any, Dict, List, Optional, Union
+ 
+ from django.conf import settings
+ from django.core.cache import cache
++from django.db.models import Q
+ from django.utils.translation import gettext as _
+ 
+ from rest_framework import serializers
+@@ -23,13 +24,16 @@ from baserow.contrib.builder.data_sources.builder_dispatch_context import (
+ )
+ from baserow.contrib.builder.data_sources.exceptions import DataSourceDoesNotExist
+ from baserow.contrib.builder.data_sources.handler import DataSourceHandler
+-from baserow.contrib.builder.elements.exceptions import ElementImproperlyConfigured
++from baserow.contrib.builder.elements.exceptions import (
++    ElementDoesNotExist,
++    ElementImproperlyConfigured,
++)
+ from baserow.contrib.builder.elements.handler import ElementHandler
+ from baserow.contrib.builder.elements.mixins import (
+     CollectionElementTypeMixin,
+     FormElementTypeMixin,
+ )
+-from baserow.contrib.builder.elements.models import FormElement
++from baserow.contrib.builder.elements.models import Element, FormElement
+ from baserow.contrib.builder.elements.permission_manager import (
+     ElementVisibilityPermissionManager,
+ )
+@@ -163,6 +167,32 @@ class FormDataProviderType(BuilderDataProviderType):
+             )
+         return True
+ 
++    def _get_form_element(
++        self, element_id: int, dispatch_context: BuilderDispatchContext
++    ) -> FormElement:
++        """
++        Returns the form element, if it's on the page in context or on the shared page
++        of the same builder.
++
++        :param element_id: The ID of the form element.
++        :param dispatch_context: The dispatch context the page is read from.
++        :raises InvalidRuntimeFormula: If there is no such element on these pages.
++        :return: The specific form element.
++        """
++
++        page = dispatch_context.page
++
++        try:
++            return ElementHandler().get_element(
++                element_id,
++                base_queryset=Element.objects.filter(
++                    Q(page_id=page.id)
++                    | Q(page__builder_id=page.builder_id, page__shared=True)
++                ),
++            )
++        except ElementDoesNotExist as exc:
++            raise InvalidRuntimeFormula() from exc
++
+     def validate_data_chunk(
+         self, element_id: str, data_chunk: Any, dispatch_context: DispatchContext
+     ):
+@@ -170,11 +200,11 @@ class FormDataProviderType(BuilderDataProviderType):
+         :param element_id: The ID of the element we're validating.
+         :param data_chunk: The form data value which we're validating.
+         :raises InvalidFormulaContextContent: if the validation fails.
+-        :raises InvalidRuntimeFormula: if the element is misconfigured, or if its
+-            validation depends on its own value.
++        :raises InvalidRuntimeFormula: if the element isn't available on the page, is
++            misconfigured, or if its validation depends on its own value.
+         """
+ 
+-        element: Type[FormElement] = ElementHandler().get_element(element_id)  # type: ignore
++        element = self._get_form_element(element_id, dispatch_context)
+         element_type: FormElementTypeMixin = element.get_type()  # type: ignore
+ 
+         if element.id in _form_data_validation_in_progress.get():
+diff --git a/backend/tests/baserow/contrib/builder/data_providers/test_data_provider_types.py b/backend/tests/baserow/contrib/builder/data_providers/test_data_provider_types.py
+index 61634ba9..e0d862a2 100644
+--- a/backend/tests/baserow/contrib/builder/data_providers/test_data_provider_types.py
++++ b/backend/tests/baserow/contrib/builder/data_providers/test_data_provider_types.py
+@@ -1,5 +1,6 @@
+ import json
+ from collections import defaultdict
++from types import SimpleNamespace
+ from unittest.mock import MagicMock, Mock, patch
+ 
+ from django.conf import settings
+@@ -134,16 +135,17 @@ def test_form_data_provider_validate_data_chunk(mock_handler):
+     mock_handler().get_element.return_value = mock_element
+ 
+     form_data_provider = FormDataProviderType()
++    context = SimpleNamespace(page=SimpleNamespace(id=1, builder_id=1))
+ 
+     mock_element_type.is_valid.return_value = "something"
+-    assert form_data_provider.validate_data_chunk("1", "horse", {}) == "something"
++    assert form_data_provider.validate_data_chunk("1", "horse", context) == "something"
+ 
+     def raise_exc(x, y, z):
+         raise ValueError("Error")
+ 
+     mock_element_type.is_valid.side_effect = raise_exc
+     with pytest.raises(InvalidFormulaContextContent) as exc:
+-        assert form_data_provider.validate_data_chunk("1", 42, {})
++        assert form_data_provider.validate_data_chunk("1", 42, context)
+ 
+     assert exc.value.args[0] == "Error"
+ 
+@@ -152,7 +154,7 @@ def test_form_data_provider_validate_data_chunk(mock_handler):
+ 
+     mock_element_type.is_valid.side_effect = raise_element_exc
+     with pytest.raises(InvalidRuntimeFormula) as exc:
+-        assert form_data_provider.validate_data_chunk("1", 42, {})
++        assert form_data_provider.validate_data_chunk("1", 42, context)
+ 
+     assert (
+         exc.value.args[0]
+@@ -223,6 +225,44 @@ def test_form_data_provider_get_data_chunk_with_choices_reading_each_other(
+     )
+ 
+ 
++@pytest.mark.django_db
++def test_form_data_provider_only_reads_elements_available_to_the_page(data_fixture):
++    user = data_fixture.create_user()
++    page = data_fixture.create_builder_page(user=user)
++    other_page = data_fixture.create_builder_page(builder=page.builder)
++    foreign_page = data_fixture.create_builder_page()
++    own, shared, other, foreign, foreign_shared, trashed = (
++        data_fixture.create_builder_input_text_element(page=element_page)
++        for element_page in (
++            page,
++            page.builder.shared_page,
++            other_page,
++            foreign_page,
++            foreign_page.builder.shared_page,
++            page,
++        )
++    )
++    trashed.trashed = True
++    trashed.save()
++    elements = (own, shared, other, foreign, foreign_shared, trashed)
++
++    fake_request = HttpRequest()
++    fake_request.data = {
++        "metadata": json.dumps({"form_data": {str(e.id): "a" for e in elements}})
++    }
++    dispatch_context = BuilderDispatchContext(
++        fake_request, page, only_expose_public_allowed_properties=False
++    )
++    provider = FormDataProviderType()
++
++    for element in (own, shared):
++        assert provider.get_data_chunk(dispatch_context, [str(element.id)]) == "a"
++
++    for element in (other, foreign, foreign_shared, trashed):
++        with pytest.raises(InvalidRuntimeFormula):
++            provider.get_data_chunk(dispatch_context, [str(element.id)])
++
++
+ @pytest.mark.django_db
+ def test_data_source_data_provider_get_data_chunk(data_fixture):
+     user = data_fixture.create_user()
+diff --git a/changelog/entries/unreleased/bug/formulas_only_read_form_inputs_of_their_own_page.json b/changelog/entries/unreleased/bug/formulas_only_read_form_inputs_of_their_own_page.json
+new file mode 100644
+index 00000000..0b5bdbe2
+--- /dev/null
++++ b/changelog/entries/unreleased/bug/formulas_only_read_form_inputs_of_their_own_page.json
+@@ -0,0 +1,9 @@
++{
++    "type": "bug",
++    "message": "Formulas in an application only read form inputs of their own page or the shared page",
++    "issue_origin": "github",
++    "issue_number": null,
++    "domain": "builder",
++    "bullet_points": [],
++    "created_at": "2026-12-28"
++}

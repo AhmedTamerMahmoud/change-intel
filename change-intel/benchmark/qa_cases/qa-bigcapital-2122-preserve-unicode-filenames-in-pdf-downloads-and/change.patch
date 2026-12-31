@@ -1,0 +1,396 @@
+diff --git a/packages/server/src/modules/App/DocumentPdf.spec.ts b/packages/server/src/modules/App/DocumentPdf.spec.ts
+new file mode 100644
+index 00000000..e288ec92
+--- /dev/null
++++ b/packages/server/src/modules/App/DocumentPdf.spec.ts
+@@ -0,0 +1,124 @@
++import {
++  createApiFetcher,
++  fetchCreditNotePdf,
++  fetchGetPaymentLinkInvoicePdf,
++  fetchPaymentReceivedPdf,
++  fetchSaleInvoicePdf,
++  toPdfDocument,
++  type ApiFetcher,
++} from '@bigcapital/sdk-ts';
++import type { INestApplication } from '@nestjs/common';
++import { Test } from '@nestjs/testing';
++import request = require('supertest');
++import { CreditNotesController } from '../CreditNotes/CreditNotes.controller';
++import { PaymentLinksController } from '../PaymentLinks/PaymentLinks.controller';
++import { PaymentReceivesController } from '../PaymentReceived/PaymentsReceived.controller';
++import { AuthorizationGuard } from '../Roles/Authorization.guard';
++import { PermissionGuard } from '../Roles/Permission.guard';
++import { SaleInvoicesController } from '../SaleInvoices/SaleInvoices.controller';
++
++/** Exercises PDF headers and binary downloads through Node, Express and the SDK. */
++describe('Document PDF downloads', () => {
++  let app: INestApplication;
++  let fetcher: ApiFetcher;
++  const pdf = Buffer.from('%PDF-1.4\n%\xff\xfe', 'latin1');
++  const invoice = jest.fn().mockResolvedValue([pdf, 'Invoice-فاتورة-001']);
++
++  /** Serve the real controllers with pre-rendered PDF data. */
++  beforeAll(async () => {
++    const authorized = { canActivate: jest.fn().mockReturnValue(true) };
++    const module = await Test.createTestingModule({
++      controllers: [
++        SaleInvoicesController,
++        CreditNotesController,
++        PaymentReceivesController,
++        PaymentLinksController,
++      ],
++    })
++      .overrideGuard(AuthorizationGuard)
++      .useValue(authorized)
++      .overrideGuard(PermissionGuard)
++      .useValue(authorized)
++      .useMocker(
++        /** Supply document numbers in the same format as the PDF services. */
++        () => ({
++          saleInvoicePdf: invoice,
++          getCreditNotePdf: jest
++            .fn()
++            .mockResolvedValue([pdf, 'Credit-退款-002']),
++          getPaymentReceivePdf: jest
++            .fn()
++            .mockResolvedValue([pdf, 'Payment-Платёж-003']),
++          getPaymentLinkInvoicePdf: invoice,
++        }),
++      )
++      .compile();
++    app = module.createNestApplication();
++    app.setGlobalPrefix('api');
++    await app.listen(0, '127.0.0.1');
++    fetcher = createApiFetcher({ baseUrl: await app.getUrl() });
++  });
++
++  /** Close the local HTTP listener after all downloads finish. */
++  afterAll(() => app.close());
++
++  it.each([
++    ['Invoice-فاتورة-001.pdf', fetchSaleInvoicePdf],
++    ['Credit-退款-002', fetchCreditNotePdf],
++    ['Payment-Платёж-003', fetchPaymentReceivedPdf],
++  ] as const)(
++    'preserves the filename and PDF bytes for %s',
++    /** Read the same blob and filename used by the preview dialog. */
++    async (filename, download) => {
++      const document = await download(fetcher, 1);
++      expect(document.filename).toBe(filename);
++      expect(document.blob.type).toBe('application/pdf');
++      expect(Buffer.from(await document.blob.arrayBuffer())).toEqual(pdf);
++    },
++  );
++
++  /** Payment links return the PDF blob directly. */
++  it('downloads the same PDF through a payment link', async () => {
++    const blob = await fetchGetPaymentLinkInvoicePdf(fetcher, 'link');
++    expect(Buffer.from(await blob.arrayBuffer())).toEqual(pdf);
++  });
++
++  /** Keep the original header for ordinary invoice numbers. */
++  it('keeps ASCII filenames unchanged', async () => {
++    invoice.mockResolvedValueOnce([pdf, 'Invoice-001']);
++    await request(app.getHttpServer())
++      .get('/api/sale-invoices/1')
++      .set('Accept', 'application/pdf')
++      .expect(200)
++      .expect('Content-Disposition', 'attachment; filename="Invoice-001.pdf"');
++  });
++
++  /** Verify the fallback and encoded value independently of the SDK parser. */
++  it('keeps special characters out of the header syntax', async () => {
++    invoice.mockResolvedValueOnce([pdf, 'Invoice-票"(*)\'\r\n']);
++    await request(app.getHttpServer())
++      .get('/api/sale-invoices/1')
++      .set('Accept', 'application/pdf')
++      .expect(200)
++      .expect(
++        'Content-Disposition',
++        `attachment; filename="Invoice-__(*)'__.pdf"; filename*=UTF-8''Invoice-%E7%A5%A8%22%28%2A%29%27__.pdf`,
++      );
++  });
++
++  /** Older servers and malformed UTF-8 parameters still allow the PDF to open. */
++  it('uses the fallback when the encoded filename is invalid', () => {
++    const headers = new Headers({
++      'Content-Disposition': `attachment; filename="Invoice.pdf"; filename*=UTF-8''%FF.pdf`,
++    });
++    const document = toPdfDocument({
++      headers,
++      data: new Blob(),
++      url: '',
++      ok: true,
++      status: 200,
++      statusText: 'OK',
++    });
++    expect(document.filename).toBe('Invoice.pdf');
++  });
++});
+diff --git a/packages/server/src/modules/CreditNotes/CreditNotes.controller.ts b/packages/server/src/modules/CreditNotes/CreditNotes.controller.ts
+index e79c3148..6912940d 100644
+--- a/packages/server/src/modules/CreditNotes/CreditNotes.controller.ts
++++ b/packages/server/src/modules/CreditNotes/CreditNotes.controller.ts
+@@ -32,6 +32,7 @@ import {
+   ValidateBulkDeleteResponseDto,
+ } from '@/common/dtos/BulkDelete.dto';
+ import { AcceptType } from '@/constants/accept-type';
++import { attachmentContentDisposition } from '@/utils/attachment-content-disposition';
+ import { RequirePermission } from '@/modules/Roles/RequirePermission.decorator';
+ import { PermissionGuard } from '@/modules/Roles/Permission.guard';
+ import { AuthorizationGuard } from '@/modules/Roles/Authorization.guard';
+@@ -126,6 +127,7 @@ export class CreditNotesController {
+     return this.creditNoteApplication.getCreditNoteMailState(creditNoteId);
+   }
+ 
++  /** Retrieves the credit note in the requested JSON, HTML or PDF format. */
+   @Get(':id')
+   @RequirePermission(CreditNoteAction.View, AbilitySubject.CreditNote)
+   @ApiOperation({ summary: 'Get a specific credit note by ID' })
+@@ -161,7 +163,7 @@ export class CreditNotesController {
+       res.set({
+         'Content-Type': 'application/pdf',
+         'Content-Length': pdfContent.length,
+-        'Content-Disposition': `attachment; filename="${filename}"`,
++        'Content-Disposition': attachmentContentDisposition(filename),
+       });
+       res.status(200).send(pdfContent);
+     } else if (accept.includes(AcceptType.ApplicationTextHtml)) {
+diff --git a/packages/server/src/modules/PaymentLinks/PaymentLinks.controller.ts b/packages/server/src/modules/PaymentLinks/PaymentLinks.controller.ts
+index 6b715526..dd9e1f5f 100644
+--- a/packages/server/src/modules/PaymentLinks/PaymentLinks.controller.ts
++++ b/packages/server/src/modules/PaymentLinks/PaymentLinks.controller.ts
+@@ -3,6 +3,7 @@ import { Controller, Get, Param, Post, Res } from '@nestjs/common';
+ import { PaymentLinksApplication } from './PaymentLinksApplication';
+ import { ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
+ import { ApiCommonHeaders } from '@/common/decorators/ApiCommonHeaders';
++import { attachmentContentDisposition } from '@/utils/attachment-content-disposition';
+ import { GetInvoicePaymentLinkResponseWrapperDto } from './dtos/GetInvoicePaymentLinkResponse.dto';
+ import { CreateStripeCheckoutSessionResponseDto } from './dtos/CreateStripeCheckoutSessionResponse.dto';
+ import { PublicRoute } from '../Auth/guards/jwt.guard';
+@@ -67,6 +68,7 @@ export class PaymentLinksController {
+     return session;
+   }
+ 
++  /** Downloads the invoice PDF associated with a payment link. */
+   @Get('/:paymentLinkId/invoice/pdf')
+   @ApiOperation({
+     summary: 'Get payment link invoice PDF',
+@@ -105,7 +107,7 @@ export class PaymentLinksController {
+     res.set({
+       'Content-Type': 'application/pdf',
+       'Content-Length': pdfContent.length,
+-      'Content-Disposition': `attachment; filename="${filename}"`,
++      'Content-Disposition': attachmentContentDisposition(filename),
+     });
+     res.send(pdfContent);
+   }
+diff --git a/packages/server/src/modules/PaymentReceived/PaymentsReceived.controller.ts b/packages/server/src/modules/PaymentReceived/PaymentsReceived.controller.ts
+index 5acb5693..627fd55b 100644
+--- a/packages/server/src/modules/PaymentReceived/PaymentsReceived.controller.ts
++++ b/packages/server/src/modules/PaymentReceived/PaymentsReceived.controller.ts
+@@ -38,6 +38,7 @@ import {
+   EditPaymentReceivedDto,
+ } from './dtos/PaymentReceived.dto';
+ import { AcceptType } from '@/constants/accept-type';
++import { attachmentContentDisposition } from '@/utils/attachment-content-disposition';
+ import { PaymentReceivedResponseDto } from './dtos/PaymentReceivedResponse.dto';
+ import { PaginatedResponseDto } from '@/common/dtos/PaginatedResults.dto';
+ import { PaymentReceivedStateResponseDto } from './dtos/PaymentReceivedStateResponse.dto';
+@@ -309,6 +310,7 @@ export class PaymentReceivesController {
+     );
+   }
+ 
++  /** Retrieves the payment in the requested JSON, HTML or PDF format. */
+   @Get(':id')
+   @RequirePermission(PaymentReceiveAction.View, AbilitySubject.PaymentReceive)
+   @ApiOperation({ summary: 'Retrieves the payment received details.' })
+@@ -342,7 +344,7 @@ export class PaymentReceivesController {
+       res.set({
+         'Content-Type': 'application/pdf',
+         'Content-Length': pdfContent.length,
+-        'Content-Disposition': `attachment; filename="${filename}"`,
++        'Content-Disposition': attachmentContentDisposition(filename),
+       });
+       res.send(pdfContent);
+     } else if (acceptHeader?.includes(AcceptType.ApplicationTextHtml)) {
+diff --git a/packages/server/src/modules/SaleInvoices/SaleInvoices.controller.ts b/packages/server/src/modules/SaleInvoices/SaleInvoices.controller.ts
+index b81cd786..e084e9a8 100644
+--- a/packages/server/src/modules/SaleInvoices/SaleInvoices.controller.ts
++++ b/packages/server/src/modules/SaleInvoices/SaleInvoices.controller.ts
+@@ -37,6 +37,7 @@ import {
+ } from './dtos/SaleInvoice.dto';
+ import { GetSaleInvoicesQueryDto } from './dtos/GetSaleInvoicesQuery.dto';
+ import { AcceptType } from '@/constants/accept-type';
++import { attachmentContentDisposition } from '@/utils/attachment-content-disposition';
+ import {
+   ReceivableSaleInvoiceDto,
+   SaleInvoiceResponseDto,
+@@ -230,6 +231,7 @@ export class SaleInvoicesController {
+     return this.saleInvoiceApplication.getSaleInvoiceState();
+   }
+ 
++  /** Retrieves the invoice in the requested JSON, HTML or PDF format. */
+   @Get(':id')
+   @RequirePermission(SaleInvoiceAction.View, AbilitySubject.SaleInvoice)
+   @ApiOperation({ summary: 'Retrieves the sale invoice details.' })
+@@ -264,7 +266,7 @@ export class SaleInvoicesController {
+       res.set({
+         'Content-Type': 'application/pdf',
+         'Content-Length': pdfContent.length,
+-        'Content-Disposition': `attachment; filename="${filename}.pdf"`,
++        'Content-Disposition': attachmentContentDisposition(`${filename}.pdf`),
+       });
+       res.send(pdfContent);
+     } else if (acceptHeader?.includes(AcceptType.ApplicationTextHtml)) {
+diff --git a/packages/server/src/utils/attachment-content-disposition.ts b/packages/server/src/utils/attachment-content-disposition.ts
+new file mode 100644
+index 00000000..ac0a6e9f
+--- /dev/null
++++ b/packages/server/src/utils/attachment-content-disposition.ts
+@@ -0,0 +1,17 @@
++/** Builds an ASCII attachment header with a UTF-8 filename for clients that support RFC 6266. */
++export function attachmentContentDisposition(filename: string): string {
++  // Keep document numbers in one filename and discard control characters and unpaired surrogates.
++  const name = filename.replace(/[/\\\p{Cc}\p{Cs}]/gu, '_');
++  const fallback = name.replace(/[^\x20-\x7e]|[";%]/gu, '_');
++  const disposition = `attachment; filename="${fallback}"`;
++  if (fallback === name) {
++    return disposition;
++  }
++
++  const encoded = encodeURIComponent(name).replace(
++    /['()*]/g,
++    /** Escape the remaining characters reserved by RFC 5987. */
++    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
++  );
++  return `${disposition}; filename*=UTF-8''${encoded}`;
++}
+diff --git a/packages/server/test/sale-invoices.e2e-spec.ts b/packages/server/test/sale-invoices.e2e-spec.ts
+index 54e77d2a..2fedc1e7 100644
+--- a/packages/server/test/sale-invoices.e2e-spec.ts
++++ b/packages/server/test/sale-invoices.e2e-spec.ts
+@@ -1,5 +1,7 @@
+ import request = require('supertest');
+ import { faker } from '@faker-js/faker';
++import { ChromiumlyTenancy } from '@/modules/ChromiumlyTenancy/ChromiumlyTenancy.service';
++import { authHeaders } from './_utils/gl';
+ import { app, AuthorizationHeader, orgainzationId } from './init-app-test';
+ 
+ let customerId;
+@@ -90,6 +92,32 @@ describe('Sale Invoices (e2e)', () => {
+       .expect(201);
+   });
+ 
++  /** Verify the download name derived from the persisted invoice number. */
++  it('serves a PDF for an Arabic invoice number', async () => {
++    const invoiceNo = `فاتورة-${faker.string.alphanumeric(8)}`;
++    const invoice = await request(app.getHttpServer())
++      .post('/sale-invoices')
++      .set(authHeaders())
++      .send(requestSaleInvoiceBody({ invoiceNo }))
++      .expect(201);
++    const render = jest
++      .spyOn(ChromiumlyTenancy.prototype, 'convertHtmlContent')
++      .mockResolvedValue(Buffer.from('%PDF-1.4'));
++    try {
++      const response = await request(app.getHttpServer())
++        .get(`/sale-invoices/${invoice.body.id}`)
++        .set(authHeaders())
++        .set('Accept', 'application/pdf')
++        .expect(200)
++        .expect('Content-Type', 'application/pdf');
++      expect(response.headers['content-disposition']).toContain(
++        `filename*=UTF-8''Invoice-${encodeURIComponent(invoiceNo)}.pdf`,
++      );
++    } finally {
++      render.mockRestore();
++    }
++  });
++
+   it('/sale-invoices (POST) with a description-only line', async () => {
+     const response = await request(app.getHttpServer())
+       .post('/sale-invoices')
+diff --git a/shared/sdk-ts/src/fetch-utils.ts b/shared/sdk-ts/src/fetch-utils.ts
+index 711d6122..7c0fc664 100644
+--- a/shared/sdk-ts/src/fetch-utils.ts
++++ b/shared/sdk-ts/src/fetch-utils.ts
+@@ -101,6 +101,24 @@ export interface PdfDocument {
+   filename: string;
+ }
+ 
++/** Prefers the UTF-8 filename and falls back to the quoted name for older servers. */
++function getPdfFilename(disposition: string): string {
++  const encoded = disposition.match(
++    /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;\s]+)/i,
++  )?.[1];
++  if (encoded) {
++    try {
++      return decodeURIComponent(encoded);
++    } catch {
++      // A malformed filename* should not prevent a valid PDF from opening.
++    }
++  }
++  return (
++    disposition.match(/(?:^|;)\s*filename\s*=\s*"([^"]+)"/i)?.[1] ??
++    "default.pdf"
++  );
++}
++
+ /**
+  * Extracts a PDF document (blob + filename) from an ApiResponse produced with
+  * an `Accept: application/pdf` header. The raw-response middleware returns the
+@@ -109,11 +127,10 @@ export interface PdfDocument {
+  */
+ export function toPdfDocument<T>(response: ApiResponse<T>): PdfDocument {
+   const contentDisposition = response.headers.get("Content-Disposition") ?? "";
+-  const filenameMatch = contentDisposition.match(/filename="(.+)"/);
+ 
+   return {
+     blob: response.data as unknown as Blob,
+-    filename: filenameMatch?.[1] ?? "default.pdf",
++    filename: getPdfFilename(contentDisposition),
+   };
+ }
+ 
+diff --git a/shared/sdk-ts/src/payment-links.ts b/shared/sdk-ts/src/payment-links.ts
+index ebaa3491..1fe4fbde 100644
+--- a/shared/sdk-ts/src/payment-links.ts
++++ b/shared/sdk-ts/src/payment-links.ts
+@@ -1,4 +1,5 @@
+ import type { ApiFetcher } from './fetch-utils';
++import { toPdfDocument } from './fetch-utils';
+ import { paths } from './schema';
+ import { OpForPath, OpResponseBody, OpResponseBodyPdf } from './utils';
+ 
+@@ -32,7 +33,8 @@ export type GetInvoicePaymentLinkResponse = GetInvoiceOp extends {
+ 
+ export type CreateStripeCheckoutSessionResponse =
+   OpResponseBody<CreateCheckoutSessionOp>;
+-export type GetPaymentLinkInvoicePdfResponse = OpResponseBodyPdf<GetInvoicePdfOp>;
++export type GetPaymentLinkInvoicePdfResponse =
++  OpResponseBodyPdf<GetInvoicePdfOp>;
+ 
+ export async function fetchGetInvoicePaymentLink(
+   fetcher: ApiFetcher,
+@@ -59,6 +61,7 @@ export async function fetchCreateStripeCheckoutSession(
+   return data as CreateStripeCheckoutSessionResponse;
+ }
+ 
++/** Requests a payment link's invoice as a binary PDF for preview or download. */
+ export async function fetchGetPaymentLinkInvoicePdf(
+   fetcher: ApiFetcher,
+   paymentLinkId: string,
+@@ -67,6 +70,9 @@ export async function fetchGetPaymentLinkInvoicePdf(
+     .path(PAYMENT_LINKS_ROUTES.GET_INVOICE_PDF)
+     .method('get')
+     .create();
+-  const response = await get({ paymentLinkId });
+-  return (response.data as Blob) ?? response.data;
++  const response = await get(
++    { paymentLinkId },
++    { headers: { Accept: 'application/pdf' } },
++  );
++  return toPdfDocument(response).blob;
+ }

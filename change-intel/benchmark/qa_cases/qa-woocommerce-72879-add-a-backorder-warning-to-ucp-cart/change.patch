@@ -1,0 +1,108 @@
+diff --git a/plugins/woocommerce/changelog/add-ucp-backorder-notice b/plugins/woocommerce/changelog/add-ucp-backorder-notice
+new file mode 100644
+index 00000000..c71c2340
+--- /dev/null
++++ b/plugins/woocommerce/changelog/add-ucp-backorder-notice
+@@ -0,0 +1,4 @@
++Significance: minor
++Type: add
++
++Warn AI shopping agents when an item in a cart or checkout is on backorder.
+diff --git a/plugins/woocommerce/src/StoreApi/Utilities/Ucp/CartMapper.php b/plugins/woocommerce/src/StoreApi/Utilities/Ucp/CartMapper.php
+index 46021e56..1409023e 100644
+--- a/plugins/woocommerce/src/StoreApi/Utilities/Ucp/CartMapper.php
++++ b/plugins/woocommerce/src/StoreApi/Utilities/Ucp/CartMapper.php
+@@ -43,7 +43,8 @@ class CartMapper {
+ 
+ 		$messages = array_merge(
+ 			is_array( $context['messages'] ?? null ) ? $context['messages'] : array(),
+-			$this->error_messages( (array) ( $cart['errors'] ?? array() ) )
++			$this->error_messages( (array) ( $cart['errors'] ?? array() ) ),
++			$this->backorder_messages( (array) $cart['items'], $payload['line_items'] )
+ 		);
+ 		$warning  = Utils::minor_unit_warning( $payload['currency'], (int) ( $cart['totals']['currency_minor_unit'] ?? wc_get_price_decimals() ) );
+ 		if ( null !== $warning ) {
+@@ -225,6 +226,34 @@ class CartMapper {
+ 		return $messages;
+ 	}
+ 
++	/**
++	 * Warn about each line on backorder whose product is set to notify the customer.
++	 *
++	 * @param array $items Store API cart items.
++	 * @param array $line_items UCP line items built from them, in the same order.
++	 * @return array
++	 */
++	private function backorder_messages( array $items, array $line_items ): array {
++		$messages = array();
++
++		foreach ( array_values( $items ) as $index => $cart_item ) {
++			if ( empty( $cart_item['show_backorder_badge'] ) ) {
++				continue;
++			}
++
++			$messages[] = array(
++				'type'         => 'warning',
++				'code'         => 'delayed_fulfillment',
++				/* translators: %s: product name. */
++				'content'      => sprintf( __( '"%s" is available on backorder.', 'woocommerce' ), $line_items[ $index ]['item']['title'] ),
++				'path'         => sprintf( '$.line_items[%d]', $index ),
++				'content_type' => 'plain',
++			);
++		}
++
++		return $messages;
++	}
++
+ 	/**
+ 	 * Build the URL that hands the cart to the buyer's own browser.
+ 	 *
+diff --git a/plugins/woocommerce/tests/php/src/Blocks/StoreApi/Routes/UcpCheckout.php b/plugins/woocommerce/tests/php/src/Blocks/StoreApi/Routes/UcpCheckout.php
+index 3eede5c3..22fbdb90 100644
+--- a/plugins/woocommerce/tests/php/src/Blocks/StoreApi/Routes/UcpCheckout.php
++++ b/plugins/woocommerce/tests/php/src/Blocks/StoreApi/Routes/UcpCheckout.php
+@@ -1451,6 +1451,44 @@ class UcpCheckout extends ControllerTestCase {
+ 		$this->assertEmpty( WC()->session->get( 'store_api_draft_order' ) );
+ 	}
+ 
++	/**
++	 * @testdox A line on backorder carries a warning only when its product notifies customers, and never blocks the checkout.
++	 *
++	 * @testWith ["notify", ["$.line_items[1]"]]
++	 *           ["yes", []]
++	 *
++	 * @param string   $backorders Backorders setting of the product.
++	 * @param string[] $expected Paths of the expected warnings.
++	 */
++	public function test_backorder_warning_follows_the_product_setting( string $backorders, array $expected ): void {
++		$product = \WC_Helper_Product::create_simple_product(
++			true,
++			array(
++				'manage_stock'   => true,
++				'stock_quantity' => 1,
++				'backorders'     => $backorders,
++			)
++		);
++		$created = $this->create_ready_checkout();
++
++		$data = $this->request(
++			'PUT',
++			'/checkout-sessions/' . $created['id'],
++			array(
++				'line_items' => array(
++					$this->line_item( 0, 1 ),
++					array(
++						'item'     => array( 'id' => (string) $product->get_id() ),
++						'quantity' => 2,
++					),
++				),
++			)
++		)->get_data();
++
++		$this->assertSame( 'ready_for_complete', $data['status'] );
++		$this->assertSame( $expected, array_column( wp_list_filter( $data['messages'] ?? array(), array( 'code' => 'delayed_fulfillment' ) ), 'path' ) );
++	}
++
+ 	/**
+ 	 * @testdox Complete leaves an incomplete checkout as it is and creates no order.
+ 	 */

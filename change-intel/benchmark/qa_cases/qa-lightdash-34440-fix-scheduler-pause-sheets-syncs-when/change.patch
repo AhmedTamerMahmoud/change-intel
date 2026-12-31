@@ -1,0 +1,347 @@
+diff --git a/packages/backend/src/scheduler/SchedulerDeliveryError.test.ts b/packages/backend/src/scheduler/SchedulerDeliveryError.test.ts
+index c2aff420e..331aebc17 100644
+--- a/packages/backend/src/scheduler/SchedulerDeliveryError.test.ts
++++ b/packages/backend/src/scheduler/SchedulerDeliveryError.test.ts
+@@ -12,6 +12,7 @@ import {
+ import {
+     getDeliveryErrorPolicy,
+     SchedulerDeliveryError,
++    WAREHOUSE_OVERLOAD_PAUSE_REASON,
+ } from './SchedulerDeliveryError';
+ 
+ describe('getDeliveryErrorPolicy', () => {
+@@ -79,6 +80,21 @@ describe('getDeliveryErrorPolicy', () => {
+         [new Error(message), retry, missingTable],
+         [new WarehouseQueryError(warning), retry, retry],
+         [new Error(`${message} (additional detail)`), retry, retry],
++        [
++            new Error(
++                '(total) memory limit exceeded: would use 7.07 GiB, maximum: 7.07 GiB. OvercommitTracker decision: Query was selected to stop by OvercommitTracker.',
++            ),
++            retry,
++            {
++                type: 'pauseAfterRetries',
++                reason: WAREHOUSE_OVERLOAD_PAUSE_REASON,
++            },
++        ],
++        [
++            new Error('Memory limit (for query) exceeded: would use 10.00 GiB'),
++            retry,
++            retry,
++        ],
+     ])('classifies %s at each stage', (error, preparation, sheetsUpload) => {
+         expect(getDeliveryErrorPolicy('preparation', error)).toEqual(
+             preparation,
+diff --git a/packages/backend/src/scheduler/SchedulerDeliveryError.ts b/packages/backend/src/scheduler/SchedulerDeliveryError.ts
+index 8b64de4b4..1250f4d4b 100644
+--- a/packages/backend/src/scheduler/SchedulerDeliveryError.ts
++++ b/packages/backend/src/scheduler/SchedulerDeliveryError.ts
+@@ -8,10 +8,15 @@ import {
+     UnexpectedGoogleSheetsError,
+     WarehouseConnectionError,
+ } from '@lightdash/common';
++import { isWarehouseOverloadError } from './WarehouseOverloadError';
++
++export const WAREHOUSE_OVERLOAD_PAUSE_REASON =
++    'The warehouse ran out of memory or query capacity on every attempt of this sync. Other syncs or deliveries probably run at the same time. Spread their schedules across different times, then turn this sync back on.';
+ 
+ type DeliveryErrorPolicy =
+     | { type: 'retry' }
+     | { type: 'pauseImmediately'; reason: string }
++    | { type: 'pauseAfterRetries'; reason: string }
+     | {
+           type: 'pauseAfterConsecutiveFailures';
+           failedRunThreshold: number;
+@@ -45,6 +50,11 @@ export function getDeliveryErrorPolicy(
+         return { type: 'retry' };
+     }
+ 
++    if (isWarehouseOverloadError(error))
++        return {
++            type: 'pauseAfterRetries',
++            reason: WAREHOUSE_OVERLOAD_PAUSE_REASON,
++        };
+     if (error instanceof NotFoundError)
+         return pauseImmediately(
+             'A resource required by this Google Sheets sync could not be found.',
+diff --git a/packages/backend/src/scheduler/SchedulerTaskTracer.test.ts b/packages/backend/src/scheduler/SchedulerTaskTracer.test.ts
+index c84e4c9ae..8b7873943 100644
+--- a/packages/backend/src/scheduler/SchedulerTaskTracer.test.ts
++++ b/packages/backend/src/scheduler/SchedulerTaskTracer.test.ts
+@@ -6,6 +6,12 @@ const startSpanMock = vi.fn();
+ const continueTraceMock = vi.fn();
+ const setTagsMock = vi.fn();
+ const setUserMock = vi.fn();
++const captureExceptionMock = vi.fn();
++const scopeMock = {
++    setFingerprint: vi.fn(),
++    setLevel: vi.fn(),
++    setTag: vi.fn(),
++};
+ vi.mock('@sentry/node', async () => {
+     const actual =
+         await vi.importActual<typeof import('@sentry/node')>('@sentry/node');
+@@ -18,10 +24,8 @@ vi.mock('@sentry/node', async () => {
+         setUser: (...args: unknown[]) => setUserMock(...args),
+         setTags: (...args: unknown[]) => setTagsMock(...args),
+         addBreadcrumb: vi.fn(),
+-        captureException: vi.fn(),
+-        withScope: (
+-            cb: (s: { setFingerprint: import('vitest').Mock }) => void,
+-        ) => cb({ setFingerprint: vi.fn() }),
++        captureException: (...args: unknown[]) => captureExceptionMock(...args),
++        withScope: (cb: (s: typeof scopeMock) => void) => cb(scopeMock),
+     };
+ });
+ 
+@@ -193,3 +197,67 @@ describe('traceTasks — wraps every task in the Sentry trace wrapper', () => {
+         );
+     });
+ });
++
++describe('traceTasks — warehouse overload errors', () => {
++    const overloadError = new Error(
++        '(total) memory limit exceeded: would use 7.07 GiB (attempt to allocate chunk of 8.64 KiB), current RSS: 7.08 GiB, maximum: 7.07 GiB. OvercommitTracker decision: Query was selected to stop by OvercommitTracker.',
++    );
++
++    const runFailingGsheetsTask = async (
++        error: Error,
++        attempts: number,
++        maxAttempts: number,
++    ) => {
++        const helpers = makeHelpers();
++        helpers.job.attempts = attempts;
++        helpers.job.max_attempts = maxAttempts;
++        const tracedList = traceTasks({
++            uploadGsheets: vi.fn().mockRejectedValue(error),
++            // eslint-disable-next-line @typescript-eslint/no-explicit-any
++        } as any);
++        await expect(
++            tracedList.uploadGsheets!(
++                // eslint-disable-next-line @typescript-eslint/no-explicit-any
++                { organizationUuid: 'org-1' } as any,
++                helpers,
++            ),
++        ).rejects.toBe(error);
++    };
++
++    beforeEach(() => {
++        captureExceptionMock.mockClear();
++        Object.values(scopeMock).forEach((mock) => mock.mockClear());
++    });
++
++    it('skips Sentry while retries remain', async () => {
++        await runFailingGsheetsTask(overloadError, 2, 6);
++
++        expect(captureExceptionMock).not.toHaveBeenCalled();
++    });
++
++    it('reports the final attempt as a warning with a stable fingerprint', async () => {
++        await runFailingGsheetsTask(overloadError, 6, 6);
++
++        expect(captureExceptionMock).toHaveBeenCalledWith(overloadError);
++        expect(scopeMock.setLevel).toHaveBeenCalledWith('warning');
++        expect(scopeMock.setFingerprint).toHaveBeenCalledWith([
++            'scheduler_worker',
++            'uploadGsheets',
++            'warehouse_overloaded',
++        ]);
++    });
++
++    it('reports other errors on every attempt, grouped by message', async () => {
++        const error = new Error('Syntax error at position 4');
++        await runFailingGsheetsTask(error, 1, 6);
++
++        expect(captureExceptionMock).toHaveBeenCalledWith(error);
++        expect(scopeMock.setLevel).not.toHaveBeenCalled();
++        expect(scopeMock.setFingerprint).toHaveBeenCalledWith([
++            'scheduler_worker',
++            'uploadGsheets',
++            'Error',
++            'Syntax error at position 4',
++        ]);
++    });
++});
+diff --git a/packages/backend/src/scheduler/SchedulerTaskTracer.ts b/packages/backend/src/scheduler/SchedulerTaskTracer.ts
+index 8e05c3861..5795ec2a8 100644
+--- a/packages/backend/src/scheduler/SchedulerTaskTracer.ts
++++ b/packages/backend/src/scheduler/SchedulerTaskTracer.ts
+@@ -17,6 +17,7 @@ import {
+ } from '../sentry/organizationNameResolver';
+ import { continueTrace, traceSpan } from '../tracing/tracing';
+ import { TypedTask, type TypedTaskList } from './types';
++import { isWarehouseOverloadError } from './WarehouseOverloadError';
+ 
+ const getTagsForTask: {
+     [K in SchedulerTaskName]: (
+@@ -616,10 +617,14 @@ export const traceTask = <T extends SchedulerTaskName>(
+                                     },
+                                 });
+ 
++                                const isWarehouseOverload =
++                                    isWarehouseOverloadError(e);
++
+                                 // Only capture to Sentry if this is the final attempt or it's not a retryable error
+                                 // ResultsExpiredError is expected (expired S3 cache) and should not go to Sentry
+                                 const isRetryableError =
+-                                    e instanceof GoogleSheetsTransientError;
++                                    e instanceof GoogleSheetsTransientError ||
++                                    isWarehouseOverload;
+                                 const isExpectedError =
+                                     e instanceof ResultsExpiredError;
+                                 const hasRetriesRemaining =
+@@ -630,13 +635,27 @@ export const traceTask = <T extends SchedulerTaskName>(
+                                     (!isRetryableError || !hasRetriesRemaining)
+                                 ) {
+                                     Sentry.withScope((scope) => {
+-                                        scope.setFingerprint([
+-                                            'scheduler_worker',
+-                                            taskName,
+-                                            (e as Error).name || 'Error',
+-                                            (e as Error).message ||
+-                                                'Unknown error',
+-                                        ]);
++                                        if (isWarehouseOverload) {
++                                            // The customer's warehouse ran out of capacity; the message carries varying byte counts.
++                                            scope.setLevel('warning');
++                                            scope.setTag(
++                                                'warehouse.error',
++                                                'overloaded',
++                                            );
++                                            scope.setFingerprint([
++                                                'scheduler_worker',
++                                                taskName,
++                                                'warehouse_overloaded',
++                                            ]);
++                                        } else {
++                                            scope.setFingerprint([
++                                                'scheduler_worker',
++                                                taskName,
++                                                (e as Error).name || 'Error',
++                                                (e as Error).message ||
++                                                    'Unknown error',
++                                            ]);
++                                        }
+                                         Sentry.captureException(e);
+                                     });
+                                 }
+diff --git a/packages/backend/src/scheduler/SchedulerWorker.test.ts b/packages/backend/src/scheduler/SchedulerWorker.test.ts
+index 7e5979639..e32ddfce2 100644
+--- a/packages/backend/src/scheduler/SchedulerWorker.test.ts
++++ b/packages/backend/src/scheduler/SchedulerWorker.test.ts
+@@ -9,6 +9,7 @@ import { getDailyDatesFromCron } from './SchedulerClient';
+ import {
+     SchedulerDeliveryError,
+     SheetsFailureAction,
++    WAREHOUSE_OVERLOAD_PAUSE_REASON,
+ } from './SchedulerDeliveryError';
+ import { SchedulerWorker } from './SchedulerWorker';
+ 
+@@ -414,6 +415,35 @@ describe('Google Sheets failures', () => {
+         expect(worker.notifyGsheetsDeliveryFailure).toHaveBeenCalledTimes(3);
+     });
+ 
++    it('retries a warehouse overload, then pauses the sync on the final attempt', async () => {
++        const {
++            worker,
++            run,
++            deliverSchedulerNotice,
++            pauseScheduledSheetsForError,
++        } = setup();
++        const cause = new Error(
++            '(total) memory limit exceeded: would use 7.07 GiB, maximum: 7.07 GiB. OvercommitTracker decision: Query was selected to stop by OvercommitTracker.',
++        );
++        worker.rejectUpload(uploadFailure(cause));
++        const occurrence = '2026-11-20T05:00:00.000Z';
++
++        await expect(run(occurrence, 5)).rejects.toBe(cause);
++        expect(pauseScheduledSheetsForError).not.toHaveBeenCalled();
++
++        await expect(run(occurrence, 6)).resolves.toBeUndefined();
++        expect(pauseScheduledSheetsForError).toHaveBeenCalledExactlyOnceWith({
++            schedulerUuid: 'schedule',
++            projectUuid: 'project',
++            organizationUuid: 'org',
++            ownerUuid: 'owner',
++            scheduledTime: new Date(occurrence),
++            reason: WAREHOUSE_OVERLOAD_PAUSE_REASON,
++        });
++        expect(worker.notifyGsheetsDeliveryFailure).not.toHaveBeenCalled();
++        expect(deliverSchedulerNotice).not.toHaveBeenCalled();
++    });
++
+     it('pauses a recurring sync even when Google Drive is disabled and its owner cannot manage it interactively', async () => {
+         const {
+             run,
+diff --git a/packages/backend/src/scheduler/SchedulerWorker.ts b/packages/backend/src/scheduler/SchedulerWorker.ts
+index ee2480ecc..7d37c0f4a 100644
+--- a/packages/backend/src/scheduler/SchedulerWorker.ts
++++ b/packages/backend/src/scheduler/SchedulerWorker.ts
+@@ -1600,6 +1600,17 @@ export class SchedulerWorker extends SchedulerTask {
+                         return; // Swallow so graphile does not retry
+                     }
+ 
++                    if (policy.type === 'pauseAfterRetries') {
++                        if (!isFinalAttempt) throw e.cause;
++                        await this.disableGsheetsScheduler(
++                            payload.schedulerUuid,
++                            e.createdByUserUuid,
++                            policy.reason,
++                            payload,
++                        );
++                        return;
++                    }
++
+                     if (
+                         policy.type === 'pauseAfterConsecutiveFailures' &&
+                         isFinalAttempt &&
+diff --git a/packages/backend/src/scheduler/WarehouseOverloadError.test.ts b/packages/backend/src/scheduler/WarehouseOverloadError.test.ts
+new file mode 100644
+index 000000000..cd4453dd3
+--- /dev/null
++++ b/packages/backend/src/scheduler/WarehouseOverloadError.test.ts
+@@ -0,0 +1,25 @@
++import { isWarehouseOverloadError } from './WarehouseOverloadError';
++
++const CLICKHOUSE_TOTAL_MEMORY_ERROR =
++    '(total) memory limit exceeded: would use 7.07 GiB (attempt to allocate chunk of 8.64 KiB), current RSS: 7.08 GiB, maximum: 7.07 GiB. OvercommitTracker decision: Query was selected to stop by OvercommitTracker. Untracked memory across all threads: -31.61 MiB: (while reading column x): While executing MergeTreeSelect(pool: ReadPool, algorithm: Thread)';
++
++describe('isWarehouseOverloadError', () => {
++    it.each([
++        CLICKHOUSE_TOTAL_MEMORY_ERROR,
++        'Memory limit (total) exceeded: would use 9.31 GiB (attempt to allocate chunk of 4219172 bytes), maximum: 9.31 GiB',
++        'Memory limit (for user) exceeded: would use 2.00 GiB, maximum: 2.00 GiB',
++        '(total) memory limit exceeded: would use 6.84 GiB (attempt to allocate chunk of 0.00 B), current RSS: 6.83 GiB, maximum: 6.83 GiB. OvercommitTracker decision: Memory overcommit has not freed enough memory.',
++        'Too many simultaneous queries. Maximum: 100',
++    ])('matches %s', (message) => {
++        expect(isWarehouseOverloadError(new Error(message))).toBe(true);
++    });
++
++    it.each([
++        'Memory limit (for query) exceeded: would use 10.00 GiB, maximum: 10.00 GiB',
++        'Syntax error: failed at position 12',
++        'Not enough privileges. To execute this query, it is necessary to have the grant SELECT',
++        'Warehouse query failed',
++    ])('does not match %s', (message) => {
++        expect(isWarehouseOverloadError(new Error(message))).toBe(false);
++    });
++});
+diff --git a/packages/backend/src/scheduler/WarehouseOverloadError.ts b/packages/backend/src/scheduler/WarehouseOverloadError.ts
+new file mode 100644
+index 000000000..c6e20533e
+--- /dev/null
++++ b/packages/backend/src/scheduler/WarehouseOverloadError.ts
+@@ -0,0 +1,13 @@
++import { getErrorMessage } from '@lightdash/common';
++
++// Server-wide limits only: a query over its own limit ("(for query)") fails the same way on retry.
++const WAREHOUSE_OVERLOAD_PATTERNS = [
++    /(?:memory limit \((?:total|for user)\)|\((?:total|for user)\) memory limit) exceeded/i,
++    /OvercommitTracker/,
++    /too many simultaneous queries/i,
++];
++
++export const isWarehouseOverloadError = (error: unknown): boolean => {
++    const message = getErrorMessage(error);
++    return WAREHOUSE_OVERLOAD_PATTERNS.some((pattern) => pattern.test(message));
++};

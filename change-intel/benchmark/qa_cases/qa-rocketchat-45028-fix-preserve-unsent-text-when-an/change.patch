@@ -1,0 +1,181 @@
+diff --git a/.changeset/preserve-draft-on-key-refresh.md b/.changeset/preserve-draft-on-key-refresh.md
+new file mode 100644
+index 00000000..91e65ed1
+--- /dev/null
++++ b/.changeset/preserve-draft-on-key-refresh.md
+@@ -0,0 +1,5 @@
++---
++'@rocket.chat/meteor': patch
++---
++
++Fixes a bug that cleared text typed in an encrypted room while its key was loading.
+diff --git a/apps/meteor/client/lib/createComposerAPICore.ts b/apps/meteor/client/lib/createComposerAPICore.ts
+index 66bd1b6d..9af452cb 100644
+--- a/apps/meteor/client/lib/createComposerAPICore.ts
++++ b/apps/meteor/client/lib/createComposerAPICore.ts
+@@ -66,6 +66,8 @@ type ComposerAPICore = Pick<
+ 	| 'uploads'
+ >;
+ 
++const initializedInputs = new WeakMap<HTMLElement, ComposerAPICoreParams['room']>();
++
+ export const createComposerAPICore = ({
+ 	input,
+ 	composerRef,
+@@ -230,9 +232,12 @@ export const createComposerAPICore = ({
+ 		stopFormatterSubscription();
+ 	};
+ 
+-	setText(initialValue, {
+-		skipFocus: true,
+-	});
++	// A room key refresh can reattach the composer to an input the user is already editing.
++	const previousRoom = initializedInputs.get(input);
++	if (previousRoom?.rid !== rid || previousRoom.tmid !== tmid) {
++		setText(initialValue, { skipFocus: true });
++		initializedInputs.set(input, { rid, tmid });
++	}
+ 
+ 	input.addEventListener('input', persist);
+ 
+diff --git a/apps/meteor/client/lib/createRichTextComposerAPI.spec.ts b/apps/meteor/client/lib/createRichTextComposerAPI.spec.ts
+index b9a06c19..087daa01 100644
+--- a/apps/meteor/client/lib/createRichTextComposerAPI.spec.ts
++++ b/apps/meteor/client/lib/createRichTextComposerAPI.spec.ts
+@@ -379,6 +379,21 @@ describe('RichText Composer API - setCursorToEnd', () => {
+ });
+ 
+ describe('RichText Composer API - draft restore', () => {
++	it('keeps a cleared draft until switching threads', () => {
++		const { composer, input } = setupComposer('Room draft', { start: 0, end: 0 });
++		composer.clear();
++		composer.release();
++
++		const attach = (draft: string, tmid?: string) =>
++			makeComposer(input, jest.fn(), jest.fn(), draft, Number.MAX_SAFE_INTEGER, {}, { current: null }, { rid: 'GENERAL', tmid });
++
++		const refreshed = attach('Room draft');
++		expect(refreshed.text).toBe('');
++		refreshed.release();
++
++		expect(attach('Thread draft', 'thread').text).toBe('Thread draft');
++	});
++
+ 	it('renders the restored draft markup without waiting for a keystroke', () => {
+ 		const input = document.createElement('div');
+ 		input.contentEditable = 'true';
+diff --git a/apps/meteor/client/views/room/composer/messageBox/MessageBox.spec.tsx b/apps/meteor/client/views/room/composer/messageBox/MessageBox.spec.tsx
+index 21446f60..5d9e6ac9 100644
+--- a/apps/meteor/client/views/room/composer/messageBox/MessageBox.spec.tsx
++++ b/apps/meteor/client/views/room/composer/messageBox/MessageBox.spec.tsx
+@@ -66,6 +66,20 @@ afterEach(() => {
+ });
+ 
+ describe('MessageBox drafts', () => {
++	it('keeps the draft and caret when the chat instance changes', async () => {
++		const user = userEvent.setup();
++		const onSend = jest.fn();
++		const { rerender } = renderMessageBox(onSend, jest.fn());
++		const input = screen.getByRole('textbox', { name: 'Message #general' });
++		await user.type(input, 'draft.{ArrowLeft}');
++
++		(useChat as jest.Mock).mockReturnValue(createChatStub());
++		rerender(<MessageBox showFormattingTips={false} onSend={onSend} />);
++
++		await user.keyboard('s');
++		expect(input).toHaveValue('drafts.');
++	});
++
+ 	it('should not discard a newer draft when a pending send resolves after the room changed', async () => {
+ 		const user = userEvent.setup();
+ 		const endpointHandler = jest.fn(() => null);
+diff --git a/apps/meteor/tests/e2e/e2e-encryption/e2ee-encrypted-channels.spec.ts b/apps/meteor/tests/e2e/e2e-encryption/e2ee-encrypted-channels.spec.ts
+index 97f6de4b..73dbe604 100644
+--- a/apps/meteor/tests/e2e/e2e-encryption/e2ee-encrypted-channels.spec.ts
++++ b/apps/meteor/tests/e2e/e2e-encryption/e2ee-encrypted-channels.spec.ts
+@@ -1,10 +1,13 @@
+ import { faker } from '@faker-js/faker';
++import type { Page } from '@playwright/test';
+ 
+ import { DEFAULT_USER_CREDENTIALS } from '../config/constants';
+ import { Users } from '../fixtures/userStates';
+ import { HomeChannel } from '../page-objects';
++import { EncryptedRoomPage } from '../page-objects/encrypted-room';
+ import { ToastMessages } from '../page-objects/fragments';
+ import { CreateE2EEChannel } from '../page-objects/fragments/e2ee';
++import { Message } from '../page-objects/fragments/message';
+ import { deletePrivateRoomsByName } from '../utils';
+ import { preserveSettings } from '../utils/preserveSettings';
+ import { test, expect, useSerialPage } from '../utils/test';
+@@ -177,18 +180,27 @@ test.describe('E2EE Encrypted Channels', () => {
+ 	test.describe(() => {
+ 		useSerialPage((page) => new HomeChannel(page).goto());
+ 
+-		test('expect create a encrypted private channel and mention user', async ({ page }) => {
++		const sendEncryptedMention = async (page: Page, text: string) => {
+ 			const channelName = faker.string.uuid();
++			const room = new EncryptedRoomPage(page);
+ 
+ 			await createE2EEChannel.createAndStore(channelName, createdChannels);
+-
+ 			await expect(page).toHaveURL(`/group/${channelName}`);
++			await expect(room.encryptedRoomHeaderIcon).toBeVisible();
++			await expect(room.composer.inputMessage).toHaveAccessibleName(`Message #${channelName}`);
++			await expect(room.encryptionNotReadyIndicator).toBeHidden();
+ 
+-			await expect(poHomeChannel.content.encryptedRoomHeaderIcon).toBeVisible();
++			await room.sendMessage(text);
++			const sentMessage = room.messageListItems.filter({
++				has: page.getByRole('button', { name: Users.userE2EE.data.username, exact: true }),
++			});
++			await expect(new Message(sentMessage).encryptedIcon).toBeVisible();
++			return sentMessage;
++		};
+ 
+-			await poHomeChannel.content.sendMessage('hello @user1');
++		test('expect create a encrypted private channel and mention user', async ({ page }) => {
++			const sentMessage = await sendEncryptedMention(page, 'hello @user1');
+ 
+-			const sentMessage = poHomeChannel.content.messageListItems.filter({ hasText: 'hello' });
+ 			const userMention = sentMessage.getByRole('button', {
+ 				name: 'user1',
+ 			});
+@@ -197,17 +209,9 @@ test.describe('E2EE Encrypted Channels', () => {
+ 		});
+ 
+ 		test('expect create a encrypted private channel, mention a channel and navigate to it', async ({ page }) => {
+-			const channelName = faker.string.uuid();
+-
+-			await createE2EEChannel.createAndStore(channelName, createdChannels);
+-
+-			await expect(page).toHaveURL(`/group/${channelName}`);
+-
+-			await expect(poHomeChannel.content.encryptedRoomHeaderIcon).toBeVisible();
++			const sentMessage = await sendEncryptedMention(page, 'Are you in the #general channel?');
+ 
+-			await poHomeChannel.content.sendMessage('Are you in the #general channel?');
+-
+-			const channelMention = page.getByRole('button', {
++			const channelMention = sentMessage.getByRole('button', {
+ 				name: 'general',
+ 			});
+ 
+@@ -219,17 +223,8 @@ test.describe('E2EE Encrypted Channels', () => {
+ 		});
+ 
+ 		test('expect create a encrypted private channel, mention a channel and user', async ({ page }) => {
+-			const channelName = faker.string.uuid();
+-
+-			await createE2EEChannel.createAndStore(channelName, createdChannels);
+-
+-			await expect(page).toHaveURL(`/group/${channelName}`);
+-
+-			await expect(poHomeChannel.content.encryptedRoomHeaderIcon).toBeVisible();
+-
+-			await poHomeChannel.content.sendMessage('Are you in the #general channel, @user1 ?');
++			const sentMessage = await sendEncryptedMention(page, 'Are you in the #general channel, @user1 ?');
+ 
+-			const sentMessage = poHomeChannel.content.messageListItems.filter({ hasText: 'Are you in the' });
+ 			const channelMention = sentMessage.getByRole('button', {
+ 				name: 'general',
+ 			});

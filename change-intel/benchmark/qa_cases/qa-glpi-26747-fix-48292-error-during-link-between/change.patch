@@ -1,0 +1,162 @@
+diff --git a/src/Glpi/Form/Destination/CommonITILField/LinkedITILObjectsFieldStrategy.php b/src/Glpi/Form/Destination/CommonITILField/LinkedITILObjectsFieldStrategy.php
+index 5d14551..4655db6 100644
+--- a/src/Glpi/Form/Destination/CommonITILField/LinkedITILObjectsFieldStrategy.php
++++ b/src/Glpi/Form/Destination/CommonITILField/LinkedITILObjectsFieldStrategy.php
+@@ -160,11 +160,21 @@ enum LinkedITILObjectsFieldStrategy: string
+ 
+             $value = $answer->getRawAnswer();
+ 
+-            $linked_itil_objects[] = [
+-                'itemtype' => $value['itemtype'],
+-                'items_id' => $value['items_id'],
+-                'linktype' => $linktype,
+-            ];
++            // Same ids and same int cast as QuestionTypeItem::isSelectableAnswer(), so only approved items are linked
++            $items_ids = array_merge(
++                (array) ($value['items_id'] ?? []),
++                (array) ($value['items_ids'] ?? []),
++            );
++            foreach ($items_ids as $items_id) {
++                if (!is_numeric($items_id) || (int) $items_id <= 0) {
++                    continue;
++                }
++                $linked_itil_objects[] = [
++                    'itemtype' => $value['itemtype'],
++                    'items_id' => (int) $items_id,
++                    'linktype' => $linktype,
++                ];
++            }
+         }
+ 
+         return $linked_itil_objects ?: null;
+diff --git a/tests/functional/Glpi/Form/Destination/CommonITILField/LinkedITILObjectsFieldTest.php b/tests/functional/Glpi/Form/Destination/CommonITILField/LinkedITILObjectsFieldTest.php
+index 1cd040a..862c6c9 100644
+--- a/tests/functional/Glpi/Form/Destination/CommonITILField/LinkedITILObjectsFieldTest.php
++++ b/tests/functional/Glpi/Form/Destination/CommonITILField/LinkedITILObjectsFieldTest.php
+@@ -149,7 +149,7 @@ final class LinkedITILObjectsFieldTest extends AbstractDestinationFieldTest
+             answers: [
+                 "Related Ticket" => [
+                     'itemtype' => Ticket::class,
+-                    'items_id' => $tickets[0]->getID(),
++                    'items_ids' => $tickets[0]->getID(),
+                 ],
+             ],
+             expected_linked_objects: [
+@@ -176,11 +176,11 @@ final class LinkedITILObjectsFieldTest extends AbstractDestinationFieldTest
+             answers: [
+                 "Related Ticket" => [
+                     'itemtype' => Ticket::class,
+-                    'items_id' => $tickets[1]->getID(),
++                    'items_ids' => $tickets[1]->getID(),
+                 ],
+                 "Related Change" => [
+                     'itemtype' => Change::class,
+-                    'items_id' => $changes[0]->getID(),
++                    'items_id' => $changes[0]->getID(), // legacy key, still accepted
+                 ],
+             ],
+             expected_linked_objects: [
+@@ -198,6 +198,84 @@ final class LinkedITILObjectsFieldTest extends AbstractDestinationFieldTest
+         );
+     }
+ 
++    public function testLinkedITILObjectsFromSpecificAnswersWithMultipleItems(): void
++    {
++        $this->login();
++
++        $tickets = $this->createITILObjects(Ticket::class, 2);
++
++        $builder = new FormBuilder();
++        $builder->addQuestion("Related Tickets", QuestionTypeItem::class, 0, json_encode([
++            'itemtype'             => Ticket::class,
++            'root_items_id'        => 0,
++            'subtree_depth'        => 0,
++            'selectable_tree_root' => false,
++            'is_multiple_items'    => true,
++        ]));
++        $form = $this->createForm($builder);
++        $linktype = CommonITILObject_CommonITILObject::SON_OF;
++
++        $this->sendFormAndAssertLinkedITILObjects(
++            form: $form,
++            config: new LinkedITILObjectsFieldConfig([
++                new LinkedITILObjectsFieldStrategyConfig(
++                    strategy: LinkedITILObjectsFieldStrategy::SPECIFIC_ANSWERS,
++                    linktype: $linktype,
++                    specific_question_ids: [$this->getQuestionId($form, "Related Tickets")],
++                ),
++            ]),
++            answers: [
++                "Related Tickets" => [
++                    'itemtype'  => Ticket::class,
++                    'items_ids' => [$tickets[0]->getID(), $tickets[1]->getID()],
++                ],
++            ],
++            expected_linked_objects: [
++                [
++                    'itemtype' => Ticket::class,
++                    'items_id' => $tickets[0]->getID(),
++                    'link' => $linktype,
++                ],
++                [
++                    'itemtype' => Ticket::class,
++                    'items_id' => $tickets[1]->getID(),
++                    'link' => $linktype,
++                ],
++            ]
++        );
++
++        // Ids from both keys are linked, like they are both validated
++        $this->sendFormAndAssertLinkedITILObjects(
++            form: $form,
++            config: new LinkedITILObjectsFieldConfig([
++                new LinkedITILObjectsFieldStrategyConfig(
++                    strategy: LinkedITILObjectsFieldStrategy::SPECIFIC_ANSWERS,
++                    linktype: $linktype,
++                    specific_question_ids: [$this->getQuestionId($form, "Related Tickets")],
++                ),
++            ]),
++            answers: [
++                "Related Tickets" => [
++                    'itemtype'  => Ticket::class,
++                    'items_id'  => (string) $tickets[0]->getID(),
++                    'items_ids' => [(string) $tickets[1]->getID()],
++                ],
++            ],
++            expected_linked_objects: [
++                [
++                    'itemtype' => Ticket::class,
++                    'items_id' => $tickets[0]->getID(),
++                    'link' => $linktype,
++                ],
++                [
++                    'itemtype' => Ticket::class,
++                    'items_id' => $tickets[1]->getID(),
++                    'link' => $linktype,
++                ],
++            ]
++        );
++    }
++
+     public function testLinkedITILObjectsFromSpecificDestinations(): void
+     {
+         $this->login();
+@@ -317,7 +395,7 @@ final class LinkedITILObjectsFieldTest extends AbstractDestinationFieldTest
+             answers: [
+                 "Related Ticket" => [
+                     'itemtype' => Ticket::class,
+-                    'items_id' => $tickets[0]->getID(),
++                    'items_ids' => $tickets[0]->getID(),
+                 ],
+             ],
+             expected_linked_objects: [
+@@ -522,7 +600,8 @@ final class LinkedITILObjectsFieldTest extends AbstractDestinationFieldTest
+             "Expected " . count($expected_linked_objects) . " links but found " . count($linked_objects)
+         );
+ 
+-        $this->assertEquals(
++        // Links order depends on relation ids, not relevant here
++        $this->assertEqualsCanonicalizing(
+             $expected_linked_objects,
+             array_values(array_map(fn($obj) => [
+                 'itemtype' => $obj['itemtype'],

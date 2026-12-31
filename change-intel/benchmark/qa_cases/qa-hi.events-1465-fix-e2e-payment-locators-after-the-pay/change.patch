@@ -1,0 +1,42 @@
+diff --git a/e2e/pages/checkout.page.ts b/e2e/pages/checkout.page.ts
+index 52ca626..77a20af 100644
+--- a/e2e/pages/checkout.page.ts
++++ b/e2e/pages/checkout.page.ts
+@@ -158,10 +158,14 @@ export class CheckoutPage {
+     }
+   }
+ 
++  private payAmountButton(): Locator {
++    return this.page.getByRole('button', { name: /^Pay \D*\d/ });
++  }
++
+   async clickPay(): Promise<void> {
+     await this.page.getByRole('heading', { name: 'Payment' }).click();
+     await this.waitForStripeFrameToSettle();
+-    await this.page.getByRole('button', { name: /^Pay\b/ }).dispatchEvent('click');
++    await this.payAmountButton().dispatchEvent('click');
+   }
+ 
+   async payWithStripeTestCard(card = '4242424242424242'): Promise<void> {
+@@ -170,7 +174,7 @@ export class CheckoutPage {
+     try {
+       await this.page.waitForURL(/\/checkout\/\d+\/[^/]+\/(payment_return|summary)/, { timeout: 15_000 });
+     } catch {
+-      await this.page.getByRole('button', { name: /^Pay\b/ }).dispatchEvent('click');
++      await this.payAmountButton().dispatchEvent('click');
+       await this.page.waitForURL(/\/checkout\/\d+\/[^/]+\/(payment_return|summary)/, { timeout: 30_000 });
+     }
+   }
+diff --git a/e2e/tests/checkout/taxes-and-fees.spec.ts b/e2e/tests/checkout/taxes-and-fees.spec.ts
+index e0be11d..aae8487 100644
+--- a/e2e/tests/checkout/taxes-and-fees.spec.ts
++++ b/e2e/tests/checkout/taxes-and-fees.spec.ts
+@@ -49,7 +49,7 @@ test.describe('taxes and fees', () => {
+     await checkout.continueToPayment();
+     await Promise.all([
+       page.waitForResponse((r) => r.url().includes('await-offline-payment') && r.ok()),
+-      page.getByRole('button', { name: /^Pay\b/ }).click(),
++      page.getByTestId('offline-payment-button').click(),
+     ]);
+     await page.waitForURL(/\/checkout\/\d+\/[^/]+\/summary/);
+     await page.reload();

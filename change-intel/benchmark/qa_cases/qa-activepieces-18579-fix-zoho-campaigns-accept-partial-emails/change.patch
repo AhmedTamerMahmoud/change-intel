@@ -1,0 +1,65 @@
+diff --git a/bun.lock b/bun.lock
+index a6575b2e7..d708761e2 100644
+--- a/bun.lock
++++ b/bun.lock
+@@ -10638,7 +10638,7 @@
+     },
+     "packages/pieces/community/zoho-campaigns": {
+       "name": "@activepieces/piece-zoho-campaigns",
+-      "version": "0.3.6",
++      "version": "0.3.7",
+       "dependencies": {
+         "@activepieces/core-piece-types": "workspace:*",
+         "@activepieces/core-utils": "workspace:*",
+diff --git a/packages/pieces/community/zoho-campaigns/package.json b/packages/pieces/community/zoho-campaigns/package.json
+index cde995699..2b669aabf 100644
+--- a/packages/pieces/community/zoho-campaigns/package.json
++++ b/packages/pieces/community/zoho-campaigns/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@activepieces/piece-zoho-campaigns",
+-  "version": "0.3.6",
++  "version": "0.3.7",
+   "type": "commonjs",
+   "main": "./dist/src/index.js",
+   "types": "./dist/src/index.d.ts",
+diff --git a/packages/pieces/community/zoho-campaigns/src/lib/actions/find-contact.ts b/packages/pieces/community/zoho-campaigns/src/lib/actions/find-contact.ts
+index c444adc64..4eaa3dd78 100644
+--- a/packages/pieces/community/zoho-campaigns/src/lib/actions/find-contact.ts
++++ b/packages/pieces/community/zoho-campaigns/src/lib/actions/find-contact.ts
+@@ -105,7 +105,7 @@ export const findContactAction = createAction({
+ 
+ const schema = {
+   listkey: z.string(),
+-  contactEmail: z.string().check(z.email()),
++  contactEmail: z.string(),
+   status: z.optional(
+     z.enum(['active', 'recent', 'most recent', 'unsub', 'bounce'])
+   ),
+diff --git a/packages/pieces/community/zoho-campaigns/src/lib/common/types.ts b/packages/pieces/community/zoho-campaigns/src/lib/common/types.ts
+index 469a5f8db..1561bd8f2 100644
+--- a/packages/pieces/community/zoho-campaigns/src/lib/common/types.ts
++++ b/packages/pieces/community/zoho-campaigns/src/lib/common/types.ts
+@@ -62,6 +62,7 @@ export type ZohoCampaignsCampaign = {
+   created_date_string: string;
+   campaign_status: string;
+   created_time: string;
++  created_time_gmt?: string;
+   campaign_preview: string;
+ };
+ 
+diff --git a/packages/pieces/community/zoho-campaigns/src/lib/triggers/new-campaign.ts b/packages/pieces/community/zoho-campaigns/src/lib/triggers/new-campaign.ts
+index 545d29029..196a18036 100644
+--- a/packages/pieces/community/zoho-campaigns/src/lib/triggers/new-campaign.ts
++++ b/packages/pieces/community/zoho-campaigns/src/lib/triggers/new-campaign.ts
+@@ -21,7 +21,9 @@ const polling: Polling<
+   items: async ({ auth }) => {
+     const items = await zohoCampaignsApi.listCampaigns({ auth });
+     return items.map((item) => ({
+-      epochMilliSeconds: dayjs(item.created_date_string).valueOf(),
++      epochMilliSeconds: item.created_time_gmt
++        ? Number(item.created_time_gmt)
++        : dayjs(item.created_date_string).valueOf(),
+       data: item,
+     }));
+   },

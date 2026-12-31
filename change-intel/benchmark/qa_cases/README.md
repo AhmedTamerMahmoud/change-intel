@@ -93,7 +93,7 @@ internal logging and metrics; small deterministic changes with no need for human
 
 ```toml
 id = "qa-<project>-<short-description>"     # lower case, letters, digits, dots and dashes
-split = "qa_dev"                            # qa_dev | qa_holdout | qa_holdout2 (sealed: scored once, plan steps 19.6 / 20.5)
+split = "qa_dev"                            # qa_dev | qa_holdout | qa_holdout2 | qa_holdout3 (sealed: scored once, plan steps 19.6 / 20.5 / 25.7)
 project = "owner/repo"
 source_url = "https://github.com/owner/repo/pull/123"   # or .../commit/<sha>
 title = "the PR title as written"

@@ -1,0 +1,458 @@
+diff --git a/app/assets/javascripts/admin/order_cycles/services/order_cycle.js.coffee b/app/assets/javascripts/admin/order_cycles/services/order_cycle.js.coffee
+index 04b899f..c2a848e 100644
+--- a/app/assets/javascripts/admin/order_cycles/services/order_cycle.js.coffee
++++ b/app/assets/javascripts/admin/order_cycles/services/order_cycle.js.coffee
+@@ -104,9 +104,11 @@ angular.module('admin.orderCycles').factory 'OrderCycle', ($resource, $window, $
+       else
+         this.order_cycle.outgoing_exchanges
+ 
+-    # With a single distributor, variants selected in incoming are also selected in outgoing
++    # Variants selected in incoming are also selected in outgoing when there is a single
++    # distributor, or for any number of distributors when a producer edits an order cycle they
++    # don't coordinate
+     addDistributionOfVariant: (variant_id) ->
+-      return unless Enterprise.hub_enterprises.length == 1
++      return unless Enterprise.hub_enterprises.length == 1 || !@order_cycle.viewing_as_coordinator
+ 
+       variant_id = parseInt(variant_id)
+       for exchange in this.order_cycle.outgoing_exchanges
+diff --git a/app/mailers/order_cycle_mailer.rb b/app/mailers/order_cycle_mailer.rb
+new file mode 100644
+index 0000000..a0c4ee2
+--- /dev/null
++++ b/app/mailers/order_cycle_mailer.rb
+@@ -0,0 +1,15 @@
++# frozen_string_literal: true
++
++class OrderCycleMailer < ApplicationMailer
++  include I18nHelper
++
++  def producer_selection_updated(order_cycle, producer)
++    @order_cycle = order_cycle
++    @producer = producer
++    coordinator = order_cycle.coordinator
++
++    I18n.with_locale valid_locale(coordinator.owner) do
++      mail(to: coordinator.contact.email, reply_to: producer.contact.email)
++    end
++  end
++end
+diff --git a/app/services/order_cycles/form_service.rb b/app/services/order_cycles/form_service.rb
+index 16f9f09..c6f0bde 100644
+--- a/app/services/order_cycles/form_service.rb
++++ b/app/services/order_cycles/form_service.rb
+@@ -30,17 +30,19 @@ module OrderCycles
+       order_cycle.assign_attributes(order_cycle_params)
+       return false unless order_cycle.valid?
+ 
+-      order_cycle.transaction do
+-        order_cycle.save!
+-        order_cycle.schedule_ids = schedule_ids if parameter_specified?(:schedule_ids)
+-        order_cycle.save!
+-        apply_exchange_changes
+-        if can_update_selected_payment_or_shipping_methods?
+-          attach_selected_distributor_payment_methods
+-          attach_selected_distributor_shipping_methods
++      with_coordinator_notification do
++        order_cycle.transaction do
++          order_cycle.save!
++          order_cycle.schedule_ids = schedule_ids if parameter_specified?(:schedule_ids)
++          order_cycle.save!
++          apply_exchange_changes
++          if can_update_selected_payment_or_shipping_methods?
++            attach_selected_distributor_payment_methods
++            attach_selected_distributor_shipping_methods
++          end
++          sync_subscriptions
++          true
+         end
+-        sync_subscriptions
+-        true
+       end
+     rescue ActiveRecord::RecordInvalid => e
+       add_exception_to_order_cycle_errors(e)
+@@ -65,6 +67,45 @@ module OrderCycles
+       order_cycle.reload
+     end
+ 
++    # Producers can change their product selection in an open order cycle they don't
++    # coordinate, so we let the coordinator know about it
++    def notify_coordinator?
++      return false if exchanges_unchanged? || order_cycle.new_record?
++
++      order_cycle.open? && !@user.admin? && !coordinator?
++    end
++
++    # Compares the selection before and after the save, and only notifies once it succeeds
++    def with_coordinator_notification
++      return yield unless notify_coordinator?
++
++      variant_ids_before = incoming_variant_ids_by_producer
++      saved = yield
++      notify_coordinator_of_selection_changes(variant_ids_before) if saved
++      saved
++    end
++
++    def notify_coordinator_of_selection_changes(variant_ids_before)
++      variant_ids_after = incoming_variant_ids_by_producer
++      producer_ids = variant_ids_before.keys | variant_ids_after.keys
++      changed_producer_ids = producer_ids.reject do |producer_id|
++        variant_ids_before[producer_id] == variant_ids_after[producer_id]
++      end
++
++      Enterprise.where(id: changed_producer_ids).find_each do |producer|
++        OrderCycleMailer.producer_selection_updated(order_cycle, producer).deliver_later
++      end
++    end
++
++    def incoming_variant_ids_by_producer
++      ExchangeVariant.joins(:exchange)
++        .where(exchanges: { order_cycle_id: order_cycle.id, incoming: true,
++                            sender_id: @user.enterprises.select(:id) })
++        .pluck("exchanges.sender_id", :variant_id)
++        .group_by(&:first)
++        .transform_values { |pairs| pairs.map(&:last).sort }
++    end
++
+     def attach_selected_distributor_payment_methods
+       return if @selected_distributor_payment_method_ids.nil?
+ 
+diff --git a/app/views/order_cycle_mailer/producer_selection_updated.html.haml b/app/views/order_cycle_mailer/producer_selection_updated.html.haml
+new file mode 100644
+index 0000000..316c908
+--- /dev/null
++++ b/app/views/order_cycle_mailer/producer_selection_updated.html.haml
+@@ -0,0 +1,5 @@
++%p= t ".body", producer: @producer.name
++
++%p= t ".change_selection_html", link: link_to(t(".link_label"), edit_admin_order_cycle_url(@order_cycle))
++
++%p= t ".signoff"
+diff --git a/config/locales/en.yml b/config/locales/en.yml
+index 7da0545..da09ec9 100644
+--- a/config/locales/en.yml
++++ b/config/locales/en.yml
+@@ -486,6 +486,13 @@ en:
+       message: |
+         Your payment of %{amount} to %{shop} is being refunded.
+         Accept your refund following the link below.
++  order_cycle_mailer:
++    producer_selection_updated:
++      subject: "A producer has updated their product selection"
++      body: "%{producer} has updated their product selection for the current order cycle."
++      change_selection_html: "You can view or update the selection here: %{link}"
++      link_label: "Edit the order cycle"
++      signoff: "Kind regards,"
+   producer_mailer:
+     order_cycle:
+       subject: "Order cycle report for %{producer}"
+diff --git a/spec/javascripts/unit/admin/order_cycles/services/order_cycle_spec.js.coffee b/spec/javascripts/unit/admin/order_cycles/services/order_cycle_spec.js.coffee
+index a4ce2e3..a05e3b7 100644
+--- a/spec/javascripts/unit/admin/order_cycles/services/order_cycle_spec.js.coffee
++++ b/spec/javascripts/unit/admin/order_cycles/services/order_cycle_spec.js.coffee
+@@ -125,10 +125,17 @@ describe 'OrderCycle service', ->
+         expect(outgoing.variants).toEqual {1: true, 2: true}
+ 
+       it "does not select the variants in outgoing when there are several distributors", ->
++        OrderCycle.order_cycle.viewing_as_coordinator = true
+         Enterprise.hub_enterprises = [{id: 3}, {id: 4}]
+         OrderCycle.setExchangeVariants(exchange, [1, 2], true)
+         expect(outgoing.variants).toEqual {}
+ 
++      it "selects the variants in outgoing with several distributors for a producer", ->
++        OrderCycle.order_cycle.viewing_as_coordinator = false
++        Enterprise.hub_enterprises = [{id: 3}, {id: 4}]
++        OrderCycle.setExchangeVariants(exchange, [1, 2], true)
++        expect(outgoing.variants).toEqual {1: true, 2: true}
++
+       it "deselects the variants in outgoing", ->
+         outgoing.variants = {1: true, 2: true}
+         OrderCycle.setExchangeVariants(exchange, [1, 2], false)
+@@ -315,6 +322,7 @@ describe 'OrderCycle service', ->
+       ]
+ 
+     it 'does nothing when there are several distributors', ->
++      OrderCycle.order_cycle.viewing_as_coordinator = true
+       Enterprise.hub_enterprises = [{id: 1}, {id: 2}]
+       OrderCycle.addDistributionOfVariant('123')
+       expect(OrderCycle.order_cycle.outgoing_exchanges).toEqual [
+@@ -322,6 +330,28 @@ describe 'OrderCycle service', ->
+         {enterprise_id: 2, variants: {}}
+       ]
+ 
++    describe 'when a producer edits an order cycle they do not coordinate', ->
++      beforeEach ->
++        OrderCycle.order_cycle.viewing_as_coordinator = false
++        OrderCycle.order_cycle.editable_variants_for_outgoing_exchanges = { 1: [123], 2: [123] }
++
++      it 'selects the variant in every outgoing exchange where it is editable', ->
++        Enterprise.hub_enterprises = [{id: 1}, {id: 2}]
++        OrderCycle.addDistributionOfVariant('123')
++        expect(OrderCycle.order_cycle.outgoing_exchanges).toEqual [
++          {enterprise_id: 1, variants: {123: true, 234: true}}
++          {enterprise_id: 2, variants: {123: true}}
++        ]
++
++      it 'does not select the variant where it is not editable', ->
++        OrderCycle.order_cycle.editable_variants_for_outgoing_exchanges = { 1: [123] }
++        Enterprise.hub_enterprises = [{id: 1}, {id: 2}]
++        OrderCycle.addDistributionOfVariant('123')
++        expect(OrderCycle.order_cycle.outgoing_exchanges).toEqual [
++          {enterprise_id: 1, variants: {123: true, 234: true}}
++          {enterprise_id: 2, variants: {}}
++        ]
++
+   describe 'remove all distribution of a variant', ->
+     it 'removes the variant from every outgoing exchange', ->
+       OrderCycle.order_cycle.outgoing_exchanges = [
+diff --git a/spec/mailers/order_cycle_mailer_spec.rb b/spec/mailers/order_cycle_mailer_spec.rb
+new file mode 100644
+index 0000000..cacca1c
+--- /dev/null
++++ b/spec/mailers/order_cycle_mailer_spec.rb
+@@ -0,0 +1,33 @@
++# frozen_string_literal: true
++
++RSpec.describe OrderCycleMailer do
++  describe "#producer_selection_updated" do
++    subject(:mail) { described_class.producer_selection_updated(order_cycle, producer) }
++    let(:coordinator) { create(:distributor_enterprise) }
++    let(:producer) { create(:supplier_enterprise, name: "Fred's Farm") }
++    let(:order_cycle) { create(:simple_order_cycle, coordinator:, suppliers: [producer]) }
++
++    it "notifies the coordinator" do
++      expect(mail.to).to eq [coordinator.contact.email]
++      expect(mail.reply_to).to eq [producer.contact.email]
++    end
++
++    it "tells which producer updated their product selection" do
++      expect(mail.subject).to eq "A producer has updated their product selection"
++      expect(mail.body).to have_content(
++        "Fred's Farm has updated their product selection for the current order cycle."
++      )
++    end
++
++    it "contains a link to edit the order cycle" do
++      expect(mail.body).to have_link(
++        "Edit the order cycle",
++        href: "http://test.host/admin/order_cycles/#{order_cycle.id}/edit"
++      )
++    end
++
++    context "white labelling" do
++      it_behaves_like 'email with inactive white labelling', :mail
++    end
++  end
++end
+diff --git a/spec/mailers/previews/order_cycle_mailer_preview.rb b/spec/mailers/previews/order_cycle_mailer_preview.rb
+new file mode 100644
+index 0000000..63786cd
+--- /dev/null
++++ b/spec/mailers/previews/order_cycle_mailer_preview.rb
+@@ -0,0 +1,10 @@
++# frozen_string_literal: true
++
++# Preview all emails at http://localhost:3000/rails/mailers/order_cycle_mailer
++class OrderCycleMailerPreview < ActionMailer::Preview
++  def producer_selection_updated
++    exchange = Exchange.incoming.last
++
++    OrderCycleMailer.producer_selection_updated(exchange.order_cycle, exchange.sender)
++  end
++end
+diff --git a/spec/services/order_cycles/form_service_spec.rb b/spec/services/order_cycles/form_service_spec.rb
+index 48dd867..be949ee 100644
+--- a/spec/services/order_cycles/form_service_spec.rb
++++ b/spec/services/order_cycles/form_service_spec.rb
+@@ -472,4 +472,102 @@ RSpec.describe OrderCycles::FormService do
+       end
+     end
+   end
++
++  describe "notifying the coordinator about product selection changes" do
++    let(:coordinator) { create(:distributor_enterprise) }
++    let(:producer) { create(:supplier_enterprise) }
++    let(:producer_user) { create(:user, enterprises: [producer]) }
++    let(:variant) { create(:variant, enterprise: producer) }
++    let(:new_variant) { create(:variant, enterprise: producer) }
++    let(:order_cycle) {
++      create(:simple_order_cycle, coordinator:, suppliers: [producer], variants: [variant])
++    }
++    let(:selected_variants) { { variant.id => true, new_variant.id => true } }
++    let(:params) do
++      {
++        incoming_exchanges: [{
++          enterprise_id: producer.id,
++          incoming: true,
++          active: true,
++          variants: selected_variants,
++          enterprise_fee_ids: []
++        }]
++      }
++    end
++    let(:user) { producer_user }
++    let!(:form) { OrderCycles::FormService.new(order_cycle, params, user) }
++
++    it "notifies the coordinator when a producer adds products" do
++      expect { form.save }.to have_enqueued_mail(OrderCycleMailer, :producer_selection_updated)
++        .with(order_cycle, producer)
++    end
++
++    context "when the producer had no products selected before" do
++      let(:order_cycle) {
++        create(:simple_order_cycle, coordinator:, suppliers: [producer], variants: [])
++      }
++      let(:selected_variants) { { new_variant.id => true } }
++
++      it "notifies the coordinator" do
++        expect { form.save }.to have_enqueued_mail(OrderCycleMailer, :producer_selection_updated)
++          .with(order_cycle, producer)
++      end
++    end
++
++    context "when a producer removes products" do
++      let(:selected_variants) { { variant.id => false } }
++
++      it "notifies the coordinator" do
++        expect { form.save }.to have_enqueued_mail(OrderCycleMailer, :producer_selection_updated)
++          .with(order_cycle, producer)
++      end
++    end
++
++    context "when the product selection is unchanged" do
++      let(:selected_variants) { { variant.id => true } }
++
++      it "doesn't notify the coordinator" do
++        expect { form.save }
++          .not_to have_enqueued_mail(OrderCycleMailer, :producer_selection_updated)
++      end
++    end
++
++    context "when the order cycle isn't open" do
++      let(:order_cycle) {
++        create(:upcoming_order_cycle, coordinator:, suppliers: [producer], variants: [variant])
++      }
++
++      it "doesn't notify the coordinator" do
++        expect { form.save }
++          .not_to have_enqueued_mail(OrderCycleMailer, :producer_selection_updated)
++      end
++    end
++
++    context "when the coordinator changes the product selection" do
++      let(:user) { coordinator.owner }
++
++      it "doesn't notify the coordinator" do
++        expect { form.save }
++          .not_to have_enqueued_mail(OrderCycleMailer, :producer_selection_updated)
++      end
++    end
++
++    context "when a super admin changes the product selection" do
++      let(:user) { create(:admin_user) }
++
++      it "doesn't notify the coordinator" do
++        expect { form.save }
++          .not_to have_enqueued_mail(OrderCycleMailer, :producer_selection_updated)
++      end
++    end
++
++    context "when the order cycle can't be saved" do
++      let(:params) { super().merge(orders_close_at: 2.days.ago) }
++
++      it "doesn't notify the coordinator" do
++        expect { form.save }
++          .not_to have_enqueued_mail(OrderCycleMailer, :producer_selection_updated)
++      end
++    end
++  end
+ end
+diff --git a/spec/system/admin/order_cycles/complex_editing_spec.rb b/spec/system/admin/order_cycles/complex_editing_spec.rb
+index 368bcdf..51f08e2 100644
+--- a/spec/system/admin/order_cycles/complex_editing_spec.rb
++++ b/spec/system/admin/order_cycles/complex_editing_spec.rb
+@@ -175,6 +175,74 @@ RSpec.describe '
+     end
+   end
+ 
++  context "as a producer editing an order cycle they don't coordinate" do
++    let(:user) { create(:user) }
++    let(:hub) { create(:distributor_enterprise, name: 'My hub', with_payment_and_shipping: true) }
++    let(:producer) { create(:supplier_enterprise, name: 'My farm') }
++    let!(:variant) { create(:variant, enterprise: producer) }
++    let!(:oc) {
++      create(:simple_order_cycle, coordinator: hub, suppliers: [producer], distributors: [hub])
++    }
++
++    before do
++      create(:enterprise_relationship, parent: producer, child: hub,
++                                       permissions_list: [:add_to_order_cycle])
++      user.enterprise_roles.create!(enterprise: producer)
++
++      login_as user
++    end
++
++    it "notifies the coordinator when the product selection changes" do
++      visit admin_order_cycle_incoming_path(oc)
++      select_incoming_variant(producer, variant)
++
++      perform_enqueued_jobs do
++        click_button 'Save'
++        expect(page).to have_content 'Your order cycle has been updated.'
++      end
++
++      mail = ActionMailer::Base.deliveries.last
++      expect(mail.to).to eq [hub.contact.email]
++      expect(mail.subject).to eq "A producer has updated their product selection"
++      expect(mail.body).to have_content(
++        "My farm has updated their product selection for the current order cycle."
++      )
++    end
++
++    context "with several distributors" do
++      let(:other_hub) {
++        create(:distributor_enterprise, name: 'Other hub', with_payment_and_shipping: true)
++      }
++      let!(:oc) {
++        create(:simple_order_cycle, coordinator: hub, suppliers: [producer],
++                                    distributors: [hub, other_hub])
++      }
++
++      before do
++        # The hubs also grant the producer permission, so the producer can edit outgoing
++        create(:enterprise_relationship, parent: producer, child: other_hub,
++                                         permissions_list: [:add_to_order_cycle])
++        [hub, other_hub].each do |distributor|
++          create(:enterprise_relationship, parent: distributor, child: producer,
++                                           permissions_list: [:add_to_order_cycle])
++        end
++      end
++
++      it "selects newly added incoming variants in every outgoing exchange" do
++        visit admin_order_cycle_incoming_path(oc)
++        select_incoming_variant(producer, variant)
++
++        click_button 'Save and Next'
++        expect(page).to have_content 'Your order cycle has been updated.'
++
++        open_outgoing_products(hub)
++        open_outgoing_products(other_hub)
++        expect(page).to have_checked_field outgoing_variant_field(variant, 0)
++        expect(page).to have_checked_field outgoing_variant_field(variant, 1)
++      end
++    end
++  end
++
+   private
+ 
+   def wait_for_edit_form_to_load_order_cycle(order_cycle)
+@@ -193,7 +261,7 @@ RSpec.describe '
+     expect(page).to have_selector ".exchange-products"
+   end
+ 
+-  def outgoing_variant_field(variant)
+-    "order_cycle_outgoing_exchange_0_variants_#{variant.id}"
++  def outgoing_variant_field(variant, exchange_index = 0)
++    "order_cycle_outgoing_exchange_#{exchange_index}_variants_#{variant.id}"
+   end
+ end

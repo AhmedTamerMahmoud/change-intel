@@ -1,0 +1,337 @@
+diff --git a/bun.lock b/bun.lock
+index b0fb836cc..770146f45 100644
+--- a/bun.lock
++++ b/bun.lock
+@@ -4044,7 +4044,7 @@
+     },
+     "packages/pieces/community/google-docs": {
+       "name": "@activepieces/piece-google-docs",
+-      "version": "0.10.0",
++      "version": "0.10.1",
+       "dependencies": {
+         "@activepieces/core-piece-types": "workspace:*",
+         "@activepieces/core-utils": "workspace:*",
+diff --git a/packages/pieces/community/google-docs/package.json b/packages/pieces/community/google-docs/package.json
+index e8d7b7308..40b74003c 100644
+--- a/packages/pieces/community/google-docs/package.json
++++ b/packages/pieces/community/google-docs/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@activepieces/piece-google-docs",
+-  "version": "0.10.0",
++  "version": "0.10.1",
+   "main": "./dist/src/index.js",
+   "types": "./dist/src/index.d.ts",
+   "dependencies": {
+diff --git a/packages/pieces/community/google-docs/src/lib/actions/ai/documents/create-text-document.ts b/packages/pieces/community/google-docs/src/lib/actions/ai/documents/create-text-document.ts
+index 5034127f1..a613cc85b 100644
+--- a/packages/pieces/community/google-docs/src/lib/actions/ai/documents/create-text-document.ts
++++ b/packages/pieces/community/google-docs/src/lib/actions/ai/documents/create-text-document.ts
+@@ -32,6 +32,10 @@ export const createTextDocumentAction = createAction({
+   async run(context) {
+     const accessToken = await googleDocsClient.getAccessToken({ auth: context.auth });
+     const document = await googleDocsApi.createDocument({ title: context.propsValue.title, accessToken });
+-    return await googleDocsApi.writeToDocument({ documentId: document.documentId, text: context.propsValue.body, accessToken });
++    return await googleDocsApi.writeOrTrash({
++      auth: context.auth,
++      documentId: document.documentId,
++      write: () => googleDocsApi.writeToDocument({ documentId: document.documentId, text: context.propsValue.body, accessToken }),
++    });
+   },
+ });
+diff --git a/packages/pieces/community/google-docs/src/lib/actions/ai/markdown/create-document-from-markdown.ts b/packages/pieces/community/google-docs/src/lib/actions/ai/markdown/create-document-from-markdown.ts
+index f51589361..752f82989 100644
+--- a/packages/pieces/community/google-docs/src/lib/actions/ai/markdown/create-document-from-markdown.ts
++++ b/packages/pieces/community/google-docs/src/lib/actions/ai/markdown/create-document-from-markdown.ts
+@@ -1,4 +1,5 @@
+ import { googleDocsAuth } from '../../../auth';
++import { googleDocsApi } from '../../../common/api';
+ import { googleDocsClient } from '../../../common/client';
+ import { googleDocsUtils } from '../../../common/utils';
+ import { Property, createAction } from '@activepieces/pieces-framework';
+@@ -46,11 +47,17 @@ export const createDocumentFromMarkdownAction = createAction({
+ 
+     const requests = googleDocsUtils.markdownToBatchRequests({ markdown });
+     if (requests.length > 0) {
+-      try {
+-        await docs.documents.batchUpdate({ documentId, requestBody: { requests } });
+-      } catch (error) {
+-        throw new Error(googleDocsUtils.formatError({ error, action: 'populate the new' }));
+-      }
++      await googleDocsApi.writeOrTrash({
++        auth: context.auth,
++        documentId,
++        write: async () => {
++          try {
++            await docs.documents.batchUpdate({ documentId, requestBody: { requests } });
++          } catch (error) {
++            throw new Error(googleDocsUtils.formatError({ error, action: 'populate the new' }));
++          }
++        },
++      });
+     }
+ 
+     return {
+diff --git a/packages/pieces/community/google-docs/src/lib/actions/create-document-based-on-template.ts b/packages/pieces/community/google-docs/src/lib/actions/create-document-based-on-template.ts
+index cd10c8de0..3138a6c92 100644
+--- a/packages/pieces/community/google-docs/src/lib/actions/create-document-based-on-template.ts
++++ b/packages/pieces/community/google-docs/src/lib/actions/create-document-based-on-template.ts
+@@ -87,10 +87,10 @@ export const createDocumentBasedOnTemplateAction = createAction({
+       display: 'cards',
+       options: {
+         options: [
+-          { label: '{{KEY}}', value: 'curly_braces', description: 'Double curly braces' },
+-          { label: '[[KEY]]', value: 'square_brackets', description: 'Double square brackets' },
+-          { label: '{KEY}', value: 'single_curly', description: 'Single curly braces' },
+-          { label: '[KEY]', value: 'single_square', description: 'Single square brackets' },
++          { label: 'Double curly braces', value: 'curly_braces', description: '{{KEY}}' },
++          { label: 'Double square brackets', value: 'square_brackets', description: '[[KEY]]' },
++          { label: 'Single curly braces', value: 'single_curly', description: '{KEY}' },
++          { label: 'Single square brackets', value: 'single_square', description: '[KEY]' },
+         ],
+       },
+     }),
+diff --git a/packages/pieces/community/google-docs/src/lib/actions/create-document.ts b/packages/pieces/community/google-docs/src/lib/actions/create-document.ts
+index 94acdd2f7..09b7cb4e2 100644
+--- a/packages/pieces/community/google-docs/src/lib/actions/create-document.ts
++++ b/packages/pieces/community/google-docs/src/lib/actions/create-document.ts
+@@ -51,10 +51,15 @@ export const createDocumentAction = createAction({
+       title: context.propsValue.title,
+       accessToken,
+     });
+-    const response = await googleDocsApi.writeToDocument({
++    const response = await googleDocsApi.writeOrTrash({
++      auth: context.auth,
+       documentId: document.documentId,
+-      text: context.propsValue.body,
+-      accessToken,
++      write: () =>
++        googleDocsApi.writeToDocument({
++          documentId: document.documentId,
++          text: context.propsValue.body,
++          accessToken,
++        }),
+     });
+ 
+     return response;
+diff --git a/packages/pieces/community/google-docs/src/lib/actions/find-document.ts b/packages/pieces/community/google-docs/src/lib/actions/find-document.ts
+index c508c26a9..7355fcb1b 100644
+--- a/packages/pieces/community/google-docs/src/lib/actions/find-document.ts
++++ b/packages/pieces/community/google-docs/src/lib/actions/find-document.ts
+@@ -1,4 +1,5 @@
+ import { googleDocsAuth } from '../auth';
++import { googleDocsApi } from '../common/api';
+ import { googleDocsClient } from '../common/client';
+ import {
+ 	createAction,
+@@ -7,6 +8,7 @@ import {
+ } from '@activepieces/pieces-framework';
+ import { googleDocsProps } from '../common/props';
+ import { googleDocsUtils } from '../common/utils';
++import type { drive_v3 } from '../common/types';
+ import { findDocumentActionOutputSchema } from '../output-schemas';
+ 
+ export const findDocumentAction = createAction({
+@@ -18,7 +20,7 @@ export const findDocumentAction = createAction({
+ 	audience: 'human',
+ 	aiMetadata: {
+ 		description:
+-			'Searches Google Drive for a Google Docs document whose name contains the given text, optionally scoped to a folder, and returns the first match. Google matches only from the start of a word: "World" finds "Hello World" but not "HelloWorld". Use when an agent has a document name but not its ID and needs to resolve it. Idempotent only when used purely for lookup; enabling "Create a new document if not found" makes it create (and optionally move) a new document on each miss, which is a mutating side effect.',
++			'Searches Google Drive for a Google Docs document whose name contains the given text, optionally scoped to a folder. A document named exactly the given text wins; otherwise the most recently modified match is returned. Google matches only from the start of a word: "World" finds "Hello World" but not "HelloWorld". Use when an agent has a document name but not its ID and needs to resolve it. Idempotent only when used purely for lookup; enabling "Create a new document if not found" makes it create (and optionally move) a new document on each miss, which is a mutating side effect.',
+ 		idempotent: false,
+ 	},
+ 	propertyGroups: [
+@@ -41,7 +43,7 @@ export const findDocumentAction = createAction({
+ 		name: Property.ShortText({
+ 			displayName: 'Document Name',
+ 			description:
+-				"Matches names with a word that starts with this text. Google can't match text in the middle of a word: 'World' finds 'Hello World' but not 'HelloWorld'.",
++				"An exact name wins; otherwise the most recently modified document with a word that starts with this text. Google can't match text in the middle of a word: 'World' finds 'Hello World' but not 'HelloWorld'.",
+ 			placeholder: 'Q3 report',
+ 			required: true,
+ 		}),
+@@ -81,25 +83,15 @@ export const findDocumentAction = createAction({
+ 
+ 		const { drive, docs } = await googleDocsClient.create({ auth: context.auth });
+ 
+-		// Search for the document in Google Drive
+-		const query: string[] = [
+-			`name contains '${googleDocsUtils.escapeDriveQueryLiteral(documentName)}'`,
++		const filters = [
+ 			`mimeType='application/vnd.google-apps.document'`,
+ 			'trashed=false',
++			...(folderId ? [`'${googleDocsUtils.escapeDriveQueryLiteral(folderId)}' in parents`] : []),
+ 		];
+ 
+-		if (folderId) query.push(`'${googleDocsUtils.escapeDriveQueryLiteral(folderId)}' in parents`);
+-
+-		const response = await drive.files.list({
+-			q: query.join(' and '),
+-			supportsAllDrives: true,
+-			fields: '*',
+-			pageSize: 1,
+-			includeItemsFromAllDrives: true,
+-			corpora: 'allDrives',
+-		});
+-
+-		const existingFile = response.data.files?.[0];
++		const existingFile =
++			(await findFirstDocument({ drive, query: [`name = '${googleDocsUtils.escapeDriveQueryLiteral(documentName)}'`, ...filters] })) ??
++			(await findFirstDocument({ drive, query: [`name contains '${googleDocsUtils.escapeDriveQueryLiteral(documentName)}'`, ...filters] }));
+ 
+ 		if (existingFile) {
+ 			return { found: true, file: existingFile };
+@@ -116,12 +108,16 @@ export const findDocumentAction = createAction({
+ 
+ 		// Insert content into the new document
+ 		if (newDocumentContent) {
+-			// appending text
+-			await docs.documents.batchUpdate({
++			await googleDocsApi.writeOrTrash({
++				auth: context.auth,
+ 				documentId,
+-				requestBody: {
+-					requests: [{ insertText: { text: newDocumentContent, endOfSegmentLocation: {} } }],
+-				},
++				write: () =>
++					docs.documents.batchUpdate({
++						documentId,
++						requestBody: {
++							requests: [{ insertText: { text: newDocumentContent, endOfSegmentLocation: {} } }],
++						},
++					}),
+ 			});
+ 		}
+ 
+@@ -152,3 +148,22 @@ export const findDocumentAction = createAction({
+ 		return { found: false, file: finalFile.data };
+ 	},
+ });
++
++async function findFirstDocument({
++	drive,
++	query,
++}: {
++	drive: drive_v3.Drive;
++	query: string[];
++}): Promise<drive_v3.Schema$File | undefined> {
++	const response = await drive.files.list({
++		q: query.join(' and '),
++		supportsAllDrives: true,
++		fields: '*',
++		pageSize: 1,
++		orderBy: 'modifiedTime desc',
++		includeItemsFromAllDrives: true,
++		corpora: 'allDrives',
++	});
++	return response.data.files?.[0];
++}
+diff --git a/packages/pieces/community/google-docs/src/lib/common/api.ts b/packages/pieces/community/google-docs/src/lib/common/api.ts
+index d7ba5f65d..d3d9eecc3 100644
+--- a/packages/pieces/community/google-docs/src/lib/common/api.ts
++++ b/packages/pieces/community/google-docs/src/lib/common/api.ts
+@@ -1,6 +1,6 @@
+ import { HttpMethod } from '@activepieces/pieces-common';
+ import { googleDocsClient } from './client';
+-import type { docs_v1, GoogleDocsCreatedDocument } from './types';
++import type { docs_v1, GoogleDocsAuthValue, GoogleDocsCreatedDocument } from './types';
+ 
+ async function createDocument({ accessToken, title }: { accessToken: string; title: string }): Promise<GoogleDocsCreatedDocument> {
+ 	return await googleDocsClient.request<GoogleDocsCreatedDocument>({
+@@ -39,4 +39,37 @@ async function writeToDocument({
+ 	});
+ }
+ 
+-export const googleDocsApi = { createDocument, writeToDocument };
++async function writeOrTrash<T>({
++	auth,
++	documentId,
++	write,
++}: {
++	auth: GoogleDocsAuthValue;
++	documentId: string;
++	write: () => Promise<T>;
++}): Promise<T> {
++	try {
++		return await write();
++	} catch (error) {
++		const { drive } = await googleDocsClient.create({ auth });
++		const trashError = await drive.files
++			.update({ fileId: documentId, supportsAllDrives: true, requestBody: { trashed: true } })
++			.then(
++				() => undefined,
++				(cleanupError: unknown) => cleanupError,
++			);
++		if (trashError === undefined) {
++			throw error;
++		}
++		throw new Error(
++			`${errorMessage(error)} The new document ${documentId} could not be moved to the trash (${errorMessage(trashError)}). Delete it by hand.`,
++			{ cause: error },
++		);
++	}
++}
++
++function errorMessage(error: unknown): string {
++	return error instanceof Error ? error.message : String(error);
++}
++
++export const googleDocsApi = { createDocument, writeToDocument, writeOrTrash };
+diff --git a/packages/pieces/community/google-docs/src/lib/common/image-replacements.ts b/packages/pieces/community/google-docs/src/lib/common/image-replacements.ts
+index da509814a..85e024f0b 100644
+--- a/packages/pieces/community/google-docs/src/lib/common/image-replacements.ts
++++ b/packages/pieces/community/google-docs/src/lib/common/image-replacements.ts
+@@ -5,7 +5,7 @@ export function toImageReplacements(images: unknown): ImageReplacement[] {
+         return [];
+       }
+       if (isEditorRow(row)) {
+-        return hasBothColumns(row) ? [{ imageObjectId: String(row.imageObjectId), url: String(row.url) }] : [];
++        return hasBothColumns(row) && isLink(row.url) ? [{ imageObjectId: String(row.imageObjectId), url: row.url }] : [];
+       }
+       return fromDictionary(row);
+     });
+@@ -25,7 +25,11 @@ function hasBothColumns(row: object): row is Record<EditorColumn, unknown> {
+ }
+ 
+ function fromDictionary(dictionary: object): ImageReplacement[] {
+-  return Object.entries(dictionary).map(([imageObjectId, url]) => ({ imageObjectId, url: String(url) }));
++  return Object.entries(dictionary).flatMap(([imageObjectId, url]) => (isLink(url) ? [{ imageObjectId, url }] : []));
++}
++
++function isLink(url: unknown): url is string {
++  return typeof url === 'string' && url.trim().length > 0;
+ }
+ 
+ const EDITOR_COLUMNS = ['imageObjectId', 'url'] as const;
+diff --git a/packages/pieces/community/google-docs/src/lib/common/template-fill-run.ts b/packages/pieces/community/google-docs/src/lib/common/template-fill-run.ts
+index fe633f9bc..0118c440f 100644
+--- a/packages/pieces/community/google-docs/src/lib/common/template-fill-run.ts
++++ b/packages/pieces/community/google-docs/src/lib/common/template-fill-run.ts
+@@ -73,15 +73,18 @@ export function buildPlaceholderInputs({
+ 
+ export function buildImageInputs({ scan }: { scan: TemplateScan }): InputPropertyMap {
+   return Object.fromEntries(
+-    scan.images.slice(0, MAX_INPUTS).map((image, index) => [
+-      image.objectId,
+-      Property.ShortText({
+-        displayName: templateFill.imageLabel({ image, index }),
+-        description: 'Link to the new image. Leave empty to keep this image.',
+-        placeholder: 'https://example.com/logo.png',
+-        required: false,
+-      }),
+-    ]),
++    scan.images.slice(0, MAX_INPUTS).map((image, index) => {
++      const label = templateFill.imageLabel({ image, index });
++      return [
++        image.objectId,
++        Property.ShortText({
++          displayName: label,
++          description: `Link to the new image for ${label}. Leave empty to keep this image.`,
++          placeholder: 'https://example.com/logo.png',
++          required: false,
++        }),
++      ];
++    }),
+   );
+ }
+ 

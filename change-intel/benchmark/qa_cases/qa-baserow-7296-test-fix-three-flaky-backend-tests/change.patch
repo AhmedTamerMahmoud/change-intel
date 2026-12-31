@@ -1,0 +1,126 @@
+diff --git a/backend/tests/baserow/contrib/database/field/test_password_field_type.py b/backend/tests/baserow/contrib/database/field/test_password_field_type.py
+index 86d75833..53cc8b99 100644
+--- a/backend/tests/baserow/contrib/database/field/test_password_field_type.py
++++ b/backend/tests/baserow/contrib/database/field/test_password_field_type.py
+@@ -440,7 +440,7 @@ def test_check_history_content_for_password_field(data_fixture):
+         )
+ 
+     history_entries = list(
+-        RowHistory.objects.order_by("row_id").values(
++        RowHistory.objects.order_by("id").values(
+             "actor_id",
+             "actor_type",
+             "actor_name",
+diff --git a/backend/tests/baserow/ws/test_ws_page_ids.py b/backend/tests/baserow/ws/test_ws_page_ids.py
+index 10518fdb..134bae9a 100644
+--- a/backend/tests/baserow/ws/test_ws_page_ids.py
++++ b/backend/tests/baserow/ws/test_ws_page_ids.py
+@@ -136,8 +136,8 @@ async def _connect(token):
+         f"ws/core/?jwt_token={token}",
+         headers=[(b"origin", b"http://localhost")],
+     )
+-    await communicator.connect()
+-    await communicator.receive_json_from()
++    await communicator.connect(timeout=5)
++    await communicator.receive_json_from(timeout=5)
+     return communicator
+ 
+ 
+@@ -285,11 +285,11 @@ async def test_unsubscribing_a_page_that_is_not_subscribed(
+     await communicator.disconnect()
+ 
+ 
+-async def _receive_all(communicator):
+-    frames = []
+-    while not await communicator.receive_nothing(timeout=0.3):
+-        frames.append(await communicator.receive_json_from())
+-    return frames
++async def _receive_until(communicator, message_type):
++    while True:
++        frame = await communicator.receive_json_from(timeout=5)
++        if frame["type"] == message_type:
++            return frame
+ 
+ 
+ @pytest.mark.asyncio
+@@ -309,18 +309,16 @@ async def test_unsubscribing_with_parameters_that_map_to_the_same_group(data_fix
+     communicator = await _connect(token)
+ 
+     await communicator.send_json_to({"page": "view", "slug": view.slug})
+-    frames = await _receive_all(communicator)
+-    assert frames[0]["type"] == "page_add"
++    await _receive_until(communicator, "page_add")
+     await channel_layer.group_send(group_name, event)
+-    assert {"type": "test_event"} in await _receive_all(communicator)
++    await _receive_until(communicator, "test_event")
+ 
+     # The token doesn't change the group, so this leaves the page subscribed
+     # without one.
+     await communicator.send_json_to(
+         {"remove_page": "view", "slug": view.slug, "token": "other"}
+     )
+-    frames = await _receive_all(communicator)
+-    assert frames[-1] == {
++    assert await _receive_until(communicator, "page_discard") == {
+         "type": "page_discard",
+         "page": "view",
+         "parameters": {"slug": view.slug, "token": "other"},
+diff --git a/premium/backend/tests/baserow_premium_tests/views/test_premium_view_decorator_value_provider_types.py b/premium/backend/tests/baserow_premium_tests/views/test_premium_view_decorator_value_provider_types.py
+index c5bd19d9..9c285e51 100644
+--- a/premium/backend/tests/baserow_premium_tests/views/test_premium_view_decorator_value_provider_types.py
++++ b/premium/backend/tests/baserow_premium_tests/views/test_premium_view_decorator_value_provider_types.py
+@@ -37,6 +37,7 @@ def test_import_export_grid_view_w_decorator(data_fixture):
+     imported_option = data_fixture.create_select_option(
+         field=imported_single_select, value="A", color="blue"
+     )
++    unmapped_option_id = imported_option.id + 1
+ 
+     view_decoration = data_fixture.create_view_decoration(
+         view=grid_view,
+@@ -84,7 +85,7 @@ def test_import_export_grid_view_w_decorator(data_fixture):
+                             "type": "single_select_is_any_of",
+                             "field": single_select.id,
+                             "group": 1,
+-                            "value": f"{option.id},100",
++                            "value": f"{option.id},{unmapped_option_id}",
+                         },
+                         {
+                             "type": "boolean",
+@@ -102,7 +103,7 @@ def test_import_export_grid_view_w_decorator(data_fixture):
+                             "type": "single_select_is_any_of",
+                             "field": single_select.id,
+                             "group": 1,
+-                            "value": f"100,{option.id}",
++                            "value": f"{unmapped_option_id},{option.id}",
+                         },
+                     ],
+                 },
+@@ -189,8 +190,7 @@ def test_import_export_grid_view_w_decorator(data_fixture):
+                     "type": "single_select_is_any_of",
+                     "field": imported_single_select.id,
+                     "group": 1,
+-                    # old 100 option will be scrapped, because
+-                    # it's not in the mapping
++                    # the unmapped option is dropped
+                     "value": f"{imported_option.id}",
+                 },
+                 # boolean should not be modified
+@@ -198,8 +198,6 @@ def test_import_export_grid_view_w_decorator(data_fixture):
+                     "type": "boolean",
+                     "field": imported_single_select.id,
+                     "group": 1,
+-                    # old 100 option will be scrapped, because
+-                    # it's not in the mapping
+                     "value": "true",
+                 },
+                 # no invalid_filter
+@@ -207,8 +205,7 @@ def test_import_export_grid_view_w_decorator(data_fixture):
+                     "type": "single_select_is_any_of",
+                     "field": imported_single_select.id,
+                     "group": 1,
+-                    # old 100 option will be scrapped, because
+-                    # it's not in the mapping
++                    # the unmapped option is dropped
+                     "value": f"{imported_option.id}",
+                 },
+             ],

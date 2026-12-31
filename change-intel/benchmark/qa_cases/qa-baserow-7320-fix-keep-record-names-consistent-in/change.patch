@@ -1,0 +1,583 @@
+diff --git a/backend/src/baserow/contrib/builder/api/data_sources/views.py b/backend/src/baserow/contrib/builder/api/data_sources/views.py
+index 58018706..b99d128b 100644
+--- a/backend/src/baserow/contrib/builder/api/data_sources/views.py
++++ b/backend/src/baserow/contrib/builder/api/data_sources/views.py
+@@ -8,7 +8,6 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
+ from rest_framework.response import Response
+ from rest_framework.views import APIView
+ 
+-from baserow.api.authentication import JSONWebTokenAuthentication
+ from baserow.api.decorators import (
+     map_exceptions,
+     require_request_data_type,
+@@ -25,9 +24,6 @@ from baserow.api.services.errors import (
+     ERROR_SERVICE_SORT_PROPERTY_DOES_NOT_EXIST,
+     ERROR_SERVICE_UNEXPECTED_DISPATCH_ERROR,
+ )
+-from baserow.api.user_sources.authentication import (
+-    UserSourceJSONWebTokenAuthentication,
+-)
+ from baserow.api.utils import (
+     CustomFieldRegistryMappingSerializer,
+     DiscriminatorCustomFieldsMappingSerializer,
+@@ -69,16 +65,12 @@ from baserow.contrib.builder.data_sources.exceptions import (
+     DataSourceRefinementForbidden,
+ )
+ from baserow.contrib.builder.data_sources.handler import DataSourceHandler
+-from baserow.contrib.builder.data_sources.operations import (
+-    DispatchDataSourceOperationType,
+-)
+ from baserow.contrib.builder.data_sources.service import DataSourceService
+ from baserow.contrib.builder.elements.exceptions import ElementDoesNotExist
+ from baserow.contrib.builder.pages.exceptions import PageDoesNotExist
+ from baserow.contrib.builder.pages.handler import PageHandler
+ from baserow.contrib.builder.pages.models import Page
+ from baserow.core.exceptions import PermissionException
+-from baserow.core.handler import CoreHandler
+ from baserow.core.services.exceptions import (
+     DoesNotExist,
+     InvalidContextContentDispatchException,
+@@ -706,11 +698,7 @@ class DispatchDataSourcesView(APIView):
+ 
+ 
+ class GetRecordNamesView(APIView):
+-    permission_classes = (AllowAny,)
+-    authentication_classes = (
+-        UserSourceJSONWebTokenAuthentication,
+-        JSONWebTokenAuthentication,
+-    )
++    permission_classes = (IsAuthenticated,)
+ 
+     @extend_schema(
+         parameters=[
+@@ -766,35 +754,23 @@ class GetRecordNamesView(APIView):
+         }
+     )
+     @require_request_data_type(dict)
+-    def get(self, request, data_source_id: int, builder_id: int | None = None):
+-        # Find the data source corresponding to the given id
++    def get(self, request, data_source_id: int):
+         data_source = DataSourceHandler().get_data_source(data_source_id)
+-
+-        CoreHandler().check_permissions(
+-            request.user,
+-            DispatchDataSourceOperationType.type,
+-            workspace=data_source.page.builder.workspace,
+-            context=data_source,
+-        )
+-
+-        service = data_source.service.specific
+-        service_type = service.get_type()
+-
+-        # Check that the data source service is a ListServiceType
+-        if not service_type.returns_list(service):
+-            raise ServiceImproperlyConfiguredDispatchException(
+-                "This data source does not provide a list service"
+-            )
+-
+-        dispatch_context = BuilderDispatchContext(request, data_source.page)
++        if data_source.page.builder.is_published:
++            raise PermissionException
+ 
+         query = GetRecordIdsSerializer(data=request.query_params)
++        query.is_valid(raise_exception=True)
+ 
+-        if query.is_valid(raise_exception=True):
+-            record_ids = service_type.prepare_record_ids(
+-                query.validated_data["record_ids"]
+-            )
+-            record_names = DataSourceHandler().get_record_names(
+-                data_source, record_ids, dispatch_context
+-            )
+-            return Response(record_names)
++        dispatch_context = BuilderDispatchContext(
++            request,
++            data_source.page,
++            only_expose_public_allowed_properties=False,
++        )
++        record_names = DataSourceService().get_record_names(
++            request.user,
++            data_source,
++            query.validated_data["record_ids"],
++            dispatch_context,
++        )
++        return Response(record_names)
+diff --git a/backend/src/baserow/contrib/builder/api/domains/public_views.py b/backend/src/baserow/contrib/builder/api/domains/public_views.py
+index ef0f7481..32657089 100644
+--- a/backend/src/baserow/contrib/builder/api/domains/public_views.py
++++ b/backend/src/baserow/contrib/builder/api/domains/public_views.py
+@@ -36,6 +36,7 @@ from baserow.contrib.builder.api.data_sources.errors import (
+ )
+ from baserow.contrib.builder.api.data_sources.serializers import (
+     DispatchDataSourceRequestSerializer,
++    GetRecordIdsSerializer,
+ )
+ from baserow.contrib.builder.api.domains.serializers import (
+     PublicDataSourceSerializer,
+@@ -599,6 +600,43 @@ class PublicDispatchDataSourceView(APIView):
+         return Response(response)
+ 
+ 
++class PublicGetRecordNamesView(APIView):
++    permission_classes = (AllowAny,)
++    authentication_classes = BUILDER_PUBLIC_RENDER_AUTHENTICATION_CLASSES
++
++    @map_exceptions(
++        {
++            DataSourceDoesNotExist: ERROR_DATA_SOURCE_DOES_NOT_EXIST,
++            ServiceImproperlyConfiguredDispatchException: ERROR_SERVICE_IMPROPERLY_CONFIGURED,
++            DataSourceRefinementForbidden: ERROR_DATA_SOURCE_REFINEMENT_FORBIDDEN,
++        }
++    )
++    @require_request_data_type(dict)
++    def get(self, request, data_source_id: int, builder_id: int | None = None):
++        """
++        Returns the names of the given records of the data source, if this
++        visitor can see the data source's name property.
++        """
++
++        data_source = DataSourceHandler().get_data_source(data_source_id)
++
++        query = GetRecordIdsSerializer(data=request.query_params)
++        query.is_valid(raise_exception=True)
++
++        dispatch_context = BuilderDispatchContext(
++            request,
++            data_source.page,
++            only_expose_public_allowed_properties=True,
++        )
++        record_names = DataSourceService().get_record_names(
++            request.user,
++            data_source,
++            query.validated_data["record_ids"],
++            dispatch_context,
++        )
++        return Response(record_names)
++
++
+ class PublicDispatchDataSourcesView(APIView):
+     permission_classes = (AllowAny,)
+     authentication_classes = BUILDER_PUBLIC_RENDER_AUTHENTICATION_CLASSES
+diff --git a/backend/src/baserow/contrib/builder/api/domains/urls.py b/backend/src/baserow/contrib/builder/api/domains/urls.py
+index c2ebbd66..c73f8320 100644
+--- a/backend/src/baserow/contrib/builder/api/domains/urls.py
++++ b/backend/src/baserow/contrib/builder/api/domains/urls.py
+@@ -1,7 +1,5 @@
+ from django.urls import re_path
+ 
+-from baserow.api.user_sources.authentication import UserSourceJSONWebTokenAuthentication
+-from baserow.contrib.builder.api.data_sources.views import GetRecordNamesView
+ from baserow.contrib.builder.api.domains.public_views import (
+     PublicBuilderByDomainNameView,
+     PublicBuilderByIdView,
+@@ -10,6 +8,7 @@ from baserow.contrib.builder.api.domains.public_views import (
+     PublicDispatchDataSourcesView,
+     PublicDispatchDataSourceView,
+     PublicElementsView,
++    PublicGetRecordNamesView,
+ )
+ from baserow.contrib.builder.api.domains.views import (
+     AskPublicBuilderDomainExistsView,
+@@ -74,10 +73,7 @@ urlpatterns_without_builder_id = [
+     ),
+     re_path(
+         r"published/data-source/(?P<data_source_id>[0-9]+)/record-names/$",
+-        GetRecordNamesView.as_view(
+-            authentication_classes=(UserSourceJSONWebTokenAuthentication,),
+-            schema=None,
+-        ),
++        PublicGetRecordNamesView.as_view(schema=None),
+         name="public_record_names",
+     ),
+     re_path(
+diff --git a/backend/src/baserow/contrib/builder/api/preview/urls.py b/backend/src/baserow/contrib/builder/api/preview/urls.py
+index 64c1ee5c..93235e97 100644
+--- a/backend/src/baserow/contrib/builder/api/preview/urls.py
++++ b/backend/src/baserow/contrib/builder/api/preview/urls.py
+@@ -5,7 +5,6 @@ from baserow.api.user_sources.views import (
+     UserSourceObtainJSONWebToken,
+     UserSourceTokenRefreshView,
+ )
+-from baserow.contrib.builder.api.data_sources.views import GetRecordNamesView
+ from baserow.contrib.builder.api.domains.public_views import (
+     PublicBuilderByIdView,
+     PublicBuilderWorkflowActionsView,
+@@ -13,6 +12,7 @@ from baserow.contrib.builder.api.domains.public_views import (
+     PublicDispatchDataSourcesView,
+     PublicDispatchDataSourceView,
+     PublicElementsView,
++    PublicGetRecordNamesView,
+ )
+ from baserow.contrib.builder.api.preview.views import (
+     BuilderPreviewExchangeView,
+@@ -93,7 +93,7 @@ urlpatterns = [
+     re_path(
+         r"(?P<builder_id>[0-9]+)/data-sources/"
+         r"(?P<data_source_id>[0-9]+)/record-names/$",
+-        GetRecordNamesView.as_view(
++        PublicGetRecordNamesView.as_view(
+             authentication_classes=PREVIEW_AUTHENTICATION_CLASSES,
+             schema=None,
+         ),
+diff --git a/backend/src/baserow/contrib/builder/data_sources/service.py b/backend/src/baserow/contrib/builder/data_sources/service.py
+index 8a1837e1..bc0de76b 100644
+--- a/backend/src/baserow/contrib/builder/data_sources/service.py
++++ b/backend/src/baserow/contrib/builder/data_sources/service.py
+@@ -39,7 +39,10 @@ from baserow.core.exceptions import (
+     PermissionException,
+ )
+ from baserow.core.handler import CoreHandler
+-from baserow.core.services.exceptions import InvalidServiceTypeDispatchSource
++from baserow.core.services.exceptions import (
++    InvalidServiceTypeDispatchSource,
++    ServiceImproperlyConfiguredDispatchException,
++)
+ from baserow.core.services.registries import DispatchTypes, ServiceType
+ from baserow.core.trash.handler import TrashHandler
+ from baserow.core.types import PermissionCheck
+@@ -464,6 +467,53 @@ class DataSourceService:
+ 
+         return result
+ 
++    def get_record_names(
++        self,
++        user,
++        data_source: DataSource,
++        record_ids: List[Any],
++        dispatch_context: BuilderDispatchContext,
++    ) -> Dict[int | str, str]:
++        """
++        Resolve record names for the editor, preview or published application.
++        Preview and published pages use the same fields as data source dispatch.
++
++        :param user: The current user.
++        :param data_source: The data source the records are read through.
++        :param record_ids: The record identifiers, as sent by the client.
++        :param dispatch_context: The context used for the dispatch.
++        :raises ServiceImproperlyConfiguredDispatchException: When the data source
++            doesn't return a list.
++        :return: A dictionary mapping each record id to its name.
++        """
++
++        CoreHandler().check_permissions(
++            user,
++            DispatchDataSourceOperationType.type,
++            workspace=data_source.page.builder.workspace,
++            context=data_source,
++        )
++
++        service = data_source.service.specific
++        service_type = service.get_type()
++
++        if not service_type.returns_list(service):
++            raise ServiceImproperlyConfiguredDispatchException(
++                "This data source does not provide a list service"
++            )
++
++        record_ids = service_type.prepare_record_ids(record_ids)
++
++        if dispatch_context.only_expose_public_allowed_properties:
++            properties = dispatch_context.public_allowed_properties or {}
++            allowed_field_names = properties.get("external", {}).get(service.id, [])
++            # Some list services use the supplied IDs themselves as names.
++            name_property = service_type.get_name_property(service)
++            if name_property is not None and name_property not in allowed_field_names:
++                return {}
++
++        return self.handler.get_record_names(data_source, record_ids, dispatch_context)
++
+     def simulate_dispatch_data_source(
+         self,
+         user,
+diff --git a/backend/tests/baserow/api/templates/test_template_live_endpoints.py b/backend/tests/baserow/api/templates/test_template_live_endpoints.py
+index 45fd2026..4d4e47c6 100644
+--- a/backend/tests/baserow/api/templates/test_template_live_endpoints.py
++++ b/backend/tests/baserow/api/templates/test_template_live_endpoints.py
+@@ -102,7 +102,12 @@ def test_run_endpoints_refused_on_templates(
+     response = run(api_client, apps, endpoint, headers)
+ 
+     assert response.status_code == HTTP_401_UNAUTHORIZED
+-    assert response.json()["error"] == "PERMISSION_DENIED"
++    if signed_in:
++        assert response.json()["error"] == "PERMISSION_DENIED"
++    else:
++        assert (
++            response.json()["detail"] == "Authentication credentials were not provided."
++        )
+ 
+ 
+ @pytest.mark.django_db
+diff --git a/backend/tests/baserow/contrib/builder/api/data_sources/test_data_source_views.py b/backend/tests/baserow/contrib/builder/api/data_sources/test_data_source_views.py
+index c75bff12..b85e075b 100644
+--- a/backend/tests/baserow/contrib/builder/api/data_sources/test_data_source_views.py
++++ b/backend/tests/baserow/contrib/builder/api/data_sources/test_data_source_views.py
+@@ -15,12 +15,14 @@ from rest_framework.status import (
+ )
+ 
+ from baserow.contrib.builder.data_sources.models import DataSource
++from baserow.contrib.builder.elements.models import Element
+ from baserow.contrib.builder.preview import (
+     BuilderPreviewGrantHandler,
+     get_builder_preview_cookie_name,
+ )
+ from baserow.contrib.database.rows.handler import RowHandler
+ from baserow.contrib.database.views.models import SORT_ORDER_ASC
++from baserow.contrib.integrations.core.models import CoreHTTPDataSourceService
+ from baserow.core.formula.field import BASEROW_FORMULA_VERSION_INITIAL
+ from baserow.core.formula.types import (
+     BASEROW_FORMULA_MODE_RAW,
+@@ -2533,11 +2535,8 @@ def test_dispatch_only_shared_data_sources(data_fixture, api_client):
+     }
+ 
+ 
+-@pytest.mark.django_db
+-@pytest.mark.parametrize("actor", ["anonymous", "user_source", "other_builder"])
+-def test_get_record_names_published_builder(
+-    api_client, data_fixture, data_source_fixture, actor
+-):
++@pytest.fixture
++def published_list_rows_data_source(data_fixture, data_source_fixture):
+     primary_field = data_source_fixture["fields"][0]
+     primary_field.primary = True
+     primary_field.save()
+@@ -2550,12 +2549,27 @@ def test_get_record_names_published_builder(
+         ),
+         published_to=page.builder,
+     )
+-    data_source = data_fixture.create_builder_local_baserow_list_rows_data_source(
++    return data_fixture.create_builder_local_baserow_list_rows_data_source(
+         user=data_source_fixture["user"],
+         page=page,
+         integration=data_source_fixture["integration"],
+         table=data_source_fixture["table"],
+     )
++
++
++@pytest.mark.django_db
++@pytest.mark.parametrize("actor", ["anonymous", "user_source", "other_builder"])
++def test_get_record_names_published_builder(
++    api_client,
++    data_fixture,
++    data_source_fixture,
++    published_list_rows_data_source,
++    actor,
++):
++    data_source = published_list_rows_data_source
++    data_fixture.create_builder_record_selector_element(
++        page=data_source.page, data_source=data_source
++    )
+     url = reverse(
+         "api:builder:domains:public_record_names",
+         kwargs={"data_source_id": data_source.id},
+@@ -2587,6 +2601,140 @@ def test_get_record_names_published_builder(
+         assert response.json() == {str(row.id): "Apple"}
+ 
+ 
++@pytest.mark.django_db
++@pytest.mark.parametrize(
++    "usage", ["unused", "other_field", "internal_only", "other_source"]
++)
++def test_get_record_names_requires_visible_primary_field(
++    api_client,
++    data_fixture,
++    data_source_fixture,
++    published_list_rows_data_source,
++    usage,
++):
++    data_source = published_list_rows_data_source
++    primary, color = data_source_fixture["fields"]
++    if usage == "other_field":
++        data_fixture.create_builder_table_element(
++            page=data_source.page,
++            data_source=data_source,
++            fields=[
++                {
++                    "name": "Color",
++                    "type": "text",
++                    "config": {"value": f"get('current_record.{color.db_column}')"},
++                }
++            ],
++        )
++    elif usage == "internal_only":
++        # A server-side formula needs the name, but the visitor does not.
++        data_fixture.create_builder_local_baserow_get_row_data_source(
++            page=data_source.page,
++            integration=data_source_fixture["integration"],
++            table=data_source_fixture["table"],
++            row_id=f"get('data_source.{data_source.id}.0.{primary.db_column}')",
++        )
++    elif usage == "other_source":
++        # A selector using the same table through a different service.
++        other = data_fixture.create_builder_local_baserow_list_rows_data_source(
++            page=data_source.page,
++            integration=data_source_fixture["integration"],
++            table=data_source_fixture["table"],
++        )
++        data_fixture.create_builder_record_selector_element(
++            page=data_source.page, data_source=other
++        )
++
++    url = reverse(
++        "api:builder:domains:public_record_names",
++        kwargs={"data_source_id": data_source.id},
++    )
++    response = api_client.get(url, {"record_ids": data_source_fixture["rows"][0].id})
++
++    assert response.status_code == HTTP_200_OK
++    assert response.json() == {}
++
++
++@pytest.mark.django_db
++def test_get_record_names_editor_route_refuses_published_builder(
++    api_client, data_fixture, data_source_fixture, published_list_rows_data_source
++):
++    data_source = published_list_rows_data_source
++    data_fixture.create_builder_record_selector_element(
++        page=data_source.page, data_source=data_source
++    )
++    url = reverse(
++        "api:builder:data_source:record-names",
++        kwargs={"data_source_id": data_source.id},
++    )
++
++    # Even the editor of the app is refused: a published copy is read through
++    # the public route only.
++    response = api_client.get(
++        url,
++        {"record_ids": data_source_fixture["rows"][0].id},
++        HTTP_AUTHORIZATION=f"JWT {data_source_fixture['token']}",
++    )
++
++    assert response.status_code == HTTP_401_UNAUTHORIZED
++    assert response.json()["error"] == "PERMISSION_DENIED"
++
++
++@pytest.mark.django_db
++@pytest.mark.parametrize("role", ["foo_user_role", "other_role"])
++def test_get_record_names_respects_element_visibility(
++    api_client, data_fixture, data_source_fixture, published_list_rows_data_source, role
++):
++    data_source = published_list_rows_data_source
++    primary = data_source_fixture["fields"][0]
++    data_fixture.create_builder_heading_element(
++        page=data_source.page,
++        visibility=Element.VISIBILITY_TYPES.LOGGED_IN,
++        role_type=Element.ROLE_TYPES.DISALLOW_ALL_EXCEPT,
++        roles=[role],
++        value=f"get('data_source.{data_source.id}.0.{primary.db_column}')",
++    )
++    url = reverse(
++        "api:builder:domains:public_record_names",
++        kwargs={"data_source_id": data_source.id},
++    )
++    row = data_source_fixture["rows"][0]
++    token = data_source_fixture["user_source_user_token"]
++    response = api_client.get(
++        url, {"record_ids": row.id}, HTTP_AUTHORIZATION=f"JWT {token}"
++    )
++    assert response.status_code == HTTP_200_OK
++    assert response.json() == (
++        {str(row.id): "Apple"} if role == "foo_user_role" else {}
++    )
++
++    response = api_client.get(url, {"record_ids": row.id})
++    assert response.status_code == HTTP_200_OK
++    assert response.json() == {}
++
++
++@pytest.mark.django_db
++def test_get_record_names_published_selector_with_id_as_name(
++    api_client, data_fixture, published_list_rows_data_source
++):
++    page = published_list_rows_data_source.page
++    data_source = data_fixture.create_builder_data_source(
++        page=page, service_model_class=CoreHTTPDataSourceService, returns_list=True
++    )
++    data_fixture.create_builder_record_selector_element(
++        page=page, data_source=data_source
++    )
++    url = reverse(
++        "api:builder:domains:public_record_names",
++        kwargs={"data_source_id": data_source.id},
++    )
++
++    response = api_client.get(url, {"record_ids": "1,2"})
++
++    assert response.status_code == HTTP_200_OK
++    assert response.json() == {"1": "1", "2": "2"}
++
++
+ @pytest.mark.django_db
+ def test_get_record_names(api_client, data_fixture):
+     user, token = data_fixture.create_user_and_token()
+@@ -2722,14 +2870,18 @@ def test_get_record_names_anonymous_unpublished_builder_is_denied(
+     response = api_client.get(f"{base_url}?record_ids={row.id}", format="json")
+ 
+     assert response.status_code == HTTP_401_UNAUTHORIZED
+-    assert response.json()["error"] == "PERMISSION_DENIED"
++    assert response.json()["detail"] == "Authentication credentials were not provided."
+ 
+ 
+ @pytest.mark.django_db
++@pytest.mark.parametrize("with_selector", [True, False])
+ def test_get_record_names_uses_preview_scoped_session(
+-    api_client, data_fixture, data_source_fixture
++    api_client, data_fixture, data_source_fixture, with_selector
+ ):
+-    """A preview session can resolve names only through its scoped API route."""
++    """
++    A preview session can resolve names only through its scoped API route, and
++    only when an element shows them, like the preview dispatch.
++    """
+ 
+     primary_field = data_source_fixture["fields"][0]
+     primary_field.primary = True
+@@ -2740,6 +2892,10 @@ def test_get_record_names_uses_preview_scoped_session(
+         integration=data_source_fixture["integration"],
+         table=data_source_fixture["table"],
+     )
++    if with_selector:
++        data_fixture.create_builder_record_selector_element(
++            page=data_source.page, data_source=data_source
++        )
+     builder = data_source.page.builder
+     _, session_token = BuilderPreviewGrantHandler().exchange_token(
+         BuilderPreviewGrantHandler().create_grant(builder, data_source_fixture["user"])
+@@ -2756,7 +2912,10 @@ def test_get_record_names_uses_preview_scoped_session(
+     )
+ 
+     assert generic_response.status_code == HTTP_401_UNAUTHORIZED
+-    assert generic_response.json()["error"] == "PERMISSION_DENIED"
++    assert (
++        generic_response.json()["detail"]
++        == "Authentication credentials were not provided."
++    )
+ 
+     preview_url = reverse(
+         "api:builder:preview:record_names",
+@@ -2768,7 +2927,9 @@ def test_get_record_names_uses_preview_scoped_session(
+     )
+ 
+     assert preview_response.status_code == HTTP_200_OK
+-    assert preview_response.json() == {str(data_source_fixture["rows"][0].id): "Apple"}
++    assert preview_response.json() == (
++        {str(data_source_fixture["rows"][0].id): "Apple"} if with_selector else {}
++    )
+ 
+ 
+ @pytest.mark.django_db
+diff --git a/changelog/entries/unreleased/bug/fixes_an_issue_with_record_names_in_published_applications.json b/changelog/entries/unreleased/bug/fixes_an_issue_with_record_names_in_published_applications.json
+new file mode 100644
+index 00000000..46ef3e1e
+--- /dev/null
++++ b/changelog/entries/unreleased/bug/fixes_an_issue_with_record_names_in_published_applications.json
+@@ -0,0 +1,9 @@
++{
++    "type": "bug",
++    "message": "Fixes an issue with record names in published applications",
++    "issue_origin": "github",
++    "issue_number": null,
++    "domain": "builder",
++    "bullet_points": [],
++    "created_at": "2026-12-28"
++}

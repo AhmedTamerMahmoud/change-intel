@@ -1,0 +1,663 @@
+diff --git a/app/models/import/jira_user.rb b/app/models/import/jira_user.rb
+index e3c217249..127764a7b 100644
+--- a/app/models/import/jira_user.rb
++++ b/app/models/import/jira_user.rb
+@@ -35,6 +35,8 @@ module Import
+ 
+     belongs_to :jira_import, class_name: "Import::JiraImport"
+ 
++    scope :with_username, ->(username) { where("LOWER(jira_users.payload ->> 'name') = LOWER(?)", username) }
++
+     def to_op_attributes
+       firstname, lastname = split_display_name(payload["displayName"])
+       mail = payload["emailAddress"]
+diff --git a/app/services/import/jira_import_journals.rb b/app/services/import/jira_import_journals.rb
+index 8179fb17f..1b03f0d35 100644
+--- a/app/services/import/jira_import_journals.rb
++++ b/app/services/import/jira_import_journals.rb
+@@ -39,9 +39,9 @@ module Import
+ 
+     attr_reader :work_package
+ 
+-    def initialize(work_package:, attachment_paths_by_name: {})
++    def initialize(work_package:, markup_converter:)
+       @work_package = work_package
+-      @attachment_paths_by_name = attachment_paths_by_name
++      @markup_converter = markup_converter
+       @pending_entries = []
+     end
+ 
+@@ -208,7 +208,7 @@ module Import
+     def convert_rich_text(description)
+       return "" if description.blank?
+ 
+-      Import::JiraWikiMarkupConverter.new(description, attachment_paths_by_name: @attachment_paths_by_name).convert
++      @markup_converter.convert(description)
+     end
+   end
+ end
+diff --git a/app/services/import/jira_wiki_markup/renderer.rb b/app/services/import/jira_wiki_markup/renderer.rb
+index 6e8bd6179..a8adcae5f 100644
+--- a/app/services/import/jira_wiki_markup/renderer.rb
++++ b/app/services/import/jira_wiki_markup/renderer.rb
+@@ -64,9 +64,10 @@ module Import
+         "(flagoff)" => "\u{1F3F3}\u{FE0F}"
+       }.freeze
+ 
+-      def initialize(document, attachment_paths_by_name:)
++      def initialize(document, attachment_paths_by_name:, users_by_username:)
+         @document = document
+         @attachment_paths_by_name = attachment_paths_by_name
++        @users_by_username = users_by_username
+       end
+ 
+       def render
+@@ -169,7 +170,9 @@ module Import
+       end
+ 
+       def cell_renderer
+-        @cell_renderer ||= HtmlCellRenderer.new(@document, attachment_paths_by_name: @attachment_paths_by_name)
++        @cell_renderer ||= HtmlCellRenderer.new(@document,
++                                                attachment_paths_by_name: @attachment_paths_by_name,
++                                                users_by_username: @users_by_username)
+       end
+ 
+       # Markdown has no panel, so it becomes its title above its content. Jira does
+@@ -349,7 +352,7 @@ module Import
+       end
+ 
+       def render_mention(node)
+-        user = User.find_by(login: node.username)
++        user = @users_by_username[node.username]
+         if user
+           escaped_name = ERB::Util.html_escape(user.name)
+           %(<mention class="mention" data-id="#{
+diff --git a/app/services/import/jira_wiki_markup_converter.rb b/app/services/import/jira_wiki_markup_converter.rb
+index 42f26802c..f833dd38a 100644
+--- a/app/services/import/jira_wiki_markup_converter.rb
++++ b/app/services/import/jira_wiki_markup_converter.rb
+@@ -29,14 +29,16 @@
+ 
+ module Import
+   class JiraWikiMarkupConverter
+-    def initialize(text, attachment_paths_by_name: {})
+-      @text = text
++    def initialize(attachment_paths_by_name: {}, users_by_username: {})
+       @attachment_paths_by_name = attachment_paths_by_name
++      @users_by_username = users_by_username
+     end
+ 
+-    def convert
+-      ast = JiraWikiMarkup::Parser.new(@text).parse
+-      JiraWikiMarkup::Renderer.new(ast, attachment_paths_by_name: @attachment_paths_by_name).render
++    def convert(text)
++      ast = JiraWikiMarkup::Parser.new(text).parse
++      JiraWikiMarkup::Renderer.new(ast,
++                                   attachment_paths_by_name: @attachment_paths_by_name,
++                                   users_by_username: @users_by_username).render
+     end
+   end
+ end
+diff --git a/app/workers/import/jira_create_project_job/jira_import_custom_field_builder.rb b/app/workers/import/jira_create_project_job/jira_import_custom_field_builder.rb
+index c2a4c7a55..9512602e1 100644
+--- a/app/workers/import/jira_create_project_job/jira_import_custom_field_builder.rb
++++ b/app/workers/import/jira_create_project_job/jira_import_custom_field_builder.rb
+@@ -186,10 +186,10 @@ module Import
+ 
+       # Converts a single raw Jira field value (as found in `issue.payload["fields"][field_key]`)
+       # into the value to assign to the OP custom field attribute.
+-      def convert_value(raw_value, custom_field, attachment_paths_by_name: {})
++      def convert_value(raw_value, custom_field, markup_converter: JiraWikiMarkupConverter.new)
+         case format
+         when "bool" then convert_multicheckbox_bool_value(raw_value)
+-        when "text" then JiraWikiMarkupConverter.new(raw_value.to_s, attachment_paths_by_name:).convert
++        when "text" then markup_converter.convert(raw_value.to_s)
+         when "list" then convert_list_value(raw_value, custom_field)
+         when "user" then convert_user_value(raw_value)
+         when "hierarchy" then convert_hierarchy_value(raw_value, custom_field)
+diff --git a/app/workers/import/jira_create_project_job/jira_import_custom_fields.rb b/app/workers/import/jira_create_project_job/jira_import_custom_fields.rb
+index b18c4ac94..533aeffac 100644
+--- a/app/workers/import/jira_create_project_job/jira_import_custom_fields.rb
++++ b/app/workers/import/jira_create_project_job/jira_import_custom_fields.rb
+@@ -71,7 +71,7 @@ module Import
+         WorkPackageCustomField.find(id) if id
+       end
+ 
+-      def collect_custom_field_attributes(custom_field_registry, jira_issue, attachment_paths_by_name:)
++      def collect_custom_field_attributes(custom_field_registry, jira_issue, markup_converter:)
+         custom_field_registry.each_with_object({}) do |entry, attrs|
+           field_key = entry[:jira_field].origin_id
+           raw_value = jira_issue.payload["fields"][field_key]
+@@ -82,7 +82,7 @@ module Import
+ 
+           custom_field = context[:custom_field]
+           attrs[custom_field.attribute_getter] =
+-            context[:builder].convert_value(raw_value, custom_field, attachment_paths_by_name:)
++            context[:builder].convert_value(raw_value, custom_field, markup_converter:)
+         end
+       end
+ 
+diff --git a/app/workers/import/jira_create_project_time_entries_job.rb b/app/workers/import/jira_create_project_time_entries_job.rb
+index c6fb8eed1..d714dbc23 100644
+--- a/app/workers/import/jira_create_project_time_entries_job.rb
++++ b/app/workers/import/jira_create_project_time_entries_job.rb
+@@ -44,7 +44,6 @@ module Import
+       @system_user = User.system
+       @project = @jira_import.find_op_leg!(jira_project)
+       @project_role = Role.find_by!(name: "JiraMember")
+-      @project_users = {}
+ 
+       cursor ||= @jira_import.get_job_cursor(self)
+       enumerator_builder.active_record_on_records(
+@@ -113,11 +112,9 @@ module Import
+     end
+ 
+     def project_user(jira_user_key)
+-      @project_users[jira_user_key] ||= begin
+-        user = find_user(jira_user_key) || deleted_user(jira_user_key)
+-        create_members(@project, user)
+-        user
+-      end
++      user = find_user(jira_user_key) || deleted_user(jira_user_key)
++      create_members(@project, user)
++      user
+     end
+   end
+ end
+diff --git a/app/workers/import/jira_create_project_work_packages_job.rb b/app/workers/import/jira_create_project_work_packages_job.rb
+index 2aa743250..23870d521 100644
+--- a/app/workers/import/jira_create_project_work_packages_job.rb
++++ b/app/workers/import/jira_create_project_work_packages_job.rb
+@@ -96,6 +96,7 @@ module Import
+               raise "Create a priority. OpenProject work package requires a priority!" if priority.blank?
+ 
+               attachment_ids, attachment_paths_by_name = prepare_attachments(jira_issue, @project)
++              markup_converter = Import::JiraWikiMarkupConverter.new(attachment_paths_by_name:, users_by_username:)
+               create_work_package(jira_issue:,
+                                   project: @project,
+                                   type:,
+@@ -103,7 +104,7 @@ module Import
+                                   priority:,
+                                   custom_field_registry: @custom_field_registry,
+                                   attachment_ids:,
+-                                  attachment_paths_by_name:)
++                                  markup_converter:)
+               # Jira attachments cannot be replaced, so both timestamps take the date the file was attached
+               # in Jira rather than the date the import created the attachment. This has to follow the
+               # work package's creation, which touched their updated_at when claiming them.
+@@ -196,20 +197,20 @@ module Import
+       end.to_h
+     end
+ 
+-    def system_field_cf_attrs(jira_issue, attachment_paths_by_name:)
++    def system_field_cf_attrs(jira_issue, markup_converter:)
+       @system_field_cfs.each_with_object({}) do |(field, custom_field), attrs|
+         raw = system_field_value(jira_issue, field)
+         next if raw.blank?
+ 
+         attrs[custom_field.attribute_getter] =
+-          convert_system_field_value(field, raw, attachment_paths_by_name:)
++          convert_system_field_value(field, raw, markup_converter:)
+       end
+     end
+ 
+-    def convert_system_field_value(field, raw, attachment_paths_by_name:)
++    def convert_system_field_value(field, raw, markup_converter:)
+       case SYSTEM_FIELD_CUSTOM_FIELDS.dig(field, :field_format)
+       when "datetime" then Time.zone.parse(raw).iso8601
+-      when "text" then Import::JiraWikiMarkupConverter.new(raw.to_s, attachment_paths_by_name:).convert
++      when "text" then markup_converter.convert(raw.to_s)
+       else raw
+       end
+     end
+@@ -273,14 +274,14 @@ module Import
+                             priority:,
+                             custom_field_registry:,
+                             attachment_ids:,
+-                            attachment_paths_by_name:)
++                            markup_converter:)
+       Rails.logger.debug "Creating work package"
+ 
+       due_date = jira_issue.payload.dig("fields", "duedate")&.to_date
+       author, reporter, assigned_to = resolve_users(jira_issue:)
+       create_members(project, [author, reporter, assigned_to])
+-      custom_field_attrs = collect_custom_field_attributes(custom_field_registry, jira_issue, attachment_paths_by_name:)
+-                             .merge(system_field_cf_attrs(jira_issue, attachment_paths_by_name:))
++      custom_field_attrs = collect_custom_field_attributes(custom_field_registry, jira_issue, markup_converter:)
++                             .merge(system_field_cf_attrs(jira_issue, markup_converter:))
+ 
+       original_estimate_seconds = jira_issue.payload.dig("fields", "timetracking", "originalEstimateSeconds")
+       remaining_estimate_seconds = jira_issue.payload.dig("fields", "timetracking", "remainingEstimateSeconds")
+@@ -313,8 +314,7 @@ module Import
+           .call(
+             project:,
+             subject: jira_issue.payload["fields"]["summary"],
+-            description: Import::JiraWikiMarkupConverter.new(jira_issue.payload["fields"]["description"] || "",
+-                                                             attachment_paths_by_name:).convert,
++            description: markup_converter.convert(jira_issue.payload["fields"]["description"] || ""),
+             attachment_ids:,
+             type:,
+             priority:,
+@@ -368,7 +368,7 @@ module Import
+                                                unique_by: :identifier)
+ 
+       create_reference!(op_leg: work_package, jira_leg: jira_issue, jira_import: @jira_import, uses_existing: false)
+-      create_work_package_history(work_package, jira_issue, project, attachment_paths_by_name)
++      create_work_package_history(work_package, jira_issue, project, markup_converter)
+       create_watchers(work_package, jira_issue, project)
+       work_package
+     end
+@@ -383,6 +383,13 @@ module Import
+       [author, reporter, assigned_to]
+     end
+ 
++    def users_by_username
++      @users_by_username ||= Hash.new do |cache, username|
++        jira_user_key = Import::JiraUser.where(jira_import: @jira_import).with_username(username).pick(:origin_id)
++        cache[username] = find_imported_user(jira_user_key)
++      end
++    end
++
+     def sprint_for(jira_issue)
+       origin_id = @sprint_field.current_sprint_id(jira_issue)
+       return if origin_id.nil?
+@@ -467,8 +474,8 @@ module Import
+     end
+ 
+     # rubocop:disable-next Metrics/AbcSize
+-    def create_work_package_history(work_package, jira_issue, project, attachment_paths_by_name)
+-      journal_service = Import::JiraImportJournals.new(work_package:, attachment_paths_by_name:)
++    def create_work_package_history(work_package, jira_issue, project, markup_converter)
++      journal_service = Import::JiraImportJournals.new(work_package:, markup_converter:)
+ 
+       jira_created_at = jira_issue.payload.dig("fields", "created")
+       jira_updated_at = jira_issue.payload.dig("fields", "updated")
+diff --git a/app/workers/import/jira_project_issues_job.rb b/app/workers/import/jira_project_issues_job.rb
+index dd0211864..8efe8ef5c 100644
+--- a/app/workers/import/jira_project_issues_job.rb
++++ b/app/workers/import/jira_project_issues_job.rb
+@@ -53,23 +53,32 @@ module Import
+     def create_members(project, users)
+       raise "#{self.class} must set @system_user and @project_role to create members" unless @system_user && @project_role
+ 
+-      Array(users).uniq.each do |user|
++      Array(users).each do |user|
+         # Jira omits the author on entities left by anonymous, application or purged accounts,
+         # and DeletedUser stands in for a Jira account that was not imported.
+         next if user.nil? || user.is_a?(DeletedUser)
+ 
+-        service_call = Members::CreateService
+-                         .new(user: @system_user, contract_class: EmptyContract)
+-                         .call(
+-                           project:,
+-                           roles: [@project_role],
+-                           user_id: user.id,
+-                           principal: user
+-                         )
+-        handle_member_creation_failure(service_call) if service_call.failure?
++        # A repeated attempt leaves an unsaved Member on the user, who is cached for the whole job.
++        create_member(project, user) if member_user_ids.add?(user.id)
+       end
+     end
+ 
++    def create_member(project, user)
++      service_call = Members::CreateService
++                       .new(user: @system_user, contract_class: EmptyContract)
++                       .call(
++                         project:,
++                         roles: [@project_role],
++                         user_id: user.id,
++                         principal: user
++                       )
++      handle_member_creation_failure(service_call) if service_call.failure?
++    end
++
++    def member_user_ids
++      @member_user_ids ||= Set.new
++    end
++
+     def handle_member_creation_failure(service_call)
+       return if service_call.errors.any? { |error| error.type == :taken }
+ 
+@@ -85,17 +94,23 @@ module Import
+     def find_imported_user(jira_user_key)
+       return if jira_user_key.blank?
+ 
+-      with_log_context(jira_object_type: "user", jira_object_id_or_name: jira_user_key) do
+-        jira_user = Import::JiraUser.find_by(origin_id: jira_user_key, jira_import: @jira_import)
+-        @jira_import.find_op_leg!(jira_user) if jira_user
++      imported_users_by_key[jira_user_key]
++    end
++
++    def imported_users_by_key
++      @imported_users_by_key ||= Hash.new do |cache, jira_user_key|
++        cache[jira_user_key] = with_log_context(jira_object_type: "user", jira_object_id_or_name: jira_user_key) do
++          jira_user = Import::JiraUser.find_by(origin_id: jira_user_key, jira_import: @jira_import)
++          @jira_import.find_op_leg!(jira_user) if jira_user
++        end
+       end
+     end
+ 
+     def deleted_user(jira_user_key)
+       with_log_context(jira_object_type: "user", jira_object_id_or_name: jira_user_key) do
+         Rails.logger.warn "Import::JiraUser with jira_user_key #{jira_user_key} not found! Using DeletedUser instead."
+-        DeletedUser.first
+       end
++      @deleted_user ||= DeletedUser.first
+     end
+   end
+ end
+diff --git a/spec/models/import/jira_user_spec.rb b/spec/models/import/jira_user_spec.rb
+index 388955a74..d6bc49809 100644
+--- a/spec/models/import/jira_user_spec.rb
++++ b/spec/models/import/jira_user_spec.rb
+@@ -32,6 +32,17 @@ require "spec_helper"
+ RSpec.describe Import::JiraUser do
+   let(:jira_user) { described_class.new(payload:) }
+ 
++  describe ".with_username" do
++    let(:jira_import) { create(:jira_import, jira: create(:jira), author: create(:user)) }
++    let!(:jira_user) { create(:jira_user, jira_import:, payload: { "name" => "jdoe" }) }
++
++    before { create(:jira_user, jira_import:, payload: { "name" => "jdoe2" }) }
++
++    it "finds the user regardless of the username's case" do
++      expect(described_class.with_username("JDoe")).to contain_exactly(jira_user)
++    end
++  end
++
+   describe "#to_op_attributes" do
+     subject(:attributes) { jira_user.to_op_attributes }
+ 
+diff --git a/spec/services/import/jira_import_journals_spec.rb b/spec/services/import/jira_import_journals_spec.rb
+index 8142d545d..a7aa6e113 100644
+--- a/spec/services/import/jira_import_journals_spec.rb
++++ b/spec/services/import/jira_import_journals_spec.rb
+@@ -30,11 +30,11 @@
+ require "spec_helper"
+ 
+ RSpec.describe Import::JiraImportJournals, "integration" do
+-  subject(:service) { described_class.new(work_package:, attachment_paths_by_name:) }
++  subject(:service) { described_class.new(work_package:, markup_converter:) }
+ 
+   let(:work_package) { create(:work_package) }
+   let(:commenter) { create(:user) }
+-  let(:attachment_paths_by_name) { {} }
++  let(:markup_converter) { Import::JiraWikiMarkupConverter.new }
+ 
+   def history_entry(created:, author: "Alice", author_key: "alice", items: [])
+     {
+@@ -186,7 +186,9 @@ RSpec.describe Import::JiraImportJournals, "integration" do
+     end
+ 
+     context "with an image embedded in a description change" do
+-      let(:attachment_paths_by_name) { { "Screen Shot.png" => "/api/v3/attachments/1/content" } }
++      let(:markup_converter) do
++        Import::JiraWikiMarkupConverter.new(attachment_paths_by_name: { "Screen Shot.png" => "/api/v3/attachments/1/content" })
++      end
+       let(:description_change) do
+         { "field" => "description", "fromString" => "Before", "toString" => "After !Screen Shot.png!" }
+       end
+diff --git a/spec/services/import/jira_wiki_markup_converter_spec.rb b/spec/services/import/jira_wiki_markup_converter_spec.rb
+index 3896898d6..5ac9ed08d 100644
+--- a/spec/services/import/jira_wiki_markup_converter_spec.rb
++++ b/spec/services/import/jira_wiki_markup_converter_spec.rb
+@@ -30,9 +30,10 @@
+ require "spec_helper"
+ 
+ RSpec.describe Import::JiraWikiMarkupConverter do
+-  subject(:result) { described_class.new(input, attachment_paths_by_name:).convert }
++  subject(:result) { described_class.new(attachment_paths_by_name:, users_by_username:).convert(input) }
+ 
+   let(:attachment_paths_by_name) { {} }
++  let(:users_by_username) { {} }
+ 
+   describe "edge cases" do
+     context "with nil-like blank input" do
+@@ -57,31 +58,31 @@ RSpec.describe Import::JiraWikiMarkupConverter do
+       it "drops a stray invalid byte and keeps the surrounding text" do
+         input = "Hello \xFF world".dup
+         expect(input.valid_encoding?).to be(false)
+-        expect(described_class.new(input).convert).to eq("Hello ? world")
++        expect(described_class.new.convert(input)).to eq("Hello ? world")
+       end
+ 
+       it "drops a stray continuation byte" do
+         input = "abc \x80 def".dup
+         expect(input.valid_encoding?).to be(false)
+-        expect(described_class.new(input).convert).to eq("abc ? def")
++        expect(described_class.new.convert(input)).to eq("abc ? def")
+       end
+ 
+       it "drops a truncated multi-byte sequence" do
+         input = "pre \xC3 post".dup
+         expect(input.valid_encoding?).to be(false)
+-        expect(described_class.new(input).convert).to eq("pre ? post")
++        expect(described_class.new.convert(input)).to eq("pre ? post")
+       end
+ 
+       it "preserves valid multi-byte characters while dropping only the invalid byte" do
+         input = "héllo \xFF world".dup
+         expect(input.valid_encoding?).to be(false)
+-        expect(described_class.new(input).convert).to eq("héllo ? world")
++        expect(described_class.new.convert(input)).to eq("héllo ? world")
+       end
+ 
+       it "still parses formatting around invalid bytes inside delimiters" do
+         input = "*bold\xFFtext*".dup
+         expect(input.valid_encoding?).to be(false)
+-        expect(described_class.new(input).convert).to eq("**bold?text**")
++        expect(described_class.new.convert(input)).to eq("**bold?text**")
+       end
+     end
+ 
+@@ -226,8 +227,9 @@ RSpec.describe Import::JiraWikiMarkupConverter do
+   end
+ 
+   describe "user mentions" do
+-    context "when the user exists" do
+-      let!(:user) { create(:user, login: "john.doe", firstname: "John", lastname: "Doe") }
++    context "when the user was imported" do
++      let(:user) { build_stubbed(:user, firstname: "John", lastname: "Doe") }
++      let(:users_by_username) { { "john.doe" => user } }
+       let(:input) { "Assigned to [~john.doe] for review." }
+ 
+       it "converts to an OpenProject mention tag" do
+@@ -237,9 +239,17 @@ RSpec.describe Import::JiraWikiMarkupConverter do
+         expect(result).to include('data-text="@John Doe"')
+         expect(result).to include(">@John Doe</mention>")
+       end
++
++      context "with the mention in a table cell" do
++        let(:input) { "|[~john.doe]|reviewer|" }
++
++        it "converts to an OpenProject mention tag" do
++          expect(result).to include(%(data-id="#{user.id}"))
++        end
++      end
+     end
+ 
+-    context "when the user does not exist" do
++    context "when the user was not imported" do
+       let(:input) { "Assigned to [~unknown.user] for review." }
+ 
+       it "falls back to @username" do
+@@ -309,65 +319,65 @@ RSpec.describe Import::JiraWikiMarkupConverter do
+ 
+     context "with multi-byte UTF-8 characters inside formatting delimiters" do
+       it "handles bold with multi-byte characters" do
+-        expect(described_class.new("This is *héllo* text.").convert)
++        expect(described_class.new.convert("This is *héllo* text."))
+           .to eq("This is **héllo** text.")
+       end
+ 
+       it "handles italic with multi-byte characters" do
+-        expect(described_class.new("This is _äöü_ text.").convert)
++        expect(described_class.new.convert("This is _äöü_ text."))
+           .to eq("This is *äöü* text.")
+       end
+ 
+       it "handles strikethrough with multi-byte characters" do
+-        expect(described_class.new("This is -déléted- text.").convert)
++        expect(described_class.new.convert("This is -déléted- text."))
+           .to eq("This is ~~déléted~~ text.")
+       end
+ 
+       it "handles underline with multi-byte characters" do
+-        expect(described_class.new("This is +éàü+ text.").convert)
++        expect(described_class.new.convert("This is +éàü+ text."))
+           .to eq("This is <u>éàü</u> text.")
+       end
+ 
+       it "handles subscript with multi-byte characters" do
+-        expect(described_class.new("H~äö~O").convert)
++        expect(described_class.new.convert("H~äö~O"))
+           .to eq("H<sub>äö</sub>O")
+       end
+ 
+       it "handles multiple formatted multi-byte segments in one line" do
+-        expect(described_class.new("*éé* and _öü_").convert)
++        expect(described_class.new.convert("*éé* and _öü_"))
+           .to eq("**éé** and *öü*")
+       end
+ 
+       it "handles Arabic inside bold" do
+-        expect(described_class.new("*مرحبا*").convert).to eq("**مرحبا**")
++        expect(described_class.new.convert("*مرحبا*")).to eq("**مرحبا**")
+       end
+ 
+       it "handles Chinese inside bold" do
+-        expect(described_class.new("*你好*").convert).to eq("**你好**")
++        expect(described_class.new.convert("*你好*")).to eq("**你好**")
+       end
+ 
+       it "handles Japanese inside italic" do
+-        expect(described_class.new("_日本語_").convert).to eq("*日本語*")
++        expect(described_class.new.convert("_日本語_")).to eq("*日本語*")
+       end
+ 
+       it "handles Cyrillic inside bold" do
+-        expect(described_class.new("*Привет*").convert).to eq("**Привет**")
++        expect(described_class.new.convert("*Привет*")).to eq("**Привет**")
+       end
+ 
+       it "handles Hebrew inside bold" do
+-        expect(described_class.new("*שלום*").convert).to eq("**שלום**")
++        expect(described_class.new.convert("*שלום*")).to eq("**שלום**")
+       end
+ 
+       it "handles 4-byte emoji inside bold" do
+-        expect(described_class.new("*🎉*").convert).to eq("**🎉**")
++        expect(described_class.new.convert("*🎉*")).to eq("**🎉**")
+       end
+ 
+       it "handles subscript after a macro preceded by a multi-byte character" do
+         # Regression: scanner.string[0...scanner.pos] mixed byte-pos with char-slicing,
+         # causing "é*x*~2~" to spuriously "see" the closing ~ in the already-scanned
+         # prefix and skip subscript parsing.
+-        expect(described_class.new("é*x*~2~").convert).to eq("é**x**<sub>2</sub>")
+-        expect(described_class.new("🎉*x*~2~").convert).to eq("🎉**x**<sub>2</sub>")
++        expect(described_class.new.convert("é*x*~2~")).to eq("é**x**<sub>2</sub>")
++        expect(described_class.new.convert("🎉*x*~2~")).to eq("🎉**x**<sub>2</sub>")
+       end
+     end
+   end
+@@ -1403,9 +1413,9 @@ RSpec.describe Import::JiraWikiMarkupConverter do
+ 
+     context "with markup in the body of every panel form" do
+       it "converts all of them alike" do
+-        expect(described_class.new("{panel}\n*bold*\n{panel}").convert).to eq("**bold**")
+-        expect(described_class.new("{panel}*bold*{panel}").convert).to eq("**bold**")
+-        expect(described_class.new("text {panel}*bold*{panel} more").convert).to eq("text **bold** more")
++        expect(described_class.new.convert("{panel}\n*bold*\n{panel}")).to eq("**bold**")
++        expect(described_class.new.convert("{panel}*bold*{panel}")).to eq("**bold**")
++        expect(described_class.new.convert("text {panel}*bold*{panel} more")).to eq("text **bold** more")
+       end
+     end
+ 
+diff --git a/spec/workers/import/jira_create_project_work_packages_job_custom_fields_spec.rb b/spec/workers/import/jira_create_project_work_packages_job_custom_fields_spec.rb
+index 4f10f8b49..5fc5ff79e 100644
+--- a/spec/workers/import/jira_create_project_work_packages_job_custom_fields_spec.rb
++++ b/spec/workers/import/jira_create_project_work_packages_job_custom_fields_spec.rb
+@@ -154,6 +154,14 @@ RSpec.describe Import::JiraCreateProjectWorkPackagesJob,
+     it "converts Jira wiki markup to OP markdown (bold *x* -> **x**)" do
+       expect(cf_value("CF Text")).to include("**bold**")
+     end
++
++    context "with a mention of an imported user" do
++      let(:issue_payload) { super().deep_merge("fields" => { "customfield_10275" => "Ask [~p.balashou]" }) }
++
++      it "mentions the OP user" do
++        expect(cf_value("CF Text")).to include(%(data-id="#{op_user.id}"))
++      end
++    end
+   end
+ 
+   describe "number field (com.atlassian.jira.plugin.system.customfieldtypes:float)" do
+diff --git a/spec/workers/import/jira_create_project_work_packages_job_spec.rb b/spec/workers/import/jira_create_project_work_packages_job_spec.rb
+index e00c50e6f..2562270ae 100644
+--- a/spec/workers/import/jira_create_project_work_packages_job_spec.rb
++++ b/spec/workers/import/jira_create_project_work_packages_job_spec.rb
+@@ -477,6 +477,16 @@ RSpec.describe Import::JiraCreateProjectWorkPackagesJob, :webmock do
+         end
+       end
+ 
++      it "looks up a recurring jira user and adds them to the project only once" do
++        allow(Import::JiraUser).to receive(:find_by).and_call_original
++        allow(Members::CreateService).to receive(:new).and_call_original
++
++        create_work_packages
++
++        expect(Import::JiraUser).to have_received(:find_by).with(origin_id: "JIRAUSER10000", jira_import:).once
++        expect(Members::CreateService).to have_received(:new).once
++      end
++
+       context "when a referenced jira user is not found in the import data" do
+         before do
+           jira_user.destroy!
+@@ -1256,6 +1266,45 @@ RSpec.describe Import::JiraCreateProjectWorkPackagesJob, :webmock do
+         end
+       end
+ 
++      context "with mentions of a jira user whose username is taken in OpenProject" do
++        let(:work_package) { WorkPackage.find("DPPP-6") }
++        let(:jira_user_payload) { super().merge("key" => "JIRAUSER10000", "name" => "jdoe") }
++        # When the username is taken in OpenProject, the import appends the Jira user key to it.
++        let(:op_user) { create(:user, login: "jdoe+JIRAUSER10000") }
++        let(:jira_issue_payload) do
++          super().tap do |payload|
++            payload["fields"]["description"] = "Please check [~jdoe]"
++            payload["fields"]["environment"] = "Server of [~jdoe]"
++            payload["fields"]["comment"]["comments"].first["body"] = "Thanks [~jdoe]"
++          end
++        end
++
++        let!(:other_user_with_the_login) { create(:user, login: "jdoe") }
++
++        it "mentions the imported user in the description, environment and comments" do
++          create_work_packages
++
++          expect(work_package.description).to include(%(data-id="#{op_user.id}"))
++          expect(work_package.send(environment_cf.attribute_getter)).to include(%(data-id="#{op_user.id}"))
++          expect(work_package.journals.pluck(:notes)).to include(/data-id="#{op_user.id}"/)
++        end
++
++        context "when only another import has a jira user of that username" do
++          let(:jira_user_payload) { super().merge("name" => "someone.else") }
++
++          before do
++            other_import = create(:jira_import, jira:, author:)
++            create(:jira_user, jira_import: other_import, origin_id: jira_user.origin_id, payload: { "name" => "jdoe" })
++          end
++
++          it "keeps the username as text" do
++            create_work_packages
++
++            expect(work_package.description).to eq("Please check @jdoe")
++          end
++        end
++      end
++
+       context "with watchers" do
+         let(:locked_op_user) { create(:user, status: :locked) }
+         let(:jira_issue_payload) do

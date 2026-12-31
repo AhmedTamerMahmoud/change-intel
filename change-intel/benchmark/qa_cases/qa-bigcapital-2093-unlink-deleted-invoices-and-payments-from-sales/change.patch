@@ -1,0 +1,351 @@
+diff --git a/packages/server/src/modules/SalesChannels/ChannelPosting.subscriber.ts b/packages/server/src/modules/SalesChannels/ChannelPosting.subscriber.ts
+new file mode 100644
+index 00000000..3149804a
+--- /dev/null
++++ b/packages/server/src/modules/SalesChannels/ChannelPosting.subscriber.ts
+@@ -0,0 +1,42 @@
++import { Injectable } from '@nestjs/common';
++import { OnEvent } from '@nestjs/event-emitter';
++import type { Knex } from 'knex';
++import { events } from '@/common/events/events';
++import type { IPaymentReceivedDeletedPayload } from '../PaymentReceived/types/PaymentReceived.types';
++import type { ISaleInvoiceDeletedPayload } from '../SaleInvoices/SaleInvoice.types';
++import { isMissingChannelSchema } from './models/SalesChannel';
++import { SalesChannelRecord } from './models/SalesChannelRecord';
++
++@Injectable()
++export class ChannelPostingSubscriber {
++  /** Remove the deleted invoice link while retaining any surviving payment. */
++  @OnEvent(events.saleInvoice.onDeleted, { suppressErrors: false })
++  async unlinkInvoice({ saleInvoiceId, trx }: ISaleInvoiceDeletedPayload) {
++    await this.unlink(trx, 'invoiceId', saleInvoiceId);
++  }
++
++  /** Remove the deleted payment link while retaining the original invoice. */
++  @OnEvent(events.paymentReceive.onDeleted, { suppressErrors: false })
++  async unlinkPayment({
++    paymentReceiveId,
++    trx,
++  }: IPaymentReceivedDeletedPayload) {
++    await this.unlink(trx, 'paymentId', paymentReceiveId);
++  }
++
++  /** Clear only the matching link in the deletion transaction, preserving import claims. */
++  private async unlink(
++    trx: Knex.Transaction,
++    column: 'invoiceId' | 'paymentId',
++    id: number,
++  ) {
++    try {
++      await SalesChannelRecord.query(trx)
++        .where(column, id)
++        .patch({ [column]: null });
++    } catch (error) {
++      // Tenants awaiting the sales channels migration have no order links.
++      if (!isMissingChannelSchema(error)) throw error;
++    }
++  }
++}
+diff --git a/packages/server/src/modules/SalesChannels/SalesChannels.module.ts b/packages/server/src/modules/SalesChannels/SalesChannels.module.ts
+index 747fc9a4..8896346e 100644
+--- a/packages/server/src/modules/SalesChannels/SalesChannels.module.ts
++++ b/packages/server/src/modules/SalesChannels/SalesChannels.module.ts
+@@ -8,6 +8,7 @@ import { PaymentsReceivedModule } from '../PaymentReceived/PaymentsReceived.modu
+ import { FeaturesModule } from '../Features/Features.module';
+ import { SalesChannelsService } from './SalesChannels.service';
+ import { ChannelPostingService } from './ChannelPosting.service';
++import { ChannelPostingSubscriber } from './ChannelPosting.subscriber';
+ import { ChannelProductService } from './ChannelProduct.service';
+ import { ChannelCustomerService } from './ChannelCustomer.service';
+ import { ChannelTrackingService } from './ChannelTracking.service';
+@@ -26,6 +27,7 @@ import { ChannelMappingsService } from './ChannelMappings.service';
+     SalesChannelsService,
+     ChannelMappingsService,
+     ChannelPostingService,
++    ChannelPostingSubscriber,
+     ChannelProductService,
+     ChannelCustomerService,
+     ChannelTrackingService,
+diff --git a/packages/server/src/modules/SalesChannels/SalesChannels.service.ts b/packages/server/src/modules/SalesChannels/SalesChannels.service.ts
+index 756da6bd..6c0d3749 100644
+--- a/packages/server/src/modules/SalesChannels/SalesChannels.service.ts
++++ b/packages/server/src/modules/SalesChannels/SalesChannels.service.ts
+@@ -90,13 +90,18 @@ function savedMappings(store?: SalesChannel): ChannelMappingsDto | undefined {
+     return { ...JSON.parse(store.mappings), version: store.version };
+ }
+ 
++/** The original payment claim still prevents duplicate imports after either document is deleted. */
++function isPosted(row: SalesChannelRecord): boolean {
++  return !!(row.paymentClaim || row.invoiceId || row.paymentId);
++}
++
+ /** Only unposted orders on an opted-in store can override the shared mapping. */
+ function reviewedOrder(
+   store: SalesChannel,
+   row: SalesChannelRecord,
+ ): OrderSnapshot {
+   const order: OrderSnapshot = JSON.parse(row.snapshot);
+-  if (!store.customerTrackingEnabled || row.invoiceId) delete order.customerId;
++  if (!store.customerTrackingEnabled || isPosted(row)) delete order.customerId;
+   return order;
+ }
+ 
+@@ -227,7 +232,7 @@ export class SalesChannelsService {
+     const postedIds = rows
+       .filter(
+         /** Only a posted sale can have a credit in this workspace. */
+-        (row) => !!row.invoiceId,
++        isPosted,
+       )
+       .map(
+         /** Include claims even if the store no longer returns a refund. */
+@@ -276,7 +281,7 @@ export class SalesChannelsService {
+       if (snapshot.transactionId && transactions.has(snapshot.transactionId))
+         duplicates.add(snapshot.transactionId);
+       transactions.add(snapshot.transactionId);
+-      if (row.invoiceId) continue;
++      if (isPosted(row)) continue;
+       const reference = connector.invoiceReference(store.id, row.orderId);
+       const transaction = paymentReference(snapshot, reference);
+       references.push(reference);
+@@ -342,7 +347,7 @@ export class SalesChannelsService {
+     let issues = [...snapshot.issues];
+     let status: ChannelRecordDto['status'];
+     const reference = connector.invoiceReference(store.id, row.orderId);
+-    if (row.invoiceId) {
++    if (isPosted(row)) {
+       status = 'posted';
+       if (!matchesPostedSale(snapshot, row.postedHash))
+         issues.push(
+@@ -381,7 +386,7 @@ export class SalesChannelsService {
+       total: snapshot.total,
+       tax: snapshot.tax,
+       refundTotal: snapshot.refundTotal,
+-      refunds: presentRefunds(snapshot, claims, issues, !!row.invoiceId),
++      refunds: presentRefunds(snapshot, claims, issues, status === 'posted'),
+       method: snapshot.method,
+       transactionId: snapshot.transactionId,
+       lines: snapshot.lines,
+@@ -587,6 +592,7 @@ export class SalesChannelsService {
+     const posted = await SalesChannelRecord.query(trx)
+       .where({ channelId: store.id, excluded: false })
+       .whereNotNull('invoiceId')
++      .whereNotNull('paymentId')
+       .whereIn('orderId', [...byOrder.keys()])
+       .forUpdate();
+     for (const row of posted) {
+@@ -714,7 +720,14 @@ export class SalesChannelsService {
+           .whereIn('id', [...revisions.keys()]);
+         const rows = await selection
+           .clone()
+-          .select('id', 'snapshot', 'excluded', 'invoiceId', 'paymentId')
++          .select(
++            'id',
++            'snapshot',
++            'excluded',
++            'invoiceId',
++            'paymentId',
++            'paymentClaim',
++          )
+           .orderBy('id')
+           .forUpdate();
+         if (rows.length !== body.records.length)
+@@ -723,7 +736,7 @@ export class SalesChannelsService {
+           );
+         const context = await this.mappings.organizationSettings();
+         for (const row of rows) {
+-          if (row.invoiceId || row.paymentId)
++          if (isPosted(row))
+             throw new ConflictException('Posted sales cannot be excluded.');
+           if (
+             !!row.excluded === excluded ||
+@@ -759,7 +772,7 @@ export class SalesChannelsService {
+     const db = this.tenantDb();
+     const store = await this.activeStore(db, provider, body.channelId);
+     const prior = await this.record(db, store, id);
+-    if (body.action === 'post' && prior.invoiceId) return store.id;
++    if (body.action === 'post' && isPosted(prior)) return store.id;
+     const refundAction =
+       body.action === 'syncRefunds' || body.action === 'confirmRefund';
+     if (refundAction && !canRefund)
+@@ -781,7 +794,7 @@ export class SalesChannelsService {
+         const current = await this.activeStore(trx, provider, store.id, true);
+         checkVersion(current, store.version);
+         const row = await this.record(trx, current, id, true);
+-        if (row.invoiceId && body.action === 'post') return;
++        if (body.action === 'post' && isPosted(row)) return;
+         const context = await this.mappings.resolve(
+           trx,
+           savedMappings(current),
+diff --git a/packages/server/test/sales-channels.e2e-spec.ts b/packages/server/test/sales-channels.e2e-spec.ts
+index 195521cd..4cf888f7 100644
+--- a/packages/server/test/sales-channels.e2e-spec.ts
++++ b/packages/server/test/sales-channels.e2e-spec.ts
+@@ -3035,6 +3035,40 @@ async function multipleStores() {
+       ...south.mappings,
+       version: rotated.version,
+     });
++
++    // Bulk validation rolls back the deletion and must leave the order unchanged.
++    const validation = await post('/payments-received/validate-bulk-delete', {
++      ids: [alsoPosted.paymentId],
++    }).expect(201);
++    expect(validation.body.deletable_ids).toEqual([alsoPosted.paymentId]);
++    expect((await state(b)).records[0].paymentId).toBe(alsoPosted.paymentId);
++
++    await request(app.getHttpServer())
++      .delete('/payments-received/' + alsoPosted.paymentId)
++      .set(authHeaders())
++      .expect(200);
++    const [unpaid] = (await state(b)).records;
++    expect(unpaid.paymentId).toBeUndefined();
++    expect(unpaid.invoiceId).toBe(alsoPosted.invoiceId);
++
++    await request(app.getHttpServer())
++      .delete('/sale-invoices/' + alsoPosted.invoiceId)
++      .set(authHeaders())
++      .expect(200);
++    const [unlinked] = (await state(b)).records;
++    expect(unlinked.invoiceId).toBeUndefined();
++    expect(unlinked.paymentId).toBeUndefined();
++    expect(unlinked.status).toBe('posted');
++    expect(unlinked.refunds).toEqual(alsoPosted.refunds);
++    expect(unlinked.issues).toContainEqual(expect.stringMatching(/missing/i));
++    expect(
++      await SalesChannelRecord.query(db).findById(alsoPosted.id),
++    ).toMatchObject({
++      invoiceId: null,
++      paymentId: null,
++      paymentClaim: expect.any(String),
++    });
++    expect((await state(a)).records[0]).toEqual(posted);
+   } finally {
+     // Only the newly generated fixture is removed so legacy single-store tests stay repeatable.
+     const created = await SalesChannel.query(db).findOne({
+diff --git a/packages/webapp/src/containers/Sales/SalesChannels/OrderRefunds.tsx b/packages/webapp/src/containers/Sales/SalesChannels/OrderRefunds.tsx
+index e41ea173..1f4e7739 100644
+--- a/packages/webapp/src/containers/Sales/SalesChannels/OrderRefunds.tsx
++++ b/packages/webapp/src/containers/Sales/SalesChannels/OrderRefunds.tsx
+@@ -166,7 +166,8 @@ export function OrderRefunds({
+     (refund) =>
+       !refund.creditNoteId || (refund.paid && !refund.refundPaymentId),
+   );
+-  const canRecord = active && canRefund && posted;
++  const canRecord =
++    active && canRefund && posted && !!record.invoiceId && !!record.paymentId;
+ 
+   /** Retries missing credits and verified payments without reposting the original sale. */
+   function syncRefunds() {
+diff --git a/packages/webapp/src/hooks/query/invoices/queries.ts b/packages/webapp/src/hooks/query/invoices/queries.ts
+index d8926f32..3dd0c894 100644
+--- a/packages/webapp/src/hooks/query/invoices/queries.ts
++++ b/packages/webapp/src/hooks/query/invoices/queries.ts
+@@ -38,6 +38,7 @@ import { estimatesKeys } from '../estimates/query-keys';
+ import { financialReportsKeys } from '../FinancialReports/query-keys';
+ import { itemsKeys } from '../items/query-keys';
+ import { organizationKeys } from '../organization/query-keys';
++import { salesChannelRegistersKey } from '../sales-channels/query-keys';
+ import { settingsKeys } from '../settings/query-keys';
+ import { invoicesKeys } from './query-keys';
+ import type {
+@@ -130,7 +131,9 @@ export function useDeleteInvoice(
+   return useMutation({
+     ...props,
+     mutationFn: (id: number) => deleteSaleInvoice(fetcher, id),
++    /** Refresh the order register and other records linked to the deleted invoice. */
+     onSuccess: (_data, id) => {
++      queryClient.invalidateQueries({ queryKey: salesChannelRegistersKey });
+       queryClient.invalidateQueries({ queryKey: invoicesKeys.detail(id) });
+       queryClient.invalidateQueries({ queryKey: estimatesKeys.all() });
+       commonInvalidateQueries(queryClient);
+@@ -157,7 +160,11 @@ export function useBulkDeleteInvoices(
+       ids: number[];
+       skipUndeletable?: boolean;
+     }) => bulkDeleteSaleInvoices(fetcher, { ids, skipUndeletable }),
+-    onSuccess: () => commonInvalidateQueries(queryClient),
++    /** Refresh order links and accounting data after the batch completes. */
++    onSuccess: () => {
++      queryClient.invalidateQueries({ queryKey: salesChannelRegistersKey });
++      commonInvalidateQueries(queryClient);
++    },
+   });
+ }
+ 
+diff --git a/packages/webapp/src/hooks/query/payment-receives/queries.ts b/packages/webapp/src/hooks/query/payment-receives/queries.ts
+index 28b26e3f..43125545 100644
+--- a/packages/webapp/src/hooks/query/payment-receives/queries.ts
++++ b/packages/webapp/src/hooks/query/payment-receives/queries.ts
+@@ -33,6 +33,7 @@ import { creditNotesKeys } from '../credit-note/query-keys';
+ import { customersKeys } from '../customers/query-keys';
+ import { financialReportsKeys } from '../FinancialReports/query-keys';
+ import { invoicesKeys } from '../invoices/query-keys';
++import { salesChannelRegistersKey } from '../sales-channels/query-keys';
+ import { settingsKeys } from '../settings/query-keys';
+ import { paymentReceivesKeys } from './query-keys';
+ import type {
+@@ -144,7 +145,9 @@ export function useDeletePaymentReceive(
+   return useMutation({
+     ...props,
+     mutationFn: (id: number) => deletePaymentReceived(fetcher, id),
++    /** Refresh the order register and other records linked to the deleted payment. */
+     onSuccess: (data, id) => {
++      client.invalidateQueries({ queryKey: salesChannelRegistersKey });
+       client.invalidateQueries({ queryKey: paymentReceivesKeys.detail(id) });
+       commonInvalidateQueries(client);
+       saveInvoke(props?.onSuccess, data);
+@@ -162,7 +165,11 @@ export function useBulkDeletePaymentReceives(
+     ...props,
+     mutationFn: (body: BulkDeletePaymentsReceivedBody) =>
+       bulkDeletePaymentsReceived(fetcher, body),
+-    onSuccess: () => commonInvalidateQueries(queryClient),
++    /** Refresh order links and accounting data after the batch completes. */
++    onSuccess: () => {
++      queryClient.invalidateQueries({ queryKey: salesChannelRegistersKey });
++      commonInvalidateQueries(queryClient);
++    },
+   });
+ }
+ 
+diff --git a/packages/webapp/src/hooks/query/sales-channels/queries.ts b/packages/webapp/src/hooks/query/sales-channels/queries.ts
+index f38d2f4c..978a1e27 100644
+--- a/packages/webapp/src/hooks/query/sales-channels/queries.ts
++++ b/packages/webapp/src/hooks/query/sales-channels/queries.ts
+@@ -12,6 +12,7 @@ import { financialReportsKeys } from '../FinancialReports/query-keys';
+ import { invoicesKeys } from '../invoices/query-keys';
+ import { itemsKeys } from '../items/query-keys';
+ import { paymentReceivesKeys } from '../payment-receives/query-keys';
++import { salesChannelRegistersKey } from './query-keys';
+ import type { ApiFetcher, components } from '@bigcapital/sdk-ts';
+ import type { ApiResponse } from 'openapi-typescript-fetch';
+ import {
+@@ -138,17 +139,14 @@ function hasNewRefunds(data: SalesChannel, previous?: SalesChannel) {
+   return false;
+ }
+ 
+-/** Shares a tenant and provider prefix across the directory and its registers. */
++/** Scopes the directory and its registers to the current organization and provider. */
+ function useChannelKeys() {
+-  const root = [
+-    'sales-channels',
+-    useAuthOrganizationId(),
+-    'woocommerce',
+-  ] as const;
++  const scope = [useAuthOrganizationId(), 'woocommerce'] as const;
+   return {
+-    connections: [...root, 'connections'] as const,
++    connections: ['sales-channels', ...scope, 'connections'] as const,
+     /** Keeps every register independent, including paused and disconnected stores. */
+-    register: (channelId: number) => [...root, channelId] as const,
++    register: (channelId: number) =>
++      [...salesChannelRegistersKey, ...scope, channelId] as const,
+   };
+ }
+ 
+diff --git a/packages/webapp/src/hooks/query/sales-channels/query-keys.ts b/packages/webapp/src/hooks/query/sales-channels/query-keys.ts
+new file mode 100644
+index 00000000..b943ea54
+--- /dev/null
++++ b/packages/webapp/src/hooks/query/sales-channels/query-keys.ts
+@@ -0,0 +1,2 @@
++/** Shared prefix for cached order registers across stores and organizations. */
++export const salesChannelRegistersKey = ['sales-channels', 'register'] as const;

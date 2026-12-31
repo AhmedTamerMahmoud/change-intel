@@ -1,0 +1,40 @@
+diff --git a/src/index.tsx b/src/index.ts
+similarity index 95%
+rename from src/index.tsx
+rename to src/index.ts
+index 5a93326..e35c322 100644
+--- a/src/index.tsx
++++ b/src/index.ts
+@@ -1,4 +1,7 @@
+-// Import legacy browser polyfills
++// Load the polyfills before anything else. This file must stay free of JSX: TypeScript hoists the
++// synthetic `react/jsx-runtime` import above every other import of a module that uses JSX, and
++// React 18 calls `Symbol.for` as soon as it loads, which throws in browsers without a native Symbol
++// (Chrome < 38) when core-js has not run yet.
+ import '@/lib/legacy';
+ 
+ import React from 'react';
+@@ -222,9 +225,7 @@ async function renderApp() {
+     loading.show();
+ 
+     root = createRoot(container);
+-    root.render(
+-        <RootApp />
+-    );
++    root.render(React.createElement(RootApp));
+ }
+ 
+ init().catch(error => {
+diff --git a/webpack.common.js b/webpack.common.js
+index 84ff648..8cdc836 100644
+--- a/webpack.common.js
++++ b/webpack.common.js
+@@ -43,7 +43,7 @@ const config = {
+     context: path.resolve(__dirname, 'src'),
+     target: 'browserslist',
+     entry: {
+-        'main.jellyfin': './index.tsx',
++        'main.jellyfin': './index.ts',
+         ...THEMES_BY_ID
+     },
+     resolve: {

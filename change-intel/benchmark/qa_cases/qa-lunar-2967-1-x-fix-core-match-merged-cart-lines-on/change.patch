@@ -1,0 +1,74 @@
+diff --git a/packages/core/src/Actions/Carts/MergeCart.php b/packages/core/src/Actions/Carts/MergeCart.php
+index 888c617..524f745 100644
+--- a/packages/core/src/Actions/Carts/MergeCart.php
++++ b/packages/core/src/Actions/Carts/MergeCart.php
+@@ -23,8 +23,11 @@ class MergeCart
+         DB::transaction(function () use ($target, $source) {
+             $source->lines->map(function ($line) use ($target) {
+                 return [
++                    // Ids of different purchasable types are independent
++                    // sequences, so a line's identity is its type and id.
+                     'target' => $target->lines->first(function ($targetLine) use ($line) {
+-                        return $targetLine->purchasable_id == $line->purchasable_id &&
++                        return $targetLine->purchasable_type === $line->purchasable_type &&
++                        $targetLine->purchasable_id == $line->purchasable_id &&
+                         json_encode($targetLine->meta) == json_encode($line->meta);
+                     }),
+                     'source' => $line,
+diff --git a/tests/core/Unit/Actions/Carts/MergeCartTest.php b/tests/core/Unit/Actions/Carts/MergeCartTest.php
+index 86145df..78255c8 100644
+--- a/tests/core/Unit/Actions/Carts/MergeCartTest.php
++++ b/tests/core/Unit/Actions/Carts/MergeCartTest.php
+@@ -1,5 +1,6 @@
+ <?php
+ 
++use Illuminate\Database\Eloquent\Relations\Relation;
+ use Illuminate\Foundation\Testing\RefreshDatabase;
+ use Lunar\Actions\Carts\MergeCart;
+ use Lunar\Models\Cart;
+@@ -162,3 +163,45 @@ test('can handle merging of lines with different metas', function () {
+     expect($cartB->merged_id)->toEqual($cartA->id);
+     expect($cartA->lines)->toHaveCount(3);
+ });
++
++/**
++ * A second purchasable type whose ids line up with product variants', as two
++ * independent id sequences do.
++ */
++class MergeCartGiftCard extends ProductVariant
++{
++    protected $table = 'product_variants';
++}
++
++test('keeps lines of different purchasable types that share an id apart', function () {
++    Relation::morphMap(['gift_card' => MergeCartGiftCard::class]);
++
++    $currency = Currency::factory()->create();
++    $target = Cart::factory()->create(['currency_id' => $currency->id]);
++    $source = Cart::factory()->create(['currency_id' => $currency->id]);
++    $variant = ProductVariant::factory()->create();
++
++    $target->lines()->create([
++        'purchasable_type' => $variant->getMorphClass(),
++        'purchasable_id' => $variant->id,
++        'quantity' => 1,
++    ]);
++
++    // Another purchasable type whose id sequence has reached the variant's id.
++    $source->lines()->create([
++        'purchasable_type' => 'gift_card',
++        'purchasable_id' => $variant->id,
++        'quantity' => 4,
++    ]);
++
++    (new MergeCart)->execute($target, $source->load('lines'));
++
++    $lines = $target->lines()->orderBy('id')->get()
++        ->map(fn ($line) => [$line->purchasable_type, $line->purchasable_id, $line->quantity])
++        ->all();
++
++    expect($lines)->toBe([
++        [$variant->getMorphClass(), $variant->id, 1],
++        ['gift_card', $variant->id, 4],
++    ]);
++});

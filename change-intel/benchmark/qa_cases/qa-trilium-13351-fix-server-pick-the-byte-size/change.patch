@@ -1,0 +1,85 @@
+diff --git a/.changelog/20261224040000_byte-size-unit-rounding.md b/.changelog/20261224040000_byte-size-unit-rounding.md
+new file mode 100644
+index 000000000..46eda5240
+--- /dev/null
++++ b/.changelog/20261224040000_byte-size-unit-rounding.md
+@@ -0,0 +1,6 @@
++---
++type: fix
++area: Import and export
++---
++
++The OneNote import report showed sizes just under 1 MiB as "1024 KiB".
+diff --git a/apps/server/src/services/database_restore.spec.ts b/apps/server/src/services/database_restore.spec.ts
+index 2e786202c..87b1e1bfe 100644
+--- a/apps/server/src/services/database_restore.spec.ts
++++ b/apps/server/src/services/database_restore.spec.ts
+@@ -54,6 +54,7 @@ import type ServerBackupService from "../backup_provider.js";
+ import dataDir from "./data_dir.js";
+ import {
+     adoptBackupPassphrase,
++    describeSize,
+     exchangeDatabaseFiles,
+     getRestoreProgress,
+     logRestore,
+@@ -901,3 +902,13 @@ describe("putting a restored database in place", () => {
+         expect(db.log()).toContain("failed at the 'staging' step");
+     });
+ });
++
++describe("describeSize", () => {
++    it("moves up a unit when the rounded value reaches 1024", () => {
++        expect(describeSize(512)).toBe("512 bytes");
++        expect(describeSize(1536)).toBe("1.5 KiB");
++        expect(describeSize(1024 * 1024 - 52)).toBe("1023.9 KiB");
++        expect(describeSize(1024 * 1024 - 1)).toBe("1.0 MiB");
++        expect(describeSize(1024 ** 3 - 1)).toBe("1.0 GiB");
++    });
++});
+diff --git a/apps/server/src/services/database_restore.ts b/apps/server/src/services/database_restore.ts
+index 46dd94a31..2d76f3792 100644
+--- a/apps/server/src/services/database_restore.ts
++++ b/apps/server/src/services/database_restore.ts
+@@ -168,7 +168,8 @@ export function describeSize(bytes: number): string {
+     let size = bytes;
+     let unit = 0;
+ 
+-    while (size >= 1024 && unit < units.length - 1) {
++    // Rounding to one decimal can reach 1024, so "1024.0 KiB" moves up a unit as well.
++    while ((unit === 0 ? size : Number(size.toFixed(1))) >= 1024 && unit < units.length - 1) {
+         size /= 1024;
+         unit++;
+     }
+diff --git a/apps/server/src/services/import/onenote/report.spec.ts b/apps/server/src/services/import/onenote/report.spec.ts
+index a79d38e03..aebb9ea09 100644
+--- a/apps/server/src/services/import/onenote/report.spec.ts
++++ b/apps/server/src/services/import/onenote/report.spec.ts
+@@ -41,6 +41,11 @@ describe("formatSize", () => {
+         expect(formatSize(12 * 1024)).toBe("12 KiB");
+         expect(formatSize(2 * 1024 * 1024)).toBe("2 MiB");
+     });
++
++    it("moves up a unit when the rounded value reaches 1024", () => {
++        expect(formatSize(1024 * 1024 - 1)).toBe("1 MiB");
++        expect(formatSize(1024 * 1024 - 52)).toBe("1023.9 KiB");
++    });
+ });
+ 
+ describe("renderImportReport", () => {
+diff --git a/apps/server/src/services/import/onenote/report.ts b/apps/server/src/services/import/onenote/report.ts
+index aa6714b56..b993765fb 100644
+--- a/apps/server/src/services/import/onenote/report.ts
++++ b/apps/server/src/services/import/onenote/report.ts
+@@ -148,8 +148,10 @@ export function formatSize(bytes: number): string {
+     if (bytes < 1024) {
+         return `${bytes} B`;
+     }
+-    if (bytes < 1024 * 1024) {
+-        return `${Math.round((bytes / 1024) * 10) / 10} KiB`;
++    // Compared after rounding, so 1,048,575 bytes reads "1 MiB" and not "1024 KiB".
++    const kib = Math.round((bytes / 1024) * 10) / 10;
++    if (kib < 1024) {
++        return `${kib} KiB`;
+     }
+     return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MiB`;
+ }

@@ -1,0 +1,73 @@
+diff --git a/jaxrs/src/main/java/org/killbill/billing/jaxrs/resources/InvoiceResource.java b/jaxrs/src/main/java/org/killbill/billing/jaxrs/resources/InvoiceResource.java
+index 34827c3..0b715c6 100644
+--- a/jaxrs/src/main/java/org/killbill/billing/jaxrs/resources/InvoiceResource.java
++++ b/jaxrs/src/main/java/org/killbill/billing/jaxrs/resources/InvoiceResource.java
+@@ -863,16 +863,30 @@ public class InvoiceResource extends JaxRsResourceBase {
+ 
+     @TimedResource
+     @GET
+-    @Path("/" + INVOICE_MP_TEMPLATE + "/{locale:" + ANYTHING_PATTERN + "}/")
++    @Path("/" + INVOICE_MP_TEMPLATE)
+     @Produces(TEXT_HTML)
+     @Operation(summary = "Retrieves the manualPay invoice template for the tenant")
+     @ApiResponses(value = {@ApiResponse(responseCode = "200", description = "successful operation", content = @Content(mediaType = TEXT_HTML, schema = @Schema(implementation = String.class))),
+                            @ApiResponse(responseCode = "404", description = "Template not found")})
+-    public Response getInvoiceMPTemplate(@PathParam("locale") final String localeStr,
+-                                         @jakarta.ws.rs.core.Context final HttpServletRequest request) throws InvoiceApiException, TenantApiException {
++    public Response getInvoiceMPTemplate(@jakarta.ws.rs.core.Context final HttpServletRequest request) throws InvoiceApiException, TenantApiException {
+         return getTemplateResource(null, TenantKey.INVOICE_MP_TEMPLATE, request);
+     }
+ 
++    // The manualPay template doesn't depend on the locale, which is ignored: this path is kept for the clients that
++    // still send one (e.g. killbill-client-java 1.x). See https://github.com/killbill/killbill/issues/1582
++    @Deprecated
++    @TimedResource
++    @GET
++    @Path("/" + INVOICE_MP_TEMPLATE + "/{locale:" + ANYTHING_PATTERN + "}/")
++    @Produces(TEXT_HTML)
++    @Operation(summary = "Retrieves the manualPay invoice template for the tenant (the locale is ignored)", deprecated = true)
++    @ApiResponses(value = {@ApiResponse(responseCode = "200", description = "successful operation", content = @Content(mediaType = TEXT_HTML, schema = @Schema(implementation = String.class))),
++                           @ApiResponse(responseCode = "404", description = "Template not found")})
++    public Response getInvoiceMPTemplateWithLocale(@PathParam("locale") final String localeStr,
++                                                   @jakarta.ws.rs.core.Context final HttpServletRequest request) throws InvoiceApiException, TenantApiException {
++        return getInvoiceMPTemplate(request);
++    }
++
+     @TimedResource
+     @POST
+     @Produces(TEXT_HTML)
+diff --git a/profiles/killbill/src/test/java/org/killbill/billing/jaxrs/TestInvoice.java b/profiles/killbill/src/test/java/org/killbill/billing/jaxrs/TestInvoice.java
+index e3aac47..dc488c3 100644
+--- a/profiles/killbill/src/test/java/org/killbill/billing/jaxrs/TestInvoice.java
++++ b/profiles/killbill/src/test/java/org/killbill/billing/jaxrs/TestInvoice.java
+@@ -37,6 +37,8 @@ import org.killbill.billing.catalog.api.BillingPeriod;
+ import org.killbill.billing.catalog.api.ProductCategory;
+ import org.killbill.billing.client.JaxrsResource;
+ import org.killbill.billing.client.KillBillClientException;
++import org.killbill.billing.client.KillBillHttpClient;
++import org.killbill.billing.client.RequestOptions;
+ import org.killbill.billing.client.model.InvoiceItems;
+ import org.killbill.billing.client.model.InvoicePayments;
+ import org.killbill.billing.client.model.Invoices;
+@@ -1355,4 +1357,21 @@ public class TestInvoice extends TestJaxrsBase {
+     }
+ 
+     
++
++    @Test(groups = "slow", description = "https://github.com/killbill/killbill/issues/1582")
++    public void testManualPayTemplateWithAndWithoutLocale() throws Exception {
++        final String template = "<html><body>Manual pay template for testManualPayTemplateWithAndWithoutLocale</body></html>";
++        callbackServlet.pushExpectedEvents(ExtBusEventType.TENANT_CONFIG_CHANGE);
++        invoiceApi.uploadInvoiceMPTemplate(template, requestOptions);
++        callbackServlet.assertListenerStatus();
++
++        final RequestOptions htmlRequestOptions = requestOptions.extend()
++                                                                .withHeader(KillBillHttpClient.HTTP_HEADER_ACCEPT, "text/html")
++                                                                .build();
++        // The manualPay template doesn't depend on the locale (killbill-client-ruby no longer sends one)
++        Assert.assertEquals(killBillHttpClient.doGet(JaxrsResource.INVOICES_PATH + "/manualPayTemplate", String.class, htmlRequestOptions), template);
++        // Older clients (e.g. killbill-client-java 1.x) still send one, which is ignored
++        Assert.assertEquals(invoiceApi.getInvoiceMPTemplate("en_US", requestOptions), template);
++        Assert.assertEquals(invoiceApi.getInvoiceMPTemplate("fr_FR", requestOptions), template);
++    }
+ }

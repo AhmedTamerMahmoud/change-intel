@@ -1,0 +1,93 @@
+diff --git a/src/main/java/alfio/controller/api/v2/user/ReservationApiV2Controller.java b/src/main/java/alfio/controller/api/v2/user/ReservationApiV2Controller.java
+index e118585..7c64846 100644
+--- a/src/main/java/alfio/controller/api/v2/user/ReservationApiV2Controller.java
++++ b/src/main/java/alfio/controller/api/v2/user/ReservationApiV2Controller.java
+@@ -235,7 +235,7 @@ public class ReservationApiV2Controller {
+                 formattedExpirationDate,
+                 reservation.getInvoiceNumber(),
+                 reservation.isInvoiceRequested(),
+-                reservation.getHasInvoiceOrReceiptDocument(),
++                reservation.getHasInvoiceOrReceiptDocument() || billingDocumentManager.hasValidInvoiceOrReceipt(reservation.getId()),
+                 reservation.getHasBeenPaid(),
+                 tokenAcquired,
+                 selectedPaymentProxy != null ? selectedPaymentProxy : reservation.getPaymentMethod(),
+diff --git a/src/main/java/alfio/manager/BillingDocumentManager.java b/src/main/java/alfio/manager/BillingDocumentManager.java
+index d798e15..fe70112 100644
+--- a/src/main/java/alfio/manager/BillingDocumentManager.java
++++ b/src/main/java/alfio/manager/BillingDocumentManager.java
+@@ -141,6 +141,10 @@ public class BillingDocumentManager {
+         return billingDocumentRepository.findByIdAndReservationId(doc.getKey(), reservation.getId()).orElseThrow(IllegalStateException::new);
+     }
+ 
++    public boolean hasValidInvoiceOrReceipt(String reservationId) {
++        return billingDocumentRepository.existsValidInvoiceOrReceiptByReservationId(reservationId);
++    }
++
+     @Transactional
+     public BillingDocument getOrCreateBillingDocument(PurchaseContext purchaseContext, TicketReservation reservation, String username, OrderSummary orderSummary) {
+         return internalGetOrCreate(purchaseContext, reservation, username, orderSummary);
+diff --git a/src/main/java/alfio/repository/BillingDocumentRepository.java b/src/main/java/alfio/repository/BillingDocumentRepository.java
+index 6c894e0..914ec1e 100644
+--- a/src/main/java/alfio/repository/BillingDocumentRepository.java
++++ b/src/main/java/alfio/repository/BillingDocumentRepository.java
+@@ -36,6 +36,9 @@ public interface BillingDocumentRepository {
+     @Query("select * from billing_document where reservation_id_fk = :reservationId and status = 'VALID' order by generation_ts desc limit 1")
+     Optional<BillingDocument> findLatestByReservationId(@Bind("reservationId") String reservationId);
+ 
++    @Query("select exists(select 1 from billing_document where reservation_id_fk = :reservationId and status = 'VALID' and type in ('INVOICE', 'RECEIPT'))")
++    boolean existsValidInvoiceOrReceiptByReservationId(@Bind("reservationId") String reservationId);
++
+     @Query("select * from billing_document where reservation_id_fk = :reservationId and id = :id")
+     Optional<BillingDocument> findByIdAndReservationId(@Bind("id") long documentId, @Bind("reservationId") String reservationId);
+ 
+diff --git a/src/main/resources/alfio/db/PGSQL/V206_2.0.0.61__ADD_BILLING_DOCUMENT_INDEXES.sql b/src/main/resources/alfio/db/PGSQL/V206_2.0.0.61__ADD_BILLING_DOCUMENT_INDEXES.sql
+new file mode 100644
+index 0000000..9896b23
+--- /dev/null
++++ b/src/main/resources/alfio/db/PGSQL/V206_2.0.0.61__ADD_BILLING_DOCUMENT_INDEXES.sql
+@@ -0,0 +1,19 @@
++--
++-- This file is part of alf.io.
++--
++-- alf.io is free software: you can redistribute it and/or modify
++-- it under the terms of the GNU General Public License as published by
++-- the Free Software Foundation, either version 3 of the License, or
++-- (at your option) any later version.
++--
++-- alf.io is distributed in the hope that it will be useful,
++-- but WITHOUT ANY WARRANTY; without even the implied warranty of
++-- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++-- GNU General Public License for more details.
++--
++-- You should have received a copy of the GNU General Public License
++-- along with alf.io.  If not, see <http://www.gnu.org/licenses/>.
++--
++
++create index idx_billing_document_reservation_id_fk on billing_document(reservation_id_fk);
++create index idx_billing_document_event_id_fk on billing_document(event_id_fk);
+diff --git a/src/test/java/alfio/controller/api/v2/user/reservation/BillingDocumentCreationIntegrationTest.java b/src/test/java/alfio/controller/api/v2/user/reservation/BillingDocumentCreationIntegrationTest.java
+index a87ff96..71f1c82 100644
+--- a/src/test/java/alfio/controller/api/v2/user/reservation/BillingDocumentCreationIntegrationTest.java
++++ b/src/test/java/alfio/controller/api/v2/user/reservation/BillingDocumentCreationIntegrationTest.java
+@@ -177,6 +177,21 @@ class BillingDocumentCreationIntegrationTest extends BaseIntegrationTest {
+         assertEquals(BillingDocument.Type.RECEIPT, billingDocuments.getFirst().getType());
+     }
+ 
++    @Test
++    void reservationInfoDetectsBillingDocumentWithoutLegacyInvoiceModel() {
++        var reservationId = createReservation(form -> form.setInvoiceRequested(false));
++        confirmPaymentForReservation(reservationId);
++
++        var reservation = ticketReservationManager.findById(reservationId).orElseThrow();
++        assertNull(reservation.getInvoiceModel());
++        assertEquals(1, billingDocumentRepository.findAllByReservationId(reservationId).size());
++
++        var response = reservationApiV2Controller.getReservationInfo(reservationId, null);
++        assertEquals(HttpStatus.OK, response.getStatusCode());
++        assertNotNull(response.getBody());
++        assertTrue(response.getBody().isInvoiceOrReceiptDocumentPresent());
++    }
++
+     @Test
+     void cancelReservationGeneratesCreditNote() {
+         var reservationId = createReservation(form -> {

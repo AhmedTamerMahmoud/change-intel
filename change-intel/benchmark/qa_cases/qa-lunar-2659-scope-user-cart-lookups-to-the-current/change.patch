@@ -1,0 +1,381 @@
+diff --git a/packages/core/src/Actions/Carts/AssociateUser.php b/packages/core/src/Actions/Carts/AssociateUser.php
+index f91f49b..4498a4f 100644
+--- a/packages/core/src/Actions/Carts/AssociateUser.php
++++ b/packages/core/src/Actions/Carts/AssociateUser.php
+@@ -18,14 +18,18 @@ class AssociateUser extends AbstractAction
+     {
+         /** @var Cart $userCart */
+         if ($policy == 'merge') {
+-            $userCart = Cart::whereUserId($user->getKey())->active()->unMerged()->latest()->first();
++            $userCart = Cart::whereUserId($user->getKey())
++                ->where('channel_id', $cart->channel_id)
++                ->active()->unMerged()->latest()->first();
+             if ($userCart) {
+                 app(MergeCart::class)->execute($cart, $userCart);
+             }
+         }
+ 
+         if ($policy == 'override') {
+-            $userCart = Cart::whereUserId($user->getKey())->active()->unMerged()->latest()->first();
++            $userCart = Cart::whereUserId($user->getKey())
++                ->where('channel_id', $cart->channel_id)
++                ->active()->unMerged()->latest()->first();
+             if ($userCart && $userCart->id != $cart->id) {
+                 $userCart->update([
+                     'merged_id' => $userCart->id,
+diff --git a/packages/core/src/Listeners/CartSessionAuthListener.php b/packages/core/src/Listeners/CartSessionAuthListener.php
+index 5b5eddb..97c9e18 100644
+--- a/packages/core/src/Listeners/CartSessionAuthListener.php
++++ b/packages/core/src/Listeners/CartSessionAuthListener.php
+@@ -42,7 +42,12 @@ class CartSessionAuthListener
+ 
+         if (! $currentCart) {
+             // Does this user have a cart?
+-            $userCart = Cart::whereUserId($event->user->getKey())->active()->first();
++            $userCart = Cart::whereUserId($event->user->getKey())
++                ->where('channel_id', CartSession::getChannel()->id)
++                ->unmerged()
++                ->active()
++                ->latest('id')
++                ->first();
+ 
+             if ($userCart) {
+                 CartSession::use($userCart);
+diff --git a/packages/core/src/Managers/CartSessionManager.php b/packages/core/src/Managers/CartSessionManager.php
+index f6f5825..75a6f93 100644
+--- a/packages/core/src/Managers/CartSessionManager.php
++++ b/packages/core/src/Managers/CartSessionManager.php
+@@ -136,7 +136,12 @@ class CartSessionManager implements CartSessionInterface
+         );
+ 
+         if (! $cartId && $user = $this->authManager->user()) {
+-            $cartId = $user->carts()->unmerged()->active()->latest('id')->value('id');
++            $cartId = $user->carts()
++                ->where('channel_id', $this->getChannel()->id)
++                ->unmerged()
++                ->active()
++                ->latest('id')
++                ->value('id');
+         }
+ 
+         if (! $cartId) {
+@@ -151,6 +156,13 @@ class CartSessionManager implements CartSessionInterface
+             return $create ? $this->createNewCart() : null;
+         }
+ 
++        if ($cart->channel_id != $this->getChannel()->id) {
++            $this->sessionManager->forget($this->getSessionKey());
++            $this->cart = null;
++
++            return $create ? $this->createNewCart() : null;
++        }
++
+         if ($cart->hasCompletedOrders() && ! $this->allowsMultipleOrdersPerCart()) {
+             return $this->createNewCart();
+         }
+@@ -200,10 +212,9 @@ class CartSessionManager implements CartSessionInterface
+         /** @var Channel $channel */
+         $this->channel = $channel;
+ 
+-        if ($this->current() && $this->current()->channel_id != $channel->id) {
+-            $this->cart->update([
+-                'channel_id' => $channel->id,
+-            ]);
++        if ($this->cart && $this->cart->channel_id != $channel->id) {
++            $this->sessionManager->forget($this->getSessionKey());
++            $this->cart = null;
+         }
+     }
+ 
+diff --git a/tests/core/Unit/Actions/Carts/AssociateUserTest.php b/tests/core/Unit/Actions/Carts/AssociateUserTest.php
+index 6889ed3..b0cc663 100644
+--- a/tests/core/Unit/Actions/Carts/AssociateUserTest.php
++++ b/tests/core/Unit/Actions/Carts/AssociateUserTest.php
+@@ -3,6 +3,7 @@
+ use Illuminate\Foundation\Testing\RefreshDatabase;
+ use Lunar\Actions\Carts\AssociateUser;
+ use Lunar\Models\Cart;
++use Lunar\Models\Channel;
+ use Lunar\Models\Currency;
+ use Lunar\Models\Customer;
+ use Lunar\Models\Order;
+@@ -108,3 +109,86 @@ test('cant associate user to cart with order', function () {
+         'merged_id' => null,
+     ]);
+ });
++
++test('does not merge a user cart from a different channel', function () {
++    $currency = Currency::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelA = Channel::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelB = Channel::factory()->create([
++        'default' => false,
++    ]);
++
++    $user = User::factory()->create();
++
++    $userCartOnChannelA = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channelA->id,
++        'currency_id' => $currency->id,
++    ]);
++
++    $guestCartOnChannelB = Cart::factory()->create([
++        'channel_id' => $channelB->id,
++        'currency_id' => $currency->id,
++    ]);
++
++    // The session stays on the default channel A: the lookup must follow
++    // the cart being associated, not the session's channel.
++    $action = new AssociateUser;
++    $action->execute($guestCartOnChannelB, $user, 'merge');
++
++    // The channel A cart belongs to a different channel to the one being
++    // logged into, so it must not have been merged into the guest cart.
++    $this->assertDatabaseHas((new Cart)->getTable(), [
++        'id' => $userCartOnChannelA->id,
++        'merged_id' => null,
++    ]);
++
++    $this->assertDatabaseHas((new Cart)->getTable(), [
++        'id' => $guestCartOnChannelB->id,
++        'user_id' => $user->id,
++    ]);
++});
++
++test('does not override with a user cart from a different channel', function () {
++    $currency = Currency::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelA = Channel::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelB = Channel::factory()->create([
++        'default' => false,
++    ]);
++
++    $user = User::factory()->create();
++
++    $userCartOnChannelA = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channelA->id,
++        'currency_id' => $currency->id,
++    ]);
++
++    $guestCartOnChannelB = Cart::factory()->create([
++        'channel_id' => $channelB->id,
++        'currency_id' => $currency->id,
++    ]);
++
++    // The session stays on the default channel A: the lookup must follow
++    // the cart being associated, not the session's channel.
++    $action = new AssociateUser;
++    $action->execute($guestCartOnChannelB, $user, 'override');
++
++    // The channel A cart is out of scope for the override policy too, so
++    // it must not be marked as merged/overridden.
++    $this->assertDatabaseHas((new Cart)->getTable(), [
++        'id' => $userCartOnChannelA->id,
++        'merged_id' => null,
++    ]);
++});
+diff --git a/tests/core/Unit/Listeners/CartSessionAuthListenerTest.php b/tests/core/Unit/Listeners/CartSessionAuthListenerTest.php
+index db54701..9e29980 100644
+--- a/tests/core/Unit/Listeners/CartSessionAuthListenerTest.php
++++ b/tests/core/Unit/Listeners/CartSessionAuthListenerTest.php
+@@ -1,5 +1,6 @@
+ <?php
+ 
++use Illuminate\Auth\Events\Login;
+ use Illuminate\Auth\Events\Logout;
+ use Illuminate\Foundation\Testing\RefreshDatabase;
+ use Illuminate\Support\Facades\Config;
+@@ -73,3 +74,63 @@ test('cart is not soft deleted on logout when delete_on_logout is false', functi
+     expect(Session::get(config('lunar.cart_session.session_key')))->toBeNull();
+     expect($cart->refresh()->deleted_at)->toBeNull();
+ });
++
++test('login restores user cart matching current channel only', function () {
++    Currency::factory()->create(['default' => true]);
++    $channelA = Channel::factory()->create(['default' => true]);
++    $channelB = Channel::factory()->create(['default' => false]);
++
++    $user = User::factory()->create();
++
++    $cartB = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channelB->id,
++    ]);
++
++    $cartA = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channelA->id,
++    ]);
++
++    Config::set('lunar.cart_session.auto_create', false);
++
++    // Trigger login
++    event(new Login('web', $user, false));
++
++    $currentCart = CartSession::current();
++
++    expect($currentCart)->not->toBeNull()
++        ->and($currentCart->id)->toBe($cartA->id)
++        ->and($currentCart->id)->not->toBe($cartB->id)
++        ->and($currentCart->channel_id)->toBe($channelA->id);
++});
++
++test('login restores the latest unmerged user cart', function () {
++    Currency::factory()->create(['default' => true]);
++    $channel = Channel::factory()->create(['default' => true]);
++
++    $user = User::factory()->create();
++
++    $mergedCart = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channel->id,
++    ]);
++
++    $olderCart = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channel->id,
++    ]);
++
++    $latestCart = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channel->id,
++    ]);
++
++    $mergedCart->update(['merged_id' => $latestCart->id]);
++
++    Config::set('lunar.cart_session.auto_create', false);
++
++    event(new Login('web', $user, false));
++
++    expect(Session::get(config('lunar.cart_session.session_key')))->toBe($latestCart->id);
++});
+diff --git a/tests/core/Unit/Managers/CartSessionManagerTest.php b/tests/core/Unit/Managers/CartSessionManagerTest.php
+index ee78420..c671298 100644
+--- a/tests/core/Unit/Managers/CartSessionManagerTest.php
++++ b/tests/core/Unit/Managers/CartSessionManagerTest.php
+@@ -348,3 +348,113 @@ test('can return new instance when current cart has completed order', function (
+         'cart_id' => $cart->id,
+     ]);
+ });
++
++test('user cart lookup is scoped to current channel', function () {
++    $manager = app(CartSessionManager::class);
++
++    Currency::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelA = Channel::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelB = Channel::factory()->create([
++        'default' => false,
++    ]);
++
++    $user = User::factory()->create();
++
++    $cartA = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channelA->id,
++    ]);
++
++    $cartB = Cart::factory()->create([
++        'user_id' => $user->id,
++        'channel_id' => $channelB->id,
++    ]);
++
++    actingAs($user);
++
++    Config::set('lunar.cart_session.auto_create', false);
++
++    $currentCart = $manager->current();
++
++    expect($currentCart)->not->toBeNull()
++        ->and($currentCart->id)->toBe($cartA->id);
++
++    $manager->setChannel($channelB);
++
++    $currentCartB = $manager->current();
++
++    expect($currentCartB)->not->toBeNull()
++        ->and($currentCartB->id)->toBe($cartB->id);
++});
++
++test('changing channel forgets session cart when channel differs', function () {
++    $manager = app(CartSessionManager::class);
++
++    Currency::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelA = Channel::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelB = Channel::factory()->create([
++        'default' => false,
++    ]);
++
++    Config::set('lunar.cart_session.auto_create', true);
++
++    $cartA = $manager->current();
++
++    expect($cartA->channel_id)->toBe($channelA->id);
++
++    $manager->setChannel($channelB);
++
++    $cartB = $manager->current();
++
++    expect($cartB->id)->not->toBe($cartA->id)
++        ->and($cartB->channel_id)->toBe($channelB->id)
++        ->and($cartA->refresh()->channel_id)->toBe($channelA->id);
++});
++
++test('session cart resolved on a fresh manager is ignored when it belongs to another channel', function () {
++    Currency::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelA = Channel::factory()->create([
++        'default' => true,
++    ]);
++
++    $channelB = Channel::factory()->create([
++        'default' => false,
++    ]);
++
++    $cartA = Cart::factory()->create([
++        'channel_id' => $channelA->id,
++    ]);
++
++    // Simulate a session that already holds a channel A cart id, as would
++    // happen on a real request: no cart has been loaded into memory yet.
++    Session::put(config('lunar.cart_session.session_key'), $cartA->id);
++
++    Config::set('lunar.cart_session.auto_create', false);
++
++    // A fresh manager instance, mirroring how the container builds one per
++    // request: $this->cart starts out null.
++    $manager = app()->makeWith(CartSessionManager::class, [
++        'channel' => $channelB,
++    ]);
++
++    $resolved = $manager->current();
++
++    expect($resolved)->toBeNull();
++
++    expect(Session::get(config('lunar.cart_session.session_key')))->toBeNull();
++});

@@ -1,0 +1,37 @@
+diff --git a/app/Http/Controllers/Settings/SettingsController.php b/app/Http/Controllers/Settings/SettingsController.php
+index 05bf5756..6d9e0af6 100644
+--- a/app/Http/Controllers/Settings/SettingsController.php
++++ b/app/Http/Controllers/Settings/SettingsController.php
+@@ -622,9 +622,7 @@ class SettingsController extends Controller
+ 
+             $customLabel = CustomUserLabel::find($customLabelId);
+ 
+-            if ($customLabel) {
+-                $setting->label2_template = $customLabel->name;
+-            } else {
++            if (! $customLabel) {
+                 $setting->label2_template = 'DefaultLabel';
+             }
+         }
+diff --git a/tests/Feature/Settings/CustomLabelCrudTest.php b/tests/Feature/Settings/CustomLabelCrudTest.php
+index 156c28b6..2a1b2b25 100644
+--- a/tests/Feature/Settings/CustomLabelCrudTest.php
++++ b/tests/Feature/Settings/CustomLabelCrudTest.php
+@@ -121,6 +121,17 @@ class CustomLabelCrudTest extends TestCase
+         ], $attributes));
+     }
+ 
++    public function test_label_settings_keep_custom_template_reference(): void
++    {
++        $label = $this->makeCustomTapeLabel();
++        $this->settings->set(['label2_template' => 'custom:'.$label->id]);
++
++        $this->actingAs(User::factory()->superuser()->create())
++            ->get(route('settings.labels.index'))
++            ->assertOk()
++            ->assertViewHas('setting', fn ($setting) => $setting->label2_template === 'custom:'.$label->id);
++    }
++
+     public function test_store_creates_sheet_label_with_submitted_grid(): void
+     {
+         $this->actingAs(User::factory()->superuser()->create())

@@ -1,0 +1,589 @@
+diff --git a/app/models/ability/poll.rb b/app/models/ability/poll.rb
+index 87220760..190cb4f7 100644
+--- a/app/models/ability/poll.rb
++++ b/app/models/ability/poll.rb
+@@ -3,21 +3,7 @@ module Ability::Poll
+     super(user)
+ 
+     can :vote_in, ::Poll do |poll|
+-      user.is_logged_in? &&
+-      user.deactivated_at.nil? &&
+-      poll.active? &&
+-      user.can?(:show, poll) &&
+-      # Public visibility does not preserve a departed group member's vote.
+-      (poll.group_id.nil? || poll.topic.members_include?(user)) &&
+-      (
+-        if poll.anonymous?
+-          poll.anonymous_poll_voters.where(ballot_submitted: false).exists?(voter_id: user.id)
+-        else
+-          # Voting always updates an existing stance. Members of open polls get
+-          # theirs when they join, which fixes their vote weight up front.
+-          poll.voters_unmasked.exists?(user.id)
+-        end
+-      )
++      poll.active? && eligible_voter?(poll)
+     end
+ 
+     # Exports hold nothing the viewer cannot already see, so visitors to
+@@ -108,4 +94,35 @@ module Ability::Poll
+       can_manage_poll.call(poll)
+     end
+   end
++
++  # A form can outlive the voting period. Only explain the closure to someone
++  # who could otherwise submit this vote.
++  def unauthorized_message(action, subject)
++    if action == :vote_in && subject.is_a?(::Poll)
++      poll = subject
++    elsif action == :update && subject.is_a?(::Stance) && subject.participant_id == @user.id && subject.latest?
++      poll = subject.poll
++    end
++
++    return super unless poll && poll.kept? && poll.opened? && !poll.wip? && !poll.active?
++    return super if group_disabled_or_discarded?(poll.group) || !eligible_voter?(poll)
++
++    I18n.t('errors.voting_closed')
++  end
++
++  private
++
++  def eligible_voter?(poll)
++    return false unless @user.is_logged_in? && @user.deactivated_at.nil?
++    return false unless @user.can?(:show, poll)
++    # Public visibility does not preserve a departed group member's vote.
++    return false if poll.group_id && !poll.topic.members_include?(@user)
++
++    if poll.anonymous?
++      poll.anonymous_poll_voters.where(ballot_submitted: false).exists?(voter_id: @user.id)
++    else
++      # Members of open polls get a stance when they join, fixing their vote weight.
++      poll.voters_unmasked.exists?(@user.id)
++    end
++  end
+ end
+diff --git a/app/services/anonymous_ballot_service.rb b/app/services/anonymous_ballot_service.rb
+index cc421f7d..5bd0fd4b 100644
+--- a/app/services/anonymous_ballot_service.rb
++++ b/app/services/anonymous_ballot_service.rb
+@@ -6,7 +6,10 @@ class AnonymousBallotService
+ 
+     AnonymousBallot.transaction do
+       poll.lock!
+-      raise CanCan::AccessDenied unless poll.active?
++      unless poll.active?
++        message = actor.ability.unauthorized_message(:vote_in, poll)
++        raise CanCan::AccessDenied.new(message, :vote_in, poll)
++      end
+ 
+       voter = poll.anonymous_poll_voters.find_by!(voter_id: actor.id)
+       voter.lock!
+diff --git a/config/locales/server.be.yml b/config/locales/server.be.yml
+index 3d11c3e5..f2ab5b01 100644
+--- a/config/locales/server.be.yml
++++ b/config/locales/server.be.yml
+@@ -435,6 +435,7 @@ be:
+     cannot_remove_last_admin: У групе павінен заставацца прынамсі адзін адміністратар
+     add_to_subgroup_invalid_group: Выбраныя ўдзельнікі павінны належаць да бацькоўскай групы
+     add_to_subgroup_pending_member: Запрашэнні ў чаканні нельга дадаваць у падгрупу, пакуль яны не прыняты
++    voting_closed: Галасаванне ў гэтым апытанні закрыта
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Павінен пачынацца з %{parent_handle}-
+diff --git a/config/locales/server.ca.yml b/config/locales/server.ca.yml
+index ea292d82..9e6ec153 100644
+--- a/config/locales/server.ca.yml
++++ b/config/locales/server.ca.yml
+@@ -164,6 +164,7 @@ ca:
+     cannot_remove_last_admin: Un grup ha de tenir almenys un admin
+     add_to_subgroup_invalid_group: Els membres seleccionats han de pertànyer al grup principal
+     add_to_subgroup_pending_member: Les invitacions pendents no es poden afegir a un subgrup abans que s'acceptin
++    voting_closed: La votació d'aquesta enquesta s'ha tancat
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Ha de començar per %{parent_handle}-
+diff --git a/config/locales/server.cs.yml b/config/locales/server.cs.yml
+index 90bf59d1..8933316c 100644
+--- a/config/locales/server.cs.yml
++++ b/config/locales/server.cs.yml
+@@ -469,6 +469,7 @@ cs:
+     cannot_remove_last_admin: Skupina musí mít alespoň jednoho správce
+     add_to_subgroup_invalid_group: Vybraní členové musí patřit do nadřazené skupiny
+     add_to_subgroup_pending_member: Čekající pozvánky nelze přidat do podskupiny před jejich přijetím
++    voting_closed: Hlasování v této anketě bylo uzavřeno
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Musí začínat na %{parent_handle}-
+diff --git a/config/locales/server.da.yml b/config/locales/server.da.yml
+index ddb2e4fc..d79e9288 100644
+--- a/config/locales/server.da.yml
++++ b/config/locales/server.da.yml
+@@ -164,6 +164,7 @@ da:
+     cannot_remove_last_admin: En gruppe skal beholde mindst én admin
+     add_to_subgroup_invalid_group: Valgte medlemmer skal tilhøre hovedgruppen
+     add_to_subgroup_pending_member: Afventende invitationer kan ikke føjes til en undergruppe, før de er accepteret
++    voting_closed: Denne afstemning er lukket
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Skal begynde med %{parent_handle}-
+diff --git a/config/locales/server.de.yml b/config/locales/server.de.yml
+index 3c4cb185..b8ad9fef 100644
+--- a/config/locales/server.de.yml
++++ b/config/locales/server.de.yml
+@@ -167,6 +167,7 @@ de:
+     cannot_remove_last_admin: Eine Gruppe muss mindestens einen Admin behalten
+     add_to_subgroup_invalid_group: Ausgewählte Mitglieder müssen zur Hauptgruppe gehören
+     add_to_subgroup_pending_member: Ausstehende Einladungen können erst nach ihrer Annahme zu einer Untergruppe hinzugefügt werden
++    voting_closed: Die Stimmabgabe für diese Abstimmung ist beendet
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Muss beginnen mit %{parent_handle}-
+diff --git a/config/locales/server.el.yml b/config/locales/server.el.yml
+index a79ca5e4..6333c24c 100644
+--- a/config/locales/server.el.yml
++++ b/config/locales/server.el.yml
+@@ -164,6 +164,7 @@ el:
+     cannot_remove_last_admin: Μια ομάδα πρέπει να έχει τουλάχιστον έναν διαχειριστή
+     add_to_subgroup_invalid_group: Τα επιλεγμένα μέλη πρέπει να ανήκουν στη γονική ομάδα
+     add_to_subgroup_pending_member: Οι εκκρεμείς προσκλήσεις δεν μπορούν να προστεθούν σε υποομάδα πριν γίνουν αποδεκτές
++    voting_closed: Η ψηφοφορία για αυτή τη δημοσκόπηση έκλεισε
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Πρέπει να ξεκινά με %{parent_handle}-
+diff --git a/config/locales/server.en.yml b/config/locales/server.en.yml
+index ec59e211..3afb7361 100644
+--- a/config/locales/server.en.yml
++++ b/config/locales/server.en.yml
+@@ -431,6 +431,7 @@ en:
+     pin_locked_thread: Unlock a thread before pinning it
+     pin_direct_thread: Direct threads cannot be pinned
+     remind_inactive_poll: Reminders can only be sent for open polls
++    voting_closed: Voting has closed for this poll
+     remind_anonymous_uncast: Reminders to people who have not voted cannot be sent for anonymous polls
+     remind_invalid_audience: Select a valid reminder audience
+     cannot_remove_last_admin: A group must keep at least one admin
+diff --git a/config/locales/server.es.yml b/config/locales/server.es.yml
+index e91849c9..39c4837f 100644
+--- a/config/locales/server.es.yml
++++ b/config/locales/server.es.yml
+@@ -163,6 +163,7 @@ es:
+     cannot_remove_last_admin: Un grupo debe tener al menos un admin
+     add_to_subgroup_invalid_group: Los miembros seleccionados deben pertenecer al grupo principal
+     add_to_subgroup_pending_member: No se pueden añadir invitaciones pendientes a un subgrupo antes de que se acepten
++    voting_closed: La votación de esta encuesta se ha cerrado
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Debe empezar con %{parent_handle}-
+diff --git a/config/locales/server.et.yml b/config/locales/server.et.yml
+index 1885d4d7..2a504276 100644
+--- a/config/locales/server.et.yml
++++ b/config/locales/server.et.yml
+@@ -469,6 +469,7 @@ et:
+     cannot_remove_last_admin: Grupil peab olema vähemalt üks administraator
+     add_to_subgroup_invalid_group: Valitud liikmed peavad kuuluma põhigruppi
+     add_to_subgroup_pending_member: Ootel kutseid ei saa alamgruppi lisada enne nende vastuvõtmist
++    voting_closed: See hääletus on suletud
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Peab algama eesliitega %{parent_handle}-
+diff --git a/config/locales/server.fi.yml b/config/locales/server.fi.yml
+index f7421d0b..e0f56cad 100644
+--- a/config/locales/server.fi.yml
++++ b/config/locales/server.fi.yml
+@@ -164,6 +164,7 @@ fi:
+     cannot_remove_last_admin: Ryhmässä on oltava vähintään yksi ylläpitäjä
+     add_to_subgroup_invalid_group: Valittujen jäsenten on kuuluttava pääryhmään
+     add_to_subgroup_pending_member: Odottavia kutsuja ei voi lisätä alaryhmään ennen niiden hyväksymistä
++    voting_closed: Tämän kyselyn äänestys on suljettu
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Alkaa %{parent_handle}-
+diff --git a/config/locales/server.fr.yml b/config/locales/server.fr.yml
+index f768994d..92d934f6 100644
+--- a/config/locales/server.fr.yml
++++ b/config/locales/server.fr.yml
+@@ -167,6 +167,7 @@ fr:
+     cannot_remove_last_admin: Un groupe doit conserver au moins un administrateur
+     add_to_subgroup_invalid_group: Les membres sélectionnés doivent appartenir au groupe parent
+     add_to_subgroup_pending_member: Les invitations en attente ne peuvent pas être ajoutées à un sous-groupe avant d'être acceptées
++    voting_closed: Le vote est clôturé pour ce sondage
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Doit commencer par %{parent_handle}
+diff --git a/config/locales/server.he.yml b/config/locales/server.he.yml
+index b2dbe078..cbce3fa8 100644
+--- a/config/locales/server.he.yml
++++ b/config/locales/server.he.yml
+@@ -164,6 +164,7 @@ he:
+     cannot_remove_last_admin: בקבוצה חייב להישאר לפחות מנהל אחד
+     add_to_subgroup_invalid_group: החברים שנבחרו חייבים להשתייך לקבוצת האם
+     add_to_subgroup_pending_member: לא ניתן להוסיף הזמנות ממתינות לתת־קבוצה לפני אישורן
++    voting_closed: ההצבעה בסקר זה נסגרה
+   group:
+     error:
+       handle_must_begin_with_parent_handle: חייב להתחיל ב-%{parent_handle}-
+diff --git a/config/locales/server.hr.yml b/config/locales/server.hr.yml
+index 1cd80548..60123b4d 100644
+--- a/config/locales/server.hr.yml
++++ b/config/locales/server.hr.yml
+@@ -164,6 +164,7 @@ hr:
+     cannot_remove_last_admin: Grupa mora imati barem jednog admina
+     add_to_subgroup_invalid_group: Odabrani članovi moraju pripadati matičnoj grupi
+     add_to_subgroup_pending_member: Pozivnice na čekanju ne mogu se dodati u podgrupu prije nego što budu prihvaćene
++    voting_closed: Glasanje za ovu anketu je zatvoreno
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Mora započeti s %{parent_handle}-
+diff --git a/config/locales/server.hu.yml b/config/locales/server.hu.yml
+index fb51d8f7..041301a9 100644
+--- a/config/locales/server.hu.yml
++++ b/config/locales/server.hu.yml
+@@ -164,6 +164,7 @@ hu:
+     cannot_remove_last_admin: Egy csoportban legalább egy adminnak maradnia kell
+     add_to_subgroup_invalid_group: A kiválasztott tagoknak a szülőcsoporthoz kell tartozniuk
+     add_to_subgroup_pending_member: A függőben lévő meghívók elfogadás előtt nem adhatók hozzá alcsoporthoz
++    voting_closed: Ez a szavazás lezárult
+   group:
+     error:
+       handle_must_begin_with_parent_handle: 'A következővel kell kezdődnie: %{parent_handle}-'
+diff --git a/config/locales/server.it.yml b/config/locales/server.it.yml
+index 1dd52f85..c60518f5 100644
+--- a/config/locales/server.it.yml
++++ b/config/locales/server.it.yml
+@@ -168,6 +168,7 @@ it:
+     cannot_remove_last_admin: Un gruppo deve avere almeno un amministratore
+     add_to_subgroup_invalid_group: I membri selezionati devono appartenere al gruppo principale
+     add_to_subgroup_pending_member: Gli inviti in sospeso non possono essere aggiunti a un sottogruppo prima di essere accettati
++    voting_closed: La votazione per questo sondaggio è chiusa
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Deve iniziare con%{parent_handle}-
+diff --git a/config/locales/server.ja.yml b/config/locales/server.ja.yml
+index 6eae8663..a349471b 100644
+--- a/config/locales/server.ja.yml
++++ b/config/locales/server.ja.yml
+@@ -159,6 +159,7 @@ ja:
+     cannot_remove_last_admin: グループには少なくとも1人の管理者が必要です
+     add_to_subgroup_invalid_group: 選択したメンバーは親グループに所属している必要があります
+     add_to_subgroup_pending_member: 保留中の招待は、承認されるまでサブグループに追加できません
++    voting_closed: このアンケートの投票は締め切られました
+   group:
+     error:
+       handle_must_begin_with_parent_handle: "%{parent_handle} で始める必要があります -"
+diff --git a/config/locales/server.ko.yml b/config/locales/server.ko.yml
+index c844edb4..5c0dbb66 100644
+--- a/config/locales/server.ko.yml
++++ b/config/locales/server.ko.yml
+@@ -359,6 +359,7 @@ ko:
+     cannot_remove_last_admin: 그룹에는 최소 한 명의 관리자가 있어야 합니다
+     add_to_subgroup_invalid_group: 선택한 멤버는 상위 그룹에 속해 있어야 합니다
+     add_to_subgroup_pending_member: 대기 중인 초대는 수락되기 전에 하위 그룹에 추가할 수 없습니다
++    voting_closed: 이 투표는 마감되었습니다
+   group:
+     error:
+       handle_must_begin_with_parent_handle: "%{parent_handle}-로 시작해야 합니다"
+diff --git a/config/locales/server.lt.yml b/config/locales/server.lt.yml
+index e0483ed4..78ebae4e 100644
+--- a/config/locales/server.lt.yml
++++ b/config/locales/server.lt.yml
+@@ -469,6 +469,7 @@ lt:
+     cannot_remove_last_admin: Grupėje turi likti bent vienas administratorius
+     add_to_subgroup_invalid_group: Pasirinkti nariai turi priklausyti pagrindinei grupei
+     add_to_subgroup_pending_member: Nepatvirtintų kvietimų negalima pridėti į pogrupį, kol jie nepriimti
++    voting_closed: Balsavimas šioje apklausoje uždarytas
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Turi prasidėti %{parent_handle}-
+diff --git a/config/locales/server.lv.yml b/config/locales/server.lv.yml
+index aa104db3..305a1d9b 100644
+--- a/config/locales/server.lv.yml
++++ b/config/locales/server.lv.yml
+@@ -469,6 +469,7 @@ lv:
+     cannot_remove_last_admin: Grupā jāpaliek vismaz vienam administratoram
+     add_to_subgroup_invalid_group: Izvēlētajiem dalībniekiem jāpieder pamatgrupai
+     add_to_subgroup_pending_member: Neapstiprinātus ielūgumus nevar pievienot apakšgrupai, pirms tie ir pieņemti
++    voting_closed: Balsošana šajā aptaujā ir slēgta
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Jāsākas ar %{parent_handle}-
+diff --git a/config/locales/server.nb.yml b/config/locales/server.nb.yml
+index 225e21c0..06d87ab3 100644
+--- a/config/locales/server.nb.yml
++++ b/config/locales/server.nb.yml
+@@ -469,6 +469,7 @@ nb:
+     cannot_remove_last_admin: En gruppe må ha minst én admin
+     add_to_subgroup_invalid_group: Valgte medlemmer må tilhøre hovedgruppen
+     add_to_subgroup_pending_member: Ventende invitasjoner kan ikke legges til i en undergruppe før de er godtatt
++    voting_closed: Denne avstemningen er lukket
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Må begynne med %{parent_handle}-
+diff --git a/config/locales/server.nl_NL.yml b/config/locales/server.nl_NL.yml
+index 3e081cb0..24326ad5 100644
+--- a/config/locales/server.nl_NL.yml
++++ b/config/locales/server.nl_NL.yml
+@@ -168,6 +168,7 @@ nl_NL:
+     cannot_remove_last_admin: Een groep moet minstens één admin houden
+     add_to_subgroup_invalid_group: Geselecteerde leden moeten lid zijn van de hoofdgroep
+     add_to_subgroup_pending_member: Openstaande uitnodigingen kunnen pas aan een subgroep worden toegevoegd nadat ze zijn geaccepteerd
++    voting_closed: Stemmen voor deze peiling is gesloten
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Moet beginnen met %{parent_handle}-
+diff --git a/config/locales/server.pl.yml b/config/locales/server.pl.yml
+index 2237a272..215f37a8 100644
+--- a/config/locales/server.pl.yml
++++ b/config/locales/server.pl.yml
+@@ -168,6 +168,7 @@ pl:
+     cannot_remove_last_admin: Grupa musi mieć co najmniej jednego administratora
+     add_to_subgroup_invalid_group: Wybrani członkowie muszą należeć do grupy nadrzędnej
+     add_to_subgroup_pending_member: Oczekujących zaproszeń nie można dodać do podgrupy przed ich zaakceptowaniem
++    voting_closed: Głosowanie w tej ankiecie zostało zamknięte
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Musi zaczynać się od %{parent_handle}-
+diff --git a/config/locales/server.pt_BR.yml b/config/locales/server.pt_BR.yml
+index 9d396903..5d61c330 100644
+--- a/config/locales/server.pt_BR.yml
++++ b/config/locales/server.pt_BR.yml
+@@ -167,6 +167,7 @@ pt_BR:
+     cannot_remove_last_admin: Um grupo deve manter pelo menos um admin
+     add_to_subgroup_invalid_group: Os membros selecionados devem pertencer ao grupo principal
+     add_to_subgroup_pending_member: Convites pendentes não podem ser adicionados a um subgrupo antes de serem aceitos
++    voting_closed: A votação desta enquete foi encerrada
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Deve começar com %{parent_handle}-
+diff --git a/config/locales/server.ro.yml b/config/locales/server.ro.yml
+index aee8f1f3..e84df4d7 100644
+--- a/config/locales/server.ro.yml
++++ b/config/locales/server.ro.yml
+@@ -164,6 +164,7 @@ ro:
+     cannot_remove_last_admin: Un grup trebuie să păstreze cel puțin un admin
+     add_to_subgroup_invalid_group: Membrii selectați trebuie să aparțină grupului părinte
+     add_to_subgroup_pending_member: Invitațiile în așteptare nu pot fi adăugate într-un subgrup înainte de a fi acceptate
++    voting_closed: Votarea s-a închis pentru acest sondaj
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Trebuie să înceapă cu %{parent_handle}-
+diff --git a/config/locales/server.ru.yml b/config/locales/server.ru.yml
+index 3c8b2a0e..5ee3f13b 100644
+--- a/config/locales/server.ru.yml
++++ b/config/locales/server.ru.yml
+@@ -164,6 +164,7 @@ ru:
+     cannot_remove_last_admin: В группе должен остаться хотя бы один администратор
+     add_to_subgroup_invalid_group: Выбранные участники должны состоять в родительской группе
+     add_to_subgroup_pending_member: Приглашения нельзя добавить в подгруппу, пока они не приняты
++    voting_closed: Голосование в этом опросе закрыто
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Должен начинаться с %{parent_handle}-
+diff --git a/config/locales/server.sl.yml b/config/locales/server.sl.yml
+index 2fcabdee..69c05b3c 100644
+--- a/config/locales/server.sl.yml
++++ b/config/locales/server.sl.yml
+@@ -164,6 +164,7 @@ sl:
+     cannot_remove_last_admin: Skupina mora imeti vsaj enega skrbnika
+     add_to_subgroup_invalid_group: Izbrani člani morajo pripadati nadrejeni skupini
+     add_to_subgroup_pending_member: Čakajočih povabil ni mogoče dodati v podskupino, dokler niso sprejeta
++    voting_closed: Glasovanje v tej anketi je zaprto
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Začeti se mora z %{parent_handle}-
+diff --git a/config/locales/server.sv.yml b/config/locales/server.sv.yml
+index 3a539c8c..1f9b0269 100644
+--- a/config/locales/server.sv.yml
++++ b/config/locales/server.sv.yml
+@@ -164,6 +164,7 @@ sv:
+     cannot_remove_last_admin: En grupp måste ha minst en admin
+     add_to_subgroup_invalid_group: Valda medlemmar måste tillhöra huvudgruppen
+     add_to_subgroup_pending_member: Väntande inbjudningar kan inte läggas till i en undergrupp innan de har accepterats
++    voting_closed: Röstningen är stängd för den här omröstningen
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Måste börja med %{parent_handle}-
+diff --git a/config/locales/server.tr.yml b/config/locales/server.tr.yml
+index c7b79916..c2d92126 100644
+--- a/config/locales/server.tr.yml
++++ b/config/locales/server.tr.yml
+@@ -164,6 +164,7 @@ tr:
+     cannot_remove_last_admin: Bir grupta en az bir yönetici kalmalıdır
+     add_to_subgroup_invalid_group: Seçilen üyeler ana gruba ait olmalıdır
+     add_to_subgroup_pending_member: Bekleyen davetler kabul edilmeden bir alt gruba eklenemez
++    voting_closed: Bu anket için oylama kapandı
+   group:
+     error:
+       handle_must_begin_with_parent_handle: "%{parent_handle}- ile başlamalıdır"
+diff --git a/config/locales/server.uk.yml b/config/locales/server.uk.yml
+index 66ed48dd..a289c447 100644
+--- a/config/locales/server.uk.yml
++++ b/config/locales/server.uk.yml
+@@ -164,6 +164,7 @@ uk:
+     cannot_remove_last_admin: У групі має залишатися щонайменше один адміністратор
+     add_to_subgroup_invalid_group: Вибрані учасники мають належати до батьківської групи
+     add_to_subgroup_pending_member: Запрошення в очікуванні не можна додати до підгрупи, доки їх не прийнято
++    voting_closed: Голосування в цьому опитуванні закрито
+   group:
+     error:
+       handle_must_begin_with_parent_handle: Має починатись з %{parent_handle}-
+diff --git a/config/locales/server.zh_CN.yml b/config/locales/server.zh_CN.yml
+index a1025f38..cf0c4481 100644
+--- a/config/locales/server.zh_CN.yml
++++ b/config/locales/server.zh_CN.yml
+@@ -435,6 +435,7 @@ zh_CN:
+     cannot_remove_last_admin: 群组至少需要保留一名管理员
+     add_to_subgroup_invalid_group: 所选成员必须属于上级群组
+     add_to_subgroup_pending_member: 待接受的邀请在接受前无法添加到子群组
++    voting_closed: 此投票已结束
+   group:
+     error:
+       handle_must_begin_with_parent_handle: 必须以 %{parent_handle}- 开头
+diff --git a/config/locales/server.zh_TW.yml b/config/locales/server.zh_TW.yml
+index 9727c05f..a764bf8b 100644
+--- a/config/locales/server.zh_TW.yml
++++ b/config/locales/server.zh_TW.yml
+@@ -167,6 +167,7 @@ zh_TW:
+     cannot_remove_last_admin: 群組必須至少保留一位管理員
+     add_to_subgroup_invalid_group: 所選成員必須屬於上層群組
+     add_to_subgroup_pending_member: 待確認的邀請在接受前無法加入子群組
++    voting_closed: 此投票已結束
+   group:
+     error:
+       handle_must_begin_with_parent_handle: 必須以 %{parent_handle} 開始。
+diff --git a/test/controllers/api/v1/anonymous_ballots_controller_test.rb b/test/controllers/api/v1/anonymous_ballots_controller_test.rb
+index d7d7c9b8..cdf041b6 100644
+--- a/test/controllers/api/v1/anonymous_ballots_controller_test.rb
++++ b/test/controllers/api/v1/anonymous_ballots_controller_test.rb
+@@ -32,6 +32,22 @@ class Api::V1::AnonymousBallotsControllerTest < ActionController::TestCase
+     assert_equal({ "recorded" => true }, JSON.parse(response.body))
+   end
+ 
++  test "a late anonymous vote explains that voting has closed without recording a ballot" do
++    sign_in @voter
++    assert @voter.can?(:vote_in, @poll)
++    PollService.close(poll: @poll, actor: @admin)
++
++    post :create, params: { anonymous_ballot: {
++      poll_id: @poll.id,
++      anonymous_ballot_choices_attributes: [{ poll_option_id: @poll.poll_options.first.id, score: 1 }]
++    } }
++
++    assert_response :forbidden
++    assert_empty @poll.anonymous_ballots
++    assert_not @poll.anonymous_poll_voters.find_by!(voter: @voter).ballot_submitted?
++    assert_equal({ "error" => I18n.t!("errors.voting_closed") }, JSON.parse(response.body))
++  end
++
+   test "create rejects reasons and attachments" do
+     sign_in @voter
+     post :create, params: {
+@@ -49,11 +65,11 @@ class Api::V1::AnonymousBallotsControllerTest < ActionController::TestCase
+     assert_empty @poll.anonymous_ballots
+   end
+ 
+-  test "create denies an ineligible user" do
++  test "an ineligible user gets the same denial before and after the poll closes" do
+     outsider = users(:alien)
+     sign_in outsider
+ 
+-    post :create, params: {
++    params = {
+       anonymous_ballot: {
+         poll_id: @poll.id,
+         anonymous_ballot_choices_attributes: [
+@@ -62,7 +78,14 @@ class Api::V1::AnonymousBallotsControllerTest < ActionController::TestCase
+       }
+     }
+ 
++    post :create, params: params
++    assert_response :forbidden
++    denial = JSON.parse(response.body)
++
++    PollService.close(poll: @poll, actor: @admin)
++    post :create, params: params
+     assert_response :forbidden
++    assert_equal denial, JSON.parse(response.body)
+     assert_empty @poll.anonymous_ballots
+   end
+ 
+diff --git a/test/controllers/api/v1/stances_controller_test.rb b/test/controllers/api/v1/stances_controller_test.rb
+index adab2787..245f7c10 100644
+--- a/test/controllers/api/v1/stances_controller_test.rb
++++ b/test/controllers/api/v1/stances_controller_test.rb
+@@ -807,6 +807,51 @@ class Api::V1::StancesControllerTest < ActionController::TestCase
+     assert_response :success
+   end
+ 
++  test "a voter submitting a stale form is told the poll has closed" do
++    sign_in @user
++    stance = @poll.stances.latest.find_by!(participant: @user)
++    assert @user.can?(:update, stance)
++    PollService.close(poll: @poll, actor: @admin)
++
++    patch :update, params: { id: stance.id, stance: {
++      stance_choices_attributes: [{ poll_option_id: @poll.poll_options.first.id }]
++    } }
++
++    assert_response :forbidden
++    assert_nil stance.reload.cast_at
++    assert_empty stance.stance_choices
++    assert_equal I18n.t!("errors.voting_closed"), JSON.parse(response.body).fetch("error")
++  end
++
++  test "a vote at the deadline reports closure before the closing job runs" do
++    sign_in @user
++
++    travel_to @poll.reload.closing_at, with_usec: true do
++      post :create, params: { stance: {
++        poll_id: @poll.id,
++        stance_choices_attributes: [{ poll_option_id: @poll.poll_options.first.id }]
++      } }
++    end
++
++    assert_response :forbidden
++    assert_empty @poll.stances.cast
++    assert_equal I18n.t!("errors.voting_closed"), JSON.parse(response.body).fetch("error")
++  end
++
++  test "editing another voter's stance does not reveal the poll has closed" do
++    sign_in @user
++    stance = @poll.stances.latest.find_by!(participant: users(:member_normal))
++    params = { id: stance.id, stance: { reason: "Change" } }
++    patch :update, params: params
++    assert_response :forbidden
++    denial = JSON.parse(response.body)
++
++    PollService.close(poll: @poll, actor: @admin)
++    patch :update, params: params
++    assert_response :forbidden
++    assert_equal denial, JSON.parse(response.body)
++  end
++
+   test "vote without a timeline item returns the saved stance" do
+     sign_in @user
+     stance = @poll.stances.find_by!(participant_id: @user.id)
+diff --git a/test/services/anonymous_ballot_service_test.rb b/test/services/anonymous_ballot_service_test.rb
+index fff84baf..42d6d6cc 100644
+--- a/test/services/anonymous_ballot_service_test.rb
++++ b/test/services/anonymous_ballot_service_test.rb
+@@ -401,17 +401,12 @@ class AnonymousBallotServiceTest < ActiveSupport::TestCase
+ 
+   test "rejects a ballot when the poll closes at the poll lock boundary" do
+     ballot = build_ballot(@poll.poll_options.first)
+-    locked = false
+ 
+-    @poll.stub(:lock!, -> {
+-      locked = true
+-      @poll
+-    }) do
+-      @poll.stub(:active?, -> { !locked }) do
+-        assert_raises(CanCan::AccessDenied) do
+-          AnonymousBallotService.create(anonymous_ballot: ballot, actor: @voter)
+-        end
++    @poll.stub(:lock!, -> { @poll.closed_at = Time.current }) do
++      error = assert_raises(CanCan::AccessDenied) do
++        AnonymousBallotService.create(anonymous_ballot: ballot, actor: @voter)
+       end
++      assert_equal I18n.t!("errors.voting_closed"), error.message
+     end
+ 
+     assert_empty @poll.reload.anonymous_ballots

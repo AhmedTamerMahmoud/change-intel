@@ -1,0 +1,1200 @@
+diff --git a/app/mailers/notification_mailer.rb b/app/mailers/notification_mailer.rb
+index c0bb8fa6..87ef9a27 100644
+--- a/app/mailers/notification_mailer.rb
++++ b/app/mailers/notification_mailer.rb
+@@ -154,11 +154,15 @@ class NotificationMailer < ApplicationMailer
+     end
+ 
+     I18n.with_locale(first_supported_locale(recipient.locale)) do
++      group_label = group_header_value(topic_item)
++      headers("X-Loomio-Group" => group_label) if group_label
++      subject = subject_for(topic_item: topic_item, recipient: recipient, event_key: event_key, poll: poll)
++
+       mail(
+         to: recipient.email,
+         from: from_user_via_loomio(topic_item.user),
+         reply_to: reply_to_address_with_group_name(model: topic_item.itemable, user: recipient),
+-        subject: subject_for(topic_item: topic_item, recipient: recipient, event_key: event_key, poll: poll)
++        subject: group_label ? "[#{group_label}] #{subject}" : subject
+       ) do |format|
+         format.html { render component }
+         format.ics { render plain: calendar, content_type: 'text/calendar; method=REQUEST; charset=UTF-8' } if calendar
+@@ -186,9 +190,9 @@ class NotificationMailer < ApplicationMailer
+     end
+ 
+     if topic_subject_event?(topic_item)
+-      group_name_prefix(topic_item) + subject_params[:title]
++      subject_params[:title]
+     else
+-      group_name_prefix(topic_item) + I18n.t("notifications.email_subject.#{event_key}", **subject_params)
++      I18n.t("notifications.email_subject.#{event_key}", **subject_params)
+     end
+   end
+ 
+@@ -201,13 +205,11 @@ class NotificationMailer < ApplicationMailer
+     ].include?(topic_item.kind)
+   end
+ 
+-  def group_name_prefix(topic_item)
+-    model = topic_item.itemable
+-    if %w[membership_requested membership_created].include? topic_item.kind
+-      ''
+-    else
+-      model.group.present? ? "[#{model.group.handle || model.group.full_name}] " : ''
+-    end
++  def group_header_value(topic_item)
++    return if %w[membership_requested membership_created].include?(topic_item.kind)
++
++    group = topic_item.itemable.group
++    group.handle.presence || group.full_name if group.present?
+   end
+ 
+   def reply_to_address_with_group_name(model:, user:)
+diff --git a/docs/help/be/user_manual/users/email_settings/index.md b/docs/help/be/user_manual/users/email_settings/index.md
+index 65e93c1a..5c8fa9ba 100644
+--- a/docs/help/be/user_manual/users/email_settings/index.md
++++ b/docs/help/be/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Апавяшчэнні
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,13 +28,13 @@ generated:
+   group-and-thread-notification-settings: 9f4307a9ea8d693a
+   group-notification-settings: beac4ed9da2b3891
+   thread-notification-settings: 8ed8da0ee45533a9
+-  email-delivery: c16047e749b8be07
++  email-delivery: 6bbe29d8fdf7cd5f
+   enable-mobile-notifications-with-web-push: ce3aaa3bd58dc93c
+   turn-off-external-notifications: f5e377a7c0af3851
+ title_source: 788011833a5a0f22
+ title_generated: d0c984de0944ef7c
+ needs_review:
+-  email-delivery: use "зводка" instead of "даганянне" for "catch-up email"
++  email-delivery: check the interface label "**Толькі даганянне**" for "**Catch-up only**"
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -163,7 +163,7 @@ Loomio дасылае зводку раніцай паводле часавог
+ 
+ Па змаўчанні Loomio дасылае ліст, калі патрэбна ваша ўвага. Абярыце **Уся актыўнасць**, каб таксама атрымліваць лісты пра кожны новы каментарый, голас, тэму, апытанне і выснову.
+ 
+-Спасылка **Адпісацца** ў лісце з апавяшчэннем адкрывае налады для адпаведнай тэмы ці групы, у тым ліку для лістоў пра згадкі або адказы. Абярыце **Толькі даганянне**, каб спыніць неадкладныя лісты, але захаваць звесткі пра актыўнасць у зводцы.
++Спасылка **Адпісацца** ў лісце з апавяшчэннем адкрывае налады для адпаведнай тэмы ці групы, у тым ліку для лістоў пра згадкі або адказы. Абярыце **Толькі зводка**, каб спыніць неадкладныя лісты, але захаваць звесткі пра актыўнасць у зводцы.
+ 
+ На гэтай жа старонцы ў раздзеле **Электронныя лісты для нагоды прапушчаных падзей (усе групы)** вы таксама можаце змяніць расклад зводкі і захаваць яго асобна ад налад тэмы ці групы. Гэтыя спасылкі ў лістах адкрываюць толькі адпаведную форму налад і не выконваюць уваход у Loomio.
+ 
+@@ -171,6 +171,8 @@ Loomio дасылае зводку раніцай паводле часавог
+ 
+ Лісты з запрашэннем да апытання паказваюць апытанне і яго варыянты. Пры выбары варыянта адкрываецца Loomio ў вашым браўзеры, каб завяршыць галасаванне. Магчыма, вам спатрэбіцца ўвайсці ў сістэму або пацвердзіць свой уліковы запіс. Адказаць на ліст са зводкай нельга; спачатку адкрыйце абмеркаванне ці апытанне па спасылцы.
+ 
++Лісты з апавяшчэннямі групы ўключаюць загаловак `X-Loomio-Group` з ідэнтыфікатарам групы, таму вы можаце фільтраваць апавяшчэнні ў сваёй паштовай праграме.
++
+ ![Ліст з запрашэннем да прапановы, варыянтамі адказу і звязанай тэмай](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/ca/user_manual/users/email_settings/index.md b/docs/help/ca/user_manual/users/email_settings/index.md
+index 0da7ed71..1e48e902 100644
+--- a/docs/help/ca/user_manual/users/email_settings/index.md
++++ b/docs/help/ca/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: 2e07a40796eab882
+   group-notification-settings: f1ec1be64ba0ef04
+   thread-notification-settings: a7c2bf1c90234ad8
+-  email-delivery: 5f0c3476ab343bd3
++  email-delivery: d5667a8872e79a1c
+   enable-mobile-notifications-with-web-push: 052d33eedcacec8c
+   turn-off-external-notifications: 373ad3ebb9009a44
+ title: Notificacions
+ title_source: 788011833a5a0f22
+ title_generated: 01dbc54042182dd9
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Quan un correu electrònic d'una discussió indica que s'accepten respostes, pot
+ 
+ Els correus d'invitació a una enquesta mostren l'enquesta i les seves opcions. Quan selecciones una opció, s'obre Loomio al navegador per acabar de votar, on pot ser que hagis d'iniciar sessió o confirmar el teu compte. No pots respondre a un correu de resum; obre primer la discussió o l'enquesta enllaçada.
+ 
++Els correus de notificació de grup inclouen una capçalera `X-Loomio-Group` amb l'identificador del grup, perquè puguis filtrar les notificacions a la teva aplicació de correu.
++
+ ![Un correu d'invitació a una proposta amb opcions de resposta i el fil relacionat](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/cs/user_manual/users/email_settings/index.md b/docs/help/cs/user_manual/users/email_settings/index.md
+index 52c80479..36466a31 100644
+--- a/docs/help/cs/user_manual/users/email_settings/index.md
++++ b/docs/help/cs/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: 474fb0adf00351eb
+   group-notification-settings: 00bc1b9df62946a6
+   thread-notification-settings: d5e98c9c0ca88e3b
+-  email-delivery: 885f10910ee75915
++  email-delivery: ccb5e5035c88f1dc
+   enable-mobile-notifications-with-web-push: 757d741635c9546e
+   turn-off-external-notifications: ef6fea893164a71d
+ title: Oznámení
+ title_source: 788011833a5a0f22
+ title_generated: 2d9cf3a7ff953dba
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Pokud e-mail z diskuse uvádí, že přijímá odpovědi, můžeš odpovědět p
+ 
+ E-maily s pozvánkou k anketě zobrazují anketu a její možnosti. Výběrem možnosti otevřeš Loomio v prohlížeči, kde dokončíš hlasování. Může být potřeba se přihlásit nebo potvrdit účet. Na souhrnný e-mail nelze odpovědět; nejprve otevři odkazovanou diskusi nebo anketu.
+ 
++E-mailová oznámení skupiny obsahují hlavičku `X-Loomio-Group` s identifikátorem skupiny, takže oznámení můžeš filtrovat v poštovní aplikaci.
++
+ ![E-mail s pozvánkou k návrhu, možnostmi odpovědi a souvisejícím vláknem](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/da/user_manual/users/email_settings/index.md b/docs/help/da/user_manual/users/email_settings/index.md
+index ed00eea5..47b5e4e9 100644
+--- a/docs/help/da/user_manual/users/email_settings/index.md
++++ b/docs/help/da/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: 44418bb38e625455
+   group-notification-settings: 4fcef511e801e7f6
+   thread-notification-settings: 753cacc8a6a9951c
+-  email-delivery: 96a47e6a3d3114e7
++  email-delivery: bf8d414168e71ddc
+   enable-mobile-notifications-with-web-push: 222decf0a3c76a00
+   turn-off-external-notifications: e2934fb72470afa9
+ title: Notifikationer
+ title_source: 788011833a5a0f22
+ title_generated: bb94745846bac3c3
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Når en e-mail om en diskussion angiver, at du kan svare, kan du svare direkte f
+ 
+ Invitationer til afstemninger via e-mail viser afstemningen og dens muligheder. Når du vælger en mulighed, åbnes Loomio i din browser, så du kan færdiggøre din stemme. Du skal muligvis logge ind eller bekræfte din konto. Du kan ikke svare på en opsummeringsmail; åbn først den diskussion eller afstemning, der er linket til.
+ 
++Notifikationsmails fra grupper indeholder et `X-Loomio-Group`-headerfelt med gruppens handle, så du kan filtrere notifikationer i dit mailprogram.
++
+ ![En invitation til et forslag via e-mail med svarmuligheder og den tilhørende tråd](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/de/user_manual/users/email_settings/index.md b/docs/help/de/user_manual/users/email_settings/index.md
+index 66f5c03f..5ca887d9 100644
+--- a/docs/help/de/user_manual/users/email_settings/index.md
++++ b/docs/help/de/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Benachrichtigungen
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,13 +28,13 @@ generated:
+   group-and-thread-notification-settings: bce147758258fc3c
+   group-notification-settings: '0808bdab353d88c1'
+   thread-notification-settings: 8c71ad5d9429742c
+-  email-delivery: 3414a6c9d57e721d
++  email-delivery: e65c920c6d5e5b40
+   enable-mobile-notifications-with-web-push: c5e9a22fcd4c8072
+   turn-off-external-notifications: '07948cd4e8ff8743'
+ title_source: 788011833a5a0f22
+ title_generated: f7205df4f1e2d6bc
+ needs_review:
+-  email-delivery: use "Zusammenfassung" instead of "Aufholen" for "catch-up email"
++  email-delivery: check the interface label "**Nur zum Aufholen**" for "**Catch-up only**"
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -163,7 +163,7 @@ In den Thread-Benachrichtigungseinstellungen stehen ebenfalls **Nur zum Aufholen
+ 
+ Standardmäßig sendet Loomio dir eine E-Mail, wenn jemand deine Aufmerksamkeit benötigt. Wähle **Alle Aktivitäten**, um auch E-Mails zu jedem neuen Kommentar, jeder neuen Stimme, jedem neuen Thread, jeder neuen Abstimmung und jedem neuen Fazit zu erhalten.
+ 
+-Der Link **Benachrichtigungen deaktivieren** in einer Benachrichtigungs-E-Mail öffnet die Einstellungen für den betreffenden Thread oder die betreffende Gruppe. Das gilt auch für E-Mails zu Erwähnungen oder Antworten. Wähle **Nur zum Aufholen**, um sofortige E-Mails zu deaktivieren und die Aktivitäten weiterhin in deiner Zusammenfassung zu erhalten.
++Der Link **Benachrichtigungen deaktivieren** in einer Benachrichtigungs-E-Mail öffnet die Einstellungen für den betreffenden Thread oder die betreffende Gruppe. Das gilt auch für E-Mails zu Erwähnungen oder Antworten. Wähle **Nur Zusammenfassung**, um sofortige E-Mails zu deaktivieren und die Aktivitäten weiterhin in deiner Zusammenfassung zu erhalten.
+ 
+ Auf derselben Seite kannst du unter **Zusammenfassungs-E-Mails (alle Gruppen)** auch den Zeitplan für deine Zusammenfassung ändern und ihn separat von den Thread- oder Gruppeneinstellungen speichern. Diese E-Mail-Links öffnen nur das zugehörige Einstellungsformular und melden dich nicht bei Loomio an.
+ 
+@@ -171,6 +171,8 @@ Wenn eine E-Mail zu einer Diskussion angibt, dass Antworten möglich sind, kanns
+ 
+ Einladungs-E-Mails zu Abstimmungen zeigen die Abstimmung und ihre Optionen. Wenn du eine Option auswählst, öffnet sich Loomio in deinem Browser, damit du deine Stimmabgabe abschließen kannst. Möglicherweise musst du dich dort anmelden oder dein Konto bestätigen. Auf eine Zusammenfassungs-E-Mail kannst du nicht antworten; öffne zuerst die verlinkte Diskussion oder Abstimmung.
+ 
++Gruppen-Benachrichtigungs-E-Mails enthalten eine Kopfzeile `X-Loomio-Group` mit dem Handle der Gruppe, sodass du Benachrichtigungen in deiner E-Mail-App filtern kannst.
++
+ ![Eine Einladungs-E-Mail zu einem Vorschlag mit Antwortoptionen und dem zugehörigen Thread](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/en/user_manual/users/email_settings/index.md b/docs/help/en/user_manual/users/email_settings/index.md
+index 7b92a7ef..41f3c64b 100644
+--- a/docs/help/en/user_manual/users/email_settings/index.md
++++ b/docs/help/en/user_manual/users/email_settings/index.md
+@@ -132,6 +132,8 @@ When a discussion email says replies are accepted, you can reply directly from y
+ 
+ Poll invitation emails show the poll and its options. Selecting an option opens Loomio in your browser to finish voting, where you may need to sign in or confirm your account. You cannot reply to a catch-up email; open the linked discussion or poll first.
+ 
++Group notification emails include an `X-Loomio-Group` header with the group's handle, so you can filter notifications in your email app.
++
+ ![A proposal invitation email with response options and the related thread](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/es/user_manual/users/email_settings/index.md b/docs/help/es/user_manual/users/email_settings/index.md
+index ac808cd4..2e3e0f76 100644
+--- a/docs/help/es/user_manual/users/email_settings/index.md
++++ b/docs/help/es/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Notificaciones
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,7 +28,7 @@ generated:
+   group-and-thread-notification-settings: 056062a663ac57c3
+   group-notification-settings: 93baa595417cdbef
+   thread-notification-settings: a09531ebb3a171dd
+-  email-delivery: c1eeea41bbd0d524
++  email-delivery: eecee2ed8d068ca5
+   enable-mobile-notifications-with-web-push: fa3c36e380bf5e83
+   turn-off-external-notifications: 0d6a32f8ca9f384e
+ title_source: 788011833a5a0f22
+@@ -171,6 +171,8 @@ Cuando un correo de una discusión indica que se aceptan respuestas, puedes resp
+ 
+ Los correos de invitación a una encuesta muestran la encuesta y sus opciones. Al seleccionar una opción se abre Loomio en tu navegador para terminar de votar, donde puede que tengas que iniciar sesión o confirmar tu cuenta. No puedes responder a un correo de resumen; abre primero la discusión o encuesta enlazada.
+ 
++Los correos de notificación de grupo incluyen una cabecera `X-Loomio-Group` con el identificador del grupo, para que puedas filtrar las notificaciones en tu aplicación de correo.
++
+ ![Un correo de invitación a una propuesta con opciones de respuesta y el hilo relacionado](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/et/user_manual/users/email_settings/index.md b/docs/help/et/user_manual/users/email_settings/index.md
+index e37f635e..83c9ec8f 100644
+--- a/docs/help/et/user_manual/users/email_settings/index.md
++++ b/docs/help/et/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: dd0bbed0932841d5
+   group-notification-settings: 67b07354c5d7e4c7
+   thread-notification-settings: 1651997715b0847e
+-  email-delivery: cfc1bc77c1203338
++  email-delivery: 660a777ca4455583
+   enable-mobile-notifications-with-web-push: e5ced4ffe2f04d28
+   turn-off-external-notifications: e54c5f44b1ed7703
+ title: Teavitused
+ title_source: 788011833a5a0f22
+ title_generated: 41a613c47094506c
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Kui arutelu e-kirjas on märgitud, et vastused on lubatud, saad vastata otse oma
+ 
+ Hääletuse kutse e-kirjad näitavad hääletust ja selle valikuid. Valiku tegemine avab hääletamise lõpetamiseks Loomio sinu brauseris, kus pead võib-olla sisse logima või oma konto kinnitama. Kokkuvõtte e-kirjale ei saa vastata; ava esmalt lingitud arutelu või hääletus.
+ 
++Grupi teavituse e-kirjad sisaldavad päist `X-Loomio-Group` grupi tunnusega, et saaksid oma e-posti rakenduses teavitusi filtreerida.
++
+ ![Ettepaneku kutse e-kiri vastusevalikute ja seotud lõimega](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/fi/user_manual/users/email_settings/index.md b/docs/help/fi/user_manual/users/email_settings/index.md
+index dd3d6332..3ca7abf7 100644
+--- a/docs/help/fi/user_manual/users/email_settings/index.md
++++ b/docs/help/fi/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Ilmoitukset
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,13 +28,13 @@ generated:
+   group-and-thread-notification-settings: 168836c6d5eb1fba
+   group-notification-settings: 4f21672572917b84
+   thread-notification-settings: fbcc392fa2a95c5e
+-  email-delivery: fa9a74126c813251
++  email-delivery: f4c81d2c7fe84ea9
+   enable-mobile-notifications-with-web-push: a0fd2ca8d4dea73e
+   turn-off-external-notifications: 3debf588facb72a4
+ title_source: 788011833a5a0f22
+ title_generated: 0fedd323441839c8
+ needs_review:
+-  email-delivery: use "vaihtoehto" instead of "asetukset" for "option"; use "sähköpostikooste" instead of "kertaus" for "catch-up email"
++  email-delivery: check the interface label "**Vain kertaus**" for "**Catch-up only**"
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -163,14 +163,16 @@ Ketjun ilmoitusasetuksissa on samat valinnat: **Vain kertaus**, **Kun ilmoitetaa
+ 
+ Oletusarvoisesti Loomio lähettää sähköpostin, kun joku pyytää huomiotasi. Valitse **Kaikki toiminta**, jos haluat saada sähköpostin myös jokaisesta uudesta kommentista, äänestä, ketjusta, kyselystä ja johtopäätöksestä.
+ 
+-Sähköposti-ilmoituksen **Lopeta tilaus** -linkki avaa kyseisen ketjun tai ryhmän asetukset. Tämä koskee myös maininnoista tai vastauksista lähetettyjä sähköposteja. Valitse **Vain kertaus**, jos haluat lopettaa välittömät sähköpostit mutta saada tiedot toiminnasta edelleen sähköpostikoosteessa.
++Sähköposti-ilmoituksen **Lopeta tilaus** -linkki avaa kyseisen ketjun tai ryhmän ilmoitusmääritykset. Tämä koskee myös maininnoista tai vastauksista lähetettyjä sähköposteja. Valitse **Vain sähköpostikooste**, jos haluat lopettaa välittömät sähköpostit mutta saada tiedot toiminnasta edelleen sähköpostikoosteessa.
+ 
+-Voit myös muuttaa sähköpostikoosteen lähetysaikataulua samalla sivulla kohdassa **Päivityssähköpostit (kaikki ryhmät)** ja tallentaa sen erikseen ketjun tai ryhmän asetuksista. Nämä sähköpostilinkit avaavat vain omat asetuslomakkeensa eivätkä kirjaa sinua sisään Loomioon.
++Voit myös muuttaa sähköpostikoosteen lähetysaikataulua samalla sivulla kohdassa **Päivityssähköpostit (kaikki ryhmät)** ja tallentaa sen erikseen ketjun tai ryhmän määrityksistä. Nämä sähköpostilinkit avaavat vain oman määrityslomakkeensa eivätkä kirjaa sinua sisään Loomioon.
+ 
+ Kun keskustelusta lähetetyssä sähköpostissa kerrotaan, että vastaukset hyväksytään, voit vastata suoraan sähköpostitse, ja Loomio julkaisee viestisi keskustelussa.
+ 
+ Kyselyn kutsusähköpostissa näkyvät kysely ja sen vaihtoehdot. Vaihtoehdon valitseminen avaa Loomion selaimeesi, jossa voit viimeistellä äänesi. Sinun voi olla tarpeen kirjautua sisään tai vahvistaa tilisi. Et voi vastata sähköpostikoosteeseen. Avaa ensin siinä linkitetty keskustelu tai kysely.
+ 
++Ryhmän sähköposti-ilmoituksissa on `X-Loomio-Group`-otsakekenttä, joka sisältää ryhmän tunnuksen, joten voit suodattaa ilmoituksia sähköpostisovelluksessasi.
++
+ ![Ehdotuksen kutsusähköposti, jossa näkyvät vastausvaihtoehdot ja siihen liittyvä ketju](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/fr/user_manual/users/email_settings/index.md b/docs/help/fr/user_manual/users/email_settings/index.md
+index ff73abcf..e4a6f8ae 100644
+--- a/docs/help/fr/user_manual/users/email_settings/index.md
++++ b/docs/help/fr/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Notifications
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,13 +28,13 @@ generated:
+   group-and-thread-notification-settings: 109f773f4e3be3bc
+   group-notification-settings: 8dffb70161e444ec
+   thread-notification-settings: b4512d0cfac45c69
+-  email-delivery: bed10a800ca9256d
++  email-delivery: 5e1880dcd0ffbded
+   enable-mobile-notifications-with-web-push: 3e0f8317baa54a0c
+   turn-off-external-notifications: 7cafc698de463ff7
+ title_source: 788011833a5a0f22
+ title_generated: 788011833a5a0f22
+ needs_review:
+-  email-delivery: use "e-mail récapitulatif" instead of "rattrapage" for "catch-up email"
++  email-delivery: check the interface label "**Rattrapage uniquement**" for "**Catch-up only**"
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -163,13 +163,15 @@ Les paramètres de notification d’un fil proposent les mêmes choix : **Ratt
+ 
+ Par défaut, Loomio envoie un e-mail lorsque quelqu’un sollicite votre attention. Choisissez **Toute activité** pour recevoir également des e-mails à chaque nouveau commentaire, vote, fil, sondage et conclusion.
+ 
+-Le lien **Se désinscrire** dans un e-mail de notification ouvre les paramètres du fil ou du groupe concerné, y compris pour les e-mails envoyés à la suite de mentions ou de réponses. Choisissez **Rattrapage uniquement** pour arrêter les e-mails immédiats tout en conservant l’activité dans votre e-mail récapitulatif.
++Le lien **Se désinscrire** dans un e-mail de notification ouvre les paramètres du fil ou du groupe concerné, y compris pour les e-mails envoyés à la suite de mentions ou de réponses. Choisissez **E-mail récapitulatif uniquement** pour arrêter les e-mails immédiats tout en conservant l’activité dans votre e-mail récapitulatif.
+ 
+ Vous pouvez également modifier la fréquence de votre e-mail récapitulatif sur la même page, sous **E-mails récapitulatifs (tous les groupes)**, et l’enregistrer séparément des paramètres du fil ou du groupe. Ces liens dans les e-mails ouvrent uniquement les formulaires de paramètres correspondants et ne vous connectent pas à Loomio.
+ 
+ Lorsqu’un e-mail de discussion indique que les réponses sont acceptées, vous pouvez répondre directement à cet e-mail et Loomio publiera votre message dans la discussion.
+ 
+-Les e-mails d’invitation à un sondage affichent le sondage et ses options. Sélectionner une option ouvre Loomio dans votre navigateur pour terminer le vote. Vous devrez peut-être vous connecter ou confirmer votre compte. Vous ne pouvez pas répondre à un e-mail récapitulatif ; ouvrez d’abord la discussion ou le sondage lié.
++Les e-mails d’invitation à un sondage affichent le sondage et ses options. Sélectionner une option ouvre Loomio dans votre navigateur pour terminer le vote, où vous devrez peut-être vous connecter ou confirmer votre compte. Vous ne pouvez pas répondre à un e-mail récapitulatif ; ouvrez d’abord la discussion ou le sondage lié.
++
++Les e-mails de notification de groupe incluent un en-tête `X-Loomio-Group` contenant l’identifiant du groupe, afin que vous puissiez filtrer les notifications dans votre messagerie.
+ 
+ ![Un e-mail d’invitation à une proposition avec les options de réponse et le fil correspondant](proposal_invitation_email.png)
+ 
+diff --git a/docs/help/he/user_manual/users/email_settings/index.md b/docs/help/he/user_manual/users/email_settings/index.md
+index 146b70d5..966244a8 100644
+--- a/docs/help/he/user_manual/users/email_settings/index.md
++++ b/docs/help/he/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: התראות
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,7 +28,7 @@ generated:
+   group-and-thread-notification-settings: a06fd9566a5b746e
+   group-notification-settings: b5fa6bc703bbc4c5
+   thread-notification-settings: 1b40eba5529f34f7
+-  email-delivery: 392260454a105bf6
++  email-delivery: 90e06365a8c40e16
+   enable-mobile-notifications-with-web-push: 15a8e37befc18dec
+   turn-off-external-notifications: e6ff8509097b2845
+ title_source: 788011833a5a0f22
+@@ -169,6 +169,8 @@ Loomio שולחת את מייל העדכונים בבוקר לפי אזור הז
+ 
+ מיילים עם הזמנה לסקר מציגים את הסקר ואת האפשרויות שלו. בחירה באפשרות פותחת את Loomio בדפדפן להשלמת ההצבעה, וייתכן שתידרש כניסה לחשבון או אישור החשבון. לא ניתן להשיב למייל עדכונים; יש לפתוח תחילה את הדיון או הסקר המקושרים.
+ 
++מיילים של התראות קבוצה כוללים כותרת `X-Loomio-Group` עם מזהה הקבוצה, כך שניתן לסנן התראות באפליקציית הדואר.
++
+ ![מייל הזמנה להצעה עם אפשרויות הצבעה והשרשור הקשור](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/hu/user_manual/users/email_settings/index.md b/docs/help/hu/user_manual/users/email_settings/index.md
+index 84664a1f..dc4c5fc2 100644
+--- a/docs/help/hu/user_manual/users/email_settings/index.md
++++ b/docs/help/hu/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Értesítések
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,7 +28,7 @@ generated:
+   group-and-thread-notification-settings: 45417220cbd33ca3
+   group-notification-settings: 14dff54091b976e4
+   thread-notification-settings: d05dd6aa5948ea96
+-  email-delivery: 84c0e3e2ca975a68
++  email-delivery: 8d622ab3f911aaee
+   enable-mobile-notifications-with-web-push: 01dcdae733c0bfb6
+   turn-off-external-notifications: 74fbc38d6b747d0c
+ title_source: 788011833a5a0f22
+@@ -169,6 +169,8 @@ Ha egy beszélgetésről szóló e-mail jelzi, hogy fogad válaszokat, közvetle
+ 
+ A szavazásra szóló meghívó e-mailek megmutatják a szavazást és a lehetőségeit. Egy lehetőség kiválasztása megnyitja a Loomiót a böngésződben, hogy befejezhesd a szavazatod leadását. Előfordulhat, hogy be kell jelentkezned vagy meg kell erősítened a fiókodat. Az összefoglaló e-mailre nem válaszolhatsz; előbb nyisd meg a hivatkozott beszélgetést vagy szavazást.
+ 
++A csoportértesítő e-mailek tartalmazzák a csoport azonosítóját megadó `X-Loomio-Group` fejlécet, így a levelezőprogramodban szűrheted az értesítéseket.
++
+ ![Javaslatra szóló meghívó e-mail a lehetséges válaszokkal és a kapcsolódó szállal](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/it/user_manual/users/email_settings/index.md b/docs/help/it/user_manual/users/email_settings/index.md
+index 09c989d7..2ad65618 100644
+--- a/docs/help/it/user_manual/users/email_settings/index.md
++++ b/docs/help/it/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Notifiche
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,13 +28,13 @@ generated:
+   group-and-thread-notification-settings: 003e9281f1506f0a
+   group-notification-settings: 60b309c9810749ac
+   thread-notification-settings: e2f024df0cbb338b
+-  email-delivery: 6e3957e9974014f8
++  email-delivery: 673ba30116ea9716
+   enable-mobile-notifications-with-web-push: 9103a41eebe8cbb5
+   turn-off-external-notifications: 804eddaa9f786aa2
+ title_source: 788011833a5a0f22
+ title_generated: b49faefbb7aa6700
+ needs_review:
+-  email-delivery: use "email di riepilogo" instead of "recupero" for "catch-up email"
++  email-delivery: check the interface label "**Solo recupero**" for "**Catch-up only**"
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -163,7 +163,7 @@ Le impostazioni delle notifiche della conversazione offrono le stesse opzioni: *
+ 
+ Per impostazione predefinita, Loomio invia un'email quando qualcuno richiede la tua attenzione. Scegli **Tutte le attività** per ricevere anche email su ogni nuovo commento, voto, conversazione, sondaggio e conclusione.
+ 
+-Il link **Discriviti** in un'email di notifica apre le impostazioni della conversazione o del gruppo corrispondente, anche per le email inviate per menzioni o risposte. Scegli **Solo recupero** per interrompere le email immediate mantenendo le attività nella tua email di riepilogo.
++Il link **Discriviti** in un'email di notifica apre le impostazioni della conversazione o del gruppo corrispondente, anche per le email inviate per menzioni o risposte. Scegli **Solo email di riepilogo** per interrompere le email immediate mantenendo le attività nella tua email di riepilogo.
+ 
+ Puoi anche modificare la frequenza delle email di riepilogo nella stessa pagina, sotto **Email di riepilogo (tutti i gruppi)**, e salvarla separatamente dalle impostazioni della conversazione o del gruppo. Questi link nelle email aprono solo i rispettivi moduli delle impostazioni e non ti fanno accedere a Loomio.
+ 
+@@ -171,6 +171,8 @@ Quando un'email relativa a una discussione indica che sono accettate risposte, p
+ 
+ Le email di invito a un sondaggio mostrano il sondaggio e le sue opzioni. Selezionando un'opzione si apre Loomio nel tuo browser per completare il voto, dove potresti dover accedere o confermare il tuo account. Non puoi rispondere a un'email di riepilogo; apri prima la discussione o il sondaggio tramite il link.
+ 
++Le email di notifica di un gruppo includono un'intestazione `X-Loomio-Group` con l'identificativo del gruppo, così puoi filtrare le notifiche nella tua app di posta.
++
+ ![Un'email di invito a una proposta con le opzioni di risposta e la conversazione corrispondente](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/ja/user_manual/users/email_settings/index.md b/docs/help/ja/user_manual/users/email_settings/index.md
+index 1b71761e..c8b3131d 100644
+--- a/docs/help/ja/user_manual/users/email_settings/index.md
++++ b/docs/help/ja/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: 通知
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,7 +28,7 @@ generated:
+   group-and-thread-notification-settings: 3f46b0a0e7c044f3
+   group-notification-settings: 3a532850e8a7a531
+   thread-notification-settings: 4082049ae1e7c97e
+-  email-delivery: cb3f117c10aad947
++  email-delivery: 14249436e34a7632
+   enable-mobile-notifications-with-web-push: bc2d16643421f88d
+   turn-off-external-notifications: 4588f896f74685f2
+ title_source: 788011833a5a0f22
+@@ -169,6 +169,8 @@ Loomioは、プロフィールに設定されたタイムゾーンに合わせ
+ 
+ アンケートへの招待メールには、アンケートと選択肢が表示されます。選択肢を選ぶとブラウザでLoomioが開き、そこで投票を完了します。サインインやアカウントの確認が必要になる場合があります。まとめメールには返信できないため、まずリンク先のディスカッションやアンケートを開いてください。
+ 
++グループの通知メールにはグループのハンドルを含む `X-Loomio-Group` ヘッダーが付いているため、メールアプリで通知を振り分けることができます。
++
+ ![回答の選択肢と関連するスレッドを含む提案への招待メール](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/ko/user_manual/users/email_settings/index.md b/docs/help/ko/user_manual/users/email_settings/index.md
+index 869e7dee..7e10cbd1 100644
+--- a/docs/help/ko/user_manual/users/email_settings/index.md
++++ b/docs/help/ko/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: abffb8d8427eb18a
+   group-notification-settings: 2471a99e44bbce37
+   thread-notification-settings: f6306fa7b3f6fb09
+-  email-delivery: 26303e32648b4a77
++  email-delivery: ef84016f2108f576
+   enable-mobile-notifications-with-web-push: 5d334e8c75f843aa
+   turn-off-external-notifications: aa99842b0aa9336e
+ title: 알림
+ title_source: 788011833a5a0f22
+ title_generated: 12ddd6ca69068faa
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Loomio는 프로필에 설정된 시간대를 기준으로 아침에 활동 요
+ 
+ 투표 초대 이메일에는 투표와 선택지가 표시됩니다. 선택지를 누르면 브라우저에서 Loomio가 열리며 그곳에서 투표를 완료할 수 있습니다. 로그인하거나 계정을 확인해야 할 수도 있습니다. 활동 요약 이메일에는 답장할 수 없으므로 먼저 연결된 토론이나 투표를 여세요.
+ 
++그룹 알림 이메일에는 그룹 핸들이 담긴 `X-Loomio-Group` 헤더가 포함되어 있어 이메일 앱에서 알림을 필터링할 수 있습니다.
++
+ ![응답 선택지와 관련 스레드가 표시된 제안 초대 이메일](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/lt/user_manual/users/email_settings/index.md b/docs/help/lt/user_manual/users/email_settings/index.md
+index c51337c2..34571eda 100644
+--- a/docs/help/lt/user_manual/users/email_settings/index.md
++++ b/docs/help/lt/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: 0c535ace021996b8
+   group-notification-settings: 701c6fcfee851b67
+   thread-notification-settings: 0dc480600d8da0f5
+-  email-delivery: 8a5d1efa8aec0a99
++  email-delivery: 283bbc14f5e04571
+   enable-mobile-notifications-with-web-push: c50462de0db7e922
+   turn-off-external-notifications: 7a11eba8dbcafd61
+ title: Pranešimai
+ title_source: 788011833a5a0f22
+ title_generated: 5552871b7c79171b
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Kai diskusijos el. laiške nurodyta, kad atsakymai priimami, gali atsakyti tiesi
+ 
+ Apklausos kvietimo el. laiškuose rodoma apklausa ir jos parinktys. Pasirinkus parinktį, naršyklėje atidaroma „Loomio“, kur gali užbaigti balsavimą — ten gali reikėti prisijungti arba patvirtinti savo paskyrą. Į apžvalgos el. laišką atsakyti negalima; pirmiausia atidaryk susietą diskusiją arba apklausą.
+ 
++Grupės pranešimų el. laiškuose yra antraštė `X-Loomio-Group` su grupės identifikatoriumi, todėl pranešimus gali filtruoti savo el. pašto programoje.
++
+ ![Pasiūlymo kvietimo el. laiškas su atsakymo parinktimis ir susijusia gija](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/lv/user_manual/users/email_settings/index.md b/docs/help/lv/user_manual/users/email_settings/index.md
+index 6685e07c..128e46d6 100644
+--- a/docs/help/lv/user_manual/users/email_settings/index.md
++++ b/docs/help/lv/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: 4736013368da9161
+   group-notification-settings: 2020cbb9bd305aa9
+   thread-notification-settings: 8c6debe7c6e2de30
+-  email-delivery: 3b30b61521f37f35
++  email-delivery: '07829742a6151545'
+   enable-mobile-notifications-with-web-push: a2d6db1fe55b27b6
+   turn-off-external-notifications: 608776e6e7b60cfc
+ title: Paziņojumi
+ title_source: 788011833a5a0f22
+ title_generated: f56f29c32589a8c8
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Kad diskusijas e-pastā ir norādīts, ka atbildes tiek pieņemtas, tu vari atbi
+ 
+ Aptaujas ielūguma e-pastos ir redzama aptauja un tās varianti. Izvēloties variantu, pārlūkprogrammā atveras Loomio, lai pabeigtu balsošanu, kur tev var nākties pierakstīties vai apstiprināt savu kontu. Uz kopsavilkuma e-pastu atbildēt nevar; vispirms atver saistīto diskusiju vai aptauju.
+ 
++Grupas paziņojumu e-pastos ir iekļauta galvene `X-Loomio-Group` ar grupas identifikatoru, lai tu varētu filtrēt paziņojumus savā e-pasta lietotnē.
++
+ ![Priekšlikuma ielūguma e-pasts ar atbilžu variantiem un saistīto pavedienu](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/nb/user_manual/users/email_settings/index.md b/docs/help/nb/user_manual/users/email_settings/index.md
+index d9743211..f8efdb5a 100644
+--- a/docs/help/nb/user_manual/users/email_settings/index.md
++++ b/docs/help/nb/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: c05b6651ad77af8f
+   group-notification-settings: 6c5b20c91645185c
+   thread-notification-settings: d49ae7eeb3a362f5
+-  email-delivery: 5fa9b8964416b6d6
++  email-delivery: 113f5e1289da95c7
+   enable-mobile-notifications-with-web-push: 033e7f0cc67abf54
+   turn-off-external-notifications: 720d90f0c5e08634
+ title: Varsler
+ title_source: 788011833a5a0f22
+ title_generated: 927165dc79f4a730
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Når en e-post fra en diskusjon sier at svar godtas, kan du svare direkte fra e-
+ 
+ E-poster med invitasjoner til avstemninger viser avstemningen og alternativene. Når du velger et alternativ, åpnes Loomio i nettleseren, slik at du kan fullføre stemmegivningen. Der må du kanskje logge inn eller bekrefte kontoen din. Du kan ikke svare på en oppsummerings-e-post; åpne først diskusjonen eller avstemningen det lenkes til.
+ 
++E-postvarsler for grupper inkluderer et `X-Loomio-Group`-hodefelt med gruppens identifikator, slik at du kan filtrere varsler i e-postappen din.
++
+ ![En e-post med invitasjon til et forslag, svaralternativer og den tilhørende tråden](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/nl/user_manual/users/email_settings/index.md b/docs/help/nl/user_manual/users/email_settings/index.md
+index a52e2db9..dc7a4341 100644
+--- a/docs/help/nl/user_manual/users/email_settings/index.md
++++ b/docs/help/nl/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Meldingen
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,7 +28,7 @@ generated:
+   group-and-thread-notification-settings: 7b23a3ee90b26398
+   group-notification-settings: c1bdd21772be5ac1
+   thread-notification-settings: c413557e4b7f2cfd
+-  email-delivery: 824ecddcb703d344
++  email-delivery: c26fc226def23a63
+   enable-mobile-notifications-with-web-push: 0cf73e757e13b3ff
+   turn-off-external-notifications: 9980c1683fca9102
+ title_source: 788011833a5a0f22
+@@ -169,6 +169,8 @@ Wanneer een e-mail over een discussie aangeeft dat antwoorden worden geaccepteer
+ 
+ Uitnodigingsmails voor peilingen tonen de peiling en de opties. Als je een optie selecteert, opent Loomio in je browser om je stem af te ronden. Mogelijk moet je daar inloggen of je account bevestigen. Je kunt niet antwoorden op een samenvattingsmail; open eerst de gekoppelde discussie of peiling.
+ 
++Meldingsmails van groepen bevatten een kopregel `X-Loomio-Group` met de handle van de groep, zodat je meldingen in je e-mailapp kunt filteren.
++
+ ![Een uitnodigingsmail voor een voorstel met antwoordopties en de bijbehorende thread](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/pl/user_manual/users/email_settings/index.md b/docs/help/pl/user_manual/users/email_settings/index.md
+index b1b0f34c..c360dd9a 100644
+--- a/docs/help/pl/user_manual/users/email_settings/index.md
++++ b/docs/help/pl/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: 535e558d7afb0c4d
+   group-notification-settings: 650fec19beaef743
+   thread-notification-settings: 987d5d80b0d84bd4
+-  email-delivery: 67955a632a7a8f05
++  email-delivery: 003d278f09b7bfb7
+   enable-mobile-notifications-with-web-push: edb4ed082cb09d5a
+   turn-off-external-notifications: ef5df79c5dc650aa
+ title: Powiadomienia
+ title_source: 788011833a5a0f22
+ title_generated: 43f19da742d75613
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ Gdy e-mail dotyczący dyskusji informuje, że można na niego odpowiadać, może
+ 
+ E-maile z zaproszeniem do ankiety pokazują ankietę i jej opcje. Wybranie opcji otwiera Loomio w przeglądarce, gdzie możesz dokończyć oddawanie głosu. Może to wymagać zalogowania się lub potwierdzenia konta. Nie możesz odpowiedzieć na e-mail z podsumowaniem; najpierw otwórz dyskusję lub ankietę za pomocą zawartego w nim linku.
+ 
++E-maile z powiadomieniami z grupy zawierają nagłówek `X-Loomio-Group` z identyfikatorem grupy, dzięki czemu możesz filtrować powiadomienia w aplikacji pocztowej.
++
+ ![E-mail z zaproszeniem do propozycji, opcjami odpowiedzi i powiązanym wątkiem](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/pt-br/user_manual/users/email_settings/index.md b/docs/help/pt-br/user_manual/users/email_settings/index.md
+index 27e644e1..3986c37f 100644
+--- a/docs/help/pt-br/user_manual/users/email_settings/index.md
++++ b/docs/help/pt-br/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Notificações
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,7 +28,7 @@ generated:
+   group-and-thread-notification-settings: 7637f6d48cdfb039
+   group-notification-settings: d3dc5ba79be44f7a
+   thread-notification-settings: dda7dfba9c8686dd
+-  email-delivery: b2af1eacbc3b8375
++  email-delivery: 2ab83067cec1de5c
+   enable-mobile-notifications-with-web-push: 775c83db996931eb
+   turn-off-external-notifications: 851d08af37dddd25
+ title_source: 788011833a5a0f22
+@@ -169,6 +169,8 @@ Quando um e-mail de discussão informa que aceita respostas, você pode responde
+ 
+ Os e-mails de convite para enquetes mostram a enquete e suas opções. Selecionar uma opção abre o Loomio no seu navegador para concluir o voto, e você pode precisar entrar na sua conta ou confirmá-la. Você não pode responder a um e-mail de resumo; abra primeiro a discussão ou enquete pelo link.
+ 
++Os e-mails de notificação do grupo incluem um cabeçalho `X-Loomio-Group` com o identificador do grupo, para que você possa filtrar as notificações no seu aplicativo de e-mail.
++
+ ![Um e-mail de convite para uma proposta com opções de resposta e a conversa relacionada](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/ru/user_manual/users/email_settings/index.md b/docs/help/ru/user_manual/users/email_settings/index.md
+index aeb677b9..d193084d 100644
+--- a/docs/help/ru/user_manual/users/email_settings/index.md
++++ b/docs/help/ru/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Уведомления
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,7 +28,7 @@ generated:
+   group-and-thread-notification-settings: 5e95d414ee455160
+   group-notification-settings: 357b6c042ad5c2cb
+   thread-notification-settings: de104412d604e910
+-  email-delivery: 62b4cd76860c9628
++  email-delivery: 34738970593366dd
+   enable-mobile-notifications-with-web-push: 6ff8ed923a521009
+   turn-off-external-notifications: 1fb378d0633aaa57
+ title_source: 788011833a5a0f22
+@@ -169,6 +169,8 @@ Loomio отправляет письмо со сводкой утром по ч
+ 
+ Письма с приглашением к опросу показывают опрос и его варианты. При выборе варианта Loomio открывается в браузере, чтобы вы могли завершить подачу голоса. Возможно, вам потребуется войти в систему или подтвердить свою учётную запись. Вы не можете ответить на письмо со сводкой; сначала откройте обсуждение или опрос по ссылке.
+ 
++Письма с уведомлениями группы содержат заголовок `X-Loomio-Group` с идентификатором группы, чтобы вы могли фильтровать уведомления в своём почтовом приложении.
++
+ ![Письмо с приглашением ответить на предложение, вариантами ответа и соответствующей веткой](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/sv/user_manual/users/email_settings/index.md b/docs/help/sv/user_manual/users/email_settings/index.md
+index a2748a13..36ecaa11 100644
+--- a/docs/help/sv/user_manual/users/email_settings/index.md
++++ b/docs/help/sv/user_manual/users/email_settings/index.md
+@@ -9,7 +9,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -22,17 +22,17 @@ generated:
+   group-and-thread-notification-settings: c4da3d0cb87df3bd
+   group-notification-settings: 596cf80d5845200e
+   thread-notification-settings: 197078c02002bef6
+-  email-delivery: fdd5b00052c8b251
++  email-delivery: f77a3a1beb712571
+   enable-mobile-notifications-with-web-push: '4425304314608229'
+   turn-off-external-notifications: a5484cb1c6bbb6ef
+ title: Notiser
+ title_source: 788011833a5a0f22
+ title_generated: 38ec8b5707d66200
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ ---
+ 
+ <!-- translation-section: introduction -->
+@@ -169,6 +169,8 @@ När ett diskussionsmejl anger att du kan svara kan du svara direkt via e-post,
+ 
+ Mejl med inbjudningar till omröstningar visar omröstningen och dess alternativ. När du väljer ett alternativ öppnas Loomio i din webbläsare så att du kan slutföra röstningen. Där kan du behöva logga in eller bekräfta ditt konto. Du kan inte svara på ett sammanfattningsmejl; öppna först den länkade diskussionen eller omröstningen.
+ 
++Notismejl för grupper innehåller rubrikfältet `X-Loomio-Group` med gruppens identifierare, så att du kan filtrera notiser i din mejlapp.
++
+ ![Ett mejl med en inbjudan till ett förslag, svarsalternativ och den tillhörande tråden](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/docs/help/uk/user_manual/users/email_settings/index.md b/docs/help/uk/user_manual/users/email_settings/index.md
+index bf76d7bf..2af7bca7 100644
+--- a/docs/help/uk/user_manual/users/email_settings/index.md
++++ b/docs/help/uk/user_manual/users/email_settings/index.md
+@@ -1,10 +1,10 @@
+ ---
+ title: Сповіщення
+-source_revision: d5292319e5aec268f9803c3573f75f68c894a0f5
++source_revision: 3df6342e716141a66ce6fd24cde6afc8047db838
+ source_file: docs/help/en/user_manual/users/email_settings/index.md
+ translated:
+   provider: codex/gemini-4-neon-low
+-  'on': '2026-12-18'
++  'on': '2026-12-28'
+ sections:
+   introduction: 25fc6fe9cb35c981
+   two-ways-to-begin: 3b42b0d12bbd2ba0
+@@ -15,7 +15,7 @@ sections:
+   group-and-thread-notification-settings: df59acbd6873381f
+   group-notification-settings: 9dec67b3fa8ccf32
+   thread-notification-settings: e08345a23441abf5
+-  email-delivery: 2f74c99b44ef0bd6
++  email-delivery: d67dc92e4829aaaf
+   enable-mobile-notifications-with-web-push: 04e0f8b72bc9ddb2
+   turn-off-external-notifications: 4c84de078cabe509
+ generated:
+@@ -28,7 +28,7 @@ generated:
+   group-and-thread-notification-settings: 55060b44bf3f9022
+   group-notification-settings: bbc21886fe7e3641
+   thread-notification-settings: cb19cf87ff85908a
+-  email-delivery: 96645112735fc52d
++  email-delivery: 9d81fb36c609fbd9
+   enable-mobile-notifications-with-web-push: 0f440d66aed4626d
+   turn-off-external-notifications: e27a7dd594087b4d
+ title_source: 788011833a5a0f22
+@@ -169,6 +169,8 @@ Loomio надсилає дайджест уранці за часовим поя
+ 
+ Листи із запрошенням до опитування показують опитування та його варіанти. Натискання на варіант відкриває Loomio у браузері, щоб ви могли завершити голосування. Можливо, вам потрібно буде увійти або підтвердити свій обліковий запис. Ви не можете відповісти на лист із дайджестом; спочатку відкрийте обговорення або опитування за посиланням.
+ 
++Листи зі сповіщеннями групи містять заголовок `X-Loomio-Group` з ідентифікатором групи, завдяки чому ви можете фільтрувати сповіщення у своєму поштовому застосунку.
++
+ ![Лист із запрошенням до пропозиції, варіантами відповіді та пов’язаною темою](proposal_invitation_email.png)
+ 
+ <!-- translation-section: enable-mobile-notifications-with-web-push -->
+diff --git a/test/mailers/notification_mailer_test.rb b/test/mailers/notification_mailer_test.rb
+index bb1ffe39..65153762 100644
+--- a/test/mailers/notification_mailer_test.rb
++++ b/test/mailers/notification_mailer_test.rb
+@@ -1,6 +1,47 @@
+ require "test_helper"
+ 
+ class NotificationMailerTest < ActionMailer::TestCase
++  test "group notifications can be filtered by the group handle in the subject" do
++    item = topic_items(:discussion_created_topic_item)
++    notification = Notification.create!(kind: item.kind, subject: item, actor: item.user)
++    delivery = NotificationDelivery.create!(notification: notification, recipient: users(:member_normal), channel: "email")
++
++    mail = Mail.read_from_string(NotificationMailer.notification(delivery.id).message.encoded)
++
++    assert_equal "[testgroup] Test Discussion", mail.subject
++    assert_equal "testgroup", mail["X-Loomio-Group"]&.decoded
++  end
++
++  test "the group header uses the full name when a subgroup has no handle" do
++    groups(:subgroup).update!(handle: nil, name: "Café")
++    item = topic_items(:discussion_in_subgroup_created_topic_item)
++
++    mail = Mail.read_from_string(NotificationMailer.topic_item(users(:user).id, item.id).message.encoded)
++
++    assert_equal "[Test Group - Café] Subgroup Discussion", mail.subject
++    assert_equal "Test Group - Café", mail["X-Loomio-Group"]&.decoded
++  end
++
++  test "direct discussions have no group header" do
++    item = topic_items(:direct_discussion_created_topic_item)
++    mail = NotificationMailer.topic_item(users(:user).id, item.id).message
++
++    assert_equal "Direct discussion", mail.subject
++    assert_nil mail["X-Loomio-Group"]
++  end
++
++  test "membership notifications without a subject prefix have no group header" do
++    recipient = users(:member_normal)
++    notification = Notification.create!(kind: "membership_created", subject: groups(:group), actor: users(:admin),
++                                        recipient_user_ids: [ recipient.id ])
++    delivery = NotificationDelivery.create!(notification: notification, recipient: recipient, channel: "email")
++
++    mail = NotificationMailer.notification(delivery.id).message
++
++    assert_equal [ recipient.email ], mail.to
++    assert_nil mail["X-Loomio-Group"]
++  end
++
+   test "previously queued notifications cannot send mail to demo addresses" do
+     recipient = users(:user)
+     notification = Notification.create!(

@@ -1,0 +1,594 @@
+diff --git a/packages/server/src/controller/form.controller.ts b/packages/server/src/controller/form.controller.ts
+index 48227aa..4b83fa9 100644
+--- a/packages/server/src/controller/form.controller.ts
++++ b/packages/server/src/controller/form.controller.ts
+@@ -1,4 +1,4 @@
+-import { Controller, Get, Res } from '@nestjs/common'
++import { Controller, Get, Logger, Param, Res } from '@nestjs/common'
+ import type { Response } from 'express'
+ 
+ import {
+@@ -8,12 +8,31 @@ import {
+   GOOGLE_RECAPTCHA_KEY,
+   STRIPE_PUBLISHABLE_KEY
+ } from '@environments'
++import { FormService } from '@service'
++
++function previewUrl(value?: string) {
++  if (!value || !URL.canParse(value, APP_HOMEPAGE_URL)) return
++  const url = new URL(value, APP_HOMEPAGE_URL)
++  if (url.protocol === 'https:' || url.protocol === 'http:') return url.href
++}
+ 
+ @Controller()
+ export class FormController {
++  private readonly logger = new Logger(FormController.name)
++
++  constructor(private readonly formService: FormService) {}
++
+   @Get('/form/:formId')
+-  async index(@Res() res: Response) {
++  async index(@Param('formId') formId: string, @Res() res: Response) {
++    const metadata = await this.formService.findPublicFormMetadata(formId).catch(error => {
++      this.logger.warn(`Could not load form metadata: ${error.message}`)
++    })
+     return res.render('index', {
++      metadata: metadata && {
++        ...metadata,
++        image: previewUrl(metadata.image),
++        url: previewUrl(`/form/${encodeURIComponent(formId)}`)
++      },
+       heyform: {
+         homepageURL: APP_HOMEPAGE_URL,
+         websiteURL: APP_HOMEPAGE_URL,
+diff --git a/packages/server/src/resolver/form/update-form.resolver.ts b/packages/server/src/resolver/form/update-form.resolver.ts
+index 19c99fa..2b691a1 100644
+--- a/packages/server/src/resolver/form/update-form.resolver.ts
++++ b/packages/server/src/resolver/form/update-form.resolver.ts
+@@ -99,13 +99,9 @@ export class UpdateFormResolver {
+       }
+     }
+ 
+-    if (input.metaTitle || input.metaDescription || input.metaOGImageUrl) {
+-      updates = {
+-        ...updates,
+-        ...pickValidValues(input as any, ['metaTitle', 'metaDescription', 'metaOGImageUrl'])
+-      }
+-    } else if (helper.isNull(input.metaOGImageUrl)) {
+-      updates.metaOGImageUrl = null
++    // Omitted fields stay unchanged; an explicit blank or null clears the override.
++    for (const key of ['metaTitle', 'metaDescription', 'metaOGImageUrl'] as const) {
++      if (input[key] !== undefined) updates[key] = input[key]?.trim() || null
+     }
+ 
+     const result = await this.formService.updateSettings(
+diff --git a/packages/server/src/service/form.service.ts b/packages/server/src/service/form.service.ts
+index 9c35d40..dc71ab5 100644
+--- a/packages/server/src/service/form.service.ts
++++ b/packages/server/src/service/form.service.ts
+@@ -54,6 +54,17 @@ function serviceForm(form: Form) {
+   }) as Form & FormModel
+ }
+ 
++function isPublicFormClosed(form: Form) {
++  const settings = form?.settings
++  const now = timestamp()
++  return (
++    form?.suspended ||
++    !settings?.active ||
++    (settings.enableExpirationDate &&
++      (now < settings.enabledAt || (now > settings.closedAt && settings.closedAt > 0)))
++  )
++}
++
+ @Injectable()
+ export class FormService {
+   constructor(
+@@ -265,6 +276,18 @@ export class FormService {
+     return true
+   }
+ 
++  async findPublicFormMetadata(formId: string) {
++    const form = await this.findById(formId)
++    if (!form || isPublicFormClosed(form) || form.settings.requirePassword) return
++
++    const { metaTitle, metaDescription, metaOGImageUrl } = form.settings
++    return {
++      title: metaTitle?.trim() || form.name?.trim() || 'HeyForm',
++      description: metaDescription?.trim(),
++      image: metaOGImageUrl?.trim()
++    }
++  }
++
+   // `unlocked`: the respondent has entered the form's password
+   public async findPublicForm(
+     formId: string,
+@@ -273,13 +296,7 @@ export class FormService {
+     const form = await this.findById(formId)
+ 
+     const settings = form?.settings
+-    const now = timestamp()
+-    if (
+-      form?.suspended ||
+-      !settings?.active ||
+-      (settings.enableExpirationDate &&
+-        (now < settings.enabledAt || (now > settings.closedAt && settings.closedAt > 0)))
+-    ) {
++    if (isPublicFormClosed(form)) {
+       return {
+         id: formId,
+         suspended: form?.suspended,
+@@ -350,6 +367,7 @@ export class FormService {
+     //!!! Do not disclose form password to the front end
+     masked.settings = pickObject(form.settings, [
+       'active',
++      'metaTitle',
+       'enableTimeLimit',
+       'timeLimit',
+       'captchaKind',
+diff --git a/packages/server/test/public-form-metadata.test.ts b/packages/server/test/public-form-metadata.test.ts
+new file mode 100644
+index 0000000..f0b5d76
+--- /dev/null
++++ b/packages/server/test/public-form-metadata.test.ts
+@@ -0,0 +1,110 @@
++import { Module } from '@nestjs/common'
++import { NestFactory } from '@nestjs/core'
++import type { NestExpressApplication } from '@nestjs/platform-express'
++import assert from 'node:assert/strict'
++
++import { DashboardController } from '../src/controller/dashboard.controller'
++import { FormController } from '../src/controller/form.controller'
++import { APP_HOMEPAGE_URL, VIEW_DIR } from '@environments'
++import { FormService } from '@service'
++import { renderView } from '@utils'
++
++const forms = {
++  async findById(id: string) {
++    if (id === 'missing') return null
++    if (id === 'error') throw new Error('Database unavailable')
++    return {
++      id,
++      name: 'Survey',
++      suspended: id === 'suspended',
++      settings: {
++        active: id !== 'inactive',
++        requirePassword: id === 'locked',
++        enableExpirationDate: id === 'expired',
++        closedAt: 1,
++        metaTitle: id === 'plain' ? undefined : 'Grüße & </title>',
++        metaDescription: id === 'plain' ? undefined : 'Say "hello"',
++        metaOGImageUrl: {
++          custom: '/static/upload/cover.png',
++          absolute: 'https://cdn.example.com/image.jpg',
++          invalid: 'javascript:alert(1)'
++        }[id]
++      }
++    }
++  }
++}
++
++@Module({
++  controllers: [FormController, DashboardController],
++  providers: [
++    { provide: FormService, useValue: new FormService(forms as any, null, null, null, null) }
++  ]
++})
++class TestModule {}
++
++async function run() {
++  const app = await NestFactory.create<NestExpressApplication>(TestModule, { logger: false })
++  app.engine('html', renderView)
++  app.setBaseViewsDir(VIEW_DIR)
++  app.setViewEngine('html')
++  await app.listen(0, '127.0.0.1')
++  try {
++    const base = await app.getUrl()
++    const page = async (path: string) => {
++      const response = await fetch(base + path)
++      assert.equal(response.status, 200, path)
++      return response.text()
++    }
++    const origin = new URL(APP_HOMEPAGE_URL).origin
++    const html = await page('/form/custom?email=private')
++    assert.ok(html.includes('<title>Grüße &amp; &lt;/title&gt;</title>'))
++    assert.ok(html.includes('property="og:title" content="Grüße &amp; &lt;/title&gt;"'))
++    assert.ok(html.includes('property="og:description" content="Say &quot;hello&quot;"'))
++    assert.ok(html.includes(`property="og:url" content="${origin}/form/custom"`))
++    assert.ok(html.includes(`property="og:image" content="${origin}/static/upload/cover.png"`))
++    assert.ok(html.includes('name="twitter:card" content="summary_large_image"'))
++    assert.doesNotMatch(html, /email=private/)
++
++    const env = require('@environments')
++    const homepage = env.APP_HOMEPAGE_URL
++    try {
++      env.APP_HOMEPAGE_URL = 'missing-scheme.example'
++      const invalidBase = await page('/form/custom')
++      assert.match(invalidBase, /property="og:title"/)
++      assert.doesNotMatch(invalidBase, /og:url|og:image/)
++    } finally {
++      env.APP_HOMEPAGE_URL = homepage
++    }
++
++    const plain = await page('/form/plain')
++    assert.match(plain, /property="og:title" content="Survey"/)
++    assert.doesNotMatch(plain, /og:image|og:description|summary_large_image/)
++    assert.doesNotMatch(await page('/form/invalid'), /og:image|javascript:/)
++    assert.ok(
++      (await page('/form/absolute')).includes(
++        'og:image" content="https://cdn.example.com/image.jpg"'
++      )
++    )
++
++    for (const path of [
++      '/',
++      '/form/inactive',
++      '/form/locked',
++      '/form/suspended',
++      '/form/expired',
++      '/form/missing',
++      '/form/error'
++    ]) {
++      const fallback = await page(path)
++      assert.match(fallback, /<title>HeyForm<\/title>/, path)
++      assert.doesNotMatch(fallback, /og:|twitter:|Grüße|Survey/, path)
++    }
++  } finally {
++    await app.close()
++  }
++}
++
++run().catch(error => {
++  console.error(error)
++  process.exitCode = 1
++})
+diff --git a/packages/server/test/public-form-password.test.ts b/packages/server/test/public-form-password.test.ts
+index e5782c4..7964c52 100644
+--- a/packages/server/test/public-form-password.test.ts
++++ b/packages/server/test/public-form-password.test.ts
+@@ -31,7 +31,13 @@ async function setup() {
+     hiddenFields: [{ id: 'h1', name: 'Private value' }],
+     logics: [{ fieldId: 'q1', payloads: [] }],
+     variables: [{ id: 'v1', name: 'score', kind: 'number', value: 0 }],
+-    settings: { active: true, requirePassword: true, password: hash, locale: 'en' },
++    settings: {
++      active: true,
++      requirePassword: true,
++      password: hash,
++      locale: 'en',
++      metaTitle: 'Private'
++    },
+     translations: { 'zh-cn': { q1: { title: ['私密问题'] } } },
+     themeSettings: { theme: { fontFamily: 'Inter' } }
+   }
+diff --git a/packages/server/test/update-form.resolver.test.ts b/packages/server/test/update-form.resolver.test.ts
+index b39ce71..ba9a08d 100644
+--- a/packages/server/test/update-form.resolver.test.ts
++++ b/packages/server/test/update-form.resolver.test.ts
+@@ -51,6 +51,25 @@ function createResolver() {
+ 
+ const TEST_USER = { id: 'user_1' }
+ 
++async function testClearsShareSettings() {
++  const { resolver, getUpdates } = createResolver()
++  const form = { settings: { metaTitle: 'Old title', metaDescription: 'Old text' } } as any
++  await resolver.updateForm(form, TEST_USER as any, { formId: 'form_1', metaTitle: '' })
++  assert.strictEqual(getUpdates()['settings.metaTitle'], null)
++  assert.ok(!('settings.metaDescription' in getUpdates()))
++  assert.ok(!('settings.metaOGImageUrl' in getUpdates()))
++
++  await resolver.updateForm(form, TEST_USER as any, {
++    formId: 'form_1',
++    metaTitle: ' New title ',
++    metaDescription: '  ',
++    metaOGImageUrl: null
++  })
++  assert.strictEqual(getUpdates()['settings.metaTitle'], 'New title')
++  assert.strictEqual(getUpdates()['settings.metaDescription'], null)
++  assert.strictEqual(getUpdates()['settings.metaOGImageUrl'], null)
++}
++
+ async function testPersistsEmptyLanguagesArray() {
+   const { resolver, getUpdates, getTranslateQueueArgs } = createResolver()
+ 
+@@ -488,6 +507,7 @@ async function testRestApiSetsSourceLanguage() {
+ }
+ 
+ async function run() {
++  await testClearsShareSettings()
+   await testRestApiSetsSourceLanguage()
+   await testUpdatesSourceAndTargetLanguagesWithoutTranslating()
+   await testPersistsEmptyLanguagesArray()
+diff --git a/packages/server/view/index.html b/packages/server/view/index.html
+index 16a9a3a..32bd063 100644
+--- a/packages/server/view/index.html
++++ b/packages/server/view/index.html
+@@ -2,7 +2,27 @@
+ <html lang="en">
+ <head>
+   <meta charset="utf-8" />
+-  <title>HeyForm</title>
++  <title>{{#if metadata}}{{metadata.title}}{{else}}HeyForm{{/if}}</title>
++  {{#if metadata}}
++  <meta property="og:type" content="website" />
++  {{#if metadata.url}}
++  <meta property="og:url" content="{{metadata.url}}" />
++  {{/if}}
++  <meta property="og:title" content="{{metadata.title}}" />
++  <meta name="twitter:title" content="{{metadata.title}}" />
++  {{#if metadata.description}}
++  <meta name="description" content="{{metadata.description}}" />
++  <meta property="og:description" content="{{metadata.description}}" />
++  <meta name="twitter:description" content="{{metadata.description}}" />
++  {{/if}}
++  {{#if metadata.image}}
++  <meta property="og:image" content="{{metadata.image}}" />
++  <meta name="twitter:image" content="{{metadata.image}}" />
++  <meta name="twitter:card" content="summary_large_image" />
++  {{else}}
++  <meta name="twitter:card" content="summary" />
++  {{/if}}
++  {{/if}}
+   <link href="https://cdnjs.cloudflare.com" rel="dns-prefetch" />
+   <link href="https://js.stripe.com" rel="dns-prefetch" />
+   {{#if heyform.enableGoogleFonts}}
+diff --git a/packages/webapp/src/consts/gql.ts b/packages/webapp/src/consts/gql.ts
+index ab979c1..645780f 100644
+--- a/packages/webapp/src/consts/gql.ts
++++ b/packages/webapp/src/consts/gql.ts
+@@ -1519,6 +1519,7 @@ export const PUBLIC_FORM_GQL = gql`
+         publishableKey
+       }
+       settings {
++        metaTitle
+         captchaKind
+         googleRecaptchaKey
+         active
+diff --git a/packages/webapp/src/locales/ar.json b/packages/webapp/src/locales/ar.json
+index 69de607..b41372c 100644
+--- a/packages/webapp/src/locales/ar.json
++++ b/packages/webapp/src/locales/ar.json
+@@ -1510,7 +1510,7 @@
+         "description": "الوصف",
+         "preview": {
+           "headline": "المعاينة",
+-          "subHeadline": "يُنشئ HeyForm تلقائيًا صورة <a>Open Graph</a> لك. يمكنك أيضًا <button>رفع صورة خاصة بك</button>.",
++          "subHeadline": "يمكنك <button>رفع صورة</button> لمعاينة <a>Open Graph</a>. بدون صورة، يشارك HeyForm العنوان والوصف فقط. تتوفر المعاينات المخصصة فقط للنماذج المنشورة والمفتوحة وغير المحمية بكلمة مرور.",
+           "uploadTitle": "ارفع صورة Open Graph خاصة بك",
+           "uploadDescription": "المقاس الموصى به: 1200x630 | بصيغة JPG أو PNG."
+         }
+diff --git a/packages/webapp/src/locales/de-x-informal.ts b/packages/webapp/src/locales/de-x-informal.ts
+index 8b7c460..42bf460 100644
+--- a/packages/webapp/src/locales/de-x-informal.ts
++++ b/packages/webapp/src/locales/de-x-informal.ts
+@@ -430,7 +430,7 @@ export default {
+         preview: {
+           ...de.form.share.settings.preview,
+           subHeadline:
+-            'HeyForm generiert automatisch ein <a>Open Graph</a>-Bild für dich. Du kannst auch <button>dein eigenes Bild hochladen</button>.',
++            'Du kannst für die <a>Open Graph</a>-Vorschau <button>ein Bild hochladen</button>. Andernfalls übermittelt HeyForm nur Titel und Beschreibung. Die angepasste Vorschau ist nur für veröffentlichte, offene Formulare ohne Passwortschutz verfügbar.',
+           uploadTitle: 'Lade dein eigenes Open Graph-Bild hoch'
+         }
+       },
+diff --git a/packages/webapp/src/locales/de.json b/packages/webapp/src/locales/de.json
+index 5b05c94..3e3b353 100644
+--- a/packages/webapp/src/locales/de.json
++++ b/packages/webapp/src/locales/de.json
+@@ -1426,7 +1426,7 @@
+         "description": "Beschreibung",
+         "preview": {
+           "headline": "Vorschau",
+-          "subHeadline": "HeyForm generiert automatisch ein <a>Open Graph</a>-Bild für Sie. Sie können auch <button>Ihr eigenes Bild hochladen</button>.",
++          "subHeadline": "Sie können für die <a>Open Graph</a>-Vorschau <button>ein Bild hochladen</button>. Andernfalls übermittelt HeyForm nur Titel und Beschreibung. Die angepasste Vorschau ist nur für veröffentlichte, offene Formulare ohne Passwortschutz verfügbar.",
+           "uploadTitle": "Laden Sie Ihr eigenes Open Graph-Bild hoch",
+           "uploadDescription": "Empfohlene Größe: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/en.json b/packages/webapp/src/locales/en.json
+index 8572afc..14cca89 100644
+--- a/packages/webapp/src/locales/en.json
++++ b/packages/webapp/src/locales/en.json
+@@ -1480,7 +1480,7 @@
+         "description": "Description",
+         "preview": {
+           "headline": "Preview",
+-          "subHeadline": "HeyForm automatically generates an <a>Open Graph</a> image for you. You can also <button>upload your own image</button>.",
++          "subHeadline": "<button>Upload an image</button> for your <a>Open Graph</a> preview. Otherwise, HeyForm shares only the title and description. Custom previews are available only for published, open forms without password protection.",
+           "uploadTitle": "Upload your own Open Graph image",
+           "uploadDescription": "Recommended size: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/es.json b/packages/webapp/src/locales/es.json
+index eb19413..9b3e032 100644
+--- a/packages/webapp/src/locales/es.json
++++ b/packages/webapp/src/locales/es.json
+@@ -1489,7 +1489,7 @@
+         "description": "Descripción",
+         "preview": {
+           "headline": "Vista previa",
+-          "subHeadline": "HeyForm genera automáticamente una imagen de <a>Open Graph</a> para ti. También puedes <button>subir tu propia imagen</button>.",
++          "subHeadline": "<button>Sube una imagen</button> para la vista previa de <a>Open Graph</a>. Si no lo haces, HeyForm solo comparte el título y la descripción. Las vistas previas personalizadas solo están disponibles para formularios publicados, abiertos y sin contraseña.",
+           "uploadTitle": "Sube tu propia imagen de Open Graph",
+           "uploadDescription": "Tamaño recomendado: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/fr.json b/packages/webapp/src/locales/fr.json
+index 211a5e4..ac51a9a 100644
+--- a/packages/webapp/src/locales/fr.json
++++ b/packages/webapp/src/locales/fr.json
+@@ -1436,7 +1436,7 @@
+         "description": "Description",
+         "preview": {
+           "headline": "Aperçu",
+-          "subHeadline": "HeyForm génère automatiquement une image <a>Open Graph</a> pour vous. Vous pouvez également <button>télécharger votre propre image</button>.",
++          "subHeadline": "<button>Importez une image</button> pour l’aperçu <a>Open Graph</a>. Sinon, HeyForm ne partage que le titre et la description. Les aperçus personnalisés sont réservés aux formulaires publiés, ouverts et sans mot de passe.",
+           "uploadTitle": "Téléchargez votre propre image Open Graph",
+           "uploadDescription": "Taille recommandée : 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/it.json b/packages/webapp/src/locales/it.json
+index 44534e0..d7ae477 100644
+--- a/packages/webapp/src/locales/it.json
++++ b/packages/webapp/src/locales/it.json
+@@ -1489,7 +1489,7 @@
+         "description": "Descrizione",
+         "preview": {
+           "headline": "Anteprima",
+-          "subHeadline": "HeyForm genera automaticamente un'immagine <a>Open Graph</a> per te. Puoi anche <button>caricare la tua immagine</button>.",
++          "subHeadline": "<button>Carica un’immagine</button> per l’anteprima <a>Open Graph</a>. Altrimenti HeyForm condivide solo il titolo e la descrizione. Le anteprime personalizzate sono disponibili solo per i moduli pubblicati, aperti e senza password.",
+           "uploadTitle": "Carica la tua immagine Open Graph",
+           "uploadDescription": "Dimensioni consigliate: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/ja.json b/packages/webapp/src/locales/ja.json
+index 0567661..4dc62ad 100644
+--- a/packages/webapp/src/locales/ja.json
++++ b/packages/webapp/src/locales/ja.json
+@@ -1426,7 +1426,7 @@
+         "description": "説明",
+         "preview": {
+           "headline": "プレビュー",
+-          "subHeadline": "HeyFormは自動的に<a>Open Graph</a>画像を生成します。<button>独自の画像をアップロードする</button>こともできます。",
++          "subHeadline": "<a>Open Graph</a> プレビュー用の<button>画像をアップロード</button>できます。画像がない場合、HeyForm はタイトルと説明のみを共有します。カスタムプレビューは、公開済みで回答を受け付けており、パスワード保護のないフォームでのみ利用できます。",
+           "uploadTitle": "独自のOpen Graph画像をアップロード",
+           "uploadDescription": "推奨サイズ: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/pl.json b/packages/webapp/src/locales/pl.json
+index 7a993c1..5bce6f8 100644
+--- a/packages/webapp/src/locales/pl.json
++++ b/packages/webapp/src/locales/pl.json
+@@ -1438,7 +1438,7 @@
+         "description": "Opis",
+         "preview": {
+           "headline": "Podgląd",
+-          "subHeadline": "HeyForm automatycznie generuje obraz <a>Open Graph</a> dla ciebie. Możesz również <button>wgrać własny obraz</button>.",
++          "subHeadline": "<button>Prześlij obraz</button> do podglądu <a>Open Graph</a>. Bez obrazu HeyForm udostępnia tylko tytuł i opis. Własny podgląd jest dostępny tylko dla opublikowanych, otwartych formularzy bez hasła.",
+           "uploadTitle": "Wgraj własny obraz Open Graph",
+           "uploadDescription": "Zalecany rozmiar: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/pt-br.json b/packages/webapp/src/locales/pt-br.json
+index 0420709..e0f58cc 100644
+--- a/packages/webapp/src/locales/pt-br.json
++++ b/packages/webapp/src/locales/pt-br.json
+@@ -1489,7 +1489,7 @@
+         "description": "Descrição",
+         "preview": {
+           "headline": "Visualização",
+-          "subHeadline": "HeyForm gera automaticamente uma imagem <a>Open Graph</a> para você. Você também pode <button>fazer upload de sua própria imagem</button>.",
++          "subHeadline": "<button>Envie uma imagem</button> para a prévia do <a>Open Graph</a>. Sem imagem, o HeyForm compartilha apenas o título e a descrição. As prévias personalizadas só estão disponíveis para formulários publicados, abertos e sem senha.",
+           "uploadTitle": "Carregue sua própria imagem Open Graph",
+           "uploadDescription": "Tamanho recomendado: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/ru.json b/packages/webapp/src/locales/ru.json
+index 7df5dad..6dc17b0 100644
+--- a/packages/webapp/src/locales/ru.json
++++ b/packages/webapp/src/locales/ru.json
+@@ -1492,7 +1492,7 @@
+         "description": "Описание",
+         "preview": {
+           "headline": "Предпросмотр",
+-          "subHeadline": "HeyForm автоматически создаёт изображение <a>Open Graph</a>. Вы также можете <button>загрузить своё</button>.",
++          "subHeadline": "<button>Загрузите изображение</button> для предпросмотра <a>Open Graph</a>. Без него HeyForm передаёт только заголовок и описание. Настроенный предпросмотр доступен только для опубликованных форм, которые принимают ответы и не защищены паролем.",
+           "uploadTitle": "Загрузить изображение Open Graph",
+           "uploadDescription": "Рекомендуемый размер: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/sv.json b/packages/webapp/src/locales/sv.json
+index 30c8363..3cd2371 100644
+--- a/packages/webapp/src/locales/sv.json
++++ b/packages/webapp/src/locales/sv.json
+@@ -1480,7 +1480,7 @@
+         "description": "Beskrivning",
+         "preview": {
+           "headline": "Förhandsgranskning",
+-          "subHeadline": "HeyForm skapar automatiskt en <a>Open Graph</a>-bild åt dig. Du kan också <button>ladda upp en egen bild</button>.",
++          "subHeadline": "<button>Ladda upp en bild</button> för förhandsvisningen i <a>Open Graph</a>. Annars delar HeyForm bara rubriken och beskrivningen. Anpassade förhandsvisningar är bara tillgängliga för publicerade, öppna formulär utan lösenordsskydd.",
+           "uploadTitle": "Ladda upp en egen Open Graph-bild",
+           "uploadDescription": "Rekommenderad storlek: 1200x630 | JPG, PNG."
+         }
+diff --git a/packages/webapp/src/locales/zh-cn.json b/packages/webapp/src/locales/zh-cn.json
+index 95397f2..e55ca76 100644
+--- a/packages/webapp/src/locales/zh-cn.json
++++ b/packages/webapp/src/locales/zh-cn.json
+@@ -1480,7 +1480,7 @@
+         "description": "描述",
+         "preview": {
+           "headline": "预览",
+-          "subHeadline": "HeyForm 自动为您生成一个<a>Open Graph</a> 图像，您也可以 <button>上传您自己的图像</button>。",
++          "subHeadline": "为 <a>Open Graph</a> 预览<button>上传图片</button>。如果不上传图片，HeyForm 仅分享标题和描述。只有已发布、正在接收回复且未设置密码保护的表单才能使用自定义预览。",
+           "uploadTitle": "上传您自己的 Open Graph 图像",
+           "uploadDescription": "推荐尺寸：1200x630 | JPG, PNG。"
+         }
+diff --git a/packages/webapp/src/locales/zh-tw.json b/packages/webapp/src/locales/zh-tw.json
+index 22c09cc..3bb449a 100644
+--- a/packages/webapp/src/locales/zh-tw.json
++++ b/packages/webapp/src/locales/zh-tw.json
+@@ -1426,7 +1426,7 @@
+         "description": "描述",
+         "preview": {
+           "headline": "預覽",
+-          "subHeadline": "HeyForm 自動為您生成一個<a>Open Graph</a>圖像。您也可以<button>上傳自己的圖像</button>。",
++          "subHeadline": "為 <a>Open Graph</a> 預覽<button>上傳圖片</button>。若不上傳圖片，HeyForm 只會分享標題和說明。只有已發佈、正在接受回覆且未設密碼保護的表單才能使用自訂預覽。",
+           "uploadTitle": "上傳您自己的 Open Graph 圖像",
+           "uploadDescription": "建議大小：1200x630 | JPG, PNG。"
+         }
+diff --git a/packages/webapp/src/pages/form/Render/index.tsx b/packages/webapp/src/pages/form/Render/index.tsx
+index e86551a..c81f6d7 100644
+--- a/packages/webapp/src/pages/form/Render/index.tsx
++++ b/packages/webapp/src/pages/form/Render/index.tsx
+@@ -29,7 +29,10 @@ export default function FormRender() {
+ 
+   useEffect(() => {
+     if (form) {
+-      return setFormMetadata(form.name, (form.themeSettings as FormThemeSettings)?.favicon)
++      return setFormMetadata(
++        form.settings?.metaTitle?.trim() || form.name,
++        (form.themeSettings as FormThemeSettings)?.favicon
++      )
+     }
+   }, [form])
+ 
+diff --git a/packages/webapp/test/browser/mock-form.ts b/packages/webapp/test/browser/mock-form.ts
+index e89d21c..368722e 100644
+--- a/packages/webapp/test/browser/mock-form.ts
++++ b/packages/webapp/test/browser/mock-form.ts
+@@ -19,6 +19,7 @@ export async function mockForm(
+     stripe: null,
+     settings: {
+       active: true,
++      metaTitle: null,
+       captchaKind: null,
+       googleRecaptchaKey: null,
+       enableExpirationDate: false,
+diff --git a/packages/webapp/test/browser/public-form.e2e.ts b/packages/webapp/test/browser/public-form.e2e.ts
+index fc88159..b8bdedd 100644
+--- a/packages/webapp/test/browser/public-form.e2e.ts
++++ b/packages/webapp/test/browser/public-form.e2e.ts
+@@ -1,6 +1,6 @@
+ import type { Page } from '@playwright/test'
+ 
+-import { createSurvey, expect, test } from './fixtures'
++import { createSurvey, expect, serverURL, test } from './fixtures'
+ import { mockForm } from './mock-form'
+ 
+ async function visit(page: Page, requirePassword = false) {
+@@ -39,6 +39,25 @@ async function visit(page: Page, requirePassword = false) {
+   return { submissions, opened }
+ }
+ 
++test(
++  'the shared title matches the browser tab after editing and clearing it',
++  { tag: ['@route:FormShare', '@route:FormRender'] },
++  async ({ ownerPage, respondent, survey, request }) => {
++    await ownerPage.goto(`${survey.formPath}/share`)
++    const path = `/form/${survey.formId}`
++    for (const title of ['Public survey', '']) {
++      await ownerPage.locator('#meta-title').fill(title)
++      const expected = title || 'Feedback'
++      await expect
++        .poll(async () => (await request.get(serverURL + path)).text())
++        .toContain(`property="og:title" content="${expected}"`)
++      await respondent.goto(path)
++      await expect(respondent.getByRole('heading', { name: 'Your feedback' })).toBeVisible()
++      await expect(respondent).toHaveTitle(expected)
++    }
++  }
++)
++
+ test(
+   'closed form hides the questions and submit action',
+   { tag: '@route:FormRender' },

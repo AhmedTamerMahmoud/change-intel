@@ -1,0 +1,579 @@
+diff --git a/packages/server/src/queue/submission-notification.queue.ts b/packages/server/src/queue/submission-notification.queue.ts
+index 916df8b..064dff7 100644
+--- a/packages/server/src/queue/submission-notification.queue.ts
++++ b/packages/server/src/queue/submission-notification.queue.ts
+@@ -33,15 +33,23 @@ export class SubmissionNotificationQueue extends BaseQueue {
+       this.formService.findById(job.data.formId)
+     ])
+ 
++    if (!submission || !form) return
++
+     const user = await this.userService.findById(form.memberId)
++    // The settings typings ship from the published shared-types package, hence the loose access.
++    const settings = (form.settings || {}) as Record<string, any>
++    const ownerEmail = user?.email.trim().toLowerCase()
++    const recipients = readNotificationRecipients(settings.notificationRecipients).filter(
++      email => email !== ownerEmail
++    )
++
++    if (!user && !recipients.length) return
++
+     const html = [
+       answersToHtml(submission.answers),
+       hiddenFieldsToHtml(submission.hiddenFields ?? [])
+     ].join('')
+ 
+-    // The settings typings ship from the published shared-types package, hence the loose access.
+-    const settings = (form.settings || {}) as Record<string, any>
+-
+     const options = {
+       formName: form.name,
+       submission: html,
+@@ -55,19 +63,12 @@ export class SubmissionNotificationQueue extends BaseQueue {
+         : undefined
+     }
+ 
+-    // Extra recipients get the mail in the form's language; the owner keeps their own.
+-    const ownerEmail = user.email.trim().toLowerCase()
+-    const recipients = readNotificationRecipients(settings.notificationRecipients).filter(
+-      email => email !== ownerEmail
+-    )
+-
+-    // Skipping the owner only applies when someone else is notified, so a
+-    // submission is never left without a recipient.
++    // Only honor the skip setting when someone else is notified.
+     const skipOwner = settings.notificationSkipOwner === true && recipients.length > 0
+ 
+     const targets = [
+-      ...(skipOwner ? [] : [{ to: user.email, locale: user.lang }]),
+-      ...recipients.map(to => ({ to, locale: settings.locale || user.lang }))
++      ...(user && !skipOwner ? [{ to: user.email, locale: user.lang }] : []),
++      ...recipients.map(to => ({ to, locale: settings.locale || user?.lang }))
+     ]
+ 
+     // Attempt every address even if one fails, so a bad recipient never blocks the
+diff --git a/packages/server/src/repository/submission-ip-limit/mongo-submission-ip-limit.repository.ts b/packages/server/src/repository/submission-ip-limit/mongo-submission-ip-limit.repository.ts
+index f69b440..c24bc6f 100644
+--- a/packages/server/src/repository/submission-ip-limit/mongo-submission-ip-limit.repository.ts
++++ b/packages/server/src/repository/submission-ip-limit/mongo-submission-ip-limit.repository.ts
+@@ -6,7 +6,7 @@ import { SubmissionIpLimitModel } from '@model'
+ 
+ import { toDuplicateKeyError } from '../../database/duplicate-key-error'
+ import { isValidEntityId } from '../../database/entity-id'
+-import { NewIpLimit, SubmissionIpLimitRepository } from './submission-ip-limit.repository'
++import { IpLimit, NewIpLimit, SubmissionIpLimitRepository } from './submission-ip-limit.repository'
+ 
+ function domain(row: SubmissionIpLimitModel) {
+   if (!row) return null
+@@ -34,8 +34,10 @@ export class MongoSubmissionIpLimitRepository extends SubmissionIpLimitRepositor
+       throw toDuplicateKeyError(error) ?? error
+     }
+   }
+-  async update(id: string, values: Pick<NewIpLimit, 'count' | 'expiredAt'>) {
+-    if (isValidEntityId(id, 'mongo')) await this.limits.updateOne({ _id: id }, values)
++  async update({ id, count, expiredAt }: IpLimit, values: Pick<NewIpLimit, 'count' | 'expiredAt'>) {
++    if (!isValidEntityId(id, 'mongo')) return false
++    const result = await this.limits.updateOne({ _id: id, count, expiredAt }, values)
++    return result.matchedCount > 0
+   }
+   async release(formId: string, ip: string) {
+     await this.limits.updateOne({ formId, ip, count: { $gt: 0 } }, { $inc: { count: -1 } })
+diff --git a/packages/server/src/repository/submission-ip-limit/mysql-submission-ip-limit.repository.ts b/packages/server/src/repository/submission-ip-limit/mysql-submission-ip-limit.repository.ts
+index 7df965a..594bb27 100644
+--- a/packages/server/src/repository/submission-ip-limit/mysql-submission-ip-limit.repository.ts
++++ b/packages/server/src/repository/submission-ip-limit/mysql-submission-ip-limit.repository.ts
+@@ -7,7 +7,7 @@ import { toDuplicateKeyError } from '../../database/duplicate-key-error'
+ import { parsePgEntityId } from '../../database/entity-id'
+ import { MYSQL_DB, MysqlDatabase } from '../../database/mysql'
+ import { forms, submissionIpLimits as limits } from '../../database/mysql/schema'
+-import { NewIpLimit, SubmissionIpLimitRepository } from './submission-ip-limit.repository'
++import { IpLimit, NewIpLimit, SubmissionIpLimitRepository } from './submission-ip-limit.repository'
+ 
+ const limitColumns = { id: limits.id, count: limits.count, expiredAt: limits.expiredAt }
+ 
+@@ -45,9 +45,14 @@ export class MysqlSubmissionIpLimitRepository extends SubmissionIpLimitRepositor
+       throw toDuplicateKeyError(error) ?? error
+     }
+   }
+-  async update(id: string, values: Pick<NewIpLimit, 'count' | 'expiredAt'>) {
++  async update({ id, count, expiredAt }: IpLimit, values: Pick<NewIpLimit, 'count' | 'expiredAt'>) {
+     const key = parsePgEntityId(id)
+-    if (key) await this.db.update(limits).set(values).where(eq(limits.id, key))
++    if (!key) return false
++    const [result] = await this.db
++      .update(limits)
++      .set(values)
++      .where(and(eq(limits.id, key), eq(limits.count, count), eq(limits.expiredAt, expiredAt)))
++    return result.affectedRows > 0
+   }
+   async release(formId: string, ip: string) {
+     const key = await this.uids.resolve('forms', formId)
+diff --git a/packages/server/src/repository/submission-ip-limit/pg-submission-ip-limit.repository.ts b/packages/server/src/repository/submission-ip-limit/pg-submission-ip-limit.repository.ts
+index acf6a27..0b44e67 100644
+--- a/packages/server/src/repository/submission-ip-limit/pg-submission-ip-limit.repository.ts
++++ b/packages/server/src/repository/submission-ip-limit/pg-submission-ip-limit.repository.ts
+@@ -7,7 +7,7 @@ import { toDuplicateKeyError } from '../../database/duplicate-key-error'
+ import { parsePgEntityId } from '../../database/entity-id'
+ import { PG_DB, PgDatabase } from '../../database/postgres'
+ import { forms, submissionIpLimits as limits } from '../../database/schema'
+-import { NewIpLimit, SubmissionIpLimitRepository } from './submission-ip-limit.repository'
++import { IpLimit, NewIpLimit, SubmissionIpLimitRepository } from './submission-ip-limit.repository'
+ 
+ @Injectable()
+ export class PgSubmissionIpLimitRepository extends SubmissionIpLimitRepository {
+@@ -39,9 +39,14 @@ export class PgSubmissionIpLimitRepository extends SubmissionIpLimitRepository {
+       throw toDuplicateKeyError(error) ?? error
+     }
+   }
+-  async update(id: string, values: Pick<NewIpLimit, 'count' | 'expiredAt'>) {
++  async update({ id, count, expiredAt }: IpLimit, values: Pick<NewIpLimit, 'count' | 'expiredAt'>) {
+     const key = parsePgEntityId(id)
+-    if (key) await this.db.update(limits).set(values).where(eq(limits.id, key))
++    if (!key) return false
++    const result = await this.db
++      .update(limits)
++      .set(values)
++      .where(and(eq(limits.id, key), eq(limits.count, count), eq(limits.expiredAt, expiredAt)))
++    return result.rowCount > 0
+   }
+   async release(formId: string, ip: string) {
+     const key = await this.uids.resolve('forms', formId)
+diff --git a/packages/server/src/repository/submission-ip-limit/submission-ip-limit.repository.ts b/packages/server/src/repository/submission-ip-limit/submission-ip-limit.repository.ts
+index 0a34859..ac09248 100644
+--- a/packages/server/src/repository/submission-ip-limit/submission-ip-limit.repository.ts
++++ b/packages/server/src/repository/submission-ip-limit/submission-ip-limit.repository.ts
+@@ -10,7 +10,8 @@ export interface IpLimit extends NewIpLimit {
+ export abstract class SubmissionIpLimitRepository {
+   abstract find(formId: string, ip: string): Promise<IpLimit | null>
+   abstract rekey(formId: string, previousIp: string, ip: string): Promise<IpLimit | null>
+-  abstract update(id: string, values: Pick<NewIpLimit, 'count' | 'expiredAt'>): Promise<void>
++  // Only update if the count and window still match the record that was read.
++  abstract update(limit: IpLimit, values: Pick<NewIpLimit, 'count' | 'expiredAt'>): Promise<boolean>
+   abstract release(formId: string, ip: string): Promise<void>
+   abstract expired(now: number): Promise<IpLimit[]>
+   abstract create(data: NewIpLimit): Promise<string>
+diff --git a/packages/server/src/resolver/integration/team-integration-connections.resolver.ts b/packages/server/src/resolver/integration/team-integration-connections.resolver.ts
+index 50e1125..5093c47 100644
+--- a/packages/server/src/resolver/integration/team-integration-connections.resolver.ts
++++ b/packages/server/src/resolver/integration/team-integration-connections.resolver.ts
+@@ -7,6 +7,7 @@ import {
+   FormService,
+   IntegrationConnectionService,
+   IntegrationService,
++  ProjectService,
+   UserService
+ } from '@service'
+ 
+@@ -19,7 +20,8 @@ export class TeamIntegrationConnectionsResolver {
+     private readonly connectionService: IntegrationConnectionService,
+     private readonly integrationService: IntegrationService,
+     private readonly formService: FormService,
+-    private readonly userService: UserService
++    private readonly userService: UserService,
++    private readonly projectService: ProjectService
+   ) {}
+ 
+   @Query(returns => [IntegrationConnectionType])
+@@ -35,10 +37,12 @@ export class TeamIntegrationConnectionsResolver {
+       return []
+     }
+ 
+-    const [integrations, users] = await Promise.all([
++    const [integrations, users, projects] = await Promise.all([
+       this.integrationService.findAllByConnections(connections.map(c => c.id)),
+-      this.userService.findAll([...new Set(connections.map(c => c.createdBy))])
++      this.userService.findAll([...new Set(connections.map(c => c.createdBy))]),
++      this.projectService.findAccessibleInTeams(user.id, [team])
+     ])
++    const projectIds = new Set(projects.map(project => project.id))
+     const forms = await this.formService.findAllByIds([
+       ...new Set(integrations.map(integration => integration.formId))
+     ])
+@@ -60,7 +64,10 @@ export class TeamIntegrationConnectionsResolver {
+         status: connection.status,
+         statusReason: connection.statusReason,
+         forms: forms
+-          .filter(form => formIds.has(form.id) && form.teamId === team.id)
++          .filter(
++            form =>
++              formIds.has(form.id) && form.teamId === team.id && projectIds.has(form.projectId)
++          )
+           .map(form => ({ id: form.id, name: form.name })),
+         canDisconnect: connection.createdBy === user.id || isTeamOwner(team, user.id)
+       }
+diff --git a/packages/server/src/service/submission-ip-limit.service.ts b/packages/server/src/service/submission-ip-limit.service.ts
+index d8b313a..f076240 100644
+--- a/packages/server/src/service/submission-ip-limit.service.ts
++++ b/packages/server/src/service/submission-ip-limit.service.ts
+@@ -1,10 +1,11 @@
+ import { BadRequestException, Injectable } from '@nestjs/common'
+ 
+ import { DISABLE_SUBMISSION_IP, FORM_ENCRYPTION_KEY } from '@environments'
+-import { helper, timestamp } from '@heyform-inc/utils'
++import { timestamp } from '@heyform-inc/utils'
+ import { FormModel } from '@model'
+ import { hmac } from '@utils'
+ 
++import { toDuplicateKeyError } from '../database/duplicate-key-error'
+ import {
+   NewIpLimit,
+   SubmissionIpLimitRepository
+@@ -23,54 +24,47 @@ export class SubmissionIpLimitService {
+   constructor(private readonly limits: SubmissionIpLimitRepository) {}
+ 
+   async checkIp(form: FormModel, ip: string): Promise<void> {
+-    let expiredAt = 0
+-    const now = timestamp()
+-
+-    if (helper.isValid(form.settings.ipLimitTime)) {
+-      expiredAt = timestamp() + form.settings.ipLimitTime!
+-    }
+-
++    const { ipLimitCount, ipLimitTime } = form.settings
+     const [key, otherKey] = limitKeys(ip)
+     let limit = await this.limits.find(form.id, key)
+ 
+     if (!limit) {
+-      // A count kept before DISABLE_SUBMISSION_IP changed: move it to the
+-      // current key, so switching doesn't reset the limit and, when turning
+-      // it on, the raw address is replaced by its hash
+-      limit = await this.limits.rekey(form.id, otherKey, key)
++      // Preserve the count when DISABLE_SUBMISSION_IP changes. Another request
++      // may have moved the record between the lookup and the rekey.
++      limit =
++        (await this.limits.rekey(form.id, otherKey, key)) ?? (await this.limits.find(form.id, key))
+     }
+ 
+-    if (!limit) {
+-      // Another submission may have just moved it
+-      limit = await this.limits.find(form.id, key)
+-    }
++    while (true) {
++      const now = timestamp()
++      const expiredAt = ipLimitTime > 0 ? now + ipLimitTime : 0
+ 
+-    if (!limit) {
+-      await this.create({
+-        formId: form.id,
+-        ip: key,
+-        count: 1,
+-        expiredAt
+-      })
+-    } else {
+-      if (
+-        (expiredAt === 0 && limit.count >= form.settings.ipLimitCount) ||
+-        (expiredAt > 0 &&
+-          limit.count >= form.settings.ipLimitCount &&
+-          (limit.expiredAt === 0 || limit.expiredAt >= now))
+-      ) {
++      if (!limit) {
++        try {
++          await this.create({ formId: form.id, ip: key, count: 1, expiredAt })
++          return
++        } catch (error) {
++          if (!toDuplicateKeyError(error)) throw error
++          limit = await this.limits.find(form.id, key)
++          if (!limit) throw error
++        }
++      }
++
++      const expired = limit.expiredAt > 0 && limit.expiredAt <= now
++      if (!expired && limit.count >= ipLimitCount) {
+         throw new BadRequestException(
+           'The submission quota limits, new submissions are no longer accepted'
+         )
+       }
+ 
+-      const isTmpRecord = limit.count >= form.settings.ipLimitCount && limit.expiredAt < now
+-      const updates = {
+-        count: isTmpRecord ? 1 : limit.count + 1,
+-        expiredAt: expiredAt === 0 || isTmpRecord ? expiredAt : undefined
+-      }
++      const updated = await this.limits.update(limit, {
++        count: expired ? 1 : limit.count + 1,
++        expiredAt: expired || !expiredAt ? expiredAt : limit.expiredAt
++      })
++      if (updated) return
+ 
+-      await this.limits.update(limit.id, updates)
++      // A concurrent submission changed the count or started a new window.
++      limit = await this.limits.find(form.id, key)
+     }
+   }
+ 
+diff --git a/packages/server/test/integration-auth.test.ts b/packages/server/test/integration-auth.test.ts
+index 5c04bc7..38a8427 100644
+--- a/packages/server/test/integration-auth.test.ts
++++ b/packages/server/test/integration-auth.test.ts
+@@ -1231,11 +1231,17 @@ function createTeamResolver(ctx: ReturnType<typeof createAuth>) {
+     {
+       findAllByIds: async (ids: string[]) =>
+         [
+-          { id: 'form_1', name: 'Leads', teamId: 'team_1' },
+-          { id: 'form_2', name: 'Survey', teamId: 'team_1' }
++          { id: 'form_1', name: 'Leads', teamId: 'team_1', projectId: 'project_1' },
++          { id: 'form_2', name: 'Survey', teamId: 'team_1', projectId: 'project_2' }
+         ].filter(form => ids.includes(form.id))
+     },
+-    createUserService({ user_1: 'Ann', user_2: 'Ben' })
++    createUserService({ user_1: 'Ann', user_2: 'Ben' }),
++    {
++      findAccessibleInTeams: async (userId: string, [team]: { ownerId: string }[]) => {
++        if (userId === team.ownerId) return [{ id: 'project_1' }, { id: 'project_2' }]
++        return userId === 'user_1' ? [{ id: 'project_1' }] : []
++      }
++    }
+   )
+ }
+ 
+@@ -1265,16 +1271,7 @@ async function testTeamSettingsListConnectedAccounts() {
+   assert.deepStrictEqual(
+     forAnn.map((c: any) => [c.id, c.accountEmail, c.connectedBy, c.forms, c.canDisconnect]),
+     [
+-      [
+-        connectionId,
+-        'owner@example.com',
+-        'Ann',
+-        [
+-          { id: 'form_1', name: 'Leads' },
+-          { id: 'form_2', name: 'Survey' }
+-        ],
+-        true
+-      ],
++      [connectionId, 'owner@example.com', 'Ann', [{ id: 'form_1', name: 'Leads' }], true],
+       [unused, 'ben@example.com', 'Ben', [], false]
+     ]
+   )
+@@ -1282,12 +1279,19 @@ async function testTeamSettingsListConnectedAccounts() {
+   assert.ok(!JSON.stringify(forAnn).includes('tokens'))
+ 
+   // The owner can disconnect any of them; another member only their own
++  const forOwner = await list('user_owner')
++  const forBen = await list('user_2')
++  assert.deepStrictEqual(forOwner[0].forms, [
++    { id: 'form_1', name: 'Leads' },
++    { id: 'form_2', name: 'Survey' }
++  ])
++  assert.deepStrictEqual(forBen[0].forms, [])
+   assert.deepStrictEqual(
+-    (await list('user_owner')).map((c: any) => c.canDisconnect),
++    forOwner.map((c: any) => c.canDisconnect),
+     [true, true]
+   )
+   assert.deepStrictEqual(
+-    (await list('user_2')).map((c: any) => c.canDisconnect),
++    forBen.map((c: any) => c.canDisconnect),
+     [false, true]
+   )
+ }
+diff --git a/packages/server/test/notification-recipients.test.ts b/packages/server/test/notification-recipients.test.ts
+index cae338e..de94f11 100644
+--- a/packages/server/test/notification-recipients.test.ts
++++ b/packages/server/test/notification-recipients.test.ts
+@@ -131,14 +131,14 @@ interface SentMail {
+ 
+ function createQueue(
+   settings: Record<string, any> | undefined,
+-  options: { failFor?: string[] } = {}
++  options: { failFor?: string[]; missing?: 'submission' | 'form' | 'owner' } = {}
+ ) {
+   const sent: SentMail[] = []
+   const attempted: string[] = []
+   const logs: string[] = []
+ 
+   const queue = new SubmissionNotificationQueue(
+-    { findById: async () => ({ answers: [] }) } as any,
++    { findById: async () => (options.missing === 'submission' ? null : { answers: [] }) } as any,
+     {
+       submissionNotification: async (to: string, _options: unknown, locale?: string) => {
+         attempted.push(to)
+@@ -151,16 +151,22 @@ function createQueue(
+       }
+     } as any,
+     {
+-      findById: async () => ({
+-        id: 'form_1',
+-        name: 'Contact',
+-        teamId: 'team_1',
+-        projectId: 'project_1',
+-        memberId: 'user_1',
+-        settings
+-      })
++      findById: async () =>
++        options.missing === 'form'
++          ? null
++          : {
++              id: 'form_1',
++              name: 'Contact',
++              teamId: 'team_1',
++              projectId: 'project_1',
++              memberId: 'user_1',
++              settings
++            }
+     } as any,
+-    { findById: async () => ({ email: 'Owner@Agency.com', lang: 'en' }) } as any
++    {
++      findById: async () =>
++        options.missing === 'owner' ? null : { email: 'Owner@Agency.com', lang: 'en' }
++    } as any
+   )
+   queue.logger = { error: (message: string) => logs.push(message) } as any
+ 
+@@ -180,6 +186,23 @@ function createQueue(
+   return { run: () => queue.process(job as any), sent, attempted, logs, job }
+ }
+ 
++async function testQueueHandlesDeletedRecords() {
++  const settings = { locale: 'pt-br', notificationRecipients: ['info@client.com'] }
++  for (const missing of ['submission', 'form'] as const) {
++    const { run, attempted } = createQueue(settings, { missing })
++    await run()
++    assert.deepStrictEqual(attempted, [])
++  }
++
++  const { run, sent } = createQueue(settings, { missing: 'owner' })
++  await run()
++  assert.deepStrictEqual(sent, [{ to: 'info@client.com', locale: 'pt-br' }])
++
++  const empty = createQueue({}, { missing: 'owner' })
++  await empty.run()
++  assert.deepStrictEqual(empty.attempted, [])
++}
++
+ async function testQueueWithoutRecipientsOnlyNotifiesOwner() {
+   for (const settings of [undefined, {}, { notificationRecipients: [] }]) {
+     const { run, sent } = createQueue(settings)
+@@ -305,6 +328,7 @@ async function run() {
+   await testUpdateEmptyListClearsRecipients()
+   await testUpdateOmittedRecipientsLeavesSettingUntouched()
+   await testUpdateRejectsInvalidRecipients()
++  await testQueueHandlesDeletedRecords()
+   await testQueueWithoutRecipientsOnlyNotifiesOwner()
+   await testQueueNotifiesOwnerAndRecipientsInFormLocale()
+   await testQueueFallsBackToOwnerLanguageWithoutFormLocale()
+diff --git a/packages/server/test/repository/submission.ts b/packages/server/test/repository/submission.ts
+index 1e9424f..f6bdbaf 100644
+--- a/packages/server/test/repository/submission.ts
++++ b/packages/server/test/repository/submission.ts
+@@ -200,8 +200,14 @@ export async function submissionContract(
+   await assert.rejects(ips.rekey(formId, 'old', 'new'), duplicateKey('ip'))
+   assert.equal((await ips.find(formId, 'old')).count, 2)
+   assert.deepEqual(await ips.expired(100), [])
+-  await ips.update(id, { count: 4, expiredAt: 100 })
+-  await ips.update('invalid', { count: 8, expiredAt: 0 })
++  const current = await ips.find(formId, 'new')
++  const updates = await Promise.all([
++    ips.update(current, { count: 4, expiredAt: 100 }),
++    ips.update(current, { count: 4, expiredAt: 100 })
++  ])
++  assert.equal(updates.filter(Boolean).length, 1)
++  assert.equal(await ips.update({ ...current, count: 4 }, { count: 5, expiredAt: 0 }), false)
++  assert.equal(await ips.update({ ...current, id: 'invalid' }, { count: 8, expiredAt: 0 }), false)
+   await Promise.all(Array.from({ length: 4 }, () => ips.release(formId, 'new')))
+   await ips.release(formId, 'new')
+   assert.deepEqual(await ips.expired(100), [{ id, formId, ip: 'new', count: 0, expiredAt: 100 }])
+diff --git a/packages/server/test/submission-ip-disabled.test.ts b/packages/server/test/submission-ip-disabled.test.ts
+index e56a2de..0be10be 100644
+--- a/packages/server/test/submission-ip-disabled.test.ts
++++ b/packages/server/test/submission-ip-disabled.test.ts
+@@ -119,6 +119,7 @@ async function testIpLimitRekeysACountKeptUnderTheRawIp() {
+     },
+     update: async (_filter: unknown, update: Record<string, any>) => {
+       updates.push(update)
++      return true
+     },
+     create: async () => {
+       throw new Error('The existing count should be reused')
+@@ -143,6 +144,7 @@ async function testIpLimitUsesACountAnotherSubmissionJustMoved() {
+     rekey: async () => null,
+     update: async (_filter: unknown, update: Record<string, any>) => {
+       updates.push(update)
++      return true
+     },
+     create: async () => {
+       throw new Error('E11000 duplicate key')
+diff --git a/packages/server/test/submission-ip-limit.test.ts b/packages/server/test/submission-ip-limit.test.ts
+index f3bc444..0c570d8 100644
+--- a/packages/server/test/submission-ip-limit.test.ts
++++ b/packages/server/test/submission-ip-limit.test.ts
+@@ -1,5 +1,10 @@
+ import assert from 'assert'
+ 
++import type {
++  IpLimit,
++  NewIpLimit
++} from '../src/repository/submission-ip-limit/submission-ip-limit.repository'
++
+ // The environment is read when the modules load, so set it before requiring them
+ delete process.env.DISABLE_SUBMISSION_IP
+ process.env.FORM_ENCRYPTION_KEY ||= 'test-form-encryption-key'
+@@ -10,6 +15,60 @@ const { SubmissionIpLimitService } = require('../src/service/submission-ip-limit
+ 
+ const IP = '203.0.113.10'
+ 
++function createLimitService(initial?: IpLimit) {
++  let record = initial
++  const service = new SubmissionIpLimitService({
++    find: async () => record,
++    rekey: async () => null,
++    create: async (data: NewIpLimit) => {
++      if (record) throw Object.assign(new Error('Duplicate key'), { code: 11000 })
++      record = { id: 'limit_1', ...data }
++      return record.id
++    },
++    update: async (previous: IpLimit, changes: Partial<IpLimit>) => {
++      if (record !== previous) return false
++      record = { ...previous, ...changes }
++      return true
++    }
++  })
++  return { service, read: () => record }
++}
++
++async function testExpiredWindowResetsBeforeReachingQuota() {
++  const form = { id: 'form_1', settings: { ipLimitCount: 2, ipLimitTime: 60 } }
++  const { service, read } = createLimitService({
++    id: 'limit_1',
++    formId: form.id,
++    ip: IP,
++    count: 1,
++    expiredAt: 1
++  })
++  const now = Math.floor(Date.now() / 1000)
++  await service.checkIp(form, IP)
++  const window = read()
++  assert.strictEqual(window.count, 1)
++  assert.ok(window.expiredAt >= now + 60)
++  await service.checkIp(form, IP)
++  assert.strictEqual(read().count, 2)
++  assert.strictEqual(read().expiredAt, window.expiredAt)
++  await assert.rejects(service.checkIp(form, IP), /no longer accepted/)
++}
++
++async function testConcurrentSubmissionsRespectQuota() {
++  for (const ipLimitCount of [1, 2]) {
++    const form = { id: 'form_1', settings: { ipLimitCount } }
++    const { service, read } = createLimitService()
++    const results = await Promise.allSettled(
++      Array.from({ length: 3 }, () => service.checkIp(form, IP))
++    )
++    assert.strictEqual(results.filter(result => result.status === 'fulfilled').length, ipLimitCount)
++    for (const result of results) {
++      if (result.status === 'rejected') assert.match(result.reason.message, /no longer accepted/)
++    }
++    assert.strictEqual(read().count, ipLimitCount)
++  }
++}
++
+ async function testIpLimitStoresTheIp() {
+   const created: Record<string, any>[] = []
+   const service = new SubmissionIpLimitService({
+@@ -50,6 +109,8 @@ async function testIpLimitRekeysACountKeptUnderTheHash() {
+ }
+ 
+ async function run() {
++  await testExpiredWindowResetsBeforeReachingQuota()
++  await testConcurrentSubmissionsRespectQuota()
+   await testIpLimitStoresTheIp()
+   await testIpLimitRekeysACountKeptUnderTheHash()
+ }

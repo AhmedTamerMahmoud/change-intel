@@ -1,0 +1,74 @@
+diff --git a/src/metabase/sync/db.clj b/src/metabase/sync/db.clj
+index ebd135b0c..b062f18df 100644
+--- a/src/metabase/sync/db.clj
++++ b/src/metabase/sync/db.clj
+@@ -364,13 +364,29 @@
+   `[schema table-name field-name]` triples in `schema+table+names`, with a nil schema spelled `\"__null__\"`."
+   [database-id        :- ::lib.schema.id/database
+    schema+table+names :- [:sequential [:tuple :string :string :string]]]
+-  (app-db/select-batched-reducible #(t2/reducible-query {:select     [[:f.id]]
+-                                                         :from       [[(t2/table-name :model/Field) :f]]
+-                                                         :inner-join [[(t2/table-name :model/Table) :t] [:= :f.table_id :t.id]]
+-                                                         :where      [:and
+-                                                                      [:in [:composite [:coalesce :t.schema "__null__"] :t.name :f.name] %]
+-                                                                      [:= :t.db_id database-id]
+-                                                                      [:= :parent_id nil]]}) schema+table+names))
++  (app-db/select-batched-reducible
++   (fn [batch]
++     ;; Split nil and non-nil schemas instead of wrapping `t.schema` in COALESCE inside a row constructor IN list.
++     ;; MariaDB 13.1 can return 0 rows for `(coalesce(t.schema, ...), t.name, f.name) IN (...)` across this join.
++     (let [nil-schema-pairs    (into [] (comp (filter #(= "__null__" (first %))) (map (comp vec next))) batch)
++           with-schema-triples (into [] (remove #(= "__null__" (first %))) batch)
++           nil-clause          (when (seq nil-schema-pairs)
++                                 [:and
++                                  [:= :t.schema nil]
++                                  [:in [:composite :t.name :f.name] nil-schema-pairs]])
++           with-schema-clause  (when (seq with-schema-triples)
++                                 [:in [:composite :t.schema :t.name :f.name] with-schema-triples])
++           match-clause        (if (and nil-clause with-schema-clause)
++                                 [:or nil-clause with-schema-clause]
++                                 (or nil-clause with-schema-clause))]
++       (t2/reducible-query {:select     [[:f.id]]
++                            :from       [[(t2/table-name :model/Field) :f]]
++                            :inner-join [[(t2/table-name :model/Table) :t] [:= :f.table_id :t.id]]
++                            :where      [:and
++                                         match-clause
++                                         [:= :t.db_id database-id]
++                                         [:= :parent_id nil]]})))
++   schema+table+names))
+ 
+ (mu/defn indexed-field-ids-for-table
+   "The IDs of the Fields of the Table with `table-id` marked as indexed."
+diff --git a/test/metabase/sync/db_test.clj b/test/metabase/sync/db_test.clj
+index b439a645f..d52a9fc8e 100644
+--- a/test/metabase/sync/db_test.clj
++++ b/test/metabase/sync/db_test.clj
+@@ -28,14 +28,20 @@
+                                  [table-1 table-2 table-3] ["a" "b" "c"])))]
+           (is (= (sort [field-1 field-2 field-3]) (f) (mt/with-partition-size 2 (f)))))))
+     (testing "a reducible over several partitions of triples"
+-      (let [triples (mapv (fn [{:keys [name table_id]}]
+-                            (let [{table-name :name schema :schema} (by-id table_id)]
+-                              [(or schema "__null__") table-name name]))
+-                          fields)
+-            f       #(sort (into [] (map :id) (sync.db/top-level-field-ids-by-schema-table-and-name-reducible (mt/id) triples)))]
+-        (is (= (sort (map :id fields)) (f)))
+-        (when-not (= :mysql (mdb/db-type))
+-          (is (= (f) (mt/with-partition-size 2 (f)))))))
++      (mt/with-temp [:model/Table {nil-schema-table :id} {:db_id (mt/id), :schema nil, :name "NIL_SCHEMA_TABLE"}
++                     :model/Field {nil-schema-field :id} {:table_id nil-schema-table, :name "COL_1", :parent_id nil}]
++        (let [non-nil-triples (mapv (fn [{:keys [name table_id]}]
++                                      (let [{table-name :name schema :schema} (by-id table_id)]
++                                        [(or schema "__null__") table-name name]))
++                                    fields)
++              all-triples     (conj non-nil-triples ["__null__" "NIL_SCHEMA_TABLE" "COL_1"])
++              lookup          #(sort (into [] (map :id)
++                                           (sync.db/top-level-field-ids-by-schema-table-and-name-reducible (mt/id) %)))]
++          (is (= (sort (map :id fields)) (lookup non-nil-triples)))
++          (is (= [nil-schema-field] (lookup [["__null__" "NIL_SCHEMA_TABLE" "COL_1"]])))
++          (is (= (sort (conj (map :id fields) nil-schema-field)) (lookup all-triples)))
++          (when-not (= :mysql (mdb/db-type))
++            (is (= (lookup all-triples) (mt/with-partition-size 2 (lookup all-triples))))))))
+     (testing "foreign keys resolved over partitions of table names and ids"
+       (let [entries [{:fk-table-schema "PUBLIC" :fk-table-name "CHECKINS" :fk-column-name "USER_ID"
+                       :pk-table-schema "PUBLIC" :pk-table-name "VENUES" :pk-column-name "ID"}

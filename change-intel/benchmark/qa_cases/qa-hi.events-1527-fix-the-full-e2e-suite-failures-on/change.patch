@@ -1,0 +1,262 @@
+diff --git a/e2e/api/api-client.ts b/e2e/api/api-client.ts
+index 4d2ab2a..823e5c2 100644
+--- a/e2e/api/api-client.ts
++++ b/e2e/api/api-client.ts
+@@ -684,6 +684,7 @@ export interface CreateConfigurationPayload {
+   application_fees: { percentage: number; fixed: number; currency: string };
+ }
+ 
++const UNTRUSTED_MESSAGING_TIER_ID = 1;
+ const TRUSTED_MESSAGING_TIER_ID = 2;
+ 
+ export class AdminApiClient {
+@@ -694,6 +695,10 @@ export class AdminApiClient {
+     await this.setMessagingTier(accountId, TRUSTED_MESSAGING_TIER_ID);
+   }
+ 
++  setUntrustedMessagingTier(accountId: number): Promise<void> {
++    return this.setMessagingTier(accountId, UNTRUSTED_MESSAGING_TIER_ID);
++  }
++
+   setMessagingTier(accountId: number, messagingTierId: number): Promise<void> {
+     return check(
+       this.request.put(`admin/accounts/${accountId}/messaging-tier`, {
+diff --git a/e2e/tests/account/member-access-states.spec.ts b/e2e/tests/account/member-access-states.spec.ts
+index 527748f..1785054 100644
+--- a/e2e/tests/account/member-access-states.spec.ts
++++ b/e2e/tests/account/member-access-states.spec.ts
+@@ -78,13 +78,14 @@ test.describe('member access states', () => {
+     }
+ 
+     await page.goto(`${organizerBase}/report/check_in_summary`);
+-    await expect(page.getByText('Check-in Summary').first()).toBeVisible();
++    await expect(page.getByTestId('report-tab-check_in_summary')).toBeVisible();
++    await expect(page.getByTestId('report-tab-revenue_summary')).toHaveCount(0);
+     await expect(page.getByRole('heading', { name: NO_ACCESS })).toHaveCount(0);
+     await expect(page).not.toHaveURL(/\/auth\/login/);
+ 
+     const ownerPage = await freshAccount.newAuthedPage();
+     await ownerPage.goto(`${base}/reports`);
+-    await expect(ownerPage.getByText('Product Sales').first()).toBeVisible();
++    await expect(ownerPage.getByTestId('report-tab-product_sales')).toBeVisible();
+     await expect(ownerPage.getByRole('heading', { name: NO_ACCESS })).toHaveCount(0);
+   });
+ 
+diff --git a/e2e/tests/account/read-only-access.spec.ts b/e2e/tests/account/read-only-access.spec.ts
+index 084671a..f9ae11e 100644
+--- a/e2e/tests/account/read-only-access.spec.ts
++++ b/e2e/tests/account/read-only-access.spec.ts
+@@ -124,8 +124,8 @@ test.describe('read-only and permission spot checks', () => {
+     await expect(page.getByRole('menuitem', { name: /Cancel order/ })).toBeVisible();
+ 
+     await page.goto(`/manage/organizer/${freshAccount.organizerId}/reports`);
+-    await expect(page.getByText('Check-In Summary').first()).toBeVisible();
+-    await expect(page.getByText('Revenue Summary')).toHaveCount(0);
++    await expect(page.getByTestId('report-tab-check_in_summary')).toBeVisible();
++    await expect(page.getByTestId('report-tab-revenue_summary')).toHaveCount(0);
+   });
+ 
+   test('a non-admin member cannot reach team or account management', async ({ freshAccount, mailpit, publicApi, browser }) => {
+diff --git a/e2e/tests/admin/message-approval.spec.ts b/e2e/tests/admin/message-approval.spec.ts
+index 861f797..96fb22d 100644
+--- a/e2e/tests/admin/message-approval.spec.ts
++++ b/e2e/tests/admin/message-approval.spec.ts
+@@ -17,7 +17,7 @@ test.describe('admin message approval', () => {
+     await messages.sendToAllAttendees(subject, 'The venue has changed, please check your tickets.');
+ 
+     await expect(messages.listItem(subject)).toBeVisible();
+-    await expect(messages.listItem(subject).getByText(/^PENDING_REVIEW$/)).toBeVisible();
++    await expect(messages.listItem(subject).getByText('In review', { exact: true })).toBeVisible();
+ 
+     await superAdminPage.goto('/admin/messages');
+     await superAdminPage.waitForLoadState('networkidle');
+@@ -26,13 +26,13 @@ test.describe('admin message approval', () => {
+     const messageRow = superAdminPage.getByRole('row').filter({ hasText: subject });
+     await expect(messageRow).toBeVisible();
+     await messageRow.getByTestId('admin-approve-message-button').click();
+-    await expect(messageRow.getByText(/^SENT$/)).toBeVisible();
++    await expect(messageRow.getByText(/^(PROCESSING|SENT)$/)).toBeVisible();
+ 
+     const delivered = await mailpit.waitForMessage(event.attendeeEmail, { subjectContains: subject });
+     expect(delivered.Subject).toContain(subject);
+ 
+     await organizerPage.reload();
+     await organizerPage.waitForLoadState('networkidle');
+-    await expect(messages.listItem(subject).getByText(/^SENT$/)).toBeVisible();
++    await expect(messages.listItem(subject).getByText('Sent', { exact: true })).toBeVisible();
+   });
+ });
+diff --git a/e2e/tests/audience/campaign-edge-cases.spec.ts b/e2e/tests/audience/campaign-edge-cases.spec.ts
+index 38828e1..830102a 100644
+--- a/e2e/tests/audience/campaign-edge-cases.spec.ts
++++ b/e2e/tests/audience/campaign-edge-cases.spec.ts
+@@ -54,7 +54,9 @@ test.describe('audience campaign edge cases', () => {
+     await createOptedInOrder(publicApi, event, { email: subscriber, firstName: 'Lin', lastName: 'Linkreader' });
+     await buildAudience(api, organizerId);
+     await waitForContact(api, organizerId, subscriber);
+-    await adminApi.setAccountVerification((await api.getAccount()).id, true);
++    const { id: accountId } = await api.getAccount();
++    await adminApi.setAccountVerification(accountId, true);
++    await adminApi.setUntrustedMessagingTier(accountId);
+     const subject = uniqueShort('With a link');
+ 
+     const page = await freshAccount.newAuthedPage();
+diff --git a/e2e/tests/audience/imports.spec.ts b/e2e/tests/audience/imports.spec.ts
+index 25d48cb..be559f4 100644
+--- a/e2e/tests/audience/imports.spec.ts
++++ b/e2e/tests/audience/imports.spec.ts
+@@ -93,7 +93,7 @@ test.describe('audience contact imports', () => {
+     const upload = page.waitForResponse((response) => response.request().method() === 'POST' && /\/crm\/imports$/.test(new URL(response.url()).pathname));
+     const result = await importThroughDialog(page, audience, familyCsv(family, 520), { fileName: 'crowd.csv' });
+ 
+-    expect(((await (await upload).json()) as { data: { status: string } }).data.status).toBe('PROCESSING');
++    expect(((await (await upload).json()) as { data: { status: string } }).data.status).toMatch(/^(PROCESSING|COMPLETED)$/);
+     await expect(page.getByRole('dialog', { name: 'Import finished' })).toBeVisible({ timeout: 90_000 });
+     await expect(result).toContainText('520 rows in the file');
+     await expect(breakdownValue(result, 'Added to your audience')).toHaveText('520');
+diff --git a/e2e/tests/audience/send-gate.spec.ts b/e2e/tests/audience/send-gate.spec.ts
+index 801e33d..216b67d 100644
+--- a/e2e/tests/audience/send-gate.spec.ts
++++ b/e2e/tests/audience/send-gate.spec.ts
+@@ -14,6 +14,7 @@ test.describe('audience campaign send gate', () => {
+     saasOnly();
+     test.slow();
+     const { api, organizerId } = freshAccount;
++    await adminApi.setUntrustedMessagingTier((await api.getAccount()).id);
+     const event = await createLiveEventWithFreeTicket(api, organizerId);
+     const subscriber = uniqueEmail('gated-subscriber');
+     await createOptedInOrder(publicApi, event, { email: subscriber, firstName: 'Gia', lastName: 'Gated' });
+diff --git a/e2e/tests/audience/sms.spec.ts b/e2e/tests/audience/sms.spec.ts
+index 0a0f6b0..18d0507 100644
+--- a/e2e/tests/audience/sms.spec.ts
++++ b/e2e/tests/audience/sms.spec.ts
+@@ -391,7 +391,9 @@ test.describe('audience text messages', () => {
+     const history = audience.drawerSection('Consent history');
+     const textDraftCount = async (): Promise<string> => {
+       await page.goto(`/manage/organizer/${organizerId}/audience/campaigns/new?channel=SMS`);
+-      return page.getByTestId('campaign-recipient-count').innerText();
++      const count = page.getByTestId('campaign-recipient-count');
++      await expect(count).toContainText('opted in to texts');
++      return count.innerText();
+     };
+     await openContact(audience, texter);
+     await expect(texts).toContainText('Opted in to marketing text messages on this number.');
+diff --git a/e2e/tests/audience/text-messages-flag.spec.ts b/e2e/tests/audience/text-messages-flag.spec.ts
+index eb7380f..a418147 100644
+--- a/e2e/tests/audience/text-messages-flag.spec.ts
++++ b/e2e/tests/audience/text-messages-flag.spec.ts
+@@ -71,7 +71,9 @@ test.describe('text messages on Hi.Events Cloud', () => {
+       await settings.goto(event.eventId, 'homepage-settings');
+       await expect(textOptIn).toBeChecked();
+       await page.goto(`/manage/organizer/${organizerId}/settings/text-messages`);
+-      await expect(page.locator('#text-messages').getByRole('button', { name: 'Find Messaging Services' })).toBeVisible();
++      const texts = page.locator('#text-messages');
++      await expect(texts.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
++      await expect(texts).not.toContainText("Text messages aren't available on this account");
+       await openCampaignPicker(page, audience);
+       await expect(page.getByTestId('campaign-picker-channel')).toBeVisible();
+ 
+diff --git a/e2e/tests/licensing/licence-states.spec.ts b/e2e/tests/licensing/licence-states.spec.ts
+index b067cde..96200a7 100644
+--- a/e2e/tests/licensing/licence-states.spec.ts
++++ b/e2e/tests/licensing/licence-states.spec.ts
+@@ -213,7 +213,7 @@ test.describe('licence gating', () => {
+     const card = superAdminPage.getByTestId('admin-licence-card');
+     await expect(card).toContainText('Platform');
+     await expect(card).toContainText('€300,000 of sales a year');
+-    await expect(superAdminPage.getByTestId('admin-licence-features').getByText('Included', { exact: true })).toHaveCount(4);
++    await expect(superAdminPage.getByTestId('admin-licence-features').getByText('Included', { exact: true })).toHaveCount(5);
+ 
+     const sales = superAdminPage.getByTestId('admin-licence-sales');
+     await expect(sales).toContainText('Paid sales before tax, after refunds, across every organizer on this install');
+diff --git a/frontend/src/components/routes/organizer/Reports/index.tsx b/frontend/src/components/routes/organizer/Reports/index.tsx
+index ea8135f..e156f24 100644
+--- a/frontend/src/components/routes/organizer/Reports/index.tsx
++++ b/frontend/src/components/routes/organizer/Reports/index.tsx
+@@ -4,19 +4,38 @@ import {IconCalendarEvent, IconChartBar, IconReceipt, IconReceiptTax, IconUserCh
+ import {OrganizerReportTypes} from "../../../../types.ts";
+ import {useAccess} from "../../../../hooks/useAccess.ts";
+ import {useGetAccount} from "../../../../queries/useGetAccount.ts";
++import {PageBody} from "../../../common/PageBody";
++import {PageTitle} from "../../../common/PageTitle";
+ import {ReportDefinition, ReportWorkspace} from "../../../common/ReportWorkspace";
++import {RequirePermission} from "../../../common/WriteAccess";
+ import RevenueSummaryReport from "./RevenueSummaryReport";
+ import EventsPerformanceReport from "./EventsPerformanceReport";
+ import TaxSummaryReport from "./TaxSummaryReport";
+ import CheckInSummaryReport from "./CheckInSummaryReport";
+ import PlatformFeesReport from "./PlatformFeesReport";
+ 
++const FINANCIAL_REPORTS: string[] = [
++    OrganizerReportTypes.RevenueSummary,
++    OrganizerReportTypes.EventsPerformance,
++    OrganizerReportTypes.TaxSummary,
++    OrganizerReportTypes.PlatformFees,
++];
++
+ const OrganizerReports = () => {
+-    const {organizerId} = useParams();
++    const {organizerId, reportType} = useParams();
+     const {isLoaded, can} = useAccess();
+     const {data: account} = useGetAccount();
+     const canViewFinancials = can('VIEW_FINANCIALS');
+ 
++    if (isLoaded && !canViewFinancials && reportType && FINANCIAL_REPORTS.includes(reportType)) {
++        return (
++            <PageBody>
++                <PageTitle>{t`Reports`}</PageTitle>
++                <RequirePermission permission="VIEW_FINANCIALS" imageHref="/blank-slate/reports.svg">{null}</RequirePermission>
++            </PageBody>
++        );
++    }
++
+     const reports: ReportDefinition[] = [
+         ...(canViewFinancials ? [
+             {
+@@ -46,14 +65,14 @@ const OrganizerReports = () => {
+             label: t`Check-ins`,
+             description: t`Attendees and check-ins for every event, across all time.`,
+             icon: IconUserCheck,
+-                component: CheckInSummaryReport,
++            component: CheckInSummaryReport,
+         },
+         ...(canViewFinancials && account?.is_saas_mode_enabled ? [{
+             id: OrganizerReportTypes.PlatformFees,
+             label: t`Platform fees`,
+             description: t`Hi.Events platform fees and the VAT charged on them, payment by payment.`,
+             icon: IconReceipt,
+-                component: PlatformFeesReport,
++            component: PlatformFeesReport,
+         }] : []),
+     ];
+ 
+diff --git a/frontend/src/ee/crm/components/AudienceShell/index.tsx b/frontend/src/ee/crm/components/AudienceShell/index.tsx
+index bb50897..945bbcc 100644
+--- a/frontend/src/ee/crm/components/AudienceShell/index.tsx
++++ b/frontend/src/ee/crm/components/AudienceShell/index.tsx
+@@ -91,15 +91,20 @@ export const AudienceShell = ({actions, isTextCampaign = false, children}: Audie
+     const status = statusQuery.data;
+     const startSync = useStartCrmSync();
+     const wasSyncing = useRef(false);
++    const lastSyncedAt = useRef<string | null | undefined>(undefined);
+ 
+     useEffect(() => {
+-        if (status?.status === 'SYNCING') {
+-            wasSyncing.current = true;
+-        } else if (status && wasSyncing.current) {
+-            wasSyncing.current = false;
++        if (!status) {
++            return;
++        }
++        const finishedSyncing = status.status !== 'SYNCING' && wasSyncing.current;
++        const syncedAtChanged = lastSyncedAt.current !== undefined && lastSyncedAt.current !== status.synced_at;
++        wasSyncing.current = status.status === 'SYNCING';
++        lastSyncedAt.current = status.synced_at;
++        if (finishedSyncing || syncedAtChanged) {
+             void invalidateCrm(queryClient, [...audienceMembershipKeys(organizerId), crmKeys.contacts(organizerId), crmKeys.tags(organizerId)]);
+         }
+-    }, [status?.status, organizerId, queryClient]);
++    }, [status?.status, status?.synced_at, organizerId, queryClient]);
+ 
+     const isBuilt = isAudienceBuilt(status);
+     const isRefreshing = isBuilt && status?.status === 'SYNCING';

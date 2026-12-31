@@ -1,0 +1,55 @@
+diff --git a/src/KnowbaseItem.php b/src/KnowbaseItem.php
+index 2afafaf..90d7ee5 100644
+--- a/src/KnowbaseItem.php
++++ b/src/KnowbaseItem.php
+@@ -1252,6 +1252,11 @@ class KnowbaseItem extends CommonDBVisible implements ExtraVisibilityCriteria, S
+             $input["users_id"] = Session::getLoginUserID();
+         }
+ 
++        // the creation right is checked in the active entity not in the DB default one
++        if (!isset($input['entities_id'])) {
++            $input['entities_id'] = Session::getActiveEntity();
++        }
++
+         // For add() callers that skip can(), like the clone. Entities are not final yet.
+         if (Session::getLoginUserID() !== false && is_array($input['_parents'] ?? null)) {
+             if (!$this->canLinkToParents($input['_parents'], check_entities: false)) {
+diff --git a/tests/functional/KnowbaseItemTest.php b/tests/functional/KnowbaseItemTest.php
+index d7c4bd1..02f9a7b 100644
+--- a/tests/functional/KnowbaseItemTest.php
++++ b/tests/functional/KnowbaseItemTest.php
+@@ -35,6 +35,7 @@
+ namespace test\units;
+ 
+ use Entity;
++use Glpi\Controller\GenericFormController;
+ use Glpi\Controller\Knowbase\PermissionDropdownController;
+ use Glpi\DBAL\QueryExpression;
+ use Glpi\DBAL\QuerySubQuery;
+@@ -4064,6 +4065,26 @@ HTML,
+         $this->assertSame([$root_id], array_map('intval', array_column($parentless, 'id')));
+     }
+ 
++    public function testArticleAddedFromTheFormIsCreatedInTheActiveEntity(): void
++    {
++        $this->login();
++        $child_entity_id = getItemByTypeName(Entity::class, '_test_child_1', true);
++        $this->setEntity($child_entity_id, false);
++
++        // Same payload as the "Add article" button: no `entities_id` is posted.
++        $request = new Request(request: [
++            'add'    => '1',
++            'name'   => __FUNCTION__,
++            'answer' => '<p>Content</p>',
++        ]);
++        $request->setMethod('POST');
++        $request->attributes->set('class', KnowbaseItem::class);
++        (new GenericFormController())($request);
++
++        $article = getItemByTypeName(KnowbaseItem::class, __FUNCTION__);
++        $this->assertSame($child_entity_id, $article->getEntityID());
++    }
++
+     public function testArticleUpdatedWithoutAnyParentIsAttachedToTheRoot(): void
+     {
+         $this->login();

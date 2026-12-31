@@ -1,0 +1,260 @@
+diff --git a/src/metabase/channel/db.clj b/src/metabase/channel/db.clj
+index 2e1463ada..ecb06181a 100644
+--- a/src/metabase/channel/db.clj
++++ b/src/metabase/channel/db.clj
+@@ -55,15 +55,20 @@
+                                      :name)]
+    1 254])
+ 
+-(mu/defn accepted-admin-emails
+-  "The emails of the active personal superusers who have logged in at least once, in id order."
++(mu/defn accepted-admins :- [:sequential [:map [:id ::lib.schema.id/user] [:email ms/Email]]]
++  "The IDs and emails of active personal superusers who have logged in at least once."
+   []
+-  (t2/select-fn-set :email :model/User
+-                    :is_superuser true
+-                    :is_active    true
+-                    :last_login   [:not= nil]
+-                    :type         "personal"
+-                    {:order-by [[:id :asc]]}))
++  (t2/select [:model/User :id :email]
++             :is_superuser true
++             :is_active    true
++             :last_login   [:not= nil]
++             :type         "personal"
++             {:order-by [[:id :asc]]}))
++
++(mu/defn accepted-admin-emails :- [:set ms/Email]
++  "The email addresses of [[accepted-admins]]."
++  []
++  (into #{} (map :email) (accepted-admins)))
+ 
+ (mu/defn user-contact-info
+   "The name, email, locale, and derived common name of the User with `user-id`, or nil."
+diff --git a/src/metabase/channel/email/api_key_generated.hbs b/src/metabase/channel/email/api_key_generated.hbs
+new file mode 100644
+index 000000000..6eb67ec4c
+--- /dev/null
++++ b/src/metabase/channel/email/api_key_generated.hbs
+@@ -0,0 +1,20 @@
++{{> _header }}
++  <p>
++    <strong>{{payload.event_info.actor}}</strong> {{payload.event_info.action}} the API key
++    <strong>{{payload.event_info.key-name}}</strong> on <strong>{{context.site_name}}</strong>.
++  </p>
++  <p>
++    {{#if payload.event_info.group-name}}
++      <strong>Permission group</strong> {{payload.event_info.group-name}}<br>
++    {{/if}}
++    <strong>Time</strong> {{payload.event_info.timestamp}}
++    {{#if payload.event_info.ip-address}}<br><strong>Source IP</strong> {{payload.event_info.ip-address}}{{/if}}
++  </p>
++  <p>
++    If you expected this change, no action is needed.
++    Otherwise, delete the key and review the account that made the change.
++  </p>
++  <a style="{{context.style.button}}" href="{{context.site_url}}/admin/settings/authentication/api-keys">
++    Manage API keys
++  </a>
++{{> _footer }}
+diff --git a/src/metabase/channel/events/api_key.clj b/src/metabase/channel/events/api_key.clj
+new file mode 100644
+index 000000000..404a42a98
+--- /dev/null
++++ b/src/metabase/channel/events/api_key.clj
+@@ -0,0 +1,71 @@
++(ns metabase.channel.events.api-key
++  "Email instance admins when a key managed on the API keys page is created or regenerated."
++  (:require
++   [java-time.api :as t]
++   [metabase.api.common :as api]
++   [metabase.app-db.core :as mdb]
++   [metabase.channel.db :as channel.db]
++   [metabase.channel.settings :as channel.settings]
++   [metabase.events.core :as events]
++   [metabase.notification.core :as notification]
++   [metabase.request.current :as request]
++   [metabase.util.date-2 :as u.date]
++   [metabase.util.events :as u.events]
++   [metabase.util.i18n :refer [trs]]
++   [metabase.util.log :as log]
++   [metabase.util.malli :as mu]
++   [methodical.core :as methodical]
++   [toucan2.core :as t2]))
++
++(events/derive! :event/api-key-create ::generated)
++(events/derive! :event/api-key-update ::generated)
++
++(mu/defn- actor :- :string
++  []
++  (let [{user-type :type key-name :first_name :keys [email]} @api/*current-user*]
++    (case user-type
++      :personal email
++      :api-key  (trs "API key “{0}”" key-name)
++      (trs "Automated setup"))))
++
++(mu/defn- email-handler :- :map
++  [admins :- [:sequential :map]]
++  {:channel_type :channel/email
++   :recipients   (mapv (fn [admin]
++                         {:type :notification-recipient/user :user_id (:id admin) :user admin})
++                       admins)
++   :template     {:channel_type :channel/email
++                  :details      {:type           "email/handlebars-resource"
++                                 :path           "api_key_generated"
++                                 :subject        "[{{context.site_name}}] API key {{payload.event_info.action}}"
++                                 :recipient-type "bcc"}}})
++
++(mu/defn- notify-admins! :- :nil
++  [topic :- :keyword, api-keys :- [:sequential :map], admins :- [:sequential :map]]
++  (let [handler (email-handler admins)
++        info    {:action     (if (= topic :event/api-key-create) "created" "regenerated")
++                 :actor      (actor)
++                 :ip-address (some-> (request/current-request) request/ip-address)
++                 :timestamp  (u.date/format "yyyy-MM-dd HH:mm:ss 'UTC'" (t/instant))}]
++    (doseq [{key-name :name group :group} (t2/hydrate api-keys :group)]
++      ;; Only queue the fields shown in the email. The event also contains credential material.
++      (let [payload {:event_topic :event/api-key-generated
++                     :event_info  (assoc info :key-name key-name :group-name (:name group))}]
++        (mdb/do-after-commit
++         #(notification/send-notification! {:payload_type :notification/system-event
++                                            :payload      payload
++                                            :handlers     [handler]}))))))
++
++(methodical/defmethod events/publish-event! ::generated
++  [topic {:keys [changes]}]
++  (try
++    (let [api-keys (into []
++                         (comp (filter #(u.events/changed? % :key_prefix))
++                               (map :object)
++                               (remove #(= :scim (:scope %))))
++                         changes)]
++      (when (and (seq api-keys) (channel.settings/email-configured?))
++        (when-let [admins (not-empty (channel.db/accepted-admins))]
++          (notify-admins! topic api-keys admins))))
++    (catch Exception e
++      (log/errorf "Could not prepare notification for %s (%s)" topic (class e)))))
+diff --git a/src/metabase/channel/init.clj b/src/metabase/channel/init.clj
+index 7e0171e55..81ba30738 100644
+--- a/src/metabase/channel/init.clj
++++ b/src/metabase/channel/init.clj
+@@ -2,6 +2,7 @@
+   "Load channel implementation namespaces for side effects on system launch. See
+   https://metaboat.slack.com/archives/CKZEMT1MJ/p1736556522733279 for rationale behind this pattern."
+   (:require
++   [metabase.channel.events.api-key]
+    [metabase.channel.events.comments]
+    [metabase.channel.events.persisted-model-refresh-error]
+    [metabase.channel.events.slack]
+diff --git a/src/metabase/notification/models.clj b/src/metabase/notification/models.clj
+index e40e315f4..8f103fff4 100644
+--- a/src/metabase/notification/models.clj
++++ b/src/metabase/notification/models.clj
+@@ -758,7 +758,14 @@
+ (def event-topic->event-info-schema
+   "The `:event_info` schema published for each supported system event topic (a literal keyword, not a `require`,
+   to avoid a dependency cycle with the module that publishes each event)."
+-  {:event/user-invited                 ::event-info.user-invited
++  {:event/api-key-generated            [:map {:closed true}
++                                        [:action     [:enum "created" "regenerated"]]
++                                        [:actor      :string]
++                                        [:ip-address [:maybe :string]]
++                                        [:timestamp  :string]
++                                        [:key-name   :string]
++                                        [:group-name [:maybe :string]]]
++   :event/user-invited                 ::event-info.user-invited
+    :event/notification-create          ::event-info.notification-create
+    :event/slack-token-invalid          [:map {:closed true}]
+    :event/comment-created              ::event-info.comment-created
+diff --git a/test/metabase/api_keys/api_test.clj b/test/metabase/api_keys/api_test.clj
+index 2cf2447a2..07bb58086 100644
+--- a/test/metabase/api_keys/api_test.clj
++++ b/test/metabase/api_keys/api_test.clj
+@@ -5,6 +5,7 @@
+    [clojure.test :refer :all]
+    [metabase.api-keys.core :as-alias api-keys]
+    [metabase.api-keys.models.api-key :as api-key]
++   [metabase.notification.core :as notification]
+    [metabase.permissions.models.permissions-group :as perms-group]
+    [metabase.test :as mt]
+    [metabase.test.fixtures :as fixtures]
+@@ -16,6 +17,79 @@
+ 
+ (use-fixtures :once (fixtures/initialize :db :test-users :web-server))
+ 
++(defn- do-with-api-key-emails! [f]
++  (mt/with-fake-inbox
++    ;; Let the requests commit so their after-commit callbacks run.
++    (mt/test-helpers-set-global-values!
++      (mt/with-temp [:model/User creator {:is_superuser true :last_login [:now]}
++                     :model/User admin   {:is_superuser true :last_login [:now]}]
++        (mt/with-model-cleanup [:model/ApiKey :model/User]
++          (f creator admin))))))
++
++(deftest api-key-email-test
++  (mt/with-temporary-setting-values [site-name "Birdhouse" site-url "https://birds.example.com"]
++    (do-with-api-key-emails!
++     (fn [creator admin]
++       (mt/with-temp [:model/User             pending  {:is_superuser true}
++                      :model/User             inactive {:is_superuser true :is_active false :last_login [:now]}
++                      :model/PermissionsGroup group    {:name "Birdwatchers"}]
++         (let [result (mt/user-http-request creator :post 200 "api-key"
++                                            {:request-options {:headers {"x-forwarded-for" "192.0.2.1"}}}
++                                            {:name "Finch <test>" :group_id (:id group)})
++               body   (get-in @mt/inbox [(:email admin) 0 :body 0 :content] "")]
++           (doseq [user [creator admin]]
++             (is (= ["[Birdhouse] API key created"] (map :subject (@mt/inbox (:email user))))))
++           (is (empty? (select-keys @mt/inbox [(:email pending) (:email inactive)])))
++           (doseq [detail ["Finch &lt;test&gt;" "Birdwatchers" (:email creator) "192.0.2.1" "UTC"
++                           "https://birds.example.com/admin/settings/authentication/api-keys"]]
++             (is (str/includes? body detail)))
++           (is (not (str/includes? body (api-key/prefix (:unmasked_key result)))))))))))
++
++(deftest api-key-regeneration-email-test
++  (do-with-api-key-emails!
++   (fn [creator admin]
++     (let [params {:name (mt/random-name) :group_id (:id (perms-group/all-users))}
++           path   (str "api-key/" (:id (mt/user-http-request creator :post 200 "api-key" params)))]
++       (mt/reset-inbox!)
++       (testing "Failures and edits do not send email"
++         (mt/user-http-request creator :post 400 "api-key" params)
++         (mt/user-http-request creator :put 200 path {:name "Wren" :group_id (:id (perms-group/admin))})
++         (is (empty? @mt/inbox)))
++       (testing "Regeneration identifies the acting admin and the current group. Deletion sends nothing."
++         (mt/user-http-request admin :put 200 (str path "/regenerate"))
++         (mt/user-http-request admin :delete 204 path)
++         (let [emails (@mt/inbox (:email creator))]
++           (is (=? [{:subject #".* API key regenerated"}] emails))
++           (doseq [detail ["Wren" "Administrators" (:email admin)]]
++             (is (str/includes? (get-in emails [0 :body 0 :content] "") detail)))))))))
++
++(deftest api-key-email-rollback-test
++  (do-with-api-key-emails!
++   (fn [creator _]
++     (t2/with-transaction [_conn nil {:rollback-only true}]
++       (mt/user-http-request creator :post 200 "api-key" {:name (mt/random-name) :group_id (:id (perms-group/admin))}))
++     (is (empty? @mt/inbox)))))
++
++(deftest api-key-email-automation-test
++  (do-with-api-key-emails!
++   (fn [creator admin]
++     (let [params {:name "Automation" :group_id (:id (perms-group/admin))}
++           queued (atom nil)
++           fail!  (fn [message]
++                    (reset! queued message)
++                    (throw (ex-info "Queue unavailable" {})))
++           result (mt/with-dynamic-fn-redefs [notification/send-notification! fail!]
++                    (mt/with-log-level [metabase.app-db.connection :fatal]
++                      (mt/user-http-request creator :post 200 "api-key" params)))]
++       (testing "A queue failure leaves a working key and no key material in the notification"
++         (is (some? @queued))
++         (is (not (str/includes? (pr-str @queued) (api-key/prefix (:unmasked_key result)))))
++         (client/client :post 200 "api-key" {:request-options {:headers {"x-api-key" (:unmasked_key result)}}}
++                        {:name "Finch" :group_id (:id (perms-group/all-users))}))
++       (testing "The email names the source key and goes only to people"
++         (is (str/includes? (get-in @mt/inbox [(:email admin) 0 :body 0 :content] "") "Automation"))
++         (is (not-any? #(str/ends-with? % "@api-key.invalid") (keys @mt/inbox))))))))
++
+ (deftest api-key-creation-test
+   (mt/with-temp [:model/PermissionsGroup {group-id :id} {:name "Cool Friends"}]
+     (testing "POST /api/api-key works"

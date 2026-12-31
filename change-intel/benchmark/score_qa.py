@@ -130,7 +130,7 @@ def report(m: dict) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--split", choices=["qa_dev", "qa_holdout", "qa_holdout2"], default="qa_dev")
+    ap.add_argument("--split", choices=["qa_dev", "qa_holdout", "qa_holdout2", "qa_holdout3"], default="qa_dev")
     ap.add_argument("--open-sealed", action="store_true", help="required for qa_holdout (scored once, plan step 19.6)")
     ap.add_argument("--cases", action="store_true", help="print each case (qa_dev only)")
     ap.add_argument("--model", default="none", help="also ask this model the optional QA question (exploratory)")

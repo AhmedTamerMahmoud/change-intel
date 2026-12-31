@@ -1,0 +1,681 @@
+diff --git a/apps/OpenSign/docs/browser-testing.md b/apps/OpenSign/docs/browser-testing.md
+index b4277b7..f4e0c20 100644
+--- a/apps/OpenSign/docs/browser-testing.md
++++ b/apps/OpenSign/docs/browser-testing.md
+@@ -1,5 +1,49 @@
+ # Browser tests
+ 
++## PDF widget placement regressions
++
++Drawing a text widget uses the page where the gesture starts, not the
++scroll-selected page in the toolbar. When two pages are partially visible,
++those page numbers can differ. The placement callback must use the supplied
++page number for scaling, placeholder insertion/merging, and widget selection;
++updating React page state does not update the callback's current closure.
++Changing the toolbar page after drawing must not programmatically scroll the
++PDF; the user's drawing position should remain visible.
++Request-signature, template, and draft editors follow this rule.
++
++Run the focused drawing and template placement tests with:
++
++```sh
++npm --prefix apps/OpenSign test -- src/components/pdf/RenderPdf.test.jsx src/pages/TemplatePlaceholder.test.jsx
++```
++
++These tests cover half-page scrolling, placement near the page bottom,
++mixed page sizes, merging existing widgets, and the selected-page fallback
++for click placement. They do not require a backend.
++
++## Text widget auto-height regressions
++
++Text and text-input widgets store their dimensions in PDF units, not rendered
++screen pixels. Auto-height converts the scaled line height back to PDF units
++and only grows the existing text axis for multiline values. Typing, deleting
++lines, or clearing a value must not shrink a field. Rotated widgets grow their
++width (the displayed text height) instead of their height.
++
++Run the backend-free regression tests with:
++
++```sh
++npm --prefix apps/OpenSign test -- src/components/pdf/PlaceholderType.test.jsx
++```
++
++The tests cover mobile and desktop scales, fractional and normal line heights,
++signer and self-sign layouts, and rotated text. For a visual check, open a
++disposable signing document at mobile and desktop widths, enter a single-line
++value, then add and remove multiple lines. The field must retain its original
++height for a single line, grow only when needed, and retain the grown height
++when lines are removed.
++
++## Tour persistence
++
+ The tour persistence browser tests run the production `Tour` and
+ `TourContentWithBtn` components in Chromium. Their fixture uses local-only team
+ and admin identities. Playwright intercepts all fixture API traffic and keeps
+diff --git a/apps/OpenSign/package.json b/apps/OpenSign/package.json
+index 5b54937..9e40333 100644
+--- a/apps/OpenSign/package.json
++++ b/apps/OpenSign/package.json
+@@ -158,7 +158,11 @@
+     "fast-uri": "^3.1.5",
+     "nanoid": ">=3.3.16",
+     "ws": ">=8.21.0",
+-    "protobufjs": ">=7.6.5"
++    "protobufjs": ">=7.6.5",
++    "@graphql-tools/utils": "12.1.0",
++    "@intlify/shared": "11.4.14",
++    "@intlify/core-base": "^11.4.14",
++    "vue-i18n": "^11.4.14"
+   },
+   "engines": {
+     "node": "18 || 20 || 22"
+diff --git a/apps/OpenSign/public/locales/de/translation.json b/apps/OpenSign/public/locales/de/translation.json
+index d068f0e..1d1e4e7 100644
+--- a/apps/OpenSign/public/locales/de/translation.json
++++ b/apps/OpenSign/public/locales/de/translation.json
+@@ -1649,6 +1649,8 @@
+   "logic-action-optional": "Optional machen",
+   "logic-op-equals": "ist gleich",
+   "logic-op-notEquals": "ist ungleich",
++  "logic-op-greaterThan": "ist größer als",
++  "logic-op-lessThan": "ist kleiner als",
+   "logic-op-checked": "ist angekreuzt",
+   "logic-op-unchecked": "ist nicht angekreuzt",
+   "widget-hidden-due-to-logic": "Dieses Widget ist aufgrund bedingter Logik ausgeblendet.",
+diff --git a/apps/OpenSign/public/locales/en/translation.json b/apps/OpenSign/public/locales/en/translation.json
+index 3e15c9f..22a2656 100644
+--- a/apps/OpenSign/public/locales/en/translation.json
++++ b/apps/OpenSign/public/locales/en/translation.json
+@@ -1649,6 +1649,8 @@
+   "logic-action-optional": "Make optional",
+   "logic-op-equals": "equals",
+   "logic-op-notEquals": "does not equal",
++  "logic-op-greaterThan": "is greater than",
++  "logic-op-lessThan": "is less than",
+   "logic-op-checked": "is checked",
+   "logic-op-unchecked": "is not checked",
+   "widget-hidden-due-to-logic": "This widget is hidden due to conditional logic.",
+diff --git a/apps/OpenSign/public/locales/es/translation.json b/apps/OpenSign/public/locales/es/translation.json
+index 854bece..9f09e57 100644
+--- a/apps/OpenSign/public/locales/es/translation.json
++++ b/apps/OpenSign/public/locales/es/translation.json
+@@ -1649,6 +1649,8 @@
+   "logic-action-optional": "Hacer opcional",
+   "logic-op-equals": "es igual a",
+   "logic-op-notEquals": "no es igual a",
++  "logic-op-greaterThan": "es mayor que",
++  "logic-op-lessThan": "es menor que",
+   "logic-op-checked": "está marcado",
+   "logic-op-unchecked": "no está marcado",
+   "widget-hidden-due-to-logic": "Este widget está oculto debido a la lógica condicional.",
+diff --git a/apps/OpenSign/public/locales/fr/translation.json b/apps/OpenSign/public/locales/fr/translation.json
+index d953723..0a475b2 100644
+--- a/apps/OpenSign/public/locales/fr/translation.json
++++ b/apps/OpenSign/public/locales/fr/translation.json
+@@ -1650,6 +1650,8 @@
+   "logic-action-optional": "Rendre facultatif",
+   "logic-op-equals": "est égal à",
+   "logic-op-notEquals": "n'est pas égal à",
++  "logic-op-greaterThan": "est supérieur à",
++  "logic-op-lessThan": "est inférieur à",
+   "logic-op-checked": "est coché",
+   "logic-op-unchecked": "n'est pas coché",
+   "widget-hidden-due-to-logic": "Ce widget est masqué en raison de la logique conditionnelle.",
+diff --git a/apps/OpenSign/public/locales/hi/translation.json b/apps/OpenSign/public/locales/hi/translation.json
+index 1701d99..cbb974e 100644
+--- a/apps/OpenSign/public/locales/hi/translation.json
++++ b/apps/OpenSign/public/locales/hi/translation.json
+@@ -1649,6 +1649,8 @@
+   "logic-action-optional": "वैकल्पिक करें",
+   "logic-op-equals": "बराबर है",
+   "logic-op-notEquals": "बराबर नहीं है",
++  "logic-op-greaterThan": "से बड़ा है",
++  "logic-op-lessThan": "से कम है",
+   "logic-op-checked": "चेक किया गया है",
+   "logic-op-unchecked": "चेक नहीं किया गया है",
+   "widget-hidden-due-to-logic": "यह विजेट सशर्त तर्क के कारण छिपा हुआ है।",
+diff --git a/apps/OpenSign/public/locales/it/translation.json b/apps/OpenSign/public/locales/it/translation.json
+index 6483b71..08ac331 100644
+--- a/apps/OpenSign/public/locales/it/translation.json
++++ b/apps/OpenSign/public/locales/it/translation.json
+@@ -1649,6 +1649,8 @@
+   "logic-action-optional": "Rendi facoltativo",
+   "logic-op-equals": "è uguale a",
+   "logic-op-notEquals": "non è uguale a",
++  "logic-op-greaterThan": "è maggiore di",
++  "logic-op-lessThan": "è minore di",
+   "logic-op-checked": "è selezionato",
+   "logic-op-unchecked": "non è selezionato",
+   "widget-hidden-due-to-logic": "Questo widget è nascosto a causa della logica condizionale.",
+diff --git a/apps/OpenSign/public/locales/kr/translation.json b/apps/OpenSign/public/locales/kr/translation.json
+index 327a68a..fda6225 100644
+--- a/apps/OpenSign/public/locales/kr/translation.json
++++ b/apps/OpenSign/public/locales/kr/translation.json
+@@ -1649,6 +1649,8 @@
+   "logic-action-optional": "선택 사항으로 만들기",
+   "logic-op-equals": "같음",
+   "logic-op-notEquals": "같지 않음",
++  "logic-op-greaterThan": "보다 큼",
++  "logic-op-lessThan": "보다 작음",
+   "logic-op-checked": "체크됨",
+   "logic-op-unchecked": "체크되지 않음",
+   "widget-hidden-due-to-logic": "이 위젯은 조건부 논리로 인해 숨겨져 있습니다.",
+diff --git a/apps/OpenSign/src/components/pdf/Placeholder.jsx b/apps/OpenSign/src/components/pdf/Placeholder.jsx
+index 49a7103..2f5a5dd 100644
+--- a/apps/OpenSign/src/components/pdf/Placeholder.jsx
++++ b/apps/OpenSign/src/components/pdf/Placeholder.jsx
+@@ -639,6 +639,12 @@ function Placeholder(props) {
+     const fontSize = (size || 12) * containerScale;
+     // isMinHeight to set text box minimum height
+     if (isMinHeight) {
++      if ([textWidget, textInputWidget].includes(props.pos.type)) {
++        const height = [90, 270].includes(props.pos.options?.rotation)
++          ? props.posWidth(props.pos)
++          : props.posHeight(props.pos);
++        return Math.min(height, fontSize * 1.5) + "px";
++      }
+       return fontSize * 1.5 + "px";
+     } else {
+       return fontSize + "px";
+diff --git a/apps/OpenSign/src/components/pdf/PlaceholderType.jsx b/apps/OpenSign/src/components/pdf/PlaceholderType.jsx
+index 65f7b08..40ca669 100644
+--- a/apps/OpenSign/src/components/pdf/PlaceholderType.jsx
++++ b/apps/OpenSign/src/components/pdf/PlaceholderType.jsx
+@@ -6,6 +6,7 @@ import {
+ } from "react";
+ import {
+   onChangeInput,
++  defaultWidthHeight,
+   radioButtonWidget,
+   textInputWidget,
+   cellsWidget,
+@@ -149,22 +150,30 @@ function PlaceholderType(props) {
+       props?.pos?.type === name[0] ? `${name[0]}${lastWord}` : widgetName;
+     return defaultData || props?.pos?.options?.hint || title;
+   };
+-  //useEffect is used to increase auto height of text/textInput widget when user using multiline option and enter value in next line
++  // Convert rendered line heights back to PDF units before growing the widget.
+   useEffect(() => {
+     if (!textRef.current) return;
+     if (
+       (type === "text" || type === textInputWidget) &&
+       textRef.current &&
+-      widgetValue
++      widgetData
+     ) {
+-      const el = textRef.current;
+-      // Count actual number of lines
+-      const lines = widgetValue?.split("\n")?.length || props.pos?.Height;
+-      // Get line height from computed style
+-      const lineHeight = parseInt(window.getComputedStyle(el).lineHeight);
++      const lines = widgetData.split("\n").length;
++      const containerScale = parseFloat(props.calculateFont(1));
++      const style = window.getComputedStyle(textRef.current);
++      const lineHeight =
++        style.lineHeight === "normal"
++          ? parseFloat(style.fontSize) * 1.5
++          : parseFloat(style.lineHeight);
++      const textWidgetHeight = (lines * lineHeight) / containerScale;
++      const dimension = [90, 270].includes(props.pos.options?.rotation)
++        ? "Width"
++        : "Height";
++      const currentHeight =
++        props.pos[dimension] ||
++        defaultWidthHeight(type)[dimension.toLowerCase()];
++      if (textWidgetHeight <= currentHeight) return;
+ 
+-      const textWidgetHeight = lines * lineHeight;
+-      // Set widget box height (your logic)
+       onChangeInput(
+         null,
+         props.pos,
+diff --git a/apps/OpenSign/src/components/pdf/RenderPdf.jsx b/apps/OpenSign/src/components/pdf/RenderPdf.jsx
+index 5941a60..726dd38 100644
+--- a/apps/OpenSign/src/components/pdf/RenderPdf.jsx
++++ b/apps/OpenSign/src/components/pdf/RenderPdf.jsx
+@@ -44,6 +44,10 @@ function RenderPdf(props) {
+   const pendingDropRef = useRef(null);
+   // Ref to suppress scroll-handler updates during programmatic scrolling
+   const isScrollingToPage = useRef(false);
++  // Drawing can update the toolbar page without changing the user's scroll
++  // position. The page-change effect must not interpret that update as a
++  // request to scroll to the top of the drawn page.
++  const suppressPageScrollRef = useRef(false);
+   // Stores the page number most recently set BY the scroll handler. The
+   // page-change effect compares props.pageNumber against this value to detect
+   // whether the change came from scrolling (skip programmatic scroll) or from
+@@ -518,6 +522,12 @@ function RenderPdf(props) {
+       lastScrollSetPage.current = props?.pageNumber || 1;
+       return;
+     }
++    if (suppressPageScrollRef.current) {
++      suppressPageScrollRef.current = false;
++      prevPageRef.current = props.pageNumber;
++      lastScrollSetPage.current = props.pageNumber;
++      return;
++    }
+     // Detect whether this page change came from the scroll handler. If the new
+     // pageNumber matches what scroll last set, this is a scroll-driven update
+     // and we must NOT programmatically scroll (that would set isScrollingToPage
+@@ -808,8 +818,8 @@ function RenderPdf(props) {
+       drawEndRef.current.pageY - drawStartRef.current.pageY
+     );
+ 
+-    // Only create widget if the drawn area is large enough (minimum 30x20 pixels)
+-    if (pageWidth > 30 && pageHeight > 20) {
++    // Keep the width guard against accidental clicks without rejecting short fields.
++    if (pageWidth > 30 && pageHeight > 0) {
+       const drawPageNum = drawStartRef.current.pageNum;
+       const containerScale = getContainerScale(
+         props.pdfOriginalWH,
+@@ -836,6 +846,7 @@ function RenderPdf(props) {
+       if (props.addPositionOfSignature) {
+         // If drawing on a different page, update pageNumber first
+         if (drawPageNum !== props.pageNumber && props.setPageNumber) {
++          suppressPageScrollRef.current = true;
+           props.setPageNumber(drawPageNum);
+         }
+         const type =
+diff --git a/apps/OpenSign/src/constant/Utils.js b/apps/OpenSign/src/constant/Utils.js
+index 8de0581..2590aa0 100644
+--- a/apps/OpenSign/src/constant/Utils.js
++++ b/apps/OpenSign/src/constant/Utils.js
+@@ -29,6 +29,17 @@ import {
+ } from "../utils";
+ 
+ export const fontsizeArr = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28];
++export const getFontSizeForHeight = (height) => {
++  const numericHeight = Number(height);
++  if (!Number.isFinite(numericHeight) || numericHeight <= 0) {
++    return fontsizeArr[0];
++  }
++
++  const fittingSizes = fontsizeArr.filter(
++    (fontSize) => fontSize * 1.5 <= numericHeight
++  );
++  return fittingSizes[fittingSizes.length - 1] || fontsizeArr[0];
++};
+ export const fontColorArr = ["red", "black", "blue", "yellow"];
+ export const isMobile = window.innerWidth < 767;
+ export const isTab = 767 < window.innerWidth < 1023;
+@@ -1284,7 +1295,10 @@ export const onChangeInput = (
+               textWidgetHeight &&
+               !value
+             ) {
+-              return { ...position, Height: textWidgetHeight };
++              const dimension = [90, 270].includes(position.options?.rotation)
++                ? "Width"
++                : "Height";
++              return { ...position, [dimension]: textWidgetHeight };
+             } else {
+               return applyDuplicateWidgetValue(position);
+             }
+@@ -1335,11 +1349,15 @@ export const onChangeInput = (
+             }
+           };
+         } else if (
+-          currentPosition?.type === "text" &&
++          (currentPosition?.type === "text" ||
++            currentPosition?.type === textInputWidget) &&
+           textWidgetHeight &&
+           !value
+         ) {
+-          return { ...positionData, Height: textWidgetHeight };
++          const dimension = [90, 270].includes(positionData.options?.rotation)
++            ? "Width"
++            : "Height";
++          return { ...positionData, [dimension]: textWidgetHeight };
+         } else {
+           return applyDuplicateWidgetValue(positionData);
+         }
+diff --git a/apps/OpenSign/src/pages/PdfRequestFiles.jsx b/apps/OpenSign/src/pages/PdfRequestFiles.jsx
+index 8f5e9cc..4675b2c 100644
+--- a/apps/OpenSign/src/pages/PdfRequestFiles.jsx
++++ b/apps/OpenSign/src/pages/PdfRequestFiles.jsx
+@@ -1708,7 +1708,7 @@ function PdfRequestFiles(
+           dragTypeValue
+         )
+       ) {
+-        setFontSize(12);
++        setFontSize(dropObj?.options?.fontSize || 12);
+         setFontColor("black");
+       }
+       setCurrWidgetsDetails({ ...dropObj, pageNumber: pageNumber });
+diff --git a/apps/OpenSign/src/pages/PlaceHolderSign.jsx b/apps/OpenSign/src/pages/PlaceHolderSign.jsx
+index 899eba8..dbd346d 100644
+--- a/apps/OpenSign/src/pages/PlaceHolderSign.jsx
++++ b/apps/OpenSign/src/pages/PlaceHolderSign.jsx
+@@ -516,6 +516,7 @@ function PlaceHolderSign() {
+     getSignerPos(item, monitor, customOptions);
+   };
+   const getSignerPos = (item, monitor, customOptions) => {
++    const targetPageNumber = customOptions?.pageNumber ?? pageNumber;
+     if (uniqueId) {
+       const signer = signersdata.find((x) => x.Id === uniqueId);
+       const prefillUser = prefillSigner.find((x) => x.Id === uniqueId);
+@@ -525,7 +526,7 @@ function PlaceHolderSign() {
+         const key = randomId();
+         const containerScale = getContainerScale(
+           pdfOriginalWH,
+-          pageNumber,
++          targetPageNumber,
+           containerWH
+         );
+         let dropData = [],
+@@ -549,7 +550,7 @@ function PlaceHolderSign() {
+             containerScale,
+             posZIndex,
+             dragTypeValue,
+-            pageNumber,
++            pageNumber: targetPageNumber,
+             owner,
+             signerPlaceHolder: filterSignerPos?.placeHolder,
+             roleName
+@@ -586,7 +587,7 @@ function PlaceHolderSign() {
+             Height: widgetHeight / (containerScale * scale)
+           };
+           dropData.push(dropObj);
+-          placeHolder = { pageNumber: pageNumber, pos: dropData };
++          placeHolder = { pageNumber: targetPageNumber, pos: dropData };
+         } else {
+           const offset = monitor.getClientOffset();
+           //This method returns the offset of the current pointer (mouse) position relative to the client viewport.
+@@ -643,23 +644,23 @@ function PlaceHolderSign() {
+             Height: widgetHeight / (containerScale * scale)
+           };
+           dropData.push(dropObj);
+-          placeHolder = { pageNumber: pageNumber, pos: dropData };
++          placeHolder = { pageNumber: targetPageNumber, pos: dropData };
+         }
+         const getPlaceHolder = filterSignerPos?.placeHolder;
+         if (getPlaceHolder) {
+           //checking exist placeholder on same page
+           currentPagePosition = getPlaceHolder.find(
+-            (data) => data.pageNumber === pageNumber
++            (data) => data.pageNumber === targetPageNumber
+           );
+         }
+         //checking current page has already some placeholders then update that placeholder and add upcoming placehoder position
+         if (getPlaceHolder && currentPagePosition) {
+           const updatePlace = getPlaceHolder.filter(
+-            (data) => data.pageNumber !== pageNumber
++            (data) => data.pageNumber !== targetPageNumber
+           );
+           const getPos = currentPagePosition?.pos;
+           const newSignPos = getPos.concat(dropData);
+-          let xyPos = { pageNumber: pageNumber, pos: newSignPos };
++          let xyPos = { pageNumber: targetPageNumber, pos: newSignPos };
+           updatePlace.push(xyPos);
+           let updatesignerPos;
+ 
+@@ -722,12 +723,12 @@ function PlaceHolderSign() {
+             "email"
+           ].includes(dragTypeValue)
+         ) {
+-          setFontSize(12);
++          setFontSize(dropObj?.options?.fontSize || 12);
+           setFontColor("black");
+         } else if (dragTypeValue === radioButtonWidget) {
+           setIsRadio(true);
+         }
+-        setCurrWidgetsDetails({ ...dropObj, pageNumber: pageNumber });
++        setCurrWidgetsDetails({ ...dropObj, pageNumber: targetPageNumber });
+       }
+     }
+   };
+@@ -1483,10 +1484,15 @@ function PlaceHolderSign() {
+         const textSize = fontSize || currWidgetsDetails?.options?.fontSize;
+         const textColor = fontColor || currWidgetsDetails?.options?.fontColor;
+         const addSignPos = getPageNumer?.[0]?.pos?.map((position) => {
++          const textHeight = Math.max(
++            position.Height || 0,
++            Math.ceil((textSize || 12) * 1.5)
++          );
+           if (position.key === currWidgetsDetails?.key) {
+             if (position.type === textInputWidget) {
+               return {
+                 ...position,
++                Height: textHeight,
+                 options: {
+                   ...position.options,
+                   name: defaultdata?.name || "text",
+@@ -1537,6 +1543,9 @@ function PlaceHolderSign() {
+             } else {
+               return {
+                 ...position,
++                ...(position.type === textWidget
++                  ? { Height: textHeight }
++                  : {}),
+                 options: {
+                   ...position.options,
+                   name: defaultdata.name,
+diff --git a/apps/OpenSign/src/pages/SignyourselfPdf.jsx b/apps/OpenSign/src/pages/SignyourselfPdf.jsx
+index d1128c6..30fe3d3 100644
+--- a/apps/OpenSign/src/pages/SignyourselfPdf.jsx
++++ b/apps/OpenSign/src/pages/SignyourselfPdf.jsx
+@@ -14,6 +14,7 @@ import {
+   embedDocId,
+   embedWidgetsToDoc,
+   defaultWidthHeight,
++  getFontSizeForHeight,
+   contractUsers,
+   contactBook,
+   randomId,
+@@ -394,6 +395,9 @@ function SignYourSelf() {
+           true
+         )
+       };
++      if ([textWidget, textInputWidget].includes(dragTypeValue)) {
++        dropObj.options.fontSize = getFontSizeForHeight(height);
++      }
+       dropData.push(dropObj);
+     } else if (item === "onclick") {
+       // Use the current page container (id="container") so that the
+@@ -509,7 +513,7 @@ function SignYourSelf() {
+         "email"
+       ].includes(dragTypeValue)
+     ) {
+-      setFontSize(12);
++      setFontSize(dropObj?.options?.fontSize || 12);
+       setFontColor("black");
+     }
+     setCurrWidgetsDetails({ ...dropObj, pageNumber: targetPageNumber });
+diff --git a/apps/OpenSign/src/pages/TemplatePlaceholder.jsx b/apps/OpenSign/src/pages/TemplatePlaceholder.jsx
+index e2cec33..06f989c 100644
+--- a/apps/OpenSign/src/pages/TemplatePlaceholder.jsx
++++ b/apps/OpenSign/src/pages/TemplatePlaceholder.jsx
+@@ -454,6 +454,7 @@ const TemplatePlaceholder = () => {
+   };
+   // `getSignerPos` is used to get placeholder position when user place it and save it in array
+   const getSignerPos = (item, monitor, customOptions) => {
++    const targetPageNumber = customOptions?.pageNumber ?? pageNumber;
+     if (uniqueId) {
+       const signer = signersdata.find((x) => x.Id === uniqueId);
+       const prefillUser = prefillSigner.find((x) => x.Id === uniqueId);
+@@ -462,7 +463,7 @@ const TemplatePlaceholder = () => {
+         setZIndex(posZIndex);
+         const containerScale = getContainerScale(
+           pdfOriginalWH,
+-          pageNumber,
++          targetPageNumber,
+           containerWH
+         );
+         const key = randomId();
+@@ -486,7 +487,7 @@ const TemplatePlaceholder = () => {
+             containerScale,
+             posZIndex,
+             dragTypeValue,
+-            pageNumber,
++            pageNumber: targetPageNumber,
+             owner,
+             signerPlaceHolder: filterSignerPos?.placeHolder,
+             roleName
+@@ -523,7 +524,7 @@ const TemplatePlaceholder = () => {
+             Height: widgetHeight / (containerScale * scale)
+           };
+           dropData.push(dropObj);
+-          placeHolder = { pageNumber: pageNumber, pos: dropData };
++          placeHolder = { pageNumber: targetPageNumber, pos: dropData };
+         } else {
+           const offset = monitor.getClientOffset();
+           //adding and updating drop position in array when user drop signature button in div
+@@ -580,24 +581,24 @@ const TemplatePlaceholder = () => {
+           };
+ 
+           dropData.push(dropObj);
+-          placeHolder = { pageNumber: pageNumber, pos: dropData };
++          placeHolder = { pageNumber: targetPageNumber, pos: dropData };
+         }
+ 
+         const getPlaceHolder = filterSignerPos?.placeHolder;
+         if (getPlaceHolder) {
+           //checking exist placeholder on same page
+           currentPagePosition = getPlaceHolder.find(
+-            (data) => data.pageNumber === pageNumber
++            (data) => data.pageNumber === targetPageNumber
+           );
+         }
+         //checking current page has already some placeholders then update that placeholder and add upcoming placehoder position
+         if (getPlaceHolder && currentPagePosition) {
+           const updatePlace = getPlaceHolder.filter(
+-            (data) => data.pageNumber !== pageNumber
++            (data) => data.pageNumber !== targetPageNumber
+           );
+           const getPos = currentPagePosition?.pos;
+           const newSignPos = getPos.concat(dropData);
+-          let xyPos = { pageNumber: pageNumber, pos: newSignPos };
++          let xyPos = { pageNumber: targetPageNumber, pos: newSignPos };
+           updatePlace.push(xyPos);
+           const updatesignerPos = signerPos.map((x) =>
+             x.Id === uniqueId ? { ...x, placeHolder: updatePlace } : x
+@@ -659,10 +660,10 @@ const TemplatePlaceholder = () => {
+             "email"
+           ].includes(dragTypeValue)
+         ) {
+-          setFontSize(12);
++          setFontSize(dropObj?.options?.fontSize || 12);
+           setFontColor("black");
+         }
+-        setCurrWidgetsDetails({ ...dropObj, pageNumber: pageNumber });
++        setCurrWidgetsDetails({ ...dropObj, pageNumber: targetPageNumber });
+       } else {
+         setIsReceipent(false);
+       }
+@@ -1599,10 +1600,15 @@ const TemplatePlaceholder = () => {
+         const textSize = fontSize || currWidgetsDetails?.options?.fontSize;
+         const textColor = fontColor || currWidgetsDetails?.options?.fontColor;
+         const addSignPos = getPageNumer?.[0]?.pos?.map((position) => {
++          const textHeight = Math.max(
++            position.Height || 0,
++            Math.ceil((textSize || 12) * 1.5)
++          );
+           if (position.key === currWidgetsDetails?.key) {
+             if (position.type === textInputWidget) {
+               return {
+                 ...position,
++                Height: textHeight,
+                 options: {
+                   ...position.options,
+                   name: defaultdata?.name || "text",
+@@ -1653,6 +1659,9 @@ const TemplatePlaceholder = () => {
+             } else {
+               return {
+                 ...position,
++                ...(position.type === textWidget
++                  ? { Height: textHeight }
++                  : {}),
+                 options: {
+                   ...position.options,
+                   name: defaultdata.name,
+diff --git a/apps/OpenSign/src/utils/widgetUtils.js b/apps/OpenSign/src/utils/widgetUtils.js
+index f86a8dd..33b7abc 100644
+--- a/apps/OpenSign/src/utils/widgetUtils.js
++++ b/apps/OpenSign/src/utils/widgetUtils.js
+@@ -9,7 +9,8 @@ import {
+   textInputWidget,
+   textWidget,
+   cellsWidget,
+-  addWidgetOptions
++  addWidgetOptions,
++  getFontSizeForHeight
+ } from "../constant/Utils";
+ import { base64StringtoFile, uploadFile } from "./fileUtils";
+ import { sanitizeFileName } from "./sanitizeFileName";
+@@ -124,6 +125,15 @@ export const createCustomPositionWidget = ({
+   roleName
+ }) => {
+   const { xPosition, yPosition, width, height } = customPosition;
++  const options = addWidgetOptions(
++    dragTypeValue,
++    owner,
++    signerPlaceHolder,
++    roleName
++  );
++  if ([textWidget, textInputWidget].includes(dragTypeValue)) {
++    options.fontSize = getFontSizeForHeight(height);
++  }
+   const dropObj = {
+     xPosition,
+     yPosition,
+@@ -132,12 +142,7 @@ export const createCustomPositionWidget = ({
+     scale: containerScale,
+     zIndex: posZIndex,
+     type: dragTypeValue,
+-    options: addWidgetOptions(
+-      dragTypeValue,
+-      owner,
+-      signerPlaceHolder,
+-      roleName
+-    ),
++    options,
+     Width: width,
+     Height: height
+   };
+diff --git a/apps/OpenSignServer/package.json b/apps/OpenSignServer/package.json
+index 25ab747..a0ddc88 100644
+--- a/apps/OpenSignServer/package.json
++++ b/apps/OpenSignServer/package.json
+@@ -42,7 +42,7 @@
+     "multer": "^2.2.0",
+     "multer-s3": "^3.0.1",
+     "node-forge": "^1.3.3",
+-    "nodemailer": "^9.0.1",
++    "nodemailer": "^10.3.1",
+     "p-limit": "^7.3.0",
+     "parse": "^8.6.0",
+     "parse-dbtool": "^1.2.0",
+@@ -59,13 +59,13 @@
+   "type": "module",
+   "devDependencies": {
+     "@babel/eslint-parser": "^7.28.6",
++    "@graphql-tools/utils": "^12.1.0",
+     "eslint": "^9.39.4",
+     "jasmine": "^6.2.0",
+     "mongodb-runner": "^6.7.8",
+     "nodemon": "^3.1.14",
+     "nyc": "^18.0.0",
+-    "prettier": "^3.8.3",
+-    "@graphql-tools/utils": "^12.0.3"
++    "prettier": "^3.8.3"
+   },
+   "overrides": {
+     "brace-expansion": ">=2.1.2",
+@@ -84,7 +84,17 @@
+     "lodash": "^4.18.0",
+     "undici": "^7.29.0",
+     "uuid": ">=11.1.1",
+-    "body-parser": ">=2.3.0"
++    "body-parser": ">=2.3.0",
++    "@graphql-tools/utils": "$@graphql-tools/utils",
++    "nodemon": {
++      "minimatch": "^11.0.4"
++    },
++    "glob@13": {
++      "minimatch": "^11.0.4"
++    },
++    "test-exclude": {
++      "minimatch": "^11.0.4"
++    }
+   },
+   "engines": {
+     "node": "18 || 20 || 22"

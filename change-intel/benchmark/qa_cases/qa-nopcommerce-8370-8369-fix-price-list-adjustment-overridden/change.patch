@@ -1,0 +1,149 @@
+diff --git a/src/Libraries/Nop.Services/Catalog/PriceCalculationService.cs b/src/Libraries/Nop.Services/Catalog/PriceCalculationService.cs
+index 1e60e7c..1f9f317 100644
+--- a/src/Libraries/Nop.Services/Catalog/PriceCalculationService.cs
++++ b/src/Libraries/Nop.Services/Catalog/PriceCalculationService.cs
+@@ -116,7 +116,7 @@ public partial class PriceCalculationService : IPriceCalculationService
+                     var priceListPrices = new List<decimal>();
+                     foreach (var priceList in applicablePriceLists)
+                     {
+-                        var price = priceList.Value ?? _priceListService.ApplyAdjustmentPrice(product, priceList.Key);
++                        var price = priceList.Value ?? _priceListService.ApplyAdjustmentPrice(basePrice, priceList.Key);
+                         priceListPrices.Add(price);
+                     }
+ 
+@@ -129,7 +129,7 @@ public partial class PriceCalculationService : IPriceCalculationService
+                     var priceList = applicablePriceLists.OrderBy(x => x.Key.Priority).FirstOrDefault();
+                     if (priceList.Key != null)
+                     {
+-                        var price = priceList.Value ?? _priceListService.ApplyAdjustmentPrice(product, priceList.Key);
++                        var price = priceList.Value ?? _priceListService.ApplyAdjustmentPrice(basePrice, priceList.Key);
+                         return price;
+                     }
+ 
+diff --git a/src/Libraries/Nop.Services/PriceLists/IPriceListService.cs b/src/Libraries/Nop.Services/PriceLists/IPriceListService.cs
+index 6d261b0..3a64ccd 100644
+--- a/src/Libraries/Nop.Services/PriceLists/IPriceListService.cs
++++ b/src/Libraries/Nop.Services/PriceLists/IPriceListService.cs
+@@ -121,6 +121,16 @@ public partial interface IPriceListService
+     /// </returns>
+     decimal ApplyAdjustmentPrice(Product product, PriceList priceList);
+ 
++    /// <summary>
++    /// Calculates the adjusted price based on the specified price list adjustment
++    /// </summary>
++    /// <param name="originalPrice">The price to adjust</param>
++    /// <param name="priceList">The price list</param>
++    /// <returns>
++    /// The calculated price after applying the adjustment defined in the price list.
++    /// </returns>
++    decimal ApplyAdjustmentPrice(decimal originalPrice, PriceList priceList);
++
+     /// <summary>
+     /// Gets a price list item
+     /// </summary>
+diff --git a/src/Libraries/Nop.Services/PriceLists/PriceListService.cs b/src/Libraries/Nop.Services/PriceLists/PriceListService.cs
+index a9f8a53..e3c7de2 100644
+--- a/src/Libraries/Nop.Services/PriceLists/PriceListService.cs
++++ b/src/Libraries/Nop.Services/PriceLists/PriceListService.cs
+@@ -309,9 +309,25 @@ public partial class PriceListService : IPriceListService
+     /// </returns>
+     public virtual decimal ApplyAdjustmentPrice(Product product, PriceList priceList)
+     {
++        ArgumentNullException.ThrowIfNull(product);
++
++        return ApplyAdjustmentPrice(product.Price, priceList);
++    }
++
++    /// <summary>
++    /// Calculates the adjusted price based on the specified price list adjustment
++    /// </summary>
++    /// <param name="originalPrice">The price to adjust</param>
++    /// <param name="priceList">The price list</param>
++    /// <returns>
++    /// The calculated price after applying the adjustment defined in the price list.
++    /// </returns>
++    public virtual decimal ApplyAdjustmentPrice(decimal originalPrice, PriceList priceList)
++    {
++        ArgumentNullException.ThrowIfNull(priceList);
++
+         var adjustmentType = (PriceCalculationTypeEnum)priceList.PriceCalculationTypeId;
+         var value = priceList.PriceCalculationValue;
+-        var originalPrice = product.Price;
+ 
+         return adjustmentType switch
+         {
+diff --git a/src/Tests/Nop.Tests/Nop.Services.Tests/Catalog/PriceCalculationServiceTests.cs b/src/Tests/Nop.Tests/Nop.Services.Tests/Catalog/PriceCalculationServiceTests.cs
+index 8485a0c..0ff24e6 100644
+--- a/src/Tests/Nop.Tests/Nop.Services.Tests/Catalog/PriceCalculationServiceTests.cs
++++ b/src/Tests/Nop.Tests/Nop.Services.Tests/Catalog/PriceCalculationServiceTests.cs
+@@ -3,9 +3,11 @@ using Nop.Core.Domain.Catalog;
+ using Nop.Core.Domain.Customers;
+ using Nop.Core.Domain.Directory;
+ using Nop.Core.Domain.Discounts;
++using Nop.Core.Domain.PriceLists;
+ using Nop.Core.Domain.Stores;
+ using Nop.Services.Catalog;
+ using Nop.Services.Customers;
++using Nop.Services.PriceLists;
+ using NUnit.Framework;
+ 
+ namespace Nop.Tests.Nop.Services.Tests.Catalog;
+@@ -18,6 +20,7 @@ public class PriceCalculationServiceTests : ServiceTest
+     private ICustomerService _customerService;
+     private IProductService _productService;
+     private IPriceCalculationService _priceCalcService;
++    private IPriceListService _priceListService;
+ 
+     #endregion
+ 
+@@ -29,6 +32,7 @@ public class PriceCalculationServiceTests : ServiceTest
+         _customerService = GetService<ICustomerService>();
+         _productService = GetService<IProductService>();
+         _priceCalcService = GetService<IPriceCalculationService>();
++        _priceListService = GetService<IPriceListService>();
+     }
+ 
+     #endregion
+@@ -168,6 +172,42 @@ public class PriceCalculationServiceTests : ServiceTest
+         finalPriceWithoutDiscounts.Should().Be(79.99M);
+     }
+ 
++    [TestCase(PriceCalculationTypeEnum.PercentageDecrease, 10, 135)]
++    [TestCase(PriceCalculationTypeEnum.PercentageIncrease, 10, 165)]
++    [TestCase(PriceCalculationTypeEnum.AmountDecrease, 10, 140)]
++    [TestCase(PriceCalculationTypeEnum.AmountIncrease, 10, 160)]
++    [TestCase(PriceCalculationTypeEnum.FixedPrice, 10, 10)]
++    public async Task CanGetFinalProductPriceWithPriceListAdjustmentOfOverriddenPrice(PriceCalculationTypeEnum calculationType, decimal calculationValue, decimal expectedPrice)
++    {
++        var product = await _productService.GetProductBySkuAsync("BP_20_WSP");
++        var customer = await _customerService.GetCustomerByEmailAsync(NopTestsDefaults.AdminEmail);
++        var store = new Store();
++
++        var priceList = new PriceList
++        {
++            Name = "Test price list",
++            Active = true,
++            PriceCalculationType = calculationType,
++            PriceCalculationValue = calculationValue
++        };
++        await _priceListService.InsertPriceListAsync(priceList);
++
++        var priceListItem = new PriceListItem { PriceListId = priceList.Id, ProductId = product.Id };
++        await _priceListService.InsertPriceListItemAsync(priceListItem);
++
++        try
++        {
++            var (_, finalPrice, _, _) = await _priceCalcService.GetFinalPriceAsync(product, customer, store, 150M, 0, false, 1, null, null);
++
++            finalPrice.Should().Be(expectedPrice);
++        }
++        finally
++        {
++            await _priceListService.DeletePriceListItemAsync(priceListItem);
++            await _priceListService.DeletePriceListAsync(priceList);
++        }
++    }
++
+     [TestCase(12.366, 12.37, RoundingType.Rounding001)]
+     [TestCase(12.363, 12.36, RoundingType.Rounding001)]
+     [TestCase(12.000, 12.00, RoundingType.Rounding001)]

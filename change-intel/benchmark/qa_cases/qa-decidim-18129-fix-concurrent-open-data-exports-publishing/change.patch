@@ -1,0 +1,150 @@
+diff --git a/decidim-core/app/jobs/decidim/open_data_job.rb b/decidim-core/app/jobs/decidim/open_data_job.rb
+index 749d561..f5b11c6 100644
+--- a/decidim-core/app/jobs/decidim/open_data_job.rb
++++ b/decidim-core/app/jobs/decidim/open_data_job.rb
+@@ -19,16 +19,57 @@ module Decidim
+ 
+       raise "Export produced no data (0 bytes) for resource=#{resource.inspect}" unless exported_bytes.is_a?(Integer) && exported_bytes.positive?
+ 
+-      File.open(path, "rb") do |file|
+-        organization.open_data_files.attach(io: file, filename:)
+-      end
+-
+-      organization.open_data_files.select { |f| f.blob.filename.to_s == filename }.sort_by(&:created_at)[0...-1].each(&:purge)
++      publish_export(organization, filename, path)
+     rescue StandardError => e
+       Rails.logger.error "[OpenDataJob] Export failed for organization=#{organization&.id} resource=#{resource.inspect}: #{e.message}"
+       raise
+     ensure
+       FileUtils.rm_f(path) if path.present?
+     end
++
++    private
++
++    def publish_export(organization, filename, path)
++      # The blob is uploaded before the lock so that a storage failure cannot leave the
++      # organization without a downloadable export: the previous file is only replaced
++      # once the new bytes are safely stored.
++      File.open(path, "rb") do |file|
++        blob = ActiveStorage::Blob.create_and_upload!(io: file, filename:, record: organization)
++
++        stale_blobs = publish_blob(organization, filename, blob)
++
++        # Blobs are purged after the transaction commits, so a rollback cannot leave
++        # attachment rows pointing to deleted files.
++        stale_blobs.each(&:purge)
++      rescue StandardError => e
++        # Best-effort cleanup: if publication did not commit, the uploaded replacement
++        # is orphaned; clean it up so a retry does not leave an unreferenced blob
++        # behind. A committed replacement must be preserved, and the original error
++        # must not be masked by the cleanup.
++        begin
++          blob.purge if blob && !blob.attachments.exists?
++        rescue StandardError
++          nil
++        end
++        raise e
++      end
++    end
++
++    def publish_blob(organization, filename, blob)
++      # Publishing is serialized per organization: concurrent jobs would otherwise work
++      # on the attachment snapshot preloaded before the export, creating duplicate
++      # attachments for the same blob and leaving the controller serving an older file.
++      # The winner is decided by publication order, not by the order in which the data
++      # snapshots were generated: the last published attachment is the one kept.
++      organization.with_lock do
++        organization.open_data_files.reload
++
++        organization.open_data_files.attach(blob)
++
++        stale = organization.open_data_files.select { |f| f.blob.filename.to_s == filename }.sort_by(&:created_at)[0...-1]
++        stale.each(&:delete)
++        stale.map(&:blob)
++      end
++    end
+   end
+ end
+diff --git a/decidim-core/spec/jobs/decidim/open_data_job_spec.rb b/decidim-core/spec/jobs/decidim/open_data_job_spec.rb
+index 0e752f1..0a09176 100644
+--- a/decidim-core/spec/jobs/decidim/open_data_job_spec.rb
++++ b/decidim-core/spec/jobs/decidim/open_data_job_spec.rb
+@@ -41,6 +41,78 @@ describe Decidim::OpenDataJob do
+         expect(content).to include(first_user.name)
+         expect(content).to include(second_user.name)
+       end
++
++      it "purges the uploaded replacement blob when publication rolls back" do
++        # rubocop:disable-next RSpec/AnyInstance
++        allow_any_instance_of(Decidim::Organization).to receive(:with_lock).and_raise(ActiveRecord::Deadlocked)
++
++        subject.perform_now(organization, resource)
++
++        # `retry_on ActiveRecord::Deadlocked` reschedules the job, so the exception does
++        # not reach `perform_now`; the replacement blob must still be cleaned up.
++        expect(resource_files).to be_empty
++        expect(ActiveStorage::Blob.where(filename:)).to be_empty
++      end
++
++      context "when another job publishes the same resource while this job is exporting" do
++        it "removes the duplicate created by the other job" do
++          # Simulate the other job attaching its file after this job loaded the attachments,
++          # so the preloaded collection is stale when the cleanup runs.
++          # rubocop:disable-next RSpec/AnyInstance
++          allow_any_instance_of(Decidim::OpenDataExporter).to receive(:export).and_wrap_original do |original, *args|
++            Decidim::Organization.find(organization.id).open_data_files.attach(
++              io: StringIO.new("concurrent export"), filename:
++            )
++            original.call(*args)
++          end
++
++          subject.perform_now(organization, resource)
++
++          expect(resource_files.size).to eq(1)
++          expect(resource_files.first.blob.download).to include(first_user.name)
++        end
++      end
++
++      context "when two jobs export the same resource concurrently" do
++        include_context "with concurrency"
++
++        it "leaves a single file for the resource" do
++          # Force both jobs to load their attachment snapshot before either publishes,
++          # so the example exercises overlapping publication rather than a sequential schedule.
++          gate = Queue.new
++          mutex = Mutex.new
++          arrivals = 0
++
++          # rubocop:disable-next RSpec/AnyInstance
++          allow_any_instance_of(Decidim::OpenDataExporter).to receive(:export).and_wrap_original do |original, *args|
++            last = mutex.synchronize { arrivals += 1 } == 2
++            gate << true if last
++            Timeout.timeout(10) { gate.pop } unless last
++            original.call(*args)
++          end
++
++          errors = []
++          threads = 2.times.map do
++            Thread.new do
++              ActiveRecord::Base.connection_pool.with_connection do
++                described_class.perform_now(organization, resource)
++              rescue StandardError => e
++                errors << e
++                # Release the other worker if this one never reached the barrier.
++                gate << true
++              end
++            end
++          end
++          threads.each(&:join)
++
++          expect(errors).to be_empty
++          # `retry_on ActiveRecord::Deadlocked` reschedules a retry instead of raising
++          # in the thread, so assert that no worker needed one.
++          open_data_retries = ActiveJob::Base.queue_adapter.enqueued_jobs.select { |job| job["job_class"] == "Decidim::OpenDataJob" }
++          expect(open_data_retries).to be_empty
++          expect(resource_files.size).to eq(1)
++        end
++      end
+     end
+   end
+ 

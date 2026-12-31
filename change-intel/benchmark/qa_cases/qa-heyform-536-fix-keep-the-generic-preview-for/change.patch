@@ -1,0 +1,104 @@
+diff --git a/packages/server/src/service/form.service.ts b/packages/server/src/service/form.service.ts
+index dc71ab5..2b50d9d 100644
+--- a/packages/server/src/service/form.service.ts
++++ b/packages/server/src/service/form.service.ts
+@@ -278,7 +278,7 @@ export class FormService {
+ 
+   async findPublicFormMetadata(formId: string) {
+     const form = await this.findById(formId)
+-    if (!form || isPublicFormClosed(form) || form.settings.requirePassword) return
++    if (!form?.publishedAt || isPublicFormClosed(form) || form.settings.requirePassword) return
+ 
+     const { metaTitle, metaDescription, metaOGImageUrl } = form.settings
+     return {
+diff --git a/packages/server/test/public-form-metadata.test.ts b/packages/server/test/public-form-metadata.test.ts
+index f0b5d76..e4e4572 100644
+--- a/packages/server/test/public-form-metadata.test.ts
++++ b/packages/server/test/public-form-metadata.test.ts
+@@ -16,6 +16,7 @@ const forms = {
+     return {
+       id,
+       name: 'Survey',
++      publishedAt: id === 'unpublished' ? undefined : 1,
+       suspended: id === 'suspended',
+       settings: {
+         active: id !== 'inactive',
+@@ -88,6 +89,7 @@ async function run() {
+ 
+     for (const path of [
+       '/',
++      '/form/unpublished',
+       '/form/inactive',
+       '/form/locked',
+       '/form/suspended',
+diff --git a/packages/webapp/src/pages/form/Share/LinkSettings.tsx b/packages/webapp/src/pages/form/Share/LinkSettings.tsx
+index 801df13..77dad3d 100644
+--- a/packages/webapp/src/pages/form/Share/LinkSettings.tsx
++++ b/packages/webapp/src/pages/form/Share/LinkSettings.tsx
+@@ -7,15 +7,15 @@ import { FormService } from '@/services'
+ import { useParam } from '@/utils'
+ import { helper } from '@heyform-inc/utils'
+ 
+-import OgIcon from '@/assets/og.svg?react'
+ import { Button, Image, ImagePicker, ImagePickerRef, Input, Tooltip } from '@/components'
+-import { useFormStore } from '@/store'
++import { useFormStore, useWorkspaceStore } from '@/store'
+ 
+ export default function LinkSettings() {
+   const { t } = useTranslation()
+ 
+   const { formId } = useParam()
+   const { form, updateSettings } = useFormStore()
++  const { sharingURLPrefix } = useWorkspaceStore()
+   const imagePickerRef = useRef<ImagePickerRef | null>(null)
+ 
+   const { title, description } = useMemo(() => {
+@@ -144,28 +144,13 @@ export default function LinkSettings() {
+                   </div>
+                 </div>
+               ) : (
+-                <div className="relative aspect-[1200/630] select-none rounded-lg bg-white">
+-                  <OgIcon className="h-full w-full rounded-lg" />
+-
+-                  <div className="absolute inset-0 text-black">
+-                    <div className="mx-[28px] flex h-[130px] flex-col justify-center gap-2">
+-                      <div
+-                        className="text-[22px] font-bold leading-[26px]"
+-                        style={{
+-                          lineClamp: 2
+-                        }}
+-                      >
+-                        {title}
+-                      </div>
+-                      <div
+-                        className="text-sm leading-5 opacity-85"
+-                        style={{
+-                          lineClamp: 2
+-                        }}
+-                      >
+-                        {description}
+-                      </div>
+-                    </div>
++                <div className="space-y-1 break-words p-4">
++                  <div className="text-primary line-clamp-2 font-semibold">
++                    {title?.trim() || form?.name}
++                  </div>
++                  {description && <div className="line-clamp-2">{description}</div>}
++                  <div className="truncate text-xs" dir="ltr">
++                    {new URL(sharingURLPrefix, window.location.href).hostname}
+                   </div>
+                 </div>
+               )}
+diff --git a/packages/webapp/test/browser/public-form.e2e.ts b/packages/webapp/test/browser/public-form.e2e.ts
+index b8bdedd..52dbd9b 100644
+--- a/packages/webapp/test/browser/public-form.e2e.ts
++++ b/packages/webapp/test/browser/public-form.e2e.ts
+@@ -44,6 +44,8 @@ test(
+   { tag: ['@route:FormShare', '@route:FormRender'] },
+   async ({ ownerPage, respondent, survey, request }) => {
+     await ownerPage.goto(`${survey.formPath}/share`)
++    // Typing before the form has loaded would be added to the title that loads afterwards
++    await expect(ownerPage.locator('#meta-title')).toHaveValue('Feedback')
+     const path = `/form/${survey.formId}`
+     for (const title of ['Public survey', '']) {
+       await ownerPage.locator('#meta-title').fill(title)

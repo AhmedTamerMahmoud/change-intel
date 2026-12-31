@@ -1,0 +1,391 @@
+diff --git a/docs/reference/pricing.mdx b/docs/reference/pricing.mdx
+index c3f3535..0514e19 100644
+--- a/docs/reference/pricing.mdx
++++ b/docs/reference/pricing.mdx
+@@ -126,6 +126,10 @@ $priceModel = Price::create([
+ $priceDataType = $priceModel->price;
+ ```
+ 
++<Warning>
++Prices must be whole numbers of the smallest currency unit. A fractional value such as `12.99` throws `Lunar\Exceptions\InvalidDataTypeValueException` instead of being saved. Write `1299` for 12.99 in a two-decimal currency. A value that float arithmetic leaves a tiny fraction off a whole number, such as `19.99 * 100`, is rounded to it.
++</Warning>
++
+ #### Raw value
+ 
+ Return the raw integer value as stored in the database:
+@@ -272,7 +276,7 @@ return [
+ 
+ ## Model casting
+ 
+-For custom models that need price formatting, Lunar provides a cast class. The only requirement is that the column stores an `integer` value.
++For custom models that need price formatting, Lunar provides a cast class. The only requirement is that the column stores an `integer` value. The cast refuses fractional values with `Lunar\Exceptions\InvalidDataTypeValueException`.
+ 
+ ```php
+ use Illuminate\Database\Eloquent\Model;
+diff --git a/packages/core/src/Base/Casts/Price.php b/packages/core/src/Base/Casts/Price.php
+index 00cc4de..8661f91 100644
+--- a/packages/core/src/Base/Casts/Price.php
++++ b/packages/core/src/Base/Casts/Price.php
+@@ -6,6 +6,7 @@ use Illuminate\Contracts\Database\Eloquent\CastsAttributes;
+ use Illuminate\Database\Eloquent\Model;
+ use Illuminate\Support\Facades\Validator;
+ use Lunar\DataTypes\Price as PriceDataType;
++use Lunar\Exceptions\InvalidDataTypeValueException;
+ use Lunar\Models\Currency;
+ 
+ class Price implements CastsAttributes
+@@ -54,8 +55,48 @@ class Price implements CastsAttributes
+      */
+     public function set($model, $key, $value, $attributes)
+     {
++        // The column counts minor units and cannot hold a fraction of one, so a
++        // decimal is rounded by the database and silently becomes that many
++        // minor units - 12.99 is stored as 13. It cannot be converted here
++        // either: the cast has no way to tell whether a bare 12 means twelve
++        // minor units or twelve of the major unit, and guessing would multiply
++        // every correctly written price by the currency factor. A formatted
++        // string such as "1,250.95" is refused for the same reason.
++        //
++        // Float arithmetic can land a hair off the whole number it means:
++        // 19.99 * 100 is 1998.9999999999998. That is rounded, not refused.
++        if (is_numeric($value) && ! is_int($value) && abs((float) $value - round((float) $value)) < 1e-6) {
++            $value = (int) round((float) $value);
++        }
++
++        $fractional = is_numeric($value) && (float) $value != (int) $value;
++        $unformatted = is_string($value) && ! is_numeric($value);
++
++        if ($fractional || $unformatted) {
++            throw new InvalidDataTypeValueException(
++                trim(sprintf(
++                    'Prices are stored as a whole number of minor units, so [%s] cannot be %s. %s',
++                    $key,
++                    $value,
++                    $fractional ? $this->suggestion($model, $value) : '',
++                ))
++            );
++        }
++
+         return [
+             $key => $value,
+         ];
+     }
++
++    /**
++     * The value the caller most likely meant, when the currency is known.
++     */
++    protected function suggestion($model, $value): string
++    {
++        $factor = $model->currency?->factor ?? Currency::getDefault()?->factor;
++
++        return $factor
++            ? sprintf('Did you mean %d?', (int) round($value * $factor))
++            : '';
++    }
+ }
+diff --git a/packages/core/src/Jobs/Currencies/SyncPriceCurrencies.php b/packages/core/src/Jobs/Currencies/SyncPriceCurrencies.php
+index 0ede54c..7d9cb95 100644
+--- a/packages/core/src/Jobs/Currencies/SyncPriceCurrencies.php
++++ b/packages/core/src/Jobs/Currencies/SyncPriceCurrencies.php
+@@ -46,8 +46,8 @@ class SyncPriceCurrencies implements ShouldQueue
+                 $priceCounterpart = (new \Lunar\Models\Price)->forceFill([
+                     ...Arr::except($this->price->getAttributes(), ['id']),
+                     'currency_id' => $currency->id,
+-                    'price' => $this->price->price->value * $currency->exchange_rate,
+-                    'compare_price' => $this->price->compare_price->value * $currency->exchange_rate,
++                    'price' => (int) round($this->price->price->value * $currency->exchange_rate),
++                    'compare_price' => (int) round($this->price->compare_price->value * $currency->exchange_rate),
+                 ]);
+ 
+                 $priceCounterpart->saveQuietly();
+@@ -55,8 +55,8 @@ class SyncPriceCurrencies implements ShouldQueue
+                 continue;
+             }
+ 
+-            $priceCounterpart->price = $this->price->price->value * $currency->exchange_rate;
+-            $priceCounterpart->compare_price = $this->price->compare_price->value * $currency->exchange_rate;
++            $priceCounterpart->price = (int) round($this->price->price->value * $currency->exchange_rate);
++            $priceCounterpart->compare_price = (int) round($this->price->compare_price->value * $currency->exchange_rate);
+             $priceCounterpart->saveQuietly();
+         }
+     }
+diff --git a/tests/Pest.php b/tests/Pest.php
+index 12ba5cf..c3ab21e 100644
+--- a/tests/Pest.php
++++ b/tests/Pest.php
+@@ -100,7 +100,7 @@ function buildCart(array $cartParams = []): Cart
+ 
+     $variant = ProductVariant::factory()->create()->each(function ($variant) use ($currency) {
+         $variant->prices()->create([
+-            'price' => 1.99,
++            'price' => 199,
+             'currency_id' => $currency->id,
+         ]);
+     });
+diff --git a/tests/core/Unit/Base/Casts/PriceTest.php b/tests/core/Unit/Base/Casts/PriceTest.php
+new file mode 100644
+index 0000000..5247faf
+--- /dev/null
++++ b/tests/core/Unit/Base/Casts/PriceTest.php
+@@ -0,0 +1,80 @@
++<?php
++
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Facades\DB;
++use Lunar\Exceptions\InvalidDataTypeValueException;
++use Lunar\Models\Currency;
++use Lunar\Models\Price;
++use Lunar\Models\ProductVariant;
++use Lunar\Tests\Core\TestCase;
++
++uses(TestCase::class);
++
++uses(RefreshDatabase::class);
++
++function priceFor(array $attributes = []): Price
++{
++    $currency = Currency::factory()->create(['decimal_places' => 2, 'default' => true]);
++    $variant = ProductVariant::factory()->create();
++
++    return Price::factory()->make(array_merge([
++        'currency_id' => $currency->id,
++        'priceable_id' => $variant->id,
++        'priceable_type' => $variant->getMorphClass(),
++        'min_quantity' => 1,
++    ], $attributes));
++}
++
++test('can not set a price to a fraction of a minor unit', function (string $key) {
++    // The column counts minor units, so 12.99 is not "twelve pounds ninety-nine"
++    // - it is twelve and a half of the smallest unit there is, which the column
++    // rounds away.
++    expect(fn () => priceFor([$key => 12.99]))
++        ->toThrow(InvalidDataTypeValueException::class);
++})->with(['price', 'compare_price']);
++
++test('can not set a price to a formatted string', function () {
++    expect(fn () => priceFor(['price' => '1,250.95']))
++        ->toThrow(InvalidDataTypeValueException::class);
++});
++
++test('can say what the price was probably meant to be', function () {
++    try {
++        priceFor(['price' => 12.99]);
++    } catch (InvalidDataTypeValueException $e) {
++        expect($e->getMessage())->toContain('1299');
++
++        return;
++    }
++
++    $this->fail('no exception was thrown');
++});
++
++test('can set a price to a whole number of minor units', function (int|float|string $given) {
++    $price = priceFor(['price' => $given]);
++    $price->save();
++
++    expect(DB::table('lunar_prices')->where('id', $price->id)->value('price'))
++        ->toEqual(1299);
++})->with([
++    'an integer' => 1299,
++    'an integral float' => 1299.0,
++    'a numeric string' => '1299',
++]);
++
++test('can set a price that float arithmetic left a hair off a whole number', function () {
++    // 19.99 * 100 is 1998.9999999999998 in PHP. It is meant as 1999 minor
++    // units, so it is rounded rather than refused.
++    $price = priceFor(['price' => 19.99 * 100]);
++    $price->save();
++
++    expect(DB::table('lunar_prices')->where('id', $price->id)->value('price'))
++        ->toEqual(1999);
++});
++
++test('can leave a null compare price alone', function () {
++    $price = priceFor(['price' => 1299, 'compare_price' => null]);
++    $price->save();
++
++    expect(DB::table('lunar_prices')->where('id', $price->id)->value('compare_price'))->toBeNull();
++});
+diff --git a/tests/core/Unit/Jobs/Currencies/SyncPriceCurrenciesTest.php b/tests/core/Unit/Jobs/Currencies/SyncPriceCurrenciesTest.php
+new file mode 100644
+index 0000000..a40cdf6
+--- /dev/null
++++ b/tests/core/Unit/Jobs/Currencies/SyncPriceCurrenciesTest.php
+@@ -0,0 +1,46 @@
++<?php
++
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Lunar\Models\Currency;
++use Lunar\Models\Price;
++use Lunar\Models\ProductVariant;
++use Lunar\Tests\Core\TestCase;
++
++uses(TestCase::class);
++
++uses(RefreshDatabase::class);
++
++test('rounds synced prices to whole minor units', function () {
++    $variant = ProductVariant::factory()->create();
++
++    $gbp = Currency::factory()->create([
++        'code' => 'GBP',
++        'decimal_places' => 2,
++        'exchange_rate' => 1,
++        'default' => true,
++    ]);
++
++    $eur = Currency::factory()->create([
++        'code' => 'EUR',
++        'decimal_places' => 2,
++        'exchange_rate' => 1.17,
++        'default' => false,
++        'sync_prices' => true,
++    ]);
++
++    // Saving a default-currency price queues the sync; the queue is sync in tests.
++    Price::factory()->create([
++        'currency_id' => $gbp->id,
++        'priceable_id' => $variant->id,
++        'priceable_type' => $variant->getMorphClass(),
++        'price' => 1299,
++        'compare_price' => 1499,
++        'min_quantity' => 1,
++    ]);
++
++    // 1299 * 1.17 = 1519.83 and 1499 * 1.17 = 1753.83.
++    $synced = Price::where('currency_id', $eur->id)->sole();
++
++    expect($synced->price->value)->toBe(1520)
++        ->and($synced->compare_price->value)->toBe(1754);
++});
+diff --git a/tests/core/Unit/Models/PriceTest.php b/tests/core/Unit/Models/PriceTest.php
+index 123ece1..24e8898 100644
+--- a/tests/core/Unit/Models/PriceTest.php
++++ b/tests/core/Unit/Models/PriceTest.php
+@@ -57,9 +57,7 @@ test('price is cast to a datatype', function () {
+     expect($price->price)->toBeInstanceOf(DataTypesPrice::class);
+ });
+ 
+-/** @test  */
+-function can_handle_non_int_values()
+-{
++test('formats prices in two and three decimal currencies', function () {
+     $variant = ProductVariant::factory()->create();
+ 
+     $currencyGBP = Currency::factory()->create([
+@@ -71,7 +69,7 @@ function can_handle_non_int_values()
+         'currency_id' => $currencyGBP->id,
+         'priceable_id' => $variant->id,
+         'priceable_type' => $variant->getMorphClass(),
+-        'price' => 12.99,
++        'price' => 1299,
+         'min_quantity' => 1,
+     ]);
+ 
+@@ -88,7 +86,7 @@ function can_handle_non_int_values()
+         'currency_id' => $currencyUSD->id,
+         'priceable_id' => $variant->id,
+         'priceable_type' => $variant->getMorphClass(),
+-        'price' => 12.995,
++        'price' => 12995,
+         'min_quantity' => 1,
+     ]);
+ 
+@@ -96,18 +94,6 @@ function can_handle_non_int_values()
+     expect($price->price->decimal)->toEqual(12.995);
+     expect($price->price->formatted('en-us'))->toEqual('$12.995');
+ 
+-    $price = Price::factory()->create([
+-        'currency_id' => $currencyGBP->id,
+-        'priceable_id' => $variant->id,
+-        'priceable_type' => $variant->getMorphClass(),
+-        'price' => 1299,
+-        'min_quantity' => 1,
+-    ]);
+-
+-    expect($price->price->value)->toEqual(1299);
+-    expect($price->price->decimal)->toEqual(12.99);
+-    expect($price->price->formatted('en-gb'))->toEqual('£12.99');
+-
+     $currencyEUR = Currency::factory()->create([
+         'decimal_places' => 3,
+         'code' => 'EUR',
+@@ -117,7 +103,7 @@ function can_handle_non_int_values()
+         'currency_id' => $currencyEUR->id,
+         'priceable_id' => $variant->id,
+         'priceable_type' => $variant->getMorphClass(),
+-        'price' => '1,250.950',
++        'price' => 1250950,
+         'min_quantity' => 1,
+     ]);
+ 
+@@ -129,14 +115,14 @@ function can_handle_non_int_values()
+         'currency_id' => $currencyEUR->id,
+         'priceable_id' => $variant->id,
+         'priceable_type' => $variant->getMorphClass(),
+-        'price' => '1,250.955',
++        'price' => 1250955,
+         'min_quantity' => 1,
+     ]);
+ 
+     expect($price->price->value)->toEqual(1250955);
+     expect($price->price->decimal)->toEqual(1250.955);
+     expect($price->price->formatted('en_gb'))->toEqual('€1,250.955');
+-}
++});
+ 
+ test('compare price is cast correctly', function () {
+     $variant = ProductVariant::factory()->create();
+@@ -150,8 +136,8 @@ test('compare price is cast correctly', function () {
+         'currency_id' => $currency->id,
+         'priceable_id' => $variant->id,
+         'priceable_type' => $variant->getMorphClass(),
+-        'price' => 12.99,
+-        'compare_price' => 13.99,
++        'price' => 1299,
++        'compare_price' => 1399,
+         'min_quantity' => 1,
+     ]);
+ 
+diff --git a/tests/core/Unit/Models/TransactionTest.php b/tests/core/Unit/Models/TransactionTest.php
+index c0cd0f2..cdb7a86 100644
+--- a/tests/core/Unit/Models/TransactionTest.php
++++ b/tests/core/Unit/Models/TransactionTest.php
+@@ -1,6 +1,7 @@
+ <?php
+ 
+ use Illuminate\Foundation\Testing\RefreshDatabase;
++use Lunar\Exceptions\InvalidDataTypeValueException;
+ use Lunar\Models\Currency;
+ use Lunar\Models\Language;
+ use Lunar\Models\Order;
+@@ -64,3 +65,14 @@ test('can store last four correctly', function () {
+         );
+     }
+ });
++
++test('refuses an amount that is not a whole number of minor units', function () {
++    $order = Order::factory()->create([
++        'user_id' => null,
++    ]);
++
++    expect(fn () => Transaction::factory()->create([
++        'order_id' => $order->id,
++        'amount' => 12.99,
++    ]))->toThrow(InvalidDataTypeValueException::class);
++});
+diff --git a/tests/stripe/Utils/CartBuilder.php b/tests/stripe/Utils/CartBuilder.php
+index eab57f4..1483f98 100644
+--- a/tests/stripe/Utils/CartBuilder.php
++++ b/tests/stripe/Utils/CartBuilder.php
+@@ -53,7 +53,7 @@ class CartBuilder
+ 
+         $variant = ProductVariant::factory()->create()->each(function ($variant) use ($currency) {
+             $variant->prices()->create([
+-                'price' => 1.99,
++                'price' => 199,
+                 'currency_id' => $currency->id,
+             ]);
+         });
