@@ -118,6 +118,9 @@ class AgentSettings:
                                            # "required" from the models was right 39% of the time on qa_dev
     # Plan step 25.1: the code around the change and where the changed names are used, for the QA question only (needs a
     # repository; at most about this many characters; 0 = off). Small (4K) models never get it.
+    # Plan step 26.1: hosted models think before they answer the security question (not the notes on a long diff). Off until
+    # measured on dev.
+    security_thinking: bool = False
     qa_thinking: bool = True          # hosted models think before they answer the QA question (plan step 25.2)
     qa_senior: bool = True            # then the first model checks both answers against the code and writes the final one
     qa_context_chars: int = 9000

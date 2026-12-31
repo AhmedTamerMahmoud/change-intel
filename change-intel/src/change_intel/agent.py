@@ -460,6 +460,7 @@ class Assessor:
         self.classify = bool(cfg.classify_areas and getattr(provider, "structured", None))
         self.focus = [a for a in (cfg.focus_areas or []) if a in FOCUS_TEXT] \
             if getattr(provider, "structured", None) else []
+        self.think = bool(cfg.security_thinking)
         self.best_part: str | None = None      # long diffs: the part the notes flagged most
         self.usage = {"input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0}
         self.trace: list[dict] = []
@@ -517,6 +518,17 @@ class Assessor:
 
     # ------------------------------------------------------------------ direct mode
     def _structured(self, system: str, messages: list[dict], schema: dict, step) -> Reply:
+        think = getattr(self.p, "structured_thinking", None) if self.think and not str(step).startswith("note") else None
+        if think is not None:                 # plan step 26.1; thinking that fails or gives no JSON: ask again without it
+            try:
+                r = think(system, messages, schema)
+                self._add_usage(r)
+                if not isinstance(json.loads(r.text), dict):
+                    raise ValueError("no JSON object")
+                self.trace.append({"step": step, "text": r.text[:2000], "usage": r.usage, "tool_calls": [], "thinking": True})
+                return r
+            except (LLMError, ValueError) as exc:
+                self.trace.append({"step": step, "thinking_failed": str(exc)[:200], "tool_calls": []})
         r = self.p.structured(system, messages, schema)
         self._add_usage(r)
         self.trace.append({"step": step, "text": r.text[:2000], "usage": r.usage, "tool_calls": []})
