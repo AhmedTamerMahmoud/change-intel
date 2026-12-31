@@ -1,0 +1,447 @@
+From 7b57409533bd4a28fd342cfed5881435ab81e7d6
+Subject: Support delete conditional format rule or data validation by specific cell from a cells range
+
+diff --git a/datavalidation.go b/datavalidation.go
+index 486deb8..300d3a1 100644
+--- a/datavalidation.go
++++ b/datavalidation.go
+@@ -407,7 +407,7 @@ func (f *File) DeleteDataValidation(sheet string, sqref ...string) error {
+ 		}
+ 	}
+ 	if ws.ExtLst != nil {
+-		return f.deleteX14DataValidation(ws, sqref)
++		return f.deleteX14DataValidation(ws, delCells)
+ 	}
+ 	return nil
+ }
+@@ -416,25 +416,12 @@ func (f *File) DeleteDataValidation(sheet string, sqref ...string) error {
+ // reference list.
+ func (f *File) deleteDataValidation(ws *xlsxWorksheet, delCells map[int][][]int) error {
+ 	dv := ws.DataValidations
++	var err error
+ 	for i := 0; i < len(dv.DataValidation); i++ {
+-		var applySqref []string
+-		colCells, err := flatSqref(dv.DataValidation[i].Sqref)
+-		if err != nil {
++		if dv.DataValidation[i].Sqref, err = deleteCellsFromSqref(dv.DataValidation[i].Sqref, delCells); err != nil {
+ 			return err
+ 		}
+-		for col, cells := range delCells {
+-			for _, cell := range cells {
+-				idx := inCoordinates(colCells[col], cell)
+-				if idx != -1 {
+-					colCells[col] = append(colCells[col][:idx], colCells[col][idx+1:]...)
+-				}
+-			}
+-		}
+-		for _, col := range colCells {
+-			applySqref = append(applySqref, squashSqref(col)...)
+-		}
+-		dv.DataValidation[i].Sqref = strings.Join(applySqref, " ")
+-		if len(applySqref) == 0 {
++		if len(dv.DataValidation[i].Sqref) == 0 {
+ 			dv.DataValidation = append(dv.DataValidation[:i], dv.DataValidation[i+1:]...)
+ 			i--
+ 		}
+@@ -448,8 +435,9 @@ func (f *File) deleteDataValidation(ws *xlsxWorksheet, delCells map[int][][]int)
+ 
+ // deleteX14DataValidation deletes data validation in the extLst element by
+ // given worksheet and cell reference list.
+-func (f *File) deleteX14DataValidation(ws *xlsxWorksheet, sqref []string) error {
++func (f *File) deleteX14DataValidation(ws *xlsxWorksheet, delCells map[int][][]int) error {
+ 	var (
++		err                   error
+ 		decodeExtLst          = new(decodeExtLst)
+ 		decodeDataValidations *xlsxDataValidations
+ 		x14DataValidations    *xlsxX14DataValidations
+@@ -468,25 +456,29 @@ func (f *File) deleteX14DataValidation(ws *xlsxWorksheet, sqref []string) error
+ 			x14DataValidations.XWindow = decodeDataValidations.XWindow
+ 			x14DataValidations.YWindow = decodeDataValidations.YWindow
+ 			for _, dv := range decodeDataValidations.DataValidation {
+-				if inStrSlice(sqref, dv.XMSqref, false) == -1 {
+-					x14DataValidations.DataValidation = append(x14DataValidations.DataValidation, &xlsxX14DataValidation{
+-						AllowBlank:       dv.AllowBlank,
+-						Error:            dv.Error,
+-						ErrorStyle:       dv.ErrorStyle,
+-						ErrorTitle:       dv.ErrorTitle,
+-						Operator:         dv.Operator,
+-						Prompt:           dv.Prompt,
+-						PromptTitle:      dv.PromptTitle,
+-						ShowDropDown:     dv.ShowDropDown,
+-						ShowErrorMessage: dv.ShowErrorMessage,
+-						ShowInputMessage: dv.ShowInputMessage,
+-						Sqref:            dv.Sqref,
+-						XMSqref:          dv.XMSqref,
+-						Type:             dv.Type,
+-						Formula1:         dv.Formula1,
+-						Formula2:         dv.Formula2,
+-					})
++				if dv.XMSqref, err = deleteCellsFromSqref(dv.XMSqref, delCells); err != nil {
++					return err
+ 				}
++				if len(dv.XMSqref) == 0 {
++					continue
++				}
++				x14DataValidations.DataValidation = append(x14DataValidations.DataValidation, &xlsxX14DataValidation{
++					AllowBlank:       dv.AllowBlank,
++					Error:            dv.Error,
++					ErrorStyle:       dv.ErrorStyle,
++					ErrorTitle:       dv.ErrorTitle,
++					Operator:         dv.Operator,
++					Prompt:           dv.Prompt,
++					PromptTitle:      dv.PromptTitle,
++					ShowDropDown:     dv.ShowDropDown,
++					ShowErrorMessage: dv.ShowErrorMessage,
++					ShowInputMessage: dv.ShowInputMessage,
++					Sqref:            dv.Sqref,
++					XMSqref:          dv.XMSqref,
++					Type:             dv.Type,
++					Formula1:         dv.Formula1,
++					Formula2:         dv.Formula2,
++				})
+ 			}
+ 			x14DataValidations.Count = len(x14DataValidations.DataValidation)
+ 			x14DataValidationsBytes, _ := xml.Marshal(x14DataValidations)
+@@ -533,6 +525,31 @@ func squashSqref(cells [][]int) []string {
+ 	return append(refs, ref)
+ }
+ 
++// deleteCellsFromSqref deletes cells from given sqref by delCells map and
++// returns the updated sqref.
++func deleteCellsFromSqref(sqref string, delCells map[int][][]int) (string, error) {
++	var (
++		ref        string
++		applySqref []string
++	)
++	colCells, err := flatSqref(sqref)
++	if err != nil {
++		return ref, err
++	}
++	for col, cells := range delCells {
++		for _, cell := range cells {
++			idx := inCoordinates(colCells[col], cell)
++			if idx != -1 {
++				colCells[col] = append(colCells[col][:idx], colCells[col][idx+1:]...)
++			}
++		}
++	}
++	for _, col := range colCells {
++		applySqref = append(applySqref, squashSqref(col)...)
++	}
++	return strings.Join(applySqref, " "), err
++}
++
+ // isFormulaDataValidation returns whether the data validation rule is a formula.
+ func (dv *xlsxInnerXML) isFormula() bool {
+ 	return dv != nil && !(strings.HasPrefix(dv.Content, "&quot;") && strings.HasSuffix(dv.Content, "&quot;"))
+diff --git a/datavalidation_test.go b/datavalidation_test.go
+index 9401b8a..2fea65a 100644
+--- a/datavalidation_test.go
++++ b/datavalidation_test.go
+@@ -244,7 +244,7 @@ func TestDeleteDataValidation(t *testing.T) {
+ 	assert.NoError(t, f.DeleteDataValidation("Sheet1"))
+ 	assert.Nil(t, ws.(*xlsxWorksheet).DataValidations)
+ 
+-	t.Run("delete_data_validation_from_extLst", func(t *testing.T) {
++	t.Run("with_data_validation_in_extLst", func(t *testing.T) {
+ 		f := NewFile()
+ 		f.Sheet.Delete("xl/worksheets/sheet1.xml")
+ 		f.Pkg.Store("xl/worksheets/sheet1.xml", fmt.Appendf(nil,
+@@ -264,14 +264,14 @@ func TestDeleteDataValidation(t *testing.T) {
+ 		assert.Empty(t, dvs)
+ 	})
+ 
+-	t.Run("delete_data_validation_failed_from_extLst", func(t *testing.T) {
++	t.Run("with_invalid_data_validation_in_extLst", func(t *testing.T) {
+ 		f := NewFile()
+ 		assert.EqualError(t, f.deleteX14DataValidation(&xlsxWorksheet{
+ 			ExtLst: &xlsxExtLst{Ext: "<extLst><x14:dataValidations></x14:dataValidation></x14:dataValidations></ext></extLst>"},
+ 		}, nil), "XML syntax error on line 1: element <dataValidations> closed by </dataValidation>")
+ 	})
+ 
+-	t.Run("delete_data_validation_with_unordered_sqref", func(t *testing.T) {
++	t.Run("with_unordered_sqref", func(t *testing.T) {
+ 		// Test deleting data validation when sqref has unordered ranges
+ 		f := NewFile()
+ 		ws, ok := f.Sheet.Load("xl/worksheets/sheet1.xml")
+@@ -298,4 +298,28 @@ func TestDeleteDataValidation(t *testing.T) {
+ 		assert.Len(t, dvs, 1)
+ 		assert.Equal(t, "A3:A6 A8:A10 A15:A20", dvs[0].Sqref)
+ 	})
++
++	t.Run("with_unordered_sqref_in_extLst", func(t *testing.T) {
++		f := NewFile()
++		f.Sheet.Delete("xl/worksheets/sheet1.xml")
++		f.Pkg.Store("xl/worksheets/sheet1.xml", fmt.Appendf(nil,
++			`<worksheet xmlns="%s"><sheetData/><extLst><ext xmlns:x14="%s" uri="%s"><x14:dataValidations xmlns:xm="%s" count="1"><x14:dataValidation><xm:sqref>A5:A10 A15:A20 A3:A4</xm:sqref><x14:formula1></x14:formula1></x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>`,
++			NameSpaceSpreadSheet.Value, NameSpaceSpreadSheetExcel2006Main.Value,
++			ExtURIDataValidations, NameSpaceSpreadSheetExcel2006Main.Value))
++		f.checked = sync.Map{}
++		assert.NoError(t, f.DeleteDataValidation("Sheet1", "A7"))
++		dvs, err := f.GetDataValidations("Sheet1")
++		assert.NoError(t, err)
++		assert.Len(t, dvs, 1)
++		assert.Equal(t, "A3:A6 A8:A10 A15:A20", dvs[0].Sqref)
++		// Test deleting data validation with invalid sqref
++		f = NewFile()
++		f.Sheet.Delete("xl/worksheets/sheet1.xml")
++		f.Pkg.Store("xl/worksheets/sheet1.xml", fmt.Appendf(nil,
++			`<worksheet xmlns="%s"><sheetData/><extLst><ext xmlns:x14="%s" uri="%s"><x14:dataValidations xmlns:xm="%s" count="1"><x14:dataValidation><xm:sqref>A</xm:sqref><x14:formula1></x14:formula1></x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>`,
++			NameSpaceSpreadSheet.Value, NameSpaceSpreadSheetExcel2006Main.Value,
++			ExtURIDataValidations, NameSpaceSpreadSheetExcel2006Main.Value))
++		f.checked = sync.Map{}
++		assert.Equal(t, f.DeleteDataValidation("Sheet1", "A7"), newCellNameToCoordinatesError("A", newInvalidCellNameError("A")))
++	})
+ }
+diff --git a/styles.go b/styles.go
+index c0fbaad..6fd426b 100644
+--- a/styles.go
++++ b/styles.go
+@@ -1193,59 +1193,59 @@ var (
+ 	}
+ 
+ 	// extractContFmtFunc defines functions to get conditional formats.
+-	extractContFmtFunc = map[string]func(*File, *xlsxCfRule, *xlsxExtLst) ConditionalFormatOptions{
+-		"cellIs": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++	extractContFmtFunc = map[string]func(*File, string, *xlsxCfRule, *xlsxExtLst) ConditionalFormatOptions{
++		"cellIs": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtCellIs(c, extLst)
+ 		},
+-		"timePeriod": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+-			return f.extractCondFmtTimePeriod(c, extLst)
++		"timePeriod": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++			return f.extractCondFmtTimePeriod(c, ref, extLst)
+ 		},
+-		"containsText": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"containsText": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtText(c, extLst)
+ 		},
+-		"notContainsText": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"notContainsText": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtText(c, extLst)
+ 		},
+-		"beginsWith": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"beginsWith": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtText(c, extLst)
+ 		},
+-		"endsWith": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"endsWith": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtText(c, extLst)
+ 		},
+-		"top10": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"top10": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtTop10(c, extLst)
+ 		},
+-		"aboveAverage": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"aboveAverage": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtAboveAverage(c, extLst)
+ 		},
+-		"duplicateValues": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"duplicateValues": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtDuplicateUniqueValues(c, extLst)
+ 		},
+-		"uniqueValues": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"uniqueValues": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtDuplicateUniqueValues(c, extLst)
+ 		},
+-		"containsBlanks": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"containsBlanks": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtBlanks(c, extLst)
+ 		},
+-		"notContainsBlanks": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"notContainsBlanks": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtNoBlanks(c, extLst)
+ 		},
+-		"containsErrors": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"containsErrors": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtErrors(c, extLst)
+ 		},
+-		"notContainsErrors": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"notContainsErrors": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtNoErrors(c, extLst)
+ 		},
+-		"colorScale": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"colorScale": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtColorScale(c, extLst)
+ 		},
+-		"dataBar": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"dataBar": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtDataBar(c, extLst)
+ 		},
+-		"expression": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"expression": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtExp(c, extLst)
+ 		},
+-		"iconSet": func(f *File, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
++		"iconSet": func(f *File, ref string, c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+ 			return f.extractCondFmtIconSet(c, extLst)
+ 		},
+ 	}
+@@ -2969,8 +2969,26 @@ func (f *File) extractCondFmtCellIs(c *xlsxCfRule, extLst *xlsxExtLst) Condition
+ 
+ // extractCondFmtTimePeriod provides a function to extract conditional format
+ // settings for time period by given conditional formatting rule.
+-func (f *File) extractCondFmtTimePeriod(c *xlsxCfRule, extLst *xlsxExtLst) ConditionalFormatOptions {
+-	return ConditionalFormatOptions{Format: c.DxfID, StopIfTrue: c.StopIfTrue, Type: "time_period", Criteria: operatorType[c.Operator]}
++func (f *File) extractCondFmtTimePeriod(c *xlsxCfRule, ref string, extLst *xlsxExtLst) ConditionalFormatOptions {
++	var critera string
++	for _, formula := range c.Formula {
++		if c, ok := map[string]string{
++			fmt.Sprintf("FLOOR(%s,1)=TODAY()-1", ref):                                  "yesterday",
++			fmt.Sprintf("FLOOR(%s,1)=TODAY()", ref):                                    "today",
++			fmt.Sprintf("FLOOR(%s,1)=TODAY()+1", ref):                                  "tomorrow",
++			fmt.Sprintf("AND(TODAY()-FLOOR(%[1]s,1)<=6,FLOOR(%[1]s,1)<=TODAY())", ref): "last 7 days",
++			fmt.Sprintf("AND(TODAY()-ROUNDDOWN(%[1]s,0)>=(WEEKDAY(TODAY())),TODAY()-ROUNDDOWN(%[1]s,0)<(WEEKDAY(TODAY())+7))", ref):               "last week",
++			fmt.Sprintf("AND(TODAY()-ROUNDDOWN(%[1]s,0)<=WEEKDAY(TODAY())-1,ROUNDDOWN(%[1]s,0)-TODAY()>=7-WEEKDAY(TODAY()))", ref):                "this week",
++			fmt.Sprintf("AND(ROUNDDOWN(%[1]s,0)-TODAY()>(7-WEEKDAY(TODAY())),ROUNDDOWN(%[1]s,0)-TODAY()<(15-WEEKDAY(TODAY())))", ref):             "continue week",
++			fmt.Sprintf("AND(MONTH(%[1]s)=MONTH(TODAY())-1,OR(YEAR(%[1]s)=YEAR(TODAY()),AND(MONTH(%[1]s)=1,YEAR(%[1]s)=YEAR(TODAY())-1)))", ref):  "last month",
++			fmt.Sprintf("AND(MONTH(%[1]s)=MONTH(TODAY()),YEAR(%[1]s)=YEAR(TODAY()))", ref):                                                        "this month",
++			fmt.Sprintf("AND(MONTH(%[1]s)=MONTH(TODAY())+1,OR(YEAR(%[1]s)=YEAR(TODAY()),AND(MONTH(%[1]s)=12,YEAR(%[1]s)=YEAR(TODAY())+1)))", ref): "continue month",
++		}[formula]; ok {
++			critera = c
++			break
++		}
++	}
++	return ConditionalFormatOptions{Format: c.DxfID, StopIfTrue: c.StopIfTrue, Type: "time_period", Criteria: critera}
+ }
+ 
+ // extractCondFmtText provides a function to extract conditional format
+@@ -3207,9 +3225,13 @@ func (f *File) GetConditionalFormats(sheet string) (map[string][]ConditionalForm
+ 	}
+ 	for _, cf := range ws.ConditionalFormatting {
+ 		var opts []ConditionalFormatOptions
++		_, mastCell, err := prepareConditionalFormatRange(cf.SQRef)
++		if err != nil {
++			return conditionalFormats, err
++		}
+ 		for _, cr := range cf.CfRule {
+ 			if extractFunc, ok := extractContFmtFunc[cr.Type]; ok {
+-				opts = append(opts, extractFunc(f, cr, ws.ExtLst))
++				opts = append(opts, extractFunc(f, mastCell, cr, ws.ExtLst))
+ 			}
+ 		}
+ 		conditionalFormats[cf.SQRef] = opts
+@@ -3246,9 +3268,17 @@ func (f *File) UnsetConditionalFormat(sheet, rangeRef string) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	for i, cf := range ws.ConditionalFormatting {
+-		if cf.SQRef == rangeRef {
++	delCells, err := flatSqref(rangeRef)
++	if err != nil {
++		return err
++	}
++	for i := 0; i < len(ws.ConditionalFormatting); i++ {
++		if ws.ConditionalFormatting[i].SQRef, err = deleteCellsFromSqref(ws.ConditionalFormatting[i].SQRef, delCells); err != nil {
++			return err
++		}
++		if len(ws.ConditionalFormatting[i].SQRef) == 0 {
+ 			ws.ConditionalFormatting = append(ws.ConditionalFormatting[:i], ws.ConditionalFormatting[i+1:]...)
++			i--
+ 		}
+ 	}
+ 	if ws.ExtLst != nil {
+@@ -3263,7 +3293,9 @@ func (f *File) UnsetConditionalFormat(sheet, rangeRef string) error {
+ 			if ext.URI == ExtURIConditionalFormattings {
+ 				decodeCondFmts := new(decodeX14ConditionalFormattingRules)
+ 				_ = f.xmlNewDecoder(strings.NewReader(ext.Content)).Decode(decodeCondFmts)
+-				condFmtsBytes, _ = decodeCondFmts.deleteCfRule(rangeRef)
++				if condFmtsBytes, err = decodeCondFmts.deleteCfRule(delCells); err != nil {
++					return err
++				}
+ 				decodeExtLst.Ext[idx].Content = string(condFmtsBytes)
+ 				if len(decodeExtLst.Ext[idx].Content) == 57 { // empty x14:conditionalFormattings element
+ 					decodeExtLst.Ext = append(decodeExtLst.Ext[:idx], decodeExtLst.Ext[idx+1:]...)
+@@ -3287,10 +3319,16 @@ func (f *File) UnsetConditionalFormat(sheet, rangeRef string) error {
+ // deleteCfRule provides a function to delete conditional formatting rule by
+ // given range reference and return the updated x14:conditionalFormattings
+ // element content.
+-func (r *decodeX14ConditionalFormattingRules) deleteCfRule(rangeRef string) ([]byte, error) {
+-	condFmts := &xlsxX14ConditionalFormattings{}
++func (r *decodeX14ConditionalFormattingRules) deleteCfRule(delCells map[int][][]int) ([]byte, error) {
++	var (
++		err      error
++		condFmts = &xlsxX14ConditionalFormattings{}
++	)
+ 	for _, condFmt := range r.CondFmt {
+-		if condFmt.Sqref == rangeRef {
++		if condFmt.Sqref, err = deleteCellsFromSqref(condFmt.Sqref, delCells); err != nil {
++			return nil, err
++		}
++		if len(condFmt.Sqref) == 0 {
+ 			continue
+ 		}
+ 		x14ConditionalFormatting := xlsxX14ConditionalFormatting{
+@@ -3403,7 +3441,6 @@ func drawCondFmtTimePeriod(p int, ct, ref, GUID string, format *ConditionalForma
+ 		Priority:   p + 1,
+ 		StopIfTrue: format.StopIfTrue,
+ 		Type:       "timePeriod",
+-		Operator:   ct,
+ 		Formula: []string{
+ 			map[string]string{
+ 				"yesterday": fmt.Sprintf("FLOOR(%s,1)=TODAY()-1", ref),
+diff --git a/styles_test.go b/styles_test.go
+index 059a0c6..4d8b6e3 100644
+--- a/styles_test.go
++++ b/styles_test.go
+@@ -321,8 +321,8 @@ func TestGetConditionalFormats(t *testing.T) {
+ 	assert.NoError(t, err)
+ 	assert.Equal(t, expected, opts["A2:A1 B1:B1048576 A2:XFD2"])
+ 
+-	// Test get conditional formats on no exists worksheet
+ 	f = NewFile()
++	// Test get conditional formats on no exists worksheet
+ 	_, err = f.GetConditionalFormats("SheetN")
+ 	assert.EqualError(t, err, "sheet SheetN does not exist")
+ 	// Test get conditional formats with invalid sheet name
+@@ -344,6 +344,8 @@ func TestUnsetConditionalFormat(t *testing.T) {
+ 	assert.NoError(t, err)
+ 	assert.NoError(t, f.SetConditionalFormat("Sheet1", "A1:A10", []ConditionalFormatOptions{{Type: "cell", Criteria: ">", Format: &format, Value: "6"}}))
+ 	assert.NoError(t, f.UnsetConditionalFormat("Sheet1", "A1:A10"))
++	// Test unset conditional format with invalid range
++	assert.Equal(t, f.UnsetConditionalFormat("Sheet1", "A"), newCellNameToCoordinatesError("A", newInvalidCellNameError("A")))
+ 	// Test unset conditional format on not exists worksheet
+ 	assert.EqualError(t, f.UnsetConditionalFormat("SheetN", "A1:A10"), "sheet SheetN does not exist")
+ 	// Test unset conditional format with invalid sheet name
+@@ -367,6 +369,41 @@ func TestUnsetConditionalFormat(t *testing.T) {
+ 	assert.Len(t, condFmts, 0)
+ 	// Save spreadsheet by the given path
+ 	assert.NoError(t, f.SaveAs(filepath.Join("test", "TestUnsetConditionalFormat.xlsx")))
++	// Test get and unset conditional format with invalid sqref value
++	f = NewFile()
++	ws, err := f.workSheetReader("Sheet1")
++	assert.NoError(t, err)
++	ws.ConditionalFormatting = []*xlsxConditionalFormatting{{SQRef: ""}}
++	_, err = f.GetConditionalFormats("Sheet1")
++	assert.Equal(t, ErrParameterRequired, err)
++	ws.ConditionalFormatting = []*xlsxConditionalFormatting{{SQRef: "A"}}
++	assert.Equal(t, newCellNameToCoordinatesError("A", newInvalidCellNameError("A")), f.UnsetConditionalFormat("Sheet1", "A1"))
++	// Test unset conditional formats with invalid extension list characters
++	ws.ExtLst = &xlsxExtLst{Ext: fmt.Sprintf(`<ext uri="%s"><x14:conditionalFormattings>
++	<x14:conditionalFormatting><xm:sqref>A</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext>`, ExtURIConditionalFormattings)}
++	assert.Equal(t, f.UnsetConditionalFormat("Sheet1", "A1"), newCellNameToCoordinatesError("A", newInvalidCellNameError("A")))
++
++	t.Run("with_unordered_sqref", func(t *testing.T) {
++		f := NewFile()
++		condFmt := []ConditionalFormatOptions{{Type: "cell", Criteria: "greater than", Value: "6"}}
++		f.SetConditionalFormat("Sheet1", "A5:A10 A15:A20 A3:A4", condFmt)
++		assert.NoError(t, f.UnsetConditionalFormat("Sheet1", "A7"))
++		condFmts, err := f.GetConditionalFormats("Sheet1")
++		assert.NoError(t, err)
++		assert.Len(t, condFmts, 1)
++		assert.Equal(t, condFmt, condFmts["A3:A6 A8:A10 A15:A20"])
++	})
++
++	t.Run("with_unordered_sqref_in_extLst", func(t *testing.T) {
++		f := NewFile()
++		condFmt := []ConditionalFormatOptions{{Type: "icon_set", IconStyle: "3Stars"}}
++		f.SetConditionalFormat("Sheet1", "A5:A10 A15:A20 A3:A4", condFmt)
++		assert.NoError(t, f.UnsetConditionalFormat("Sheet1", "A7"))
++		condFmts, err := f.GetConditionalFormats("Sheet1")
++		assert.NoError(t, err)
++		assert.Len(t, condFmts, 1)
++		assert.Equal(t, condFmt, condFmts["A3:A6 A8:A10 A15:A20"])
++	})
+ }
+ 
+ func TestNewStyle(t *testing.T) {

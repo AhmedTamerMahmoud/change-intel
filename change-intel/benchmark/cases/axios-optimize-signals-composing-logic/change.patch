@@ -1,0 +1,234 @@
+From df9889b83c2cc37e9e6189675a73ab70c60f031f
+Subject: fix(fetch): optimize signals composing logic; (#6582)
+
+diff --git a/lib/adapters/fetch.js b/lib/adapters/fetch.js
+index 0bd5bfc..b7d3771 100644
+--- a/lib/adapters/fetch.js
++++ b/lib/adapters/fetch.js
+@@ -113,18 +113,13 @@ export default isFetchSupported && (async (config) => {
+ 
+   responseType = responseType ? (responseType + '').toLowerCase() : 'text';
+ 
+-  let [composedSignal, stopTimeout] = (signal || cancelToken || timeout) ?
+-    composeSignals([signal, cancelToken], timeout) : [];
++  let composedSignal = composeSignals([signal, cancelToken && cancelToken.toAbortSignal()], timeout);
+ 
+-  let finished, request;
++  let request;
+ 
+-  const onFinish = () => {
+-    !finished && setTimeout(() => {
+-      composedSignal && composedSignal.unsubscribe();
+-    });
+-
+-    finished = true;
+-  }
++  const unsubscribe = composedSignal && composedSignal.unsubscribe && (() => {
++      composedSignal.unsubscribe();
++  });
+ 
+   let requestContentLength;
+ 
+@@ -161,7 +156,7 @@ export default isFetchSupported && (async (config) => {
+ 
+     // Cloudflare Workers throws when credentials are defined
+     // see https://github.com/cloudflare/workerd/issues/902
+-    const isCredentialsSupported = "credentials" in Request.prototype; 
++    const isCredentialsSupported = "credentials" in Request.prototype;
+     request = new Request(url, {
+       ...fetchOptions,
+       signal: composedSignal,
+@@ -176,7 +171,7 @@ export default isFetchSupported && (async (config) => {
+ 
+     const isStreamResponse = supportsResponseStream && (responseType === 'stream' || responseType === 'response');
+ 
+-    if (supportsResponseStream && (onDownloadProgress || isStreamResponse)) {
++    if (supportsResponseStream && (onDownloadProgress || (isStreamResponse && unsubscribe))) {
+       const options = {};
+ 
+       ['status', 'statusText', 'headers'].forEach(prop => {
+@@ -193,7 +188,7 @@ export default isFetchSupported && (async (config) => {
+       response = new Response(
+         trackStream(response.body, DEFAULT_CHUNK_SIZE, onProgress, () => {
+           flush && flush();
+-          isStreamResponse && onFinish();
++          unsubscribe && unsubscribe();
+         }, encodeText),
+         options
+       );
+@@ -203,9 +198,7 @@ export default isFetchSupported && (async (config) => {
+ 
+     let responseData = await resolvers[utils.findKey(resolvers, responseType) || 'text'](response, config);
+ 
+-    !isStreamResponse && onFinish();
+-
+-    stopTimeout && stopTimeout();
++    !isStreamResponse && unsubscribe && unsubscribe();
+ 
+     return await new Promise((resolve, reject) => {
+       settle(resolve, reject, {
+@@ -218,7 +211,7 @@ export default isFetchSupported && (async (config) => {
+       })
+     })
+   } catch (err) {
+-    onFinish();
++    unsubscribe && unsubscribe();
+ 
+     if (err && err.name === 'TypeError' && /fetch/i.test(err.message)) {
+       throw Object.assign(
+diff --git a/lib/cancel/CancelToken.js b/lib/cancel/CancelToken.js
+index 20d8f68..0fc2025 100644
+--- a/lib/cancel/CancelToken.js
++++ b/lib/cancel/CancelToken.js
+@@ -102,6 +102,20 @@ class CancelToken {
+     }
+   }
+ 
++  toAbortSignal() {
++    const controller = new AbortController();
++
++    const abort = (err) => {
++      controller.abort(err);
++    };
++
++    this.subscribe(abort);
++
++    controller.signal.unsubscribe = () => this.unsubscribe(abort);
++
++    return controller.signal;
++  }
++
+   /**
+    * Returns an object that contains a new `CancelToken` and a function that, when called,
+    * cancels the `CancelToken`.
+diff --git a/lib/helpers/composeSignals.js b/lib/helpers/composeSignals.js
+index 3f6f203..84087c8 100644
+--- a/lib/helpers/composeSignals.js
++++ b/lib/helpers/composeSignals.js
+@@ -1,46 +1,48 @@
+ import CanceledError from "../cancel/CanceledError.js";
+ import AxiosError from "../core/AxiosError.js";
++import utils from '../utils.js';
+ 
+ const composeSignals = (signals, timeout) => {
+-  let controller = new AbortController();
++  const {length} = (signals = signals ? signals.filter(Boolean) : []);
+ 
+-  let aborted;
++  if (timeout || length) {
++    let controller = new AbortController();
+ 
+-  const onabort = function (cancel) {
+-    if (!aborted) {
+-      aborted = true;
+-      unsubscribe();
+-      const err = cancel instanceof Error ? cancel : this.reason;
+-      controller.abort(err instanceof AxiosError ? err : new CanceledError(err instanceof Error ? err.message : err));
+-    }
+-  }
++    let aborted;
+ 
+-  let timer = timeout && setTimeout(() => {
+-    onabort(new AxiosError(`timeout ${timeout} of ms exceeded`, AxiosError.ETIMEDOUT))
+-  }, timeout)
++    const onabort = function (reason) {
++      if (!aborted) {
++        aborted = true;
++        unsubscribe();
++        const err = reason instanceof Error ? reason : this.reason;
++        controller.abort(err instanceof AxiosError ? err : new CanceledError(err instanceof Error ? err.message : err));
++      }
++    }
+ 
+-  const unsubscribe = () => {
+-    if (signals) {
+-      timer && clearTimeout(timer);
++    let timer = timeout && setTimeout(() => {
+       timer = null;
+-      signals.forEach(signal => {
+-        signal &&
+-        (signal.removeEventListener ? signal.removeEventListener('abort', onabort) : signal.unsubscribe(onabort));
+-      });
+-      signals = null;
++      onabort(new AxiosError(`timeout ${timeout} of ms exceeded`, AxiosError.ETIMEDOUT))
++    }, timeout)
++
++    const unsubscribe = () => {
++      if (signals) {
++        timer && clearTimeout(timer);
++        timer = null;
++        signals.forEach(signal => {
++          signal.unsubscribe ? signal.unsubscribe(onabort) : signal.removeEventListener('abort', onabort);
++        });
++        signals = null;
++      }
+     }
+-  }
+ 
+-  signals.forEach((signal) => signal && signal.addEventListener && signal.addEventListener('abort', onabort));
++    signals.forEach((signal) => signal.addEventListener('abort', onabort));
+ 
+-  const {signal} = controller;
++    const {signal} = controller;
+ 
+-  signal.unsubscribe = unsubscribe;
++    signal.unsubscribe = () => utils.asap(unsubscribe);
+ 
+-  return [signal, () => {
+-    timer && clearTimeout(timer);
+-    timer = null;
+-  }];
++    return signal;
++  }
+ }
+ 
+ export default composeSignals;
+diff --git a/test/unit/helpers/composeSignals.js b/test/unit/helpers/composeSignals.js
+new file mode 100644
+index 0000000..961921e
+--- /dev/null
++++ b/test/unit/helpers/composeSignals.js
+@@ -0,0 +1,43 @@
++import assert from 'assert';
++import composeSignals from '../../../lib/helpers/composeSignals.js';
++
++describe('helpers::composeSignals', () => {
++  before(function () {
++    if (typeof AbortController !== 'function') {
++      this.skip();
++    }
++  });
++
++  it('should abort when any of the signals abort', () => {
++    let called;
++
++    const controllerA = new AbortController();
++    const controllerB = new AbortController();
++
++    const signal = composeSignals([controllerA.signal, controllerB.signal]);
++
++    signal.addEventListener('abort', () => {
++      called = true;
++    });
++
++    controllerA.abort(new Error('test'));
++
++    assert.ok(called);
++  });
++
++  it('should abort on timeout', async () => {
++    const signal = composeSignals([], 100);
++
++    await new Promise(resolve => {
++      signal.addEventListener('abort', resolve);
++    });
++
++    assert.match(String(signal.reason), /timeout 100 of ms exceeded/);
++  });
++
++  it('should return undefined if signals and timeout are not provided', async () => {
++    const signal = composeSignals([]);
++
++    assert.strictEqual(signal, undefined);
++  });
++});

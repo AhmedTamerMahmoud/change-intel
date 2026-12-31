@@ -1,0 +1,292 @@
+From 2618fe08f9801353012561ae1f1382fa2d37bac9
+Subject: basic Zipping support. no accept headers set or checked yet.
+
+diff --git a/http4k-core/build.gradle b/http4k-core/build.gradle
+index 95e8ffc73..b0800e219 100644
+--- a/http4k-core/build.gradle
++++ b/http4k-core/build.gradle
+@@ -5,5 +5,6 @@ dependencies {
+     provided "javax.servlet:javax.servlet-api:3.1.0"
+     testCompile testing
+     testCompile project(":http4k-client-apache")
++    testCompile project(":http4k-testing-hamkrest")
+ }
+ 
+diff --git a/http4k-core/src/main/kotlin/org/http4k/filter/RequestFilters.kt b/http4k-core/src/main/kotlin/org/http4k/filter/RequestFilters.kt
+index b18f1fefb..5807f45b1 100644
+--- a/http4k-core/src/main/kotlin/org/http4k/filter/RequestFilters.kt
++++ b/http4k-core/src/main/kotlin/org/http4k/filter/RequestFilters.kt
+@@ -8,12 +8,25 @@ object RequestFilters {
+     /**
+      * Intercept the request before it is sent to the next service.
+      */
+-    fun Tap(fn: (Request) -> Unit) = Filter {
+-        next ->
++    fun Tap(fn: (Request) -> Unit) = Filter { next ->
+         {
+             fn(it)
+             next(it)
+         }
+     }
++
++    /**
++     * Basic GZipping of Request. Does not currently support GZipping streams
++     */
++    fun GZip(): Filter = Filter { next ->
++        { next(it.body(it.body.gzipped())) }
++    }
++
++    /**
++     * Basic UnGZipping of Request. Does not currently support GZipping streams
++     */
++    fun GunZip(): Filter = Filter { next ->
++        { next(it.body(it.body.gunzipped())) }
++    }
+ }
+ 
+diff --git a/http4k-core/src/main/kotlin/org/http4k/filter/ResponseFilters.kt b/http4k-core/src/main/kotlin/org/http4k/filter/ResponseFilters.kt
+index ff3c1c70a..44d6af0cb 100644
+--- a/http4k-core/src/main/kotlin/org/http4k/filter/ResponseFilters.kt
++++ b/http4k-core/src/main/kotlin/org/http4k/filter/ResponseFilters.kt
+@@ -12,8 +12,7 @@ object ResponseFilters {
+     /**
+      * Intercept the response after it is sent to the next service.
+      */
+-    fun Tap(fn: (Response) -> Unit) = Filter {
+-        next ->
++    fun Tap(fn: (Response) -> Unit) = Filter { next ->
+         {
+             next(it).let {
+                 fn(it)
+@@ -22,8 +21,7 @@ object ResponseFilters {
+         }
+     }
+ 
+-    fun ReportLatency(clock: Clock = Clock.systemUTC(), recordFn: (Request, Response, Duration) -> Unit): Filter = Filter {
+-        next ->
++    fun ReportLatency(clock: Clock = Clock.systemUTC(), recordFn: (Request, Response, Duration) -> Unit): Filter = Filter { next ->
+         {
+             val start = clock.instant()
+             val response = next(it)
+@@ -32,5 +30,18 @@ object ResponseFilters {
+             response
+         }
+     }
+-}
+ 
++    /**
++     * Basic UnGZipping of Response. Does not currently support GZipping streams
++     */
++    fun GZip(): Filter = Filter { next ->
++        { next(it).let { it.body(it.body.gzipped()) } }
++    }
++
++    /**
++     * Basic UnGZipping of Response. Does not currently support GZipping streams
++     */
++    fun GunZip(): Filter = Filter { next ->
++        { next(it).let { it.body(it.body.gunzipped()) } }
++    }
++}
+diff --git a/http4k-core/src/main/kotlin/org/http4k/filter/ext.kt b/http4k-core/src/main/kotlin/org/http4k/filter/ext.kt
+new file mode 100644
+index 000000000..43bf5f659
+--- /dev/null
++++ b/http4k-core/src/main/kotlin/org/http4k/filter/ext.kt
+@@ -0,0 +1,24 @@
++package org.http4k.filter
++
++import org.http4k.core.Body
++import java.io.ByteArrayInputStream
++import java.io.ByteArrayOutputStream
++import java.nio.ByteBuffer
++import java.util.zip.GZIPInputStream
++import java.util.zip.GZIPOutputStream
++
++fun Body.gzipped(): Body = if (payload.array().isEmpty()) Body.EMPTY
++else ByteArrayOutputStream().let {
++    GZIPOutputStream(it).let {
++        it.write(payload.array())
++        it.close()
++    }
++    Body(ByteBuffer.wrap(it.toByteArray()))
++}
++
++fun Body.gunzipped(): Body = if (payload.array().isEmpty()) Body.EMPTY
++else ByteArrayOutputStream().let {
++    GZIPInputStream(ByteArrayInputStream(payload.array())).copyTo(it, 4096)
++    it.close()
++    Body(ByteBuffer.wrap(it.toByteArray()))
++}
+\ No newline at end of file
+diff --git a/http4k-core/src/test/kotlin/org/http4k/filter/CachingFiltersTest.kt b/http4k-core/src/test/kotlin/org/http4k/filter/CachingFiltersTest.kt
+index 97fa8b227..2d95ae669 100644
+--- a/http4k-core/src/test/kotlin/org/http4k/filter/CachingFiltersTest.kt
++++ b/http4k-core/src/test/kotlin/org/http4k/filter/CachingFiltersTest.kt
+@@ -2,6 +2,7 @@ package org.http4k.filter
+ 
+ import com.natpryce.hamkrest.assertion.assertThat
+ import com.natpryce.hamkrest.equalTo
++import com.natpryce.hamkrest.should.shouldMatch
+ import org.http4k.core.Filter
+ import org.http4k.core.Method.GET
+ import org.http4k.core.Method.PUT
+@@ -14,6 +15,7 @@ import org.http4k.filter.CachingFilters.Response.AddETag
+ import org.http4k.filter.CachingFilters.Response.FallbackCacheControl
+ import org.http4k.filter.CachingFilters.Response.MaxAge
+ import org.http4k.filter.CachingFilters.Response.NoCache
++import org.http4k.hamkrest.hasHeader
+ import org.http4k.util.FixedClock
+ import org.junit.Test
+ import java.time.Duration
+@@ -35,14 +37,14 @@ class CachingFiltersTest {
+         val maxAge = Duration.ofSeconds(1)
+         val response = AddIfModifiedSince(clock, maxAge).then { Response(OK).header("If-modified-since", it.header("If-modified-since")) }(
+             request)
+-        assertThat(response.header("If-modified-since"), equalTo(RFC_1123_DATE_TIME.format(ZonedDateTime.now(clock).minus(maxAge))))
++        response shouldMatch hasHeader("If-modified-since", RFC_1123_DATE_TIME.format(ZonedDateTime.now(clock).minus(maxAge)))
+     }
+ 
+     @Test
+     fun `Add eTag`() {
+         val response = AddETag({ true }).then { Response(OK).body("bob") }(
+             request)
+-        assertThat(response.header("etag"), equalTo("9f9d51bc70ef21ca5c14f307980a29d8"))
++        response shouldMatch hasHeader("etag", "9f9d51bc70ef21ca5c14f307980a29d8")
+     }
+ 
+     fun getResponseWith(cacheTimings: DefaultCacheTimings, response: Response) = FallbackCacheControl(clock, cacheTimings).then { response }(request)
+@@ -53,9 +55,9 @@ class CachingFiltersTest {
+         val responseWithNoHeaders = Response(OK)
+         val response = getResponseWith(timings, responseWithNoHeaders)
+ 
+-        assertThat(response.header("Cache-Control"), equalTo("public, max-age=10, stale-while-revalidate=3000, stale-if-error=2000"))
+-        assertThat(response.header("Expires"), equalTo(RFC_1123_DATE_TIME.format(ZonedDateTime.now(clock).plus(maxAge))))
+-        assertThat(response.header("Vary"), equalTo("Accept-Encoding"))
++        response shouldMatch hasHeader("Cache-Control", "public, max-age=10, stale-while-revalidate=3000, stale-if-error=2000")
++        response shouldMatch hasHeader("Expires", RFC_1123_DATE_TIME.format(ZonedDateTime.now(clock).plus(maxAge)))
++        response shouldMatch hasHeader("Vary", "Accept-Encoding")
+     }
+ 
+     @Test
+@@ -63,9 +65,9 @@ class CachingFiltersTest {
+         val responseWithHeaders = Response(OK).header("Cache-Control", "rita").header("Expires", "sue").header("Vary", "bob")
+         val response = getResponseWith(timings, responseWithHeaders)
+ 
+-        assertThat(response.header("Cache-Control"), equalTo("rita"))
+-        assertThat(response.header("Expires"), equalTo("sue"))
+-        assertThat(response.header("Vary"), equalTo("bob"))
++        response shouldMatch hasHeader("Cache-Control", "rita")
++        response shouldMatch hasHeader("Expires", "sue")
++        response shouldMatch hasHeader("Vary", "bob")
+     }
+ 
+     @Test
+@@ -77,8 +79,8 @@ class CachingFiltersTest {
+     @Test
+     fun `NoCache - adds correct headers to GET responses`() {
+         val response = responseWith(NoCache(), Request(GET, ""))
+-        assertThat(response.header("Expires"), equalTo("0"))
+-        assertThat(response.header("Cache-Control"), equalTo("private, must-revalidate"))
++        response shouldMatch hasHeader("Cache-Control", "private, must-revalidate")
++        response shouldMatch hasHeader("Expires", "0")
+     }
+ 
+     @Test
+@@ -96,8 +98,8 @@ class CachingFiltersTest {
+     @Test
+     fun `MaxAge - adds correct headers to GET responses`() {
+         val response = responseWith(MaxAge(clock, Duration.ofHours(1)), Request(GET, ""))
+-        assertThat(response.header("Expires"), equalTo(ZonedDateTime.now(clock).plusHours(1).format(RFC_1123_DATE_TIME)))
+-        assertThat(response.header("Cache-Control"), equalTo("public, max-age=3600"))
++        response shouldMatch hasHeader("Cache-Control", "public, max-age=3600")
++        response shouldMatch hasHeader("Expires", ZonedDateTime.now(clock).plusHours(1).format(RFC_1123_DATE_TIME))
+     }
+ 
+     @Test
+@@ -106,5 +108,5 @@ class CachingFiltersTest {
+         assertThat(response.headers, equalTo(emptyList()))
+     }
+ 
+-    fun responseWith(CachingFilters: Filter, request: Request) = CachingFilters.then { response }(request)
++    private fun responseWith(CachingFilters: Filter, request: Request) = CachingFilters.then { response }(request)
+ }
+diff --git a/http4k-core/src/test/kotlin/org/http4k/filter/RequestFiltersTest.kt b/http4k-core/src/test/kotlin/org/http4k/filter/RequestFiltersTest.kt
+index e52b69f46..cb28c5822 100644
+--- a/http4k-core/src/test/kotlin/org/http4k/filter/RequestFiltersTest.kt
++++ b/http4k-core/src/test/kotlin/org/http4k/filter/RequestFiltersTest.kt
+@@ -2,11 +2,13 @@ package org.http4k.filter
+ 
+ import com.natpryce.hamkrest.assertion.assertThat
+ import com.natpryce.hamkrest.equalTo
++import com.natpryce.hamkrest.should.shouldMatch
+ import org.http4k.core.Method
+ import org.http4k.core.Request
+ import org.http4k.core.Response
+ import org.http4k.core.Status.Companion.OK
+ import org.http4k.core.then
++import org.http4k.hamkrest.hasBody
+ import org.http4k.toHttpHandler
+ import org.junit.Assert.assertTrue
+ import org.junit.Test
+@@ -21,4 +23,13 @@ class RequestFiltersTest {
+         assertTrue(called)
+     }
+ 
++    @Test
++    fun `gzip and unzip request`() {
++        fun assertSupportsZipping(body: String) {
++            val roundTrip = RequestFilters.GZip().then(RequestFilters.GunZip()).then { Response(OK).body(body) }
++            roundTrip(Request(Method.GET, "").body(body)) shouldMatch hasBody(body)
++        }
++        assertSupportsZipping("foobar")
++        assertSupportsZipping("")
++    }
+ }
+\ No newline at end of file
+diff --git a/http4k-core/src/test/kotlin/org/http4k/filter/ResponseFiltersTest.kt b/http4k-core/src/test/kotlin/org/http4k/filter/ResponseFiltersTest.kt
+index 6ffe1818f..21f125b57 100644
+--- a/http4k-core/src/test/kotlin/org/http4k/filter/ResponseFiltersTest.kt
++++ b/http4k-core/src/test/kotlin/org/http4k/filter/ResponseFiltersTest.kt
+@@ -2,6 +2,7 @@ package org.http4k.filter
+ 
+ import com.natpryce.hamkrest.assertion.assertThat
+ import com.natpryce.hamkrest.equalTo
++import com.natpryce.hamkrest.should.shouldMatch
+ import junit.framework.TestCase.assertTrue
+ import org.http4k.core.Method
+ import org.http4k.core.Request
+@@ -9,6 +10,7 @@ import org.http4k.core.Response
+ import org.http4k.core.Status.Companion.OK
+ import org.http4k.core.then
+ import org.http4k.filter.ResponseFilters.ReportLatency
++import org.http4k.hamkrest.hasBody
+ import org.http4k.toHttpHandler
+ import org.http4k.util.TickingClock
+ import org.junit.Test
+@@ -31,7 +33,7 @@ class ResponseFiltersTest {
+         val response = Response(OK)
+ 
+         ReportLatency(TickingClock, { req, resp, duration ->
+-            called = true;
++            called = true
+             assertThat(req, equalTo(request))
+             assertThat(resp, equalTo(response))
+             assertThat(duration, equalTo(Duration.ofSeconds(1)))
+@@ -39,4 +41,15 @@ class ResponseFiltersTest {
+ 
+         assertTrue(called)
+     }
++
++    @Test
++    fun `gzip and unzip response`() {
++        fun assertSupportsZipping(body: String) {
++            val roundTrip = ResponseFilters.GunZip().then(ResponseFilters.GZip()).then { Response(OK).body(body) }
++            roundTrip(Request(Method.GET, "")) shouldMatch hasBody(body)
++        }
++        assertSupportsZipping("foobar")
++        assertSupportsZipping("")
++    }
++
+ }
+\ No newline at end of file
