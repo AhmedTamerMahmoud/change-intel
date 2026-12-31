@@ -1,0 +1,248 @@
+From 0c281a0625c91cb7fe53561ce782940483b04f96
+Subject: Cache deserialized strings
+
+diff --git a/Cargo.toml b/Cargo.toml
+index f752670..c3aec8c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -48,12 +48,17 @@ classifier = [
+ ]
+ 
+ [dependencies]
++associative-cache = { version = "1" }
+ encoding_rs = { version = "0.8", default_features = false, features = ["simd-accel"] }
+ itoa = { version = "0.4", default_features = false }
++lazy_static = { version = "1.4.0", default_features = false }
++parking_lot = {version = "0.9", features = ["nightly"]}
+ pyo3 = { git = "https://github.com/PyO3/pyo3.git", rev = "ce4b3a56a581c402bb67397590b66f1a0c12ba45", default_features = false, features = ["extension-module"]}
++rand = { version = "0.7", default_features = false, features = ["getrandom", "std"] }
+ serde = { version = "1", default_features = false }
+ serde_json = { git = "https://github.com/ijl/json.git", rev = "0e82f6055fc062888026229d3208466f2c99182a", default_features = false, features = ["perfect_float"] }
+ smallvec = { version = "0.6", default_features = false, features = ["union", "std", "specialization"] }
++wyhash = { version = "0.3" }
+ 
+ [profile.release]
+ codegen-units = 1
+diff --git a/README.md b/README.md
+index 7d4136b..f2cf333 100644
+--- a/README.md
++++ b/README.md
+@@ -135,6 +135,14 @@ def loads(__obj: Union[bytes, str]) -> Any: ...
+ `loads()` deserializes JSON to Python objects. It deserializes to `dict`,
+ `list`, `int`, `float`, `str`, `bool`, and `None` objects.
+ 
++Either `bytes` or `str` input are accepted. If the input exists as
++`bytes` (was read directly from a source), it is recommended to
++pass `bytes`. This has lower memory usage and lower latency.
++
++orjson maintains a cache of map keys for the duration of the process. This
++causes a net reduction in memory usage by avoiding duplicate strings. The
++keys must be at most 64 bytes to be cached and 512 entries are stored.
++
+ It raises `JSONDecodeError` if given an invalid type or invalid
+ JSON. This includes if the input contains `NaN`, `Infinity`, or `-Infinity`,
+ which the standard library allows, but is not valid JSON.
+@@ -142,7 +150,6 @@ which the standard library allows, but is not valid JSON.
+ `JSONDecodeError` is a subclass of `ValueError`. This is for
+ compatibility with the standard library.
+ 
+-
+ ```python
+ import orjson
+ 
+diff --git a/bench/run_func b/bench/run_func
+index ca0e026..e34e037 100755
+--- a/bench/run_func
++++ b/bench/run_func
+@@ -7,16 +7,17 @@ import lzma
+ from orjson import dumps, loads
+ 
+ filename = sys.argv[1]
++n = int(sys.argv[3]) if len(sys.argv) >= 4 else 1000
+ 
+ with lzma.open(filename, "r") as fileh:
+-    file_utf8 = fileh.read().decode("utf-8")
++    file_bytes = fileh.read()
+ 
+-n = 1000
++file_utf8 = file_bytes.decode("utf-8")
+ 
+ if sys.argv[2] == "dumps":
+-    file_obj = loads(file_utf8)
++    file_obj = loads(file_bytes)
+     for _ in range(n):
+         dumps(file_utf8)
+ elif sys.argv[2] == "loads":
+     for _ in range(n):
+-        loads(file_utf8)
++        loads(file_bytes)
+diff --git a/src/decode.rs b/src/decode.rs
+index 72951c3..105c80f 100644
+--- a/src/decode.rs
++++ b/src/decode.rs
+@@ -2,13 +2,51 @@
+ 
+ use crate::exc::*;
+ use crate::typeref::*;
++use associative_cache::replacement::RoundRobinReplacement;
++use associative_cache::*;
+ use pyo3::prelude::*;
+ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+ use smallvec::SmallVec;
+ use std::borrow::Cow;
+ use std::fmt;
+ use std::os::raw::c_char;
++use std::os::raw::c_void;
+ use std::ptr::NonNull;
++use wyhash::wyhash;
++
++#[derive(Clone)]
++#[repr(transparent)]
++struct CachedKey(*mut c_void);
++
++unsafe impl Send for CachedKey {}
++unsafe impl Sync for CachedKey {}
++
++impl CachedKey {
++    fn new(ptr: *mut pyo3::ffi::PyObject) -> CachedKey {
++        CachedKey {
++            0: ptr as *mut c_void,
++        }
++    }
++
++    fn get(&mut self) -> *mut pyo3::ffi::PyObject {
++        let ptr = self.0 as *mut pyo3::ffi::PyObject;
++        ffi!(Py_INCREF(ptr));
++        ptr
++    }
++}
++
++impl Drop for CachedKey {
++    fn drop(&mut self) {
++        ffi!(Py_DECREF(self.0 as *mut pyo3::ffi::PyObject));
++    }
++}
++
++type KeyMap =
++    AssociativeCache<u64, CachedKey, Capacity512, HashDirectMapped, RoundRobinReplacement>;
++
++lazy_static! {
++    static ref KEY_MAP: parking_lot::Mutex<KeyMap> = { parking_lot::Mutex::new(KeyMap::default()) };
++}
+ 
+ pub fn deserialize(ptr: *mut pyo3::ffi::PyObject) -> PyResult<NonNull<pyo3::ffi::PyObject>> {
+     let obj_type_ptr = unsafe { (*ptr).ob_type };
+@@ -158,7 +196,19 @@ impl<'de, 'a> Visitor<'de> for JsonValue {
+     {
+         let dict_ptr = ffi!(PyDict_New());
+         while let Some(key) = map.next_key::<Cow<str>>()? {
+-            let pykey = str_to_pyobject!(key);
++            let pykey: *mut pyo3::ffi::PyObject;
++            if unlikely!(key.len() > 64) {
++                pykey = str_to_pyobject!(key);
++            } else {
++                let hash = unsafe { wyhash(key.as_bytes(), HASH_SEED) };
++                {
++                    let mut map = KEY_MAP.lock();
++                    let entry = map
++                        .entry(&hash)
++                        .or_insert_with(|| hash, || CachedKey::new(str_to_pyobject!(key)));
++                    pykey = entry.get();
++                }
++            };
+             let value = map.next_value_seed(self)?;
+             let _ = ffi!(PyDict_SetItem(dict_ptr, pykey, value));
+             // counter Py_INCREF in insertdict
+diff --git a/src/lib.rs b/src/lib.rs
+index 1e6772c..6093f19 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,15 +1,22 @@
+ // SPDX-License-Identifier: (Apache-2.0 OR MIT)
+ 
+ #![feature(core_intrinsics)]
++#![feature(const_fn)]
+ 
+ #[macro_use]
+ extern crate pyo3;
+ 
++#[macro_use]
++extern crate lazy_static;
++
++extern crate associative_cache;
+ extern crate encoding_rs;
+ extern crate itoa;
++extern crate parking_lot;
+ extern crate serde;
+ extern crate serde_json;
+ extern crate smallvec;
++extern crate wyhash;
+ 
+ use pyo3::prelude::*;
+ use pyo3::AsPyPointer;
+diff --git a/src/typeref.rs b/src/typeref.rs
+index 6dbdac1..5847285 100644
+--- a/src/typeref.rs
++++ b/src/typeref.rs
+@@ -3,6 +3,7 @@
+ use std::os::raw::c_char;
+ use std::sync::Once;
+ 
++pub static mut HASH_SEED: u64 = 0;
+ pub static mut NONE: *mut pyo3::ffi::PyObject = 0 as *mut pyo3::ffi::PyObject;
+ pub static mut TRUE: *mut pyo3::ffi::PyObject = 0 as *mut pyo3::ffi::PyObject;
+ pub static mut FALSE: *mut pyo3::ffi::PyObject = 0 as *mut pyo3::ffi::PyObject;
+@@ -30,6 +31,7 @@ static INIT: Once = Once::new();
+ pub fn init_typerefs() {
+     INIT.call_once(|| unsafe {
+         pyo3::ffi::PyDateTime_IMPORT();
++        HASH_SEED = rand::random::<u64>();
+         NONE = pyo3::ffi::Py_None();
+         TRUE = pyo3::ffi::Py_True();
+         FALSE = pyo3::ffi::Py_False();
+diff --git a/test/test_memory.py b/test/test_memory.py
+index c4ec2e6..dcf8862 100644
+--- a/test/test_memory.py
++++ b/test/test_memory.py
+@@ -58,3 +58,19 @@ class MemoryTests(unittest.TestCase):
+             val = orjson.dumps(fixture, default=default)
+         gc.collect()
+         self.assertTrue(proc.memory_info().rss <= mem + 1024)
++
++    def test_memory_loads_keys(self):
++        """
++        loads() memory leak with number of keys causing cache eviction
++        """
++        proc = psutil.Process()
++        gc.collect()
++        fixture = {"key_%s" % idx: "value" for idx in range(1024)}
++        self.assertEqual(len(fixture), 1024)
++        val = orjson.dumps(fixture)
++        loaded = orjson.loads(val)
++        mem = proc.memory_info().rss
++        for _ in range(100):
++            loaded = orjson.loads(val)
++        gc.collect()
++        self.assertTrue(proc.memory_info().rss <= mem + 256 * 1024)
+diff --git a/test/test_type.py b/test/test_type.py
+index 9436b67..06333ec 100644
+--- a/test/test_type.py
++++ b/test/test_type.py
+@@ -282,6 +282,17 @@ class TypeTests(unittest.TestCase):
+         self.assertEqual(len(obj), 513)
+         self.assertEqual(orjson.loads(orjson.dumps(obj)), obj)
+ 
++    def test_dict_large_keys(self):
++        """
++        dict with keys too large to cache
++        """
++        obj = {
++            "keeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeey": "value"
++        }
++        ref = '{"keeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeey":"value"}'
++        self.assertEqual(orjson.dumps(obj), ref.encode("utf-8"))
++        self.assertEqual(orjson.loads(ref), obj)
++
+     def test_dict_invalid_key_dumps(self):
+         """
+         dict invalid key dumps()

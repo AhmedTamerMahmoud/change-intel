@@ -1,0 +1,291 @@
+From 22a74276b12015a10f9c21daa20a232fc900ef16
+Subject: GZip filters now support transfer encoding header values
+
+diff --git a/http4k-core/src/main/kotlin/org/http4k/filter/RequestFilters.kt b/http4k-core/src/main/kotlin/org/http4k/filter/RequestFilters.kt
+index 5807f45b1..16e100887 100644
+--- a/http4k-core/src/main/kotlin/org/http4k/filter/RequestFilters.kt
++++ b/http4k-core/src/main/kotlin/org/http4k/filter/RequestFilters.kt
+@@ -19,14 +19,22 @@ object RequestFilters {
+      * Basic GZipping of Request. Does not currently support GZipping streams
+      */
+     fun GZip(): Filter = Filter { next ->
+-        { next(it.body(it.body.gzipped())) }
++        { request ->
++            val existingTransferEncodingHeader = request.header("transfer-encoding")?.let { ", " } ?: ""
++            next(request.body(request.body.gzipped()).replaceHeader("transfer-encoding", existingTransferEncodingHeader + "gzip"))
++        }
+     }
+ 
+     /**
+      * Basic UnGZipping of Request. Does not currently support GZipping streams
+      */
+-    fun GunZip(): Filter = Filter { next ->
+-        { next(it.body(it.body.gunzipped())) }
++    fun GunZip() = Filter { next ->
++        { request ->
++            request.header("transfer-encoding")
++                ?.let { if (it.contains("gzip")) it else null }
++                ?.let { next(request.body(request.body.gunzipped())) } ?: next(request)
++        }
+     }
++
+ }
+ 
+diff --git a/http4k-core/src/main/kotlin/org/http4k/filter/ResponseFilters.kt b/http4k-core/src/main/kotlin/org/http4k/filter/ResponseFilters.kt
+index 44d6af0cb..898b9f8a5 100644
+--- a/http4k-core/src/main/kotlin/org/http4k/filter/ResponseFilters.kt
++++ b/http4k-core/src/main/kotlin/org/http4k/filter/ResponseFilters.kt
+@@ -34,14 +34,25 @@ object ResponseFilters {
+     /**
+      * Basic UnGZipping of Response. Does not currently support GZipping streams
+      */
+-    fun GZip(): Filter = Filter { next ->
+-        { next(it).let { it.body(it.body.gzipped()) } }
++    fun GZip() = Filter { next ->
++        {
++            next(it).let {
++                val existingTransferEncodingHeader = it.header("transfer-encoding")?.let { ", " } ?: ""
++                it.body(it.body.gzipped()).replaceHeader("transfer-encoding", existingTransferEncodingHeader + "gzip")
++            }
++        }
+     }
+ 
+     /**
+      * Basic UnGZipping of Response. Does not currently support GZipping streams
+      */
+-    fun GunZip(): Filter = Filter { next ->
+-        { next(it).let { it.body(it.body.gunzipped()) } }
++    fun GunZip() = Filter { next ->
++        {
++            next(it).let { response ->
++                response.header("transfer-encoding")
++                    ?.let { if (it.contains("gzip")) it else null }
++                    ?.let { response.body(response.body.gunzipped()) } ?: response
++            }
++        }
+     }
+ }
+diff --git a/http4k-core/src/test/kotlin/org/http4k/filter/ClientFiltersTest.kt b/http4k-core/src/test/kotlin/org/http4k/filter/ClientFiltersTest.kt
+index 062264b6e..db8054568 100644
+--- a/http4k-core/src/test/kotlin/org/http4k/filter/ClientFiltersTest.kt
++++ b/http4k-core/src/test/kotlin/org/http4k/filter/ClientFiltersTest.kt
+@@ -1,5 +1,6 @@
+ package org.http4k.filter
+ 
++import com.natpryce.hamkrest.and
+ import com.natpryce.hamkrest.assertion.assertThat
+ import com.natpryce.hamkrest.equalTo
+ import com.natpryce.hamkrest.present
+@@ -13,7 +14,9 @@ import org.http4k.core.Status
+ import org.http4k.core.Status.Companion.OK
+ import org.http4k.core.Uri
+ import org.http4k.core.then
++import org.http4k.core.toBody
+ import org.http4k.hamkrest.hasBody
++import org.http4k.hamkrest.hasHeader
+ import org.junit.Assert.fail
+ import org.junit.Before
+ import org.junit.Test
+@@ -65,7 +68,7 @@ class ClientFiltersTest {
+     }
+ 
+     @Test
+-    fun `discards charset from location header`(){
++    fun `discards charset from location header`() {
+         assertThat(followRedirects(Request(GET, "/redirect-with-charset")), equalTo(Response(Status.OK).body("destination")))
+     }
+ 
+@@ -120,8 +123,20 @@ class ClientFiltersTest {
+     }
+ 
+     @Test
+-    fun `gzip`() {
+-        val handler = ClientFilters.GZip().then(ServerFilters.GZip()).then { Response(OK).body(it.body) }
++    fun `gzip request and gunzip response`() {
++        val handler = ClientFilters.GZip().then {
++            it shouldMatch hasHeader("transfer-encoding", "gzip").and(hasBody(equalTo("hello".toBody().gzipped())))
++            Response(OK).header("transfer-encoding", "gzip").body(it.body)
++        }
++
++        handler(Request(GET, "/").body("hello")) shouldMatch hasBody("hello")
++    }
++
++    @Test
++    fun `passes through non-gzipped response`() {
++        val handler = ClientFilters.GZip().then {
++            Response(OK).body("hello")
++        }
+ 
+         handler(Request(GET, "/").body("hello")) shouldMatch hasBody("hello")
+     }
+diff --git a/http4k-core/src/test/kotlin/org/http4k/filter/RequestFiltersTest.kt b/http4k-core/src/test/kotlin/org/http4k/filter/RequestFiltersTest.kt
+index cb28c5822..a4942e152 100644
+--- a/http4k-core/src/test/kotlin/org/http4k/filter/RequestFiltersTest.kt
++++ b/http4k-core/src/test/kotlin/org/http4k/filter/RequestFiltersTest.kt
+@@ -1,5 +1,6 @@
+ package org.http4k.filter
+ 
++import com.natpryce.hamkrest.and
+ import com.natpryce.hamkrest.assertion.assertThat
+ import com.natpryce.hamkrest.equalTo
+ import com.natpryce.hamkrest.should.shouldMatch
+@@ -8,7 +9,9 @@ import org.http4k.core.Request
+ import org.http4k.core.Response
+ import org.http4k.core.Status.Companion.OK
+ import org.http4k.core.then
++import org.http4k.core.toBody
+ import org.http4k.hamkrest.hasBody
++import org.http4k.hamkrest.hasHeader
+ import org.http4k.toHttpHandler
+ import org.junit.Assert.assertTrue
+ import org.junit.Test
+@@ -24,12 +27,39 @@ class RequestFiltersTest {
+     }
+ 
+     @Test
+-    fun `gzip and unzip request`() {
++    fun `gzip request and add transfer encoding`() {
+         fun assertSupportsZipping(body: String) {
+-            val roundTrip = RequestFilters.GZip().then(RequestFilters.GunZip()).then { Response(OK).body(body) }
+-            roundTrip(Request(Method.GET, "").body(body)) shouldMatch hasBody(body)
++            val handler = RequestFilters.GZip().then {
++                it shouldMatch hasBody(equalTo(body.toBody().gzipped())).and(hasHeader("transfer-encoding", "gzip"))
++                Response(OK)
++            }
++            handler(Request(Method.GET, "").body(body))
+         }
+         assertSupportsZipping("foobar")
+         assertSupportsZipping("")
+     }
++
++    @Test
++    fun `gunzip request which has gzip transfer encoding`() {
++        fun assertSupportsUnzipping(body: String) {
++            val handler = RequestFilters.GunZip().then {
++                it shouldMatch hasBody(body)
++                Response(OK)
++            }
++            handler(Request(Method.GET, "").body(body.toBody().gzipped()).header("transfer-encoding", "gzip"))
++        }
++        assertSupportsUnzipping("foobar")
++        assertSupportsUnzipping("")
++    }
++
++    @Test
++    fun `passthrough gunzip request with no transfer encoding`() {
++        val body = "foobar"
++        val handler = ResponseFilters.GunZip().then {
++            it shouldMatch hasBody(body)
++            Response(OK)
++        }
++        handler(Request(Method.GET, "").body(body))
++    }
++
+ }
+\ No newline at end of file
+diff --git a/http4k-core/src/test/kotlin/org/http4k/filter/ResponseFiltersTest.kt b/http4k-core/src/test/kotlin/org/http4k/filter/ResponseFiltersTest.kt
+index 21f125b57..5eca9b462 100644
+--- a/http4k-core/src/test/kotlin/org/http4k/filter/ResponseFiltersTest.kt
++++ b/http4k-core/src/test/kotlin/org/http4k/filter/ResponseFiltersTest.kt
+@@ -1,5 +1,6 @@
+ package org.http4k.filter
+ 
++import com.natpryce.hamkrest.and
+ import com.natpryce.hamkrest.assertion.assertThat
+ import com.natpryce.hamkrest.equalTo
+ import com.natpryce.hamkrest.should.shouldMatch
+@@ -9,8 +10,10 @@ import org.http4k.core.Request
+ import org.http4k.core.Response
+ import org.http4k.core.Status.Companion.OK
+ import org.http4k.core.then
++import org.http4k.core.toBody
+ import org.http4k.filter.ResponseFilters.ReportLatency
+ import org.http4k.hamkrest.hasBody
++import org.http4k.hamkrest.hasHeader
+ import org.http4k.toHttpHandler
+ import org.http4k.util.TickingClock
+ import org.junit.Test
+@@ -43,13 +46,30 @@ class ResponseFiltersTest {
+     }
+ 
+     @Test
+-    fun `gzip and unzip response`() {
++    fun `gzip response and adds gzip transfer encoding`() {
+         fun assertSupportsZipping(body: String) {
+-            val roundTrip = ResponseFilters.GunZip().then(ResponseFilters.GZip()).then { Response(OK).body(body) }
+-            roundTrip(Request(Method.GET, "")) shouldMatch hasBody(body)
++            val zipped = ResponseFilters.GZip().then { Response(OK).body(body) }
++            zipped(Request(Method.GET, "")) shouldMatch hasBody(equalTo(body.toBody().gzipped())).and(hasHeader("transfer-encoding", "gzip"))
+         }
+         assertSupportsZipping("foobar")
+         assertSupportsZipping("")
+     }
+ 
++    @Test
++    fun `gunzip response which has gzip transfer encoding`() {
++        fun assertSupportsUnzipping(body: String) {
++            val handler = ResponseFilters.GunZip().then { Response(OK).header("transfer-encoding", "gzip").body(body.toBody().gzipped()) }
++            handler(Request(Method.GET, "")) shouldMatch hasBody(body).and(hasHeader("transfer-encoding", "gzip"))
++        }
++        assertSupportsUnzipping("foobar")
++        assertSupportsUnzipping("")
++    }
++
++    @Test
++    fun `passthrough gunzip response with no transfer encoding`() {
++        val body = "foobar"
++        val handler = ResponseFilters.GunZip().then { Response(OK).header("transfer-encoding", "zip").body(body) }
++        handler(Request(Method.GET, "")) shouldMatch hasBody(body).and(!hasHeader("transfer-encoding", "gzip"))
++    }
++
+ }
+\ No newline at end of file
+diff --git a/http4k-core/src/test/kotlin/org/http4k/filter/ServerFiltersTest.kt b/http4k-core/src/test/kotlin/org/http4k/filter/ServerFiltersTest.kt
+index 92b9f27fe..9c5359ef8 100644
+--- a/http4k-core/src/test/kotlin/org/http4k/filter/ServerFiltersTest.kt
++++ b/http4k-core/src/test/kotlin/org/http4k/filter/ServerFiltersTest.kt
+@@ -1,5 +1,6 @@
+ package org.http4k.filter
+ 
++import com.natpryce.hamkrest.and
+ import com.natpryce.hamkrest.assertion.assertThat
+ import com.natpryce.hamkrest.equalTo
+ import com.natpryce.hamkrest.present
+@@ -15,8 +16,10 @@ import org.http4k.core.Status.Companion.INTERNAL_SERVER_ERROR
+ import org.http4k.core.Status.Companion.I_M_A_TEAPOT
+ import org.http4k.core.Status.Companion.OK
+ import org.http4k.core.then
++import org.http4k.core.toBody
+ import org.http4k.filter.CorsPolicy.Companion.UnsafeGlobalPermissive
+ import org.http4k.hamkrest.hasBody
++import org.http4k.hamkrest.hasHeader
+ import org.junit.Before
+ import org.junit.Test
+ import java.io.PrintWriter
+@@ -137,9 +140,23 @@ class ServerFiltersTest {
+     }
+ 
+     @Test
+-    fun `gzip`() {
+-        val handler = ClientFilters.GZip().then(ServerFilters.GZip()).then { Response(OK).body(it.body) }
++    fun `gunzip request and gzip response`() {
++        val handler = ServerFilters.GZip().then {
++            it shouldMatch hasBody(equalTo("hello"))
++            Response(OK).body(it.body)
++        }
++
++        handler(Request(GET, "/").header("transfer-encoding", "gzip").body("hello".toBody().gzipped())) shouldMatch
++            hasHeader("transfer-encoding", "gzip").and(hasBody(equalTo("hello".toBody().gzipped())))
++    }
++
++    @Test
++    fun `passes through non-gzipped request`() {
++        val handler = ServerFilters.GZip().then {
++            it shouldMatch hasBody("hello")
++            Response(OK).body("hello")
++        }
+ 
+-        handler(Request(GET, "/").body("hello")) shouldMatch hasBody("hello")
++        handler(Request(GET, "/").body("hello"))
+     }
+ }

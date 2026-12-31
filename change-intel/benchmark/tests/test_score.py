@@ -373,6 +373,8 @@ def test_holdout2_is_sealed_and_never_in_all(capsys):
     assert "sealed" in capsys.readouterr().err
     assert score.main(["--split", "holdout5", "--no-save", "--quiet"]) == 2      # plan step 17.5
     assert "sealed" in capsys.readouterr().err
+    assert score.main(["--split", "holdout6", "--no-save", "--quiet"]) == 2      # plan step 23.2
+    assert "sealed" in capsys.readouterr().err
 
 
 def test_two_runs_in_the_same_second_keep_both_files(tmp_path, monkeypatch):

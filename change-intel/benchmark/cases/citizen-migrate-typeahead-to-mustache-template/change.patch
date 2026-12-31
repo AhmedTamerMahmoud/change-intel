@@ -1,0 +1,503 @@
+From a0296afaedbe1a277337a2d8f1da83cb3a79b9ab
+Subject: feat(search): ✨ migrate typeahead to Mustache template part 2
+
+diff --git a/resources/skins.citizen.search/components/TypeaheadList.less b/resources/skins.citizen.search/components/TypeaheadList.less
+index 334a709f..63d8116b 100644
+--- a/resources/skins.citizen.search/components/TypeaheadList.less
++++ b/resources/skins.citizen.search/components/TypeaheadList.less
+@@ -1,8 +1,3 @@
+-.citizen-typeahead-group {
+-	margin-top: var( --space-xxs );
+-	margin-bottom: var( --space-xxs );
+-}
+-
+ .citizen-typeahead-list {
+ 	margin: 0;
+ 	list-style: none;
+@@ -10,8 +5,7 @@
+ 	.citizen-typeahead-group--chips & {
+ 		display: flex;
+ 		gap: var( --space-xxs );
+-		padding-right: var( --space-md );
+-		padding-left: var( --space-md );
++		padding: var( --space-xs ) var( --space-md );
+ 		overflow-x: auto;
+ 		-ms-overflow-style: none;  /* IE and Edge */
+ 		scrollbar-width: none;  /* Firefox */
+diff --git a/resources/skins.citizen.search/components/TypeaheadPlaceholder.less b/resources/skins.citizen.search/components/TypeaheadPlaceholder.less
+new file mode 100644
+index 00000000..f1996712
+--- /dev/null
++++ b/resources/skins.citizen.search/components/TypeaheadPlaceholder.less
+@@ -0,0 +1,26 @@
++.citizen-typeahead-placeholder {
++	&-content {
++		display: flex;
++		flex-direction: column;
++		place-items: center;
++		padding: var( --space-xxl ) var( --space-md );
++		line-height: var( --line-height-xs );
++		text-align: center;
++	}
++
++	&-icon {
++		--size-icon: 4rem;
++		margin-bottom: var( --space-xs );
++	}
++
++	&-title {
++		font-size: var( --font-size-large );
++		font-weight: var( --font-weight-medium );
++	}
++
++	&-description {
++		margin-top: 2px;
++		font-size: var( --font-size-small );
++		color: var( --color-subtle );
++	}
++}
+diff --git a/resources/skins.citizen.search/htmlHelper.js b/resources/skins.citizen.search/htmlHelper.js
+deleted file mode 100644
+index 697d6a0c..00000000
+--- a/resources/skins.citizen.search/htmlHelper.js
++++ /dev/null
+@@ -1,93 +0,0 @@
+-/**
+- * @typedef {Object} TypeaheadItemData
+- * @property {string} id
+- * @property {string} type
+- * @property {string} link
+- * @property {string} icon
+- * @property {string} thumbnail
+- * @property {string} title
+- * @property {string} label
+- * @property {string} desc
+- */
+-
+-/**
+- * Return an object containing functions to handle HTML elements for a typeahead component.
+- *
+- * @return {Object} An object with functions for creating, updating, and removing HTML elements for a typeahead component.
+- */
+-function htmlHelper() {
+-	return {
+-		/**
+-		 * Generate menu item HTML using the existing template
+-		 *
+-		 * @param {TypeaheadItemData} data
+-		 * @return {HTMLElement|void}
+-		 */
+-		getItemElement: function ( data ) {
+-			// TODO: Should we use template element or Mustache or just Javascript?
+-			const template = document.getElementById( 'citizen-typeahead-template' );
+-
+-			// Shouldn't happen but just to be safe
+-			if ( !( template instanceof HTMLTemplateElement ) ) {
+-				return;
+-			}
+-
+-			const
+-				fragment = template.content.cloneNode( true ),
+-				item = fragment.querySelector( '.citizen-typeahead__item' );
+-
+-			this.updateItemElement( item, data );
+-			return fragment;
+-		},
+-		/**
+-		 * Update typeahead item element
+-		 *
+-		 * @param {HTMLElement} item
+-		 * @param {TypeaheadItemData} data
+-		 */
+-		updateItemElement: function ( item, data ) {
+-			if ( data.id ) {
+-				item.setAttribute( 'id', data.id );
+-			}
+-			if ( data.type ) {
+-				item.classList.add( `citizen-typeahead__item-${ data.type }` );
+-
+-				if ( data.type !== 'placeholder' ) {
+-					item.setAttribute( 'role', 'option' );
+-				}
+-			}
+-
+-			if ( data.size ) {
+-				item.classList.add( `citizen-typeahead__item-${ data.size }` );
+-			}
+-			if ( data.link ) {
+-				item.querySelector( '.citizen-typeahead__content' ).setAttribute( 'href', data.link );
+-			}
+-			if ( data.icon || data.thumbnail ) {
+-				const thumbnail = item.querySelector( '.citizen-typeahead__thumbnail' );
+-				if ( data.thumbnail ) {
+-					thumbnail.style.backgroundImage = `url('${ data.thumbnail }')`;
+-				} else {
+-					thumbnail.classList.add(
+-						'citizen-typeahead__thumbnail',
+-						'citizen-ui-icon',
+-						`mw-ui-icon-wikimedia-${ data.icon }`
+-					);
+-				}
+-			}
+-			if ( data.title ) {
+-				// Required to use innerHTML because of highlightText
+-				item.querySelector( '.citizen-typeahead__title' ).innerHTML = data.title;
+-			}
+-			if ( data.label ) {
+-				item.querySelector( '.citizen-typeahead__label' ).innerHTML = data.label;
+-			}
+-			if ( data.desc ) {
+-				item.querySelector( '.citizen-typeahead__description' ).textContent = data.desc;
+-			}
+-		}
+-	};
+-}
+-
+-/** @module htmlHelper */
+-module.exports = htmlHelper;
+diff --git a/resources/skins.citizen.search/searchPresults.js b/resources/skins.citizen.search/searchPresults.js
+index 50b00832..af1f06c3 100644
+--- a/resources/skins.citizen.search/searchPresults.js
++++ b/resources/skins.citizen.search/searchPresults.js
+@@ -1,5 +1,4 @@
+ const config = require( './config.json' );
+-const htmlHelper = require( './htmlHelper.js' )();
+ const searchHistory = require( './searchHistory.js' )( config );
+ 
+ function searchPresults() {
+@@ -27,20 +26,22 @@ function searchPresults() {
+ 			document.getElementById( 'citizen-typeahead-list-history' ).outerHTML = templates.TypeaheadList.render( data, partials ).html();
+ 			document.getElementById( 'citizen-typeahead-group-history' ).hidden = false;
+ 		},
+-		render: function ( typeaheadEl, templates ) {
+-			typeaheadEl.querySelector( '.citizen-typeahead__item-placeholder' )?.remove();
++		render: function ( templates ) {
++			const placeholderEl = document.getElementById( 'citizen-typeahead-placeholder' );
++			placeholderEl.innerHTML = '';
++			placeholderEl.hidden = true;
++
+ 			const historyResults = searchHistory.get();
+ 			if ( historyResults && historyResults.length > 0 ) {
+ 				this.renderHistory( historyResults, templates );
+ 			} else {
+ 				const data = {
+ 					icon: 'articlesSearch',
+-					type: 'placeholder',
+-					size: 'lg',
+ 					title: mw.message( 'searchsuggest-search' ).text(),
+-					desc: mw.message( 'citizen-search-empty-desc' ).text()
++					description: mw.message( 'citizen-search-empty-desc' ).text()
+ 				};
+-				typeaheadEl.append( htmlHelper.getItemElement( data ) );
++				placeholderEl.innerHTML = templates.TypeaheadPlaceholder.render( data ).html();
++				placeholderEl.hidden = false;
+ 			}
+ 		},
+ 		clear: function () {
+diff --git a/resources/skins.citizen.search/searchResults.js b/resources/skins.citizen.search/searchResults.js
+index a22992ab..c58fbede 100644
+--- a/resources/skins.citizen.search/searchResults.js
++++ b/resources/skins.citizen.search/searchResults.js
+@@ -1,5 +1,4 @@
+ // const config = require( './config.json' );
+-const htmlHelper = require( './htmlHelper.js' )();
+ const searchAction = require( './searchAction.js' )();
+ 
+ /**
+@@ -82,15 +81,13 @@ function searchResults() {
+ 			const regex = regexCache[ match ];
+ 			return title.replace( regex, '<span class="citizen-typeahead__highlight">$&</span>' );
+ 		},
+-		getPlaceholderHTML: function ( queryValue ) {
++		getPlaceholderHTML: function ( queryValue, templates ) {
+ 			const data = {
+ 				icon: 'articleNotFound',
+-				type: 'placeholder',
+-				size: 'lg',
+ 				title: mw.message( 'citizen-search-noresults-title', queryValue ).text(),
+-				desc: mw.message( 'citizen-search-noresults-desc' ).text()
++				description: mw.message( 'citizen-search-noresults-desc' ).text()
+ 			};
+-			return htmlHelper.getItemElement( data );
++			return templates.TypeaheadPlaceholder.render( data ).html();
+ 		},
+ 		getResultsHTML: function ( results, queryValue, templates ) {
+ 			const items = [];
+@@ -133,6 +130,7 @@ function searchResults() {
+ 		clear: function () {
+ 			// TODO: This should not be here
+ 			document.getElementById( 'citizen-typeahead-list-page' ).innerHTML = '';
++			document.getElementById( 'citizen-typeahead-group-page' ).hidden = true;
+ 			searchAction.clear();
+ 		},
+ 		init: function () {
+diff --git a/resources/skins.citizen.search/skins.citizen.search.less b/resources/skins.citizen.search/skins.citizen.search.less
+index a165f591..ccc0080d 100644
+--- a/resources/skins.citizen.search/skins.citizen.search.less
++++ b/resources/skins.citizen.search/skins.citizen.search.less
+@@ -2,8 +2,6 @@
+ @import '../mixins.less';
+ 
+ .citizen-typeahead {
+-	display: flex;
+-	flex-direction: column;
+ 	border-bottom-right-radius: var( --border-radius-medium );
+ 	border-bottom-left-radius: var( --border-radius-medium );
+ 
+@@ -40,71 +38,6 @@
+ 		}
+ 	}
+ 
+-	&__item {
+-		&--hidden {
+-			display: none;
+-		}
+-
+-		&-lg {
+-			.citizen-typeahead {
+-				&__content {
+-					flex-direction: column;
+-					padding-top: var( --space-xl );
+-					padding-bottom: var( --space-xl );
+-					text-align: center;
+-				}
+-
+-				&__title {
+-					font-size: var( --font-size-medium );
+-					font-weight: var( --font-weight-semibold );
+-				}
+-
+-				&__thumbnail {
+-					margin-bottom: var( --space-sm );
+-				}
+-
+-				&__description {
+-					margin-top: 0.1rem;
+-				}
+-			}
+-		}
+-	}
+-
+-	&__content {
+-		display: flex;
+-		align-items: center;
+-		padding: var( --space-xs ) var( --space-md );
+-		color: var( --color-base );
+-	}
+-
+-	&__thumbnail {
+-		flex-shrink: 0;
+-		width: 100%;
+-		max-width: 60px;
+-		height: 60px;
+-		overflow: hidden;
+-
+-		// Needed the specificity, we should refactor this
+-		.citizen-typeahead &.citizen-ui-icon::before {
+-			background-size: contain;
+-		}
+-	}
+-
+-	&__text {
+-		flex-grow: 1;
+-		overflow: hidden;
+-	}
+-
+-	&__header {
+-		display: flex;
+-		justify-content: space-between;
+-	}
+-
+-	&__title {
+-		flex-shrink: 0;
+-		color: var( --color-emphasized );
+-	}
+-
+ 	&__highlight {
+ 		font-weight: var( --font-weight-medium );
+ 		color: var( --color-subtle );
+@@ -115,30 +48,13 @@
+ 		color: var( --color-emphasized );
+ 	}
+ 
+-	&__label {
+-		display: flex;
+-		gap: var( --space-xxs );
+-		font-size: var( --font-size-small );
+-		color: var( --color-base );
+-	}
+-
+ 	&__labelItem {
+ 		display: flex;
+ 		gap: var( --space-xxs );
+ 		align-items: center;
+-	}
+-
+-	&__description,
+-	&__labelItem {
+ 		font-size: var( --font-size-x-small );
+ 		color: var( --color-subtle );
+ 	}
+-
+-	&__title,
+-	&__description {
+-		overflow: hidden;
+-		text-overflow: ellipsis;
+-	}
+ }
+ 
+ // HACK: Hide default MW search suggestion if it somehow loaded
+diff --git a/resources/skins.citizen.search/templates/TypeaheadElement.mustache b/resources/skins.citizen.search/templates/TypeaheadElement.mustache
+index 64df4520..552683f2 100644
+--- a/resources/skins.citizen.search/templates/TypeaheadElement.mustache
++++ b/resources/skins.citizen.search/templates/TypeaheadElement.mustache
+@@ -1,18 +1,4 @@
+ <div id="searchform-suggestions" class="citizen-typeahead">
+ 	{{#array-lists}}{{>TypeaheadList}}{{/array-lists}}
+-	{{! Template }}
+-	<template id="citizen-typeahead-template">
+-		<div class="citizen-typeahead__item">
+-			<a href="" class="citizen-typeahead__content">
+-				<div class="citizen-typeahead__thumbnail"></div>
+-				<div class="citizen-typeahead__text">
+-					<div class="citizen-typeahead__header">
+-						<div class="citizen-typeahead__title"></div>
+-						<div class="citizen-typeahead__label"></div>
+-					</div>
+-					<div class="citizen-typeahead__description"></div>
+-				</div>
+-			</a>
+-		</div>
+-	</template>
++	{{#data-placeholder}}{{>TypeaheadPlaceholder}}{{/data-placeholder}}
+ </div>
+\ No newline at end of file
+diff --git a/resources/skins.citizen.search/templates/TypeaheadPlaceholder.mustache b/resources/skins.citizen.search/templates/TypeaheadPlaceholder.mustache
+new file mode 100644
+index 00000000..3e222ae8
+--- /dev/null
++++ b/resources/skins.citizen.search/templates/TypeaheadPlaceholder.mustache
+@@ -0,0 +1,11 @@
++<div 
++	class="citizen-typeahead-placeholder"
++	id="citizen-typeahead-placeholder"
++	{{#hidden}}hidden{{/hidden}}
++>
++	<div class="citizen-typeahead-placeholder-content">
++		{{#icon}}<div class="citizen-typeahead-placeholder-icon citizen-ui-icon mw-ui-icon-wikimedia-{{.}}"></div>{{/icon}}
++		{{#title}}<div class="citizen-typeahead-placeholder-title">{{{.}}}</div>{{/title}}
++		{{#description}}<div class="citizen-typeahead-placeholder-description">{{{.}}}</div>{{/description}}
++	</div>
++</div>
+\ No newline at end of file
+diff --git a/resources/skins.citizen.search/typeahead.js b/resources/skins.citizen.search/typeahead.js
+index e9309d8b..083ef01a 100644
+--- a/resources/skins.citizen.search/typeahead.js
++++ b/resources/skins.citizen.search/typeahead.js
+@@ -10,6 +10,7 @@ const searchResults = require( './searchResults.js' )();
+ const searchQuery = require( './searchQuery.js' )();
+ 
+ const templateTypeaheadElement = require( './templates/TypeaheadElement.mustache' );
++const templateTypeaheadPlaceholder = require( './templates/TypeaheadPlaceholder.mustache' );
+ const templateTypeaheadList = require( './templates/TypeaheadList.mustache' );
+ const templateTypeaheadListItem = require( './templates/TypeaheadListItem.mustache' );
+ 
+@@ -298,11 +299,13 @@ const typeahead = {
+ 		this.mustacheCompiler = mw.template.getCompiler( 'mustache' );
+ 		Object.assign( compiledTemplates, {
+ 			TypeaheadElement: this.mustacheCompiler.compile( templateTypeaheadElement ),
++			TypeaheadPlaceholder: this.mustacheCompiler.compile( templateTypeaheadPlaceholder ),
+ 			TypeaheadList: this.mustacheCompiler.compile( templateTypeaheadList ),
+ 			TypeaheadListItem: this.mustacheCompiler.compile( templateTypeaheadListItem )
+ 		} );
+ 
+ 		const data = {
++			'data-placeholder': { hidden: true },
+ 			'array-lists': [
+ 				{ type: 'action', class: 'citizen-typeahead-group--chips', hidden: true, historyValue: 'query' },
+ 				{ type: 'history', hidden: true, keyboardNavigation: true },
+@@ -310,6 +313,7 @@ const typeahead = {
+ 			]
+ 		};
+ 		const partials = {
++			TypeaheadPlaceholder: compiledTemplates.TypeaheadPlaceholder,
+ 			TypeaheadList: compiledTemplates.TypeaheadList
+ 		};
+ 		this.element = compiledTemplates.TypeaheadElement.render( data, partials ).get()[ 0 ];
+@@ -322,7 +326,7 @@ const typeahead = {
+ 		searchHistory.init();
+ 		searchResults.init();
+ 
+-		searchPresults.render( this.element, compiledTemplates );
++		searchPresults.render( compiledTemplates );
+ 		// Init the value in case of undef error
+ 		typeahead.items.set();
+ 
+@@ -344,6 +348,8 @@ async function getSuggestions() {
+ 	const renderSuggestions = ( results ) => {
+ 		const groupEl = document.getElementById( 'citizen-typeahead-group-page' );
+ 		const listEl = document.getElementById( 'citizen-typeahead-list-page' );
++		const placeholderEl = document.getElementById( 'citizen-typeahead-placeholder' );
++
+ 		if ( results.length > 0 ) {
+ 			// TODO: This should be a generic method
+ 			listEl.outerHTML = searchResults.getResultsHTML(
+@@ -352,13 +358,14 @@ async function getSuggestions() {
+ 				compiledTemplates
+ 			);
+ 			groupEl.hidden = false;
+-			typeahead.element.querySelector( '.citizen-typeahead__item-placeholder' )?.remove();
++			placeholderEl.innerHTML = '';
++			placeholderEl.hidden = true;
+ 		} else {
+ 			// Update placeholder with no result content
+ 			listEl.innerHTML = '';
+ 			groupEl.hidden = true;
+-			typeahead.element.querySelector( '.citizen-typeahead__item-placeholder' )?.remove();
+-			typeahead.element.append( searchResults.getPlaceholderHTML( searchQuery.valueHtml ) );
++			placeholderEl.innerHTML = searchResults.getPlaceholderHTML( searchQuery.valueHtml, compiledTemplates );
++			placeholderEl.hidden = false;
+ 		}
+ 
+ 		typeahead.form.setLoadingState( false );
+@@ -404,7 +411,7 @@ function updateTypeaheadItems() {
+ 		getSuggestions();
+ 	} else {
+ 		searchResults.clear();
+-		searchPresults.render( typeahead.element, compiledTemplates );
++		searchPresults.render( compiledTemplates );
+ 	}
+ 	typeahead.items.set();
+ }
+diff --git a/skin.json b/skin.json
+index f21c58d4..24140cd1 100644
+--- a/skin.json
++++ b/skin.json
+@@ -203,6 +203,7 @@
+ 			"es6": true,
+ 			"styles": [
+ 				"resources/skins.citizen.search/skins.citizen.search.less",
++				"resources/skins.citizen.search/components/TypeaheadPlaceholder.less",
+ 				"resources/skins.citizen.search/components/TypeaheadList.less",
+ 				"resources/skins.citizen.search/components/TypeaheadListItem.less"
+ 			],
+@@ -218,6 +219,11 @@
+ 					"file": "resources/skins.citizen.search/templates/TypeaheadElement.mustache",
+ 					"type": "text"
+ 				},
++				{
++					"name": "resources/skins.citizen.search/templates/TypeaheadPlaceholder.mustache",
++					"file": "resources/skins.citizen.search/templates/TypeaheadPlaceholder.mustache",
++					"type": "text"
++				},
+ 				{
+ 					"name": "resources/skins.citizen.search/templates/TypeaheadList.mustache",
+ 					"file": "resources/skins.citizen.search/templates/TypeaheadList.mustache",
+@@ -228,7 +234,6 @@
+ 					"file": "resources/skins.citizen.search/templates/TypeaheadListItem.mustache",
+ 					"type": "text"
+ 				},
+-				"resources/skins.citizen.search/htmlHelper.js",
+ 				"resources/skins.citizen.search/fetch.js",
+ 				"resources/skins.citizen.search/searchAction.js",
+ 				"resources/skins.citizen.search/searchClient.js",

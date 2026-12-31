@@ -1,0 +1,224 @@
+From 82ffa8119d8f4a8242ac5c3507469a22de746b65
+Subject: task: allow multiple path updates in one atomic message
+
+diff --git a/src/handlers/record/record-handler.spec.ts b/src/handlers/record/record-handler.spec.ts
+index 4554d9c..7e96ae8 100644
+--- a/src/handlers/record/record-handler.spec.ts
++++ b/src/handlers/record/record-handler.spec.ts
+@@ -208,6 +208,81 @@ describe('record handler handles messages', () => {
+     })
+   })
+ 
++  it('applies a PATCH_MULTI batch atomically (one version bump, one cache write)', () => {
++    const recordPatchMulti = Object.assign({}, M.recordPatchMulti)
++    services.cache.set('some-record', M.recordVersion, Object.assign({}, M.recordData), () => {})
++
++    testMocks.subscriptionRegistryMock
++      .expects('sendToSubscribers')
++      .once()
++      .withExactArgs(recordPatchMulti.name, recordPatchMulti, false, client.socketWrapper)
++
++    recordHandler.handle(client.socketWrapper, recordPatchMulti)
++
++    expect(services.cache.lastSetVersion).to.equal(M.recordVersion + 1)
++    services.cache.get('some-record', (error, version, record) => {
++      expect(version).to.equal(M.recordVersion + 1)
++      expect(record).to.deep.equal({ name: 'Kowalski', lastname: 'Egon', firstname: 'Marty' })
++    })
++  })
++
++  it('rejects PATCH_MULTI with non-array parsedData as INVALID_MESSAGE_DATA', () => {
++    services.cache.set('some-record', M.recordVersion, Object.assign({}, M.recordData), () => {})
++
++    client.socketWrapperMock
++      .expects('sendMessage')
++      .once()
++      .withExactArgs({
++        ...M.recordPatchMultiInvalid,
++        action: C.RECORD_ACTION.INVALID_MESSAGE_DATA,
++        originalAction: C.RECORD_ACTION.PATCH_MULTI,
++      })
++
++    testMocks.subscriptionRegistryMock
++      .expects('sendToSubscribers')
++      .never()
++
++    recordHandler.handle(client.socketWrapper, M.recordPatchMultiInvalid)
++
++    services.cache.get('some-record', (error, version) => {
++      expect(version).to.equal(M.recordVersion)
++    })
++  })
++
++  it('rejects PATCH_MULTI with an unsafe path as INVALID_MESSAGE_DATA', () => {
++    services.cache.set('some-record', M.recordVersion, Object.assign({}, M.recordData), () => {})
++    const unsafe = {
++      topic: C.TOPIC.RECORD,
++      action: C.RECORD_ACTION.PATCH_MULTI,
++      name: 'some-record',
++      version: M.recordVersion + 1,
++      parsedData: [
++        { path: 'lastname', data: 'Egon' },
++        { path: '__proto__', data: 'Marty' }
++      ],
++      isWriteAck: false
++    }
++
++    client.socketWrapperMock
++      .expects('sendMessage')
++      .once()
++      .withExactArgs({
++        ...unsafe,
++        action: C.RECORD_ACTION.INVALID_MESSAGE_DATA,
++        originalAction: C.RECORD_ACTION.PATCH_MULTI,
++      })
++
++    testMocks.subscriptionRegistryMock
++      .expects('sendToSubscribers')
++      .never()
++
++    recordHandler.handle(client.socketWrapper, unsafe)
++
++    services.cache.get('some-record', (error, version) => {
++      expect(version).to.equal(M.recordVersion)
++    })
++  })
++
+   it('updates a record', () => {
+     services.cache.set('some-record', M.recordVersion, M.recordData, () => {})
+ 
+diff --git a/src/handlers/record/record-handler.ts b/src/handlers/record/record-handler.ts
+index 7f6bb9b..80e542c 100644
+--- a/src/handlers/record/record-handler.ts
++++ b/src/handlers/record/record-handler.ts
+@@ -107,9 +107,9 @@ export default class RecordHandler extends Handler<RecordMessage> {
+       return
+     }
+ 
+-    if (action === RA.UPDATE || action === RA.PATCH || action === RA.ERASE) {
++    if (action === RA.UPDATE || action === RA.PATCH || action === RA.ERASE || action === RA.PATCH_MULTI) {
+     /*
+-     * Handle complete (UPDATE) or partial (PATCH/ERASE) updates
++     * Handle complete (UPDATE), partial (PATCH/ERASE), or batched (PATCH_MULTI) updates
+      */
+       this.update(socketWrapper, message as RecordWriteMessage, message.isWriteAck || false)
+       return
+@@ -512,8 +512,10 @@ export default class RecordHandler extends Handler<RecordMessage> {
+       return
+     }
+ 
+-    const isPatch = message.path !== undefined
+-    message = { ...message, action: isPatch ? RA.PATCH : RA.UPDATE }
++    if (message.action !== RA.PATCH_MULTI) {
++      const isPatch = message.path !== undefined
++      message = { ...message, action: isPatch ? RA.PATCH : RA.UPDATE }
++    }
+ 
+     let transition = this.transitions.get(recordName)
+     if (transition && transition.hasVersion(version)) {
+diff --git a/src/handlers/record/record-transition.ts b/src/handlers/record/record-transition.ts
+index 5dc1c15..c0017e1 100644
+--- a/src/handlers/record/record-transition.ts
++++ b/src/handlers/record/record-transition.ts
+@@ -146,6 +146,27 @@ export class RecordTransition {
+       }
+     }
+ 
++    if (message.action === RECORD_ACTION.PATCH_MULTI) {
++      const ops = message.parsedData
++      if (!Array.isArray(ops) || ops.length === 0) {
++        socketWrapper.sendMessage({ ...message,
++          action: RECORD_ACTION.INVALID_MESSAGE_DATA,
++          originalAction: message.action,
++        })
++        return
++      }
++      for (let i = 0; i < ops.length; i++) {
++        const op = ops[i] as any
++        if (!op || typeof op.path !== 'string' || !isValidPath(op.path)) {
++          socketWrapper.sendMessage({ ...message,
++            action: RECORD_ACTION.INVALID_MESSAGE_DATA,
++            originalAction: message.action,
++          })
++          return
++        }
++      }
++    }
++
+     if (this.lastVersion !== null && version > this.lastVersion + 1) {
+       socketWrapper.sendMessage({ ...message,
+         action: RECORD_ACTION.INVALID_VERSION,
+@@ -276,7 +297,27 @@ export class RecordTransition {
+ 
+     this.version = message.version
+ 
+-    if (message.path) {
++    if (message.action === RECORD_ACTION.PATCH_MULTI) {
++      // Ordered, atomic application of a batch of path/data ops.
++      // Paths were validated up-front in add(); a transient clone keeps the
++      // record consistent if anything unexpected throws mid-batch.
++      const ops = message.parsedData as Array<{ path: string, data: any }>
++      const next = JSON.parse(JSON.stringify(this.data))
++      try {
++        for (let i = 0; i < ops.length; i++) {
++          setPathValue(next, ops[i].path, ops[i].data)
++        }
++      } catch (err) {
++        this.currentStep.sender.sendMessage({ ...message,
++          action: RECORD_ACTION.INVALID_MESSAGE_DATA,
++          originalAction: message.action,
++        })
++        this.version--
++        this.next()
++        return
++      }
++      this.data = next
++    } else if (message.path) {
+       setPathValue(this.data, message.path, message.parsedData)
+     } else {
+       this.data = message.parsedData
+diff --git a/src/handlers/record/test-messages.ts b/src/handlers/record/test-messages.ts
+index 9ae3fb1..acc24d4 100644
+--- a/src/handlers/record/test-messages.ts
++++ b/src/handlers/record/test-messages.ts
+@@ -123,6 +123,40 @@ export const recordPatchWithAck = {
+   isWriteAck: true
+ }
+ 
++export const recordPatchMulti = {
++  topic: C.TOPIC.RECORD,
++  action: C.RECORD_ACTION.PATCH_MULTI,
++  name: 'some-record',
++  version: recordVersion + 1,
++  parsedData: [
++    { path: 'lastname', data: 'Egon' },
++    { path: 'firstname', data: 'Marty' }
++  ],
++  isWriteAck: false
++}
++
++export const recordPatchMultiWithAck = {
++  topic: C.TOPIC.RECORD,
++  action: C.RECORD_ACTION.PATCH_MULTI,
++  name: 'some-record',
++  version: recordVersion + 1,
++  parsedData: [
++    { path: 'lastname', data: 'Egon' },
++    { path: 'firstname', data: 'Marty' }
++  ],
++  isWriteAck: true,
++  correlationId: '1234'
++}
++
++export const recordPatchMultiInvalid = {
++  topic: C.TOPIC.RECORD,
++  action: C.RECORD_ACTION.PATCH_MULTI,
++  name: 'some-record',
++  version: recordVersion + 1,
++  parsedData: 'not-an-array',
++  isWriteAck: false
++}
++
+ export const recordDelete = {
+   topic: C.TOPIC.RECORD,
+   action: C.RECORD_ACTION.DELETE,

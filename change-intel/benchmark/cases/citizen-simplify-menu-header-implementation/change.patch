@@ -1,0 +1,148 @@
+From 54c8717d45ce1594918f11cb9ce5d0ccd8dfee65
+Subject: refactor(core): ♻️ simplify menu header implementation
+
+diff --git a/includes/Partials/Drawer.php b/includes/Partials/Drawer.php
+index 5400befc..1403ca05 100644
+--- a/includes/Partials/Drawer.php
++++ b/includes/Partials/Drawer.php
+@@ -47,9 +47,6 @@ final class Drawer extends Partial {
+ 	 * @throws Exception
+ 	 */
+ 	public function decorateSidebarData( $sidebarData ) {
+-		// Enable label for first portlet
+-		$sidebarData['data-portlets-first']['has-label'] = true;
+-
+ 		$globalToolsId = $this->getConfigValue( 'CitizenGlobalToolsPortlet' );
+ 		$globalToolsHtml = $this->getGlobalToolsHTML();
+ 		$globalToolsAdded = false;
+@@ -62,9 +59,6 @@ final class Drawer extends Partial {
+ 		}
+ 
+ 		for ( $i = 0; $i < count( $sidebarData['array-portlets-rest'] ); $i++ ) {
+-			// Enable label for other portlet
+-			$sidebarData['array-portlets-rest'][$i]['has-label'] = true;
+-
+ 			switch ( $sidebarData['array-portlets-rest'][$i]['id'] ) {
+ 				// Remove toolbox since it is handled by page tools
+ 				case 'p-tb': {
+diff --git a/includes/Partials/PageTools.php b/includes/Partials/PageTools.php
+index 44aac68b..07305f18 100644
+--- a/includes/Partials/PageTools.php
++++ b/includes/Partials/PageTools.php
+@@ -93,7 +93,6 @@ final class PageTools extends Partial {
+ 		foreach ( $sidebarData['array-portlets-rest'] as $portlet ) {
+ 			if ( $portlet['id'] === 'p-tb' ) {
+ 				$data = $portlet;
+-				$data['has-label'] = true;
+ 				$data['is-empty'] = false;
+ 				break;
+ 			}
+diff --git a/includes/SkinCitizen.php b/includes/SkinCitizen.php
+index 7200a688..5d11b30e 100644
+--- a/includes/SkinCitizen.php
++++ b/includes/SkinCitizen.php
+@@ -108,12 +108,6 @@ class SkinCitizen extends SkinMustache {
+ 
+ 		$data += $tools->getPageToolsData( $parentData );
+ 
+-		// Show some portlet labels
+-		// NOTE: This is only placed here temporarily
+-		if ( $parentData['data-portlets']['data-variants']['is-empty'] === false ) {
+-			$parentData['data-portlets']['data-variants']['has-label'] = true;
+-		}
+-
+ 		return array_merge( $parentData, $data );
+ 	}
+ 
+diff --git a/resources/skins.citizen.styles/components/Header.less b/resources/skins.citizen.styles/components/Header.less
+index ac12c475..14ed9780 100644
+--- a/resources/skins.citizen.styles/components/Header.less
++++ b/resources/skins.citizen.styles/components/Header.less
+@@ -89,6 +89,11 @@
+ 				background-color: var( --background-color-primary--active );
+ 			}
+ 		}
++
++		// Hide header menu labels
++		.citizen-menu__heading {
++			.mixin-screen-reader-text;
++		}
+ 	}
+ 
+ 	&__start,
+diff --git a/resources/skins.citizen.styles/components/Menu.less b/resources/skins.citizen.styles/components/Menu.less
+index 523931e9..310c6e3c 100644
+--- a/resources/skins.citizen.styles/components/Menu.less
++++ b/resources/skins.citizen.styles/components/Menu.less
+@@ -1,14 +1,12 @@
+ .citizen-menu {
+ 	&__heading {
+-		&-label {
+-			display: block;
+-			padding: 0.625rem var( --space-md );
+-			margin: 0;
+-			color: var( --color-base--subtle );
+-			font-size: inherit;
+-			font-weight: var( --font-weight-normal );
+-			letter-spacing: 0.05em;
+-		}
++		display: block;
++		padding: 0.625rem var( --space-md );
++		margin: 0;
++		color: var( --color-base--subtle );
++		font-size: inherit;
++		font-weight: var( --font-weight-normal );
++		letter-spacing: 0.05em;
+ 	}
+ }
+ 
+diff --git a/resources/skins.citizen.styles/components/Pagetools.less b/resources/skins.citizen.styles/components/Pagetools.less
+index 330e1022..9c8e6d38 100644
+--- a/resources/skins.citizen.styles/components/Pagetools.less
++++ b/resources/skins.citizen.styles/components/Pagetools.less
+@@ -112,6 +112,11 @@
+ 	.citizen-menu-checkbox-checkbox:checked ~ .page-actions__button {
+ 		background-color: var( --background-color-primary--active );
+ 	}
++
++	// Hide menu labels
++	> .citizen-menu > .citizen-menu__heading {
++		.mixin-screen-reader-text;
++	}
+ }
+ 
+ // Language counter badge
+diff --git a/templates/Menu.mustache b/templates/Menu.mustache
+index 73567ad1..24433e32 100644
+--- a/templates/Menu.mustache
++++ b/templates/Menu.mustache
+@@ -1,16 +1,13 @@
+-{{!
+-
+-}}
+-<nav id="{{id}}"{{#class}} class="{{.}}"{{/class}} {{{html-tooltip}}} {{{html-userlangattributes}}}>
+-	{{#has-label}}
+-	<label
+-		id="{{id}}-label"
+-		{{#aria-label}} aria-label="{{.}}"{{/aria-label}}
+-		class="citizen-menu__heading{{#heading-class}} {{.}}{{/heading-class}}">
+-		<span class="citizen-menu__heading-label">{{label}}</span>
+-	</label>
+-	{{/has-label}}
+-	{{{html-before-portal}}}
+-	<ul>{{{html-items}}}</ul>
+-	{{{html-after-portal}}}
++{{!
++
++}}
++<nav id="{{id}}" class="citizen-menu{{#class}} {{.}}{{/class}}" {{{html-tooltip}}} {{{html-userlangattributes}}}>
++	{{#label}}
++	<div class="citizen-menu__heading{{#label-class}} {{.}}{{/label-class}}">
++		{{{.}}}
++	</div>
++	{{/label}}
++	{{{html-before-portal}}}
++	<ul>{{{html-items}}}</ul>
++	{{{html-after-portal}}}
+ </nav>
+\ No newline at end of file

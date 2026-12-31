@@ -1,0 +1,229 @@
+From eb12818af9a71164632ef438c3f2519778966720
+Subject: memoryview
+
+diff --git a/README.md b/README.md
+index cc66c61..54011c1 100644
+--- a/README.md
++++ b/README.md
+@@ -575,15 +575,16 @@ b'"1970-01-01T00:00:00Z"'
+ ### Deserialize
+ 
+ ```python
+-def loads(__obj: Union[bytes, bytearray, str]) -> Any: ...
++def loads(__obj: Union[bytes, bytearray, memoryview, str]) -> Any: ...
+ ```
+ 
+ `loads()` deserializes JSON to Python objects. It deserializes to `dict`,
+ `list`, `int`, `float`, `str`, `bool`, and `None` objects.
+ 
+-`bytes`, `bytearray`, and `str` input are accepted. If the input exists as
+-`bytes` (was read directly from a source), it is recommended to
+-pass `bytes`. This has lower memory usage and lower latency.
++`bytes`, `bytearray`, `memoryview`, and `str` input are accepted. If the input
++exists as a `memoryview`, `bytearray`, or `bytes` object, it is recommended to
++pass these directly rather than creating an unnecessary `str` object. This has
++lower memory usage and lower latency.
+ 
+ The input must be valid UTF-8.
+ 
+diff --git a/orjson.pyi b/orjson.pyi
+index eac6c8f..0ab800b 100644
+--- a/orjson.pyi
++++ b/orjson.pyi
+@@ -7,7 +7,7 @@ def dumps(
+     default: Optional[Callable[[Any], Any]] = ...,
+     option: Optional[int] = ...,
+ ) -> bytes: ...
+-def loads(__obj: Union[bytes, bytearray, str]) -> Any: ...
++def loads(__obj: Union[bytes, bytearray, memoryview, str]) -> Any: ...
+ 
+ class JSONDecodeError(ValueError): ...
+ class JSONEncodeError(TypeError): ...
+diff --git a/src/deserialize/deserializer.rs b/src/deserialize/deserializer.rs
+index e1695e3..268e3d4 100644
+--- a/src/deserialize/deserializer.rs
++++ b/src/deserialize/deserializer.rs
+@@ -9,6 +9,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
+ use smallvec::SmallVec;
+ use std::borrow::Cow;
+ use std::fmt;
++use std::os::raw::c_char;
+ use std::ptr::NonNull;
+ use wyhash::wyhash;
+ 
+@@ -30,11 +31,18 @@ pub fn deserialize(
+         if is_type!(obj_type_ptr, BYTES_TYPE) {
+             buffer = unsafe { PyBytes_AS_STRING(ptr) as *const u8 };
+             length = unsafe { PyBytes_GET_SIZE(ptr) as usize };
++        } else if is_type!(obj_type_ptr, MEMORYVIEW_TYPE) {
++            let membuf = unsafe { PyMemoryView_GET_BUFFER(ptr) };
++            if unsafe { pyo3::ffi::PyBuffer_IsContiguous(membuf, b'C' as c_char) == 0 } {
++                return Err("Input type memoryview must be a C contiguous buffer".to_string());
++            }
++            buffer = unsafe { (*membuf).buf as *const u8 };
++            length = unsafe { (*membuf).len as usize };
+         } else if is_type!(obj_type_ptr, BYTEARRAY_TYPE) {
+             buffer = ffi!(PyByteArray_AsString(ptr)) as *const u8;
+             length = ffi!(PyByteArray_Size(ptr)) as usize;
+         } else {
+-            return Err("Input must be bytes, bytearray, or str".to_string());
++            return Err("Input must be bytes, bytearray, memoryview, or str".to_string());
+         }
+         contents = unsafe { std::slice::from_raw_parts(buffer, length) };
+         if encoding_rs::Encoding::utf8_valid_up_to(contents) != length {
+diff --git a/src/ffi.rs b/src/ffi.rs
+index f42b80b..277a207 100644
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: (Apache-2.0 OR MIT)
+ 
+ use pyo3::ffi::*;
+-use std::os::raw::c_char;
++use std::os::raw::{c_char, c_int};
+ 
+ #[repr(C)]
+ #[derive(Debug, Copy, Clone)]
+@@ -37,3 +37,29 @@ pub unsafe fn PyBytes_AS_STRING(op: *mut PyObject) -> *const c_char {
+ pub unsafe fn PyBytes_GET_SIZE(op: *mut PyObject) -> Py_ssize_t {
+     (*op.cast::<PyVarObject>()).ob_size
+ }
++
++#[repr(C)]
++pub struct _PyManagedBufferObject {
++    pub ob_base: *mut pyo3::ffi::PyObject,
++    pub flags: c_int,
++    pub exports: Py_ssize_t,
++    pub master: *mut Py_buffer,
++}
++
++#[repr(C)]
++pub struct PyMemoryViewObject {
++    pub ob_base: PyVarObject,
++    pub mbuf: *mut _PyManagedBufferObject,
++    pub hash: Py_hash_t,
++    pub flags: c_int,
++    pub exports: Py_ssize_t,
++    pub view: Py_buffer,
++    pub weakreflist: *mut PyObject,
++    pub ob_array: [Py_ssize_t; 1],
++}
++
++#[allow(non_snake_case)]
++#[inline(always)]
++pub unsafe fn PyMemoryView_GET_BUFFER(op: *mut PyObject) -> *const Py_buffer {
++    &(*op.cast::<PyMemoryViewObject>()).view
++}
+diff --git a/src/typeref.rs b/src/typeref.rs
+index a0d895a..05b0bc8 100644
+--- a/src/typeref.rs
++++ b/src/typeref.rs
+@@ -41,6 +41,7 @@ pub static mut FIELD_TYPE: Lazy<NonNull<PyObject>> = Lazy::new(|| unsafe { look_
+ 
+ pub static mut BYTES_TYPE: *mut PyTypeObject = 0 as *mut PyTypeObject;
+ pub static mut BYTEARRAY_TYPE: *mut PyTypeObject = 0 as *mut PyTypeObject;
++pub static mut MEMORYVIEW_TYPE: *mut PyTypeObject = 0 as *mut PyTypeObject;
+ 
+ pub static mut INT_ATTR_STR: *mut PyObject = 0 as *mut PyObject;
+ pub static mut UTCOFFSET_METHOD_STR: *mut PyObject = 0 as *mut PyObject;
+@@ -78,7 +79,17 @@ pub fn init_typerefs() {
+         STR_TYPE = (*EMPTY_UNICODE).ob_type;
+         STR_HASH_FUNCTION = (*((*EMPTY_UNICODE).ob_type)).tp_hash;
+         BYTES_TYPE = (*PyBytes_FromStringAndSize("".as_ptr() as *const c_char, 0)).ob_type;
+-        BYTEARRAY_TYPE = (*PyByteArray_FromStringAndSize("".as_ptr() as *const c_char, 0)).ob_type;
++
++        {
++            let bytearray = PyByteArray_FromStringAndSize("".as_ptr() as *const c_char, 0);
++            BYTEARRAY_TYPE = (*bytearray).ob_type;
++
++            let memoryview = PyMemoryView_FromObject(bytearray);
++            MEMORYVIEW_TYPE = (*memoryview).ob_type;
++            Py_DECREF(memoryview);
++            Py_DECREF(bytearray);
++        }
++
+         DICT_TYPE = (*PyDict_New()).ob_type;
+         LIST_TYPE = (*PyList_New(0)).ob_type;
+         TUPLE_TYPE = (*PyTuple_New(0)).ob_type;
+diff --git a/test/test_memory.py b/test/test_memory.py
+index abc2adb..20dd158 100644
+--- a/test/test_memory.py
++++ b/test/test_memory.py
+@@ -76,6 +76,23 @@ class MemoryTests(unittest.TestCase):
+         gc.collect()
+         self.assertTrue(proc.memory_info().rss <= mem + MAX_INCREASE)
+ 
++    @pytest.mark.skipif(
++        psutil is None, reason="psutil install broken on win, python3.9, Azure"
++    )
++    def test_memory_loads_memoryview(self):
++        """
++        loads() memory leak using memoryview
++        """
++        proc = psutil.Process()
++        gc.collect()
++        fixture = FIXTURE.encode("utf-8")
++        val = orjson.loads(fixture)
++        mem = proc.memory_info().rss
++        for _ in range(10000):
++            val = orjson.loads(memoryview(fixture))
++        gc.collect()
++        self.assertTrue(proc.memory_info().rss <= mem + MAX_INCREASE)
++
+     @pytest.mark.skipif(
+         psutil is None, reason="psutil install broken on win, python3.9, Azure"
+     )
+diff --git a/test/test_parsing.py b/test/test_parsing.py
+index f562b57..2ba9bcf 100644
+--- a/test/test_parsing.py
++++ b/test/test_parsing.py
+@@ -14,6 +14,8 @@ class JSONTestSuiteParsingTests(unittest.TestCase):
+             res = orjson.loads(data)
+         with self.assertRaises(exc, msg=data):
+             res = orjson.loads(bytearray(data))
++        with self.assertRaises(exc, msg=data):
++            res = orjson.loads(memoryview(data))
+         try:
+             decoded = data.decode("utf-8")
+         except UnicodeDecodeError:
+@@ -26,6 +28,7 @@ class JSONTestSuiteParsingTests(unittest.TestCase):
+         data = read_fixture_bytes(filename, "parsing")
+         orjson.loads(data)
+         orjson.loads(bytearray(data))
++        orjson.loads(memoryview(data))
+         orjson.loads(data.decode("utf-8"))
+ 
+     def test_y_array_arraysWithSpace(self):
+diff --git a/test/test_type.py b/test/test_type.py
+index 13d2df1..10ff2e1 100644
+--- a/test/test_type.py
++++ b/test/test_type.py
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: (Apache-2.0 OR MIT)
+ 
++import io
+ import unittest
+ 
+ import pytest
+@@ -117,6 +118,21 @@ class TypeTests(unittest.TestCase):
+         arr.extend(b"[]")
+         self.assertEqual(orjson.loads(arr), [])
+ 
++    def test_memoryview_loads(self):
++        """
++        memoryview loads
++        """
++        arr = bytearray()
++        arr.extend(b"[]")
++        self.assertEqual(orjson.loads(memoryview(arr)), [])
++
++    def test_bytesio_loads(self):
++        """
++        memoryview loads
++        """
++        arr = io.BytesIO(b"[]")
++        self.assertEqual(orjson.loads(arr.getbuffer()), [])
++
+     def test_bool(self):
+         """
+         bool

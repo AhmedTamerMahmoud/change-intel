@@ -1,0 +1,192 @@
+From 500bef1eccc1c48ac674e2a262aa7887777431eb
+Subject: feat(kex): add shared secret retrieval and kex_done callback (#604)
+
+diff --git a/russh/src/client/mod.rs b/russh/src/client/mod.rs
+index 41c5eaa..c888f44 100644
+--- a/russh/src/client/mod.rs
++++ b/russh/src/client/mod.rs
+@@ -61,7 +61,7 @@ use crate::channels::{
+     Channel, ChannelMsg, ChannelReadHalf, ChannelRef, ChannelWriteHalf, WindowSizeRef,
+ };
+ use crate::cipher::{self, OpeningKey, clear};
+-use crate::kex::{KexCause, KexProgress, SessionKexState};
++use crate::kex::{KexAlgorithmImplementor, KexCause, KexProgress, SessionKexState};
+ use crate::keys::PrivateKeyWithHashAlg;
+ use crate::msg::{is_kex_msg, validate_server_msg_strict_kex};
+ use crate::session::{CommonSession, EncryptedState, GlobalRequestResponse, NewKeys};
+@@ -1523,6 +1523,12 @@ async fn reply<H: Handler>(
+                     session.common.strict_kex =
+                         session.common.strict_kex || newkeys.names.strict_kex();
+ 
++                    // Call the kex_done handler before consuming newkeys
++                    let shared_secret = newkeys.kex.shared_secret_bytes();
++                    handler
++                        .kex_done(shared_secret, &newkeys.names, session)
++                        .await?;
++
+                     if let Some(ref mut enc) = session.common.encrypted {
+                         // This is a rekey
+                         enc.last_rekey = Instant::now();
+@@ -1742,6 +1748,34 @@ pub trait Handler: Sized + Send {
+         async { Ok(false) }
+     }
+ 
++    /// Called when key exchange has completed.
++    ///
++    /// This callback provides access to the raw shared secret from the KEX,
++    /// which is useful for protocols that derive additional keys from the
++    /// SSH shared secret (e.g., for secondary encrypted channels).
++    ///
++    /// The `names` parameter contains all negotiated algorithms (kex, cipher, mac, etc.).
++    ///
++    /// **Security Warning:** The shared secret is sensitive cryptographic material.
++    /// Handle it with care and zero it after use if stored.
++    ///
++    /// # Arguments
++    ///
++    /// * `kex_algorithm` - Name of the key exchange algorithm used
++    /// * `shared_secret` - The raw shared secret bytes from the key exchange.
++    ///   For some algorithms (like `none`), this may be `None`.
++    /// * `names` - The negotiated algorithm names
++    /// * `session` - The current session
++    #[allow(unused_variables)]
++    fn kex_done(
++        &mut self,
++        shared_secret: Option<&[u8]>,
++        names: &negotiation::Names,
++        session: &mut Session,
++    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
++        async { Ok(()) }
++    }
++
+     /// Called when the server confirmed our request to open a
+     /// channel. A channel can only be written to after receiving this
+     /// message (this library panics otherwise).
+diff --git a/russh/src/kex/curve25519.rs b/russh/src/kex/curve25519.rs
+index d0d2023..a6293f6 100644
+--- a/russh/src/kex/curve25519.rs
++++ b/russh/src/kex/curve25519.rs
+@@ -113,6 +113,10 @@ impl KexAlgorithmImplementor for Curve25519Kex {
+         Ok(())
+     }
+ 
++    fn shared_secret_bytes(&self) -> Option<&[u8]> {
++        self.shared_secret.as_ref().map(|s| s.0.as_slice())
++    }
++
+     fn compute_exchange_hash(
+         &self,
+         key: &CryptoVec,
+diff --git a/russh/src/kex/dh/mod.rs b/russh/src/kex/dh/mod.rs
+index b54340f..b54b0b9 100644
+--- a/russh/src/kex/dh/mod.rs
++++ b/russh/src/kex/dh/mod.rs
+@@ -264,6 +264,10 @@ impl<D: Digest> KexAlgorithmImplementor for DhGroupKex<D> {
+         Ok(())
+     }
+ 
++    fn shared_secret_bytes(&self) -> Option<&[u8]> {
++        self.shared_secret.as_deref()
++    }
++
+     fn compute_exchange_hash(
+         &self,
+         key: &CryptoVec,
+diff --git a/russh/src/kex/ecdh_nistp.rs b/russh/src/kex/ecdh_nistp.rs
+index 5d7f2de..bff8f1a 100644
+--- a/russh/src/kex/ecdh_nistp.rs
++++ b/russh/src/kex/ecdh_nistp.rs
+@@ -13,11 +13,11 @@ use p521::NistP521;
+ use sha2::{Digest, Sha256, Sha384, Sha512};
+ use ssh_encoding::{Encode, Writer};
+ 
+-use super::{encode_mpint, KexAlgorithm, SharedSecret as KexSharedSecret};
+-use crate::kex::{compute_keys, KexAlgorithmImplementor, KexType};
++use super::{KexAlgorithm, SharedSecret as KexSharedSecret, encode_mpint};
++use crate::kex::{KexAlgorithmImplementor, KexType, compute_keys};
+ use crate::mac::{self};
+ use crate::session::Exchange;
+-use crate::{cipher, msg, CryptoVec};
++use crate::{CryptoVec, cipher, msg};
+ 
+ pub struct EcdhNistP256KexType {}
+ 
+@@ -148,6 +148,12 @@ where
+         Ok(())
+     }
+ 
++    fn shared_secret_bytes(&self) -> Option<&[u8]> {
++        self.shared_secret
++            .as_ref()
++            .map(|s| s.raw_secret_bytes().deref())
++    }
++
+     fn compute_exchange_hash(
+         &self,
+         key: &CryptoVec,
+diff --git a/russh/src/kex/hybrid_mlkem.rs b/russh/src/kex/hybrid_mlkem.rs
+index cc9443d..9e90106 100644
+--- a/russh/src/kex/hybrid_mlkem.rs
++++ b/russh/src/kex/hybrid_mlkem.rs
+@@ -168,6 +168,14 @@ impl KexAlgorithmImplementor for MlKem768X25519Kex {
+         Ok(())
+     }
+ 
++    fn shared_secret_bytes(&self) -> Option<&[u8]> {
++        // For hybrid KEX, the shared secret is a combination of ML-KEM and X25519.
++        // The actual combined secret is computed during compute_keys.
++        // We return the X25519 portion as that's what's directly available.
++        // Users needing the full hybrid secret should use compute_keys.
++        self.k_cl.as_ref().map(|k| k.0.as_slice())
++    }
++
+     fn compute_exchange_hash(
+         &self,
+         key: &CryptoVec,
+diff --git a/russh/src/kex/mod.rs b/russh/src/kex/mod.rs
+index a28292f..d322dc7 100644
+--- a/russh/src/kex/mod.rs
++++ b/russh/src/kex/mod.rs
+@@ -180,6 +180,14 @@ pub(crate) trait KexAlgorithmImplementor {
+ 
+     fn compute_shared_secret(&mut self, remote_pubkey_: &[u8]) -> Result<(), Error>;
+ 
++    /// Get the raw shared secret bytes.
++    ///
++    /// This is useful for protocols that need to derive additional keys from the
++    /// SSH shared secret (e.g., for secondary encrypted channels).
++    ///
++    /// Returns `None` if the shared secret hasn't been computed yet.
++    fn shared_secret_bytes(&self) -> Option<&[u8]>;
++
+     fn compute_exchange_hash(
+         &self,
+         key: &CryptoVec,
+diff --git a/russh/src/kex/none.rs b/russh/src/kex/none.rs
+index 91678ab..3707e64 100644
+--- a/russh/src/kex/none.rs
++++ b/russh/src/kex/none.rs
+@@ -39,6 +39,10 @@ impl KexAlgorithmImplementor for NoneKexAlgorithm {
+         Ok(())
+     }
+ 
++    fn shared_secret_bytes(&self) -> Option<&[u8]> {
++        None
++    }
++
+     fn compute_exchange_hash(
+         &self,
+         _key: &russh_cryptovec::CryptoVec,
+diff --git a/russh/src/lib_inner.rs b/russh/src/lib_inner.rs
+index c864b0f..f64b020 100644
+--- a/russh/src/lib_inner.rs
++++ b/russh/src/lib_inner.rs
+@@ -31,7 +31,7 @@ mod negotiation;
+ mod ssh_read;
+ mod sshbuffer;
+ 
+-pub use negotiation::Preferred;
++pub use negotiation::{Names, Preferred};
+ 
+ mod pty;
+ 

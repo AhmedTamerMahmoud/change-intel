@@ -1,0 +1,504 @@
+From a880146cc32e29e84c2f4e19f136b721045c7d3e
+Subject: Ref #2208, add new Name field in GraphicOptions to support set and get graphic name
+
+diff --git a/README.md b/README.md
+index 80b6668..9df291d 100644
+--- a/README.md
++++ b/README.md
+@@ -246,3 +246,7 @@ This program is under the terms of the BSD 3-Clause License. See [https://openso
+ The Excel logo is a trademark of [Microsoft Corporation](https://aka.ms/trademarks-usage). This artwork is an adaptation.
+ 
+ The Go gopher was created by [Renee French](https://go.dev/doc/gopher/README). Licensed under the [Creative Commons 4.0 Attributions license](http://creativecommons.org/licenses/by/4.0/).
++
++## Gold Sponsors
++
++<a href="https://www.gravityclimate.com" alt="Gravity"><img width="120" src="https://xuri.me/excelize/images/vendor/gravityclimate.com.svg" alt="Gravity"></a>
+diff --git a/README_zh.md b/README_zh.md
+index e1c9845..a1ae9e9 100644
+--- a/README_zh.md
++++ b/README_zh.md
+@@ -246,3 +246,7 @@ func main() {
+ Excel 徽标是 [Microsoft Corporation](https://aka.ms/trademarks-usage) 的商标，项目的图片是一种改编。
+ 
+ Go gopher 由 [Renee French](https://go.dev/doc/gopher/README) 创作，遵循 [Creative Commons 4.0 Attributions license](http://creativecommons.org/licenses/by/4.0/) 创作共用授权条款。
++
++## 金牌赞助商
++
++<a href="https://www.gravityclimate.com" alt="Gravity"><img width="120" src="https://xuri.me/excelize/images/vendor/gravityclimate.com.svg" alt="Gravity"></a>
+diff --git a/calc.go b/calc.go
+index ea3359b..da6c219 100644
+--- a/calc.go
++++ b/calc.go
+@@ -3824,7 +3824,7 @@ func (fn *formulaFuncs) ARABIC(argsList *list.List) formulaArg {
+ 		return newErrorFormulaArg(formulaErrorVALUE, "ARABIC requires 1 numeric argument")
+ 	}
+ 	text := argsList.Front().Value.(formulaArg).Value()
+-	if len(text) > MaxFieldLength {
++	if countUTF16String(text) > MaxFieldLength {
+ 		return newErrorFormulaArg(formulaErrorVALUE, formulaErrorVALUE)
+ 	}
+ 	text = strings.ToUpper(text)
+@@ -14054,9 +14054,9 @@ func (fn *formulaFuncs) leftRight(name string, argsList *list.List) formulaArg {
+ 		return newStringFormulaArg(text)
+ 	}
+ 	// LEFT/RIGHT
+-	if utf8.RuneCountInString(text) > numChars {
++	if countUTF16String(text) > numChars {
+ 		if name == "LEFT" {
+-			return newStringFormulaArg(string([]rune(text)[:numChars]))
++			return newStringFormulaArg(truncateUTF16Units(text, numChars))
+ 		}
+ 		// RIGHT
+ 		return newStringFormulaArg(string([]rune(text)[utf8.RuneCountInString(text)-numChars:]))
+@@ -14072,7 +14072,7 @@ func (fn *formulaFuncs) LEN(argsList *list.List) formulaArg {
+ 	if argsList.Len() != 1 {
+ 		return newErrorFormulaArg(formulaErrorVALUE, "LEN requires 1 string argument")
+ 	}
+-	return newNumberFormulaArg(float64(utf8.RuneCountInString(argsList.Front().Value.(formulaArg).Value())))
++	return newNumberFormulaArg(float64(countUTF16String(argsList.Front().Value.(formulaArg).Value())))
+ }
+ 
+ // LENB returns the number of bytes used to represent the characters in a text
+@@ -14172,7 +14172,7 @@ func (fn *formulaFuncs) mid(name string, argsList *list.List) formulaArg {
+ 		return newStringFormulaArg(result)
+ 	}
+ 	// MID
+-	textLen := utf8.RuneCountInString(text)
++	textLen := countUTF16String(text)
+ 	if startNum > textLen {
+ 		return newStringFormulaArg("")
+ 	}
+@@ -15052,7 +15052,7 @@ func matchPattern(findText, withinText string, dbcs bool, startNum int) (int, bo
+ 		}
+ 		offset++
+ 	}
+-	return offset, utf8.RuneCountInString(withinText) != offset-1
++	return offset, countUTF16String(withinText) != offset-1
+ }
+ 
+ // compareFormulaArg compares the left-hand sides and the right-hand sides'
+diff --git a/chart_test.go b/chart_test.go
+index bbe875a..bc80ce2 100644
+--- a/chart_test.go
++++ b/chart_test.go
+@@ -507,6 +507,8 @@ func TestDeleteChart(t *testing.T) {
+ 		{Name: "Sheet1!$A$37", Categories: "Sheet1!$B$29:$D$29", Values: "Sheet1!$B$37:$D$37"},
+ 	}
+ 	format := GraphicOptions{
++		Name:            "Chart 3",
++		AltText:         "chart",
+ 		ScaleX:          defaultDrawingScale,
+ 		ScaleY:          defaultDrawingScale,
+ 		OffsetX:         15,
+diff --git a/crypt.go b/crypt.go
+index 53eb74e..e0b4cdf 100644
+--- a/crypt.go
++++ b/crypt.go
+@@ -358,7 +358,7 @@ func (e *encryption) encrypt(input []byte) []byte {
+ 
+ // standardKeyEncryption encrypt convert the password to an encryption key.
+ func (e *encryption) standardKeyEncryption(password string) ([]byte, error) {
+-	if len(password) == 0 || len(password) > MaxFieldLength {
++	if countUTF16String(password) == 0 || countUTF16String(password) > MaxFieldLength {
+ 		return nil, ErrPasswordLengthInvalid
+ 	}
+ 	var storage cfb
+@@ -589,7 +589,7 @@ func randomBytes(n int) ([]byte, error) {
+ // plaintext password, name of the cryptographic hash algorithm, salt value
+ // and spin count.
+ func genISOPasswdHash(passwd, hashAlgorithm, salt string, spinCount int) (hashValue, saltValue string, err error) {
+-	if len(passwd) < 1 || len(passwd) > MaxFieldLength {
++	if countUTF16String(passwd) < 1 || countUTF16String(passwd) > MaxFieldLength {
+ 		err = ErrPasswordLengthInvalid
+ 		return
+ 	}
+diff --git a/drawing.go b/drawing.go
+index 1a26315..43bf48e 100644
+--- a/drawing.go
++++ b/drawing.go
+@@ -1518,8 +1518,9 @@ func (f *File) addDrawingChart(sheet, drawingXML, cell string, width, height, rI
+ 	graphicFrame := xlsxGraphicFrame{
+ 		NvGraphicFramePr: xlsxNvGraphicFramePr{
+ 			CNvPr: &xlsxCNvPr{
+-				ID:   cNvPrID,
+-				Name: "Chart " + strconv.Itoa(cNvPrID),
++				ID:    cNvPrID,
++				Name:  "Chart " + strconv.Itoa(cNvPrID),
++				Descr: opts.AltText,
+ 			},
+ 		},
+ 		Graphic: &xlsxGraphic{
+@@ -1533,6 +1534,9 @@ func (f *File) addDrawingChart(sheet, drawingXML, cell string, width, height, rI
+ 			},
+ 		},
+ 	}
++	if len(opts.Name) > 0 {
++		graphicFrame.NvGraphicFramePr.CNvPr.Name = opts.Name
++	}
+ 	graphic, _ := xml.Marshal(graphicFrame)
+ 	twoCellAnchor.GraphicFrame = string(graphic)
+ 	twoCellAnchor.ClientData = &xdrClientData{
+diff --git a/errors.go b/errors.go
+index 833f990..c83b645 100644
+--- a/errors.go
++++ b/errors.go
+@@ -83,6 +83,12 @@ var (
+ 	// ErrNameLength defined the error message on receiving the defined name or
+ 	// table name length exceeds the limit.
+ 	ErrNameLength = fmt.Errorf("the name length exceeds the %d characters limit", MaxFieldLength)
++	// ErrMaxGraphicAltTextLength defined the error message on receiving the
++	// graphic alt text length exceeds the limit.
++	ErrMaxGraphicAltTextLength = fmt.Errorf("the alt text length exceeds the %d characters limit", MaxGraphicAltTextLength)
++	// ErrMaxGraphicNameLength defined the error message on receiving the
++	// graphic name length exceeds the limit.
++	ErrMaxGraphicNameLength = fmt.Errorf("the name length exceeds the %d characters limit", MaxGraphicNameLength)
+ 	// ErrOptionsUnzipSizeLimit defined the error message for receiving
+ 	// invalid UnzipSizeLimit and UnzipXMLSizeLimit.
+ 	ErrOptionsUnzipSizeLimit = errors.New("the value of UnzipSizeLimit should be greater than or equal to UnzipXMLSizeLimit")
+diff --git a/file.go b/file.go
+index 9661c08..20c5d61 100644
+--- a/file.go
++++ b/file.go
+@@ -69,7 +69,7 @@ func (f *File) Save(opts ...Options) error {
+ // SaveAs provides a function to create or update to a spreadsheet at the
+ // provided path.
+ func (f *File) SaveAs(name string, opts ...Options) error {
+-	if len(name) > MaxFilePathLength {
++	if countUTF16String(name) > MaxFilePathLength {
+ 		return ErrMaxFilePathLength
+ 	}
+ 	f.Path = name
+diff --git a/picture.go b/picture.go
+index ac52fa1..471742f 100644
+--- a/picture.go
++++ b/picture.go
+@@ -42,6 +42,12 @@ func (opts *GraphicOptions) parseGraphicOptions(defaults *GraphicOptions) (*Grap
+ 	if opts == nil {
+ 		return defaults, nil
+ 	}
++	if countUTF16String(opts.AltText) > MaxGraphicAltTextLength {
++		return defaults, ErrMaxGraphicAltTextLength
++	}
++	if countUTF16String(opts.Name) > MaxGraphicNameLength {
++		return defaults, ErrMaxGraphicNameLength
++	}
+ 	if opts.PrintObject == nil {
+ 		opts.PrintObject = boolPtr(true)
+ 	}
+@@ -411,6 +417,9 @@ func (f *File) addDrawingPicture(sheet, drawingXML, cell, ext string, rID, hyper
+ 	pic.NvPicPr.CNvPr.ID = cNvPrID
+ 	pic.NvPicPr.CNvPr.Descr = opts.AltText
+ 	pic.NvPicPr.CNvPr.Name = "Picture " + strconv.Itoa(cNvPrID)
++	if len(opts.Name) > 0 {
++		pic.NvPicPr.CNvPr.Name = opts.Name
++	}
+ 	if hyperlinkRID != 0 {
+ 		pic.NvPicPr.CNvPr.HlinkClick = &xlsxHlinkClick{
+ 			R:   SourceRelationship.Value,
+@@ -703,6 +712,7 @@ func (f *File) extractPictureFromAnchor(drawingRelationships string, a *xdrCellA
+ 			}
+ 			pic.Format.LockAspectRatio = a.Pic.NvPicPr.CNvPicPr.PicLocks.NoChangeAspect
+ 			pic.Format.AltText = a.Pic.NvPicPr.CNvPr.Descr
++			pic.Format.Name = a.Pic.NvPicPr.CNvPr.Name
+ 			if a.Pic.NvPicPr.CNvPr.HlinkClick != nil {
+ 				if drawRel := f.getDrawingRelationships(drawingRelationships, a.Pic.NvPicPr.CNvPr.HlinkClick.RID); drawRel != nil {
+ 					pic.Format.Hyperlink = drawRel.Target
+@@ -762,6 +772,7 @@ func (f *File) extractPictureFromDecodeAnchor(drawingRelationships string, a *de
+ 			}
+ 			pic.Format.LockAspectRatio = a.Pic.NvPicPr.CNvPicPr.PicLocks.NoChangeAspect
+ 			pic.Format.AltText = a.Pic.NvPicPr.CNvPr.Descr
++			pic.Format.Name = a.Pic.NvPicPr.CNvPr.Name
+ 			if a.Pic.NvPicPr.CNvPr.HlinkClick != nil {
+ 				if drawRel := f.getDrawingRelationships(drawingRelationships, a.Pic.NvPicPr.CNvPr.HlinkClick.RID); drawRel != nil {
+ 					pic.Format.Hyperlink = drawRel.Target
+@@ -1148,6 +1159,7 @@ func (f *File) getDispImages(sheet, cell string) ([]Picture, error) {
+ 					if buffer, _ := f.Pkg.Load("xl/" + r.Target); buffer != nil {
+ 						pic.File = buffer.([]byte)
+ 						pic.Format.AltText = cellImg.Pic.NvPicPr.CNvPr.Descr
++						pic.Format.Name = cellImg.Pic.NvPicPr.CNvPr.Name
+ 						pics = append(pics, pic)
+ 					}
+ 				}
+diff --git a/picture_test.go b/picture_test.go
+index 22eee29..42f9268 100644
+--- a/picture_test.go
++++ b/picture_test.go
+@@ -37,11 +37,11 @@ func TestAddPicture(t *testing.T) {
+ 
+ 	// Test add picture to worksheet with offset and location hyperlink
+ 	opts := []GraphicOptions{
+-		{Hyperlink: "#Sheet2!D8", HyperlinkType: "Location"},
+-		{OffsetX: 10, OffsetY: 10, ScaleX: 0.5, ScaleY: 0.5, Hyperlink: "https://github.com/xuri/excelize", HyperlinkType: "External", Positioning: "oneCell"},
+-		{OffsetX: 10, OffsetY: 10, ScaleX: 0.88, ScaleY: 0.88, Hyperlink: "https://github.com/xuri/excelize", HyperlinkType: "External"},
+-		{PrintObject: boolPtr(true), Locked: boolPtr(true), OffsetX: 200, ScaleX: 1, ScaleY: 1, Positioning: "oneCell"},
+-		{PrintObject: boolPtr(true), Locked: boolPtr(true), AltText: "Excel Logo", LockAspectRatio: true, ScaleX: 1, ScaleY: 1},
++		{Name: "Picture 4", Hyperlink: "#Sheet2!D8", HyperlinkType: "Location"},
++		{Name: "Picture 4", OffsetX: 10, OffsetY: 10, ScaleX: 0.5, ScaleY: 0.5, Hyperlink: "https://github.com/xuri/excelize", HyperlinkType: "External", Positioning: "oneCell"},
++		{Name: "Picture 5", OffsetX: 10, OffsetY: 10, ScaleX: 0.88, ScaleY: 0.88, Hyperlink: "https://github.com/xuri/excelize", HyperlinkType: "External"},
++		{Name: "Picture 4", PrintObject: boolPtr(true), Locked: boolPtr(true), OffsetX: 200, ScaleX: 1, ScaleY: 1, Positioning: "oneCell"},
++		{Name: "Picture 9", PrintObject: boolPtr(true), Locked: boolPtr(true), AltText: "Excel Logo", LockAspectRatio: true, ScaleX: 1, ScaleY: 1},
+ 	}
+ 	assert.NoError(t, f.AddPicture("Sheet2", "I9", filepath.Join("test", "images", "excel.jpg"), &opts[0]))
+ 	// Test add picture to worksheet with offset, external hyperlink and positioning
+@@ -199,6 +199,12 @@ func TestAddPictureErrors(t *testing.T) {
+ 	// Test add picture to worksheet with invalid file data
+ 	assert.EqualError(t, f.AddPictureFromBytes("Sheet1", "G21", &Picture{Extension: ".jpg", File: make([]byte, 1), Format: &GraphicOptions{AltText: "Excel Logo"}}), image.ErrFormat.Error())
+ 
++	// Test add picture to worksheet with name length exceeds the limit
++	assert.EqualError(t, f.AddPicture("Sheet1", "Q25", "excelize.svg", &GraphicOptions{Name: strings.Repeat("s", MaxGraphicNameLength+1)}), ErrMaxGraphicNameLength.Error())
++
++	// Test add picture to worksheet with alt text length exceeds the limit
++	assert.EqualError(t, f.AddPicture("Sheet1", "Q25", "excelize.svg", &GraphicOptions{AltText: strings.Repeat("s", MaxGraphicAltTextLength+1)}), ErrMaxGraphicAltTextLength.Error())
++
+ 	// Test add picture with custom image decoder and encoder
+ 	decode := func(r io.Reader) (image.Image, error) { return nil, nil }
+ 	decodeConfig := func(r io.Reader) (image.Config, error) { return image.Config{Height: 100, Width: 90}, nil }
+@@ -218,6 +224,7 @@ func TestGetPicture(t *testing.T) {
+ 	assert.NoError(t, err)
+ 	assert.Len(t, pics[0].File, 4718)
+ 	assert.Empty(t, pics[0].Format.AltText)
++	assert.Equal(t, "Picture 2", pics[0].Format.Name)
+ 	assert.Equal(t, PictureInsertTypePlaceOverCells, pics[0].InsertType)
+ 
+ 	f, err = prepareTestBook1()
+@@ -369,7 +376,7 @@ func TestAddPictureFromBytes(t *testing.T) {
+ 	imgFile, err := os.ReadFile("logo.png")
+ 	assert.NoError(t, err, "Unable to load logo for test")
+ 
+-	assert.NoError(t, f.AddPictureFromBytes("Sheet1", "A1", &Picture{Extension: ".png", File: imgFile, Format: &GraphicOptions{AltText: "logo"}}))
++	assert.NoError(t, f.AddPictureFromBytes("Sheet1", "A1", &Picture{Extension: ".png", File: imgFile, Format: &GraphicOptions{AltText: strings.Repeat("\u4e00", MaxGraphicAltTextLength), Name: strings.Repeat("\u4e00", MaxGraphicNameLength)}}))
+ 	assert.NoError(t, f.AddPictureFromBytes("Sheet1", "A50", &Picture{Extension: ".png", File: imgFile, Format: &GraphicOptions{AltText: "logo"}}))
+ 	imageCount := 0
+ 	f.Pkg.Range(func(fileName, v interface{}) bool {
+diff --git a/pivotTable.go b/pivotTable.go
+index 69aa0f7..23b0cf2 100644
+--- a/pivotTable.go
++++ b/pivotTable.go
+@@ -202,7 +202,7 @@ func (f *File) parseFormatPivotTableSet(opts *PivotTableOptions) (*xlsxWorksheet
+ 	if err != nil {
+ 		return nil, "", newPivotTableRangeError(err.Error())
+ 	}
+-	if len(opts.Name) > MaxFieldLength {
++	if countUTF16String(opts.Name) > MaxFieldLength {
+ 		return nil, "", ErrNameLength
+ 	}
+ 	opts.pivotSheetName = pivotTableSheetName
+@@ -713,8 +713,8 @@ func (f *File) getPivotTableFieldsSubtotal(fields []PivotTableField) []string {
+ func (f *File) getPivotTableFieldsName(fields []PivotTableField) []string {
+ 	field := make([]string, len(fields))
+ 	for idx, fld := range fields {
+-		if len(fld.Name) > MaxFieldLength {
+-			field[idx] = fld.Name[:MaxFieldLength]
++		if countUTF16String(fld.Name) > MaxFieldLength {
++			field[idx] = truncateUTF16Units(fld.Name, MaxFieldLength)
+ 			continue
+ 		}
+ 		field[idx] = fld.Name
+diff --git a/shape.go b/shape.go
+index 014d89b..138d873 100644
+--- a/shape.go
++++ b/shape.go
+@@ -374,8 +374,9 @@ func (f *File) addDrawingShape(sheet, drawingXML, cell string, opts *Shape) erro
+ 		Macro: opts.Macro,
+ 		NvSpPr: &xdrNvSpPr{
+ 			CNvPr: &xlsxCNvPr{
+-				ID:   cNvPrID,
+-				Name: "Shape " + strconv.Itoa(cNvPrID),
++				ID:    cNvPrID,
++				Name:  "Shape " + strconv.Itoa(cNvPrID),
++				Descr: opts.Format.AltText,
+ 			},
+ 			CNvSpPr: &xdrCNvSpPr{
+ 				TxBox: true,
+@@ -413,6 +414,9 @@ func (f *File) addDrawingShape(sheet, drawingXML, cell string, opts *Shape) erro
+ 			},
+ 		},
+ 	}
++	if len(opts.Format.Name) > 0 {
++		shape.NvSpPr.CNvPr.Name = opts.Format.Name
++	}
+ 	if *opts.Line.Width != 1 {
+ 		shape.SpPr.Ln = xlsxLineProperties{
+ 			W: f.ptToEMUs(*opts.Line.Width),
+diff --git a/shape_test.go b/shape_test.go
+index 46834ff..29f9997 100644
+--- a/shape_test.go
++++ b/shape_test.go
+@@ -47,6 +47,8 @@ func TestAddShape(t *testing.T) {
+ 		Line: ShapeLine{Color: "4286F4", Width: &lineWidth},
+ 		Fill: Fill{Color: []string{"8EB9FF"}, Transparency: 60},
+ 		Format: GraphicOptions{
++			AltText:     "Shape",
++			Name:        "Shape 1",
+ 			PrintObject: boolPtr(true),
+ 			Locked:      boolPtr(false),
+ 			ScaleX:      0.8,
+diff --git a/slicer.go b/slicer.go
+index 1b67230..ffe3deb 100644
+--- a/slicer.go
++++ b/slicer.go
+@@ -602,8 +602,9 @@ func (f *File) addDrawingSlicer(sheet, slicerName string, ns xml.Attr, opts *Sli
+ 		Macro: opts.Macro,
+ 		NvGraphicFramePr: xlsxNvGraphicFramePr{
+ 			CNvPr: &xlsxCNvPr{
+-				ID:   cNvPrID,
+-				Name: slicerName,
++				ID:    cNvPrID,
++				Name:  slicerName,
++				Descr: opts.Format.AltText,
+ 			},
+ 		},
+ 		Xfrm: xlsxXfrm{Off: xlsxOff{}, Ext: xlsxPositiveSize2D{}},
+@@ -619,7 +620,8 @@ func (f *File) addDrawingSlicer(sheet, slicerName string, ns xml.Attr, opts *Sli
+ 		Macro: opts.Macro,
+ 		NvSpPr: &xdrNvSpPr{
+ 			CNvPr: &xlsxCNvPr{
+-				ID: cNvPrID,
++				ID:    cNvPrID,
++				Descr: opts.Format.AltText,
+ 			},
+ 			CNvSpPr: &xdrCNvSpPr{
+ 				TxBox: true,
+diff --git a/styles.go b/styles.go
+index d16dbe7..c0fbaad 100644
+--- a/styles.go
++++ b/styles.go
+@@ -127,7 +127,7 @@ func (f *File) sharedStringsWriter() {
+ func parseFormatStyleSet(style *Style) (*Style, error) {
+ 	var err error
+ 	if style.Font != nil {
+-		if len(style.Font.Family) > MaxFontFamilyLength {
++		if countUTF16String(style.Font.Family) > MaxFontFamilyLength {
+ 			return style, ErrFontLength
+ 		}
+ 		if style.Font.Size > MaxFontSize {
+diff --git a/table.go b/table.go
+index 0eb0e1d..02f50ea 100644
+--- a/table.go
++++ b/table.go
+@@ -19,7 +19,6 @@ import (
+ 	"regexp"
+ 	"strconv"
+ 	"strings"
+-	"unicode/utf8"
+ )
+ 
+ var (
+@@ -328,7 +327,7 @@ func (f *File) setTableColumns(sheet string, showHeaderRow bool, x1, y1, x2 int,
+ // 1. Starts with a letter or underscore (_)
+ // 2. Doesn't include a space or character that isn't allowed
+ func checkDefinedName(name string) error {
+-	if utf8.RuneCountInString(name) > MaxFieldLength {
++	if countUTF16String(name) > MaxFieldLength {
+ 		return ErrNameLength
+ 	}
+ 	inCodeRange := func(code int, tbl []int) bool {
+diff --git a/templates.go b/templates.go
+index 1941f41..c910907 100644
+--- a/templates.go
++++ b/templates.go
+@@ -170,23 +170,25 @@ var worksheetExtURIPriority = []string{
+ 
+ // Excel specifications and limits
+ const (
+-	MaxCellStyles        = 65430
+-	MaxColumns           = 16384
+-	MaxColumnWidth       = 255
+-	MaxFieldLength       = 255
+-	MaxFilePathLength    = 207
+-	MaxFormControlValue  = 30000
+-	MaxFontFamilyLength  = 31
+-	MaxFontSize          = 409
+-	MaxRowHeight         = 409
+-	MaxSheetNameLength   = 31
+-	MinColumns           = 1
+-	MinFontSize          = 1
+-	StreamChunkSize      = 1 << 24
+-	TotalCellChars       = 32767
+-	TotalRows            = 1048576
+-	TotalSheetHyperlinks = 65529
+-	UnzipSizeLimit       = 1000 << 24
++	MaxCellStyles           = 65430
++	MaxColumns              = 16384
++	MaxColumnWidth          = 255
++	MaxFieldLength          = 255
++	MaxFilePathLength       = 207
++	MaxFormControlValue     = 30000
++	MaxFontFamilyLength     = 31
++	MaxGraphicAltTextLength = 65535
++	MaxGraphicNameLength    = 254
++	MaxFontSize             = 409
++	MaxRowHeight            = 409
++	MaxSheetNameLength      = 31
++	MinColumns              = 1
++	MinFontSize             = 1
++	StreamChunkSize         = 1 << 24
++	TotalCellChars          = 32767
++	TotalRows               = 1048576
++	TotalSheetHyperlinks    = 65529
++	UnzipSizeLimit          = 1000 << 24
+ 	// pivotTableVersion should be greater than 3. One or more of the
+ 	// PivotTables chosen are created in a version of Excel earlier than
+ 	// Excel 2007 or in compatibility mode. Slicer can only be used with
+diff --git a/vml.go b/vml.go
+index c22d8fd..3d06025 100644
+--- a/vml.go
++++ b/vml.go
+@@ -19,7 +19,6 @@ import (
+ 	"path/filepath"
+ 	"strconv"
+ 	"strings"
+-	"unicode/utf8"
+ )
+ 
+ // FormControlType is the type of supported form controls.
+@@ -269,8 +268,8 @@ func (f *File) addComment(commentsXML string, opts vmlOptions) error {
+ 	if opts.Author == "" {
+ 		opts.Author = "Author"
+ 	}
+-	if len(opts.Author) > MaxFieldLength {
+-		opts.Author = opts.Author[:MaxFieldLength]
++	if countUTF16String(opts.Author) > MaxFieldLength {
++		opts.Author = truncateUTF16Units(opts.Author, MaxFieldLength)
+ 	}
+ 	cmts, err := f.commentsReader(commentsXML)
+ 	if err != nil {
+@@ -297,20 +296,20 @@ func (f *File) addComment(commentsXML string, opts vmlOptions) error {
+ 		Text:     xlsxText{R: []xlsxR{}},
+ 	}
+ 	if opts.Comment.Text != "" {
+-		if utf8.RuneCountInString(opts.Comment.Text) > TotalCellChars {
+-			opts.Comment.Text = string([]rune(opts.Comment.Text)[:TotalCellChars])
++		if countUTF16String(opts.Comment.Text) > TotalCellChars {
++			opts.Comment.Text = truncateUTF16Units(opts.Comment.Text, TotalCellChars)
+ 		}
+ 		cmt.Text.T = stringPtr(opts.Comment.Text)
+-		chars += utf8.RuneCountInString(opts.Comment.Text)
++		chars += countUTF16String(opts.Comment.Text)
+ 	}
+ 	for _, run := range opts.Comment.Paragraph {
+ 		if chars == TotalCellChars {
+ 			break
+ 		}
+-		if chars+utf8.RuneCountInString(run.Text) > TotalCellChars {
+-			run.Text = string([]rune(run.Text)[:TotalCellChars-chars])
++		if chars+countUTF16String(run.Text) > TotalCellChars {
++			run.Text = truncateUTF16Units(run.Text, TotalCellChars-chars)
+ 		}
+-		chars += utf8.RuneCountInString(run.Text)
++		chars += countUTF16String(run.Text)
+ 		r := xlsxR{
+ 			RPr: &xlsxRPr{
+ 				Sz: &attrValFloat{Val: float64Ptr(9)},
+diff --git a/xmlDrawing.go b/xmlDrawing.go
+index b321ff7..ee8e911 100644
+--- a/xmlDrawing.go
++++ b/xmlDrawing.go
+@@ -433,6 +433,7 @@ type Picture struct {
+ // GraphicOptions directly maps the format settings of the picture.
+ type GraphicOptions struct {
+ 	AltText             string
++	Name                string
+ 	PrintObject         *bool
+ 	Locked              *bool
+ 	LockAspectRatio     bool
