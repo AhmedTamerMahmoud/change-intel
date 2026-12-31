@@ -41,6 +41,7 @@ from ci_common import (category_names, effective_risk, load_assessment, risk_ran
                        unconfirmed_names, write_github_output)
 from client_catalogue import ClientCatalogue, load  # noqa: E402
 from render_comment import esc  # noqa: E402
+import plain_words as plain  # noqa: E402
 import shadow  # noqa: E402
 
 MODES = ("enforce", "advisory")
@@ -175,14 +176,14 @@ def render(d: Decision, cat: ClientCatalogue) -> str:
     for jid in [b for b in cat.baseline if b in cat.jobs] + [j for j in cat.jobs if j not in cat.baseline]:
         why = d.would_run.get(jid)
         if advisory:
-            cell = "yes: " + why if why else "no (runs anyway: advisory mode)"
+            cell = "yes: " + esc(plain.job_reason(why), 300) if why else "no (runs anyway: advisory mode)"
         else:
-            cell = "yes: " + (esc(why, 300) if jid in d.shadow else why) if jid in d.run else \
+            cell = "yes: " + esc(plain.job_reason(why), 300) if jid in d.run else \
                 f"not chosen: this change cannot make it report anything new ({esc(d.skipped[jid], 200)})" if jid in d.skipped else \
                 "skipped: not chosen for this change"
         lines.append(f"| `{cat.jobs[jid].job}` | {'baseline' if jid in d.baseline else 'optional'} | {cell} |")
     lines.append("")
-    lines += [f"- review: {r}" for r in d.review_reasons]
+    lines += [f"- Needs an approval: {esc(r, 300)}" for r in plain.review_reasons(d.review_reasons)]
     lines += [f"- ❌ {p}" for p in d.problems]
     if d.shadow:
         lines += ["", ("" if cat.contracts == "choose" and not advisory else "Trial (nothing is skipped because of it): ")

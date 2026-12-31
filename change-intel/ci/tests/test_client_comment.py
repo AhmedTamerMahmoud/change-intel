@@ -137,7 +137,7 @@ def test_check_reports_render_like_our_pipeline(tmp_path):
     a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), merge=merge, deps=deps)
     text = run(tmp_path, a, needs, checks)
     assert "auth removed" in text and "`app.py:3`" in text
-    assert "| pyyaml | 5.3.1 | yes | 2 | reachable |" in text
+    assert "| pyyaml | 5.3.1 | yes | 2 | yes |" in text
 
 
 def test_hostile_text_is_inert(tmp_path):
@@ -364,7 +364,7 @@ def test_quiet_checks_are_one_line_and_their_detail_is_folded(tmp_path):
                                  deps={"review_required": False, "reasons": [], "report": {"status": "ok", "checked": 3, "packages": []}})
     text = run(tmp_path, a, needs, checks)
     assert "✅ No hidden conflict with the main branch as it is now." in text and "✅ This change brings in no package" in text
-    assert text.index("<details><summary>What was compared") < text.index("**base branch now**")
+    assert text.index("<details><summary>What was compared") < text.index("**With the main branch**")
 
 
 def test_a_comparison_that_failed_is_never_called_clean(tmp_path):
@@ -374,6 +374,14 @@ def test_a_comparison_that_failed_is_never_called_clean(tmp_path):
     text = run(tmp_path, a, needs, checks)
     assert "No hidden conflict" not in text and "1 of 1 comparisons could not be made" in text
     assert "The dependency check did not complete: no network" in text and "brings in no package" not in text
+
+
+def test_a_failed_vulnerability_lookup_is_never_a_green_tick(tmp_path):
+    rep = {"status": "lookup_failed", "checked": 3, "packages": [], "notes": ["OSV did not answer"]}
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"),
+                                 deps={"review_required": False, "reasons": [], "report": rep, "error": None})
+    text = run(tmp_path, a, needs, checks)
+    assert "did not complete: lookup failed" in text and "OSV did not answer" in text and "brings in no package" not in text
 
 
 def test_unknown_wording_comes_through_unchanged():

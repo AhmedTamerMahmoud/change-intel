@@ -73,7 +73,7 @@ def test_changed_reachable_dependency_requires_review(tmp_path, repo):
     rc, r, section, gh = run(tmp_path, r_dir, base, head, packages=[pkg("PyYAML", "reachable", True, ["app.py:5"])])
     assert rc == 0 and r["review_required"] is True and "review_required=true" in gh
     assert "PyYAML 1.0 (pypi): added or changed here" in r["reasons"][0]
-    assert "| PyYAML | 1.0 | yes | 2 | reachable | `app.py:5` |" in section
+    assert "| PyYAML | 1.0 | yes | 2 | yes | `app.py:5` |" in section
 
 
 def test_pre_existing_or_unreached_advisories_are_information_only(tmp_path, repo):
@@ -81,7 +81,7 @@ def test_pre_existing_or_unreached_advisories_are_information_only(tmp_path, rep
     pk = [pkg("requests", "reachable", False, ["c.py:1"]), pkg("flask", "not_imported", True),
           pkg("jinja2", "imported_not_affected", True), pkg("pytest", "test_only", True)]
     _, r, section, _ = run(tmp_path, r_dir, base, head, packages=pk)
-    assert r["review_required"] is False and "No dependency added or changed" in section
+    assert r["review_required"] is False and "brings in no package with a known vulnerability" in section
 
 
 def test_unknown_counts_as_reachable(tmp_path, repo):
