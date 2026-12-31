@@ -650,7 +650,7 @@ def safe_name(model: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="none", help="none (deterministic), an Ollama model, or a Claude model id")
-    ap.add_argument("--split", default="all", choices=["dev", "holdout", "holdout2", "holdout3", "holdout4", "holdout5", "all"])
+    ap.add_argument("--split", default="all", choices=["dev", "holdout", "holdout2", "holdout3", "holdout4", "holdout5", "holdout6", "all"])
     ap.add_argument("--repeat", type=int, default=1, help="run every case N times (model variance)")
     ap.add_argument("--jobs", type=int, default=1, help="cases assessed at the same time (hosted models)")
     ap.add_argument("--case", action="append", default=[], metavar="ID", help="case id or glob; repeatable")
@@ -663,8 +663,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-save", action="store_true", help="print only, do not write a results file")
     ap.add_argument("--quiet", action="store_true", help="no per-case lines")
     ap.add_argument("--open-sealed", action="store_true",
-                    help="allow a sealed split: holdout2 (plan step 7.3), holdout3 (12.5), holdout4 (13.4) or "
-                         "holdout5 (17.6); each scored once, never for tuning")
+                    help="allow a sealed split: holdout2 (plan step 7.3), holdout3 (12.5), holdout4 (13.4), "
+                         "holdout5 (17.6) or holdout6 (23.2); each scored once, never for tuning")
     ap.add_argument("--rescore", type=Path, metavar="RESULTS_JSON",
                     help="no engine run: score the assessments in an earlier results file against today's labels "
                          "and catalogue (writes <file>_rescored.json)")
@@ -676,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.split in SEALED and not args.open_sealed:
         print(f"{args.split} is sealed (scored once: holdout2 in plan step 7.3, holdout3 in 12.5, holdout4 in 13.4, "
-              "holdout5 in 17.6). Pass --open-sealed "
+              "holdout5 in 17.6, holdout6 in 23.2). Pass --open-sealed "
               "only for that run.", file=sys.stderr)
         return 2
     cases = load_cases(args.cases_dir, args.split, args.case or None)

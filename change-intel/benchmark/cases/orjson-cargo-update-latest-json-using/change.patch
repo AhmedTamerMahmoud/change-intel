@@ -1,0 +1,101 @@
+From 24de8f6610098be6f51499e9587e0f340c45a13a
+Subject: cargo update, latest json using perfect_float
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 605dd40..b0c2bc1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -52,7 +52,7 @@ encoding_rs = { version = "0.8", default_features = false, features = ["simd-acc
+ itoa = { version = "0.4", default_features = false }
+ pyo3 = { git = "https://github.com/PyO3/pyo3.git", rev = "ce4b3a56a581c402bb67397590b66f1a0c12ba45", default_features = false, features = ["extension-module"]}
+ serde = { version = "1", default_features = false }
+-serde_json = { git = "https://github.com/ijl/json.git", rev = "2c0c55b628c9177543283a1535549e1dcb6a870a", default_features = false, features = ["num_lexical"] }
++serde_json = { git = "https://github.com/ijl/json.git", rev = "0e82f6055fc062888026229d3208466f2c99182a", default_features = false, features = ["perfect_float"] }
+ smallvec = { version = "0.6", default_features = false, features = ["union", "std", "specialization"] }
+ 
+ [profile.release]
+diff --git a/ci/azure-win.yml b/ci/azure-win.yml
+index 95ab422..12f4eca 100644
+--- a/ci/azure-win.yml
++++ b/ci/azure-win.yml
+@@ -14,7 +14,7 @@ steps:
+   displayName: build dependencies
+ - script: python.exe -m pip install -r test\requirements.txt
+   displayName: test dependencies
+-- script: maturin.exe build --release --strip --interpreter $(interpreter) --target $(target)
++- script: maturin.exe build --release --strip --interpreter $(interpreter)
+   env:
+     RUSTFLAGS: "-C target-feature=+sse2"
+   displayName: build
+diff --git a/src/decode.rs b/src/decode.rs
+index 3a0e646..72951c3 100644
+--- a/src/decode.rs
++++ b/src/decode.rs
+@@ -7,7 +7,6 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
+ use smallvec::SmallVec;
+ use std::borrow::Cow;
+ use std::fmt;
+-use std::marker::PhantomData;
+ use std::os::raw::c_char;
+ use std::ptr::NonNull;
+ 
+@@ -142,7 +141,7 @@ impl<'de, 'a> Visitor<'de> for JsonValue {
+     where
+         A: SeqAccess<'de>,
+     {
+-        let mut elements: SmallVec<[*mut pyo3::ffi::PyObject; 8]> = SmallVec::new();
++        let mut elements: SmallVec<[*mut pyo3::ffi::PyObject; 8]> = SmallVec::with_capacity(8);
+         while let Some(elem) = seq.next_element_seed(self)? {
+             elements.push(elem);
+         }
+@@ -158,8 +157,9 @@ impl<'de, 'a> Visitor<'de> for JsonValue {
+         A: MapAccess<'de>,
+     {
+         let dict_ptr = ffi!(PyDict_New());
+-        while let Some((key, value)) = map.next_entry_seed(PhantomData::<Cow<str>>, self)? {
++        while let Some(key) = map.next_key::<Cow<str>>()? {
+             let pykey = str_to_pyobject!(key);
++            let value = map.next_value_seed(self)?;
+             let _ = ffi!(PyDict_SetItem(dict_ptr, pykey, value));
+             // counter Py_INCREF in insertdict
+             ffi!(Py_DECREF(pykey));
+diff --git a/test/test_parsing.py b/test/test_parsing.py
+index 740173f..8ee2abd 100644
+--- a/test/test_parsing.py
++++ b/test/test_parsing.py
+@@ -1751,35 +1751,30 @@ class JSONTestSuiteParsingTests(unittest.TestCase):
+         """
+         self._run_pass_json("i_number_double_huge_neg_exp.json")
+ 
+-    @pytest.mark.xfail
+     def test_i_number_huge_exp(self):
+         """
+         i_number_huge_exp.json
+         """
+         self._run_fail_json("i_number_huge_exp.json")
+ 
+-    @pytest.mark.xfail
+     def test_i_number_neg_int_huge_exp(self):
+         """
+         i_number_neg_int_huge_exp.json
+         """
+         self._run_fail_json("i_number_neg_int_huge_exp.json")
+ 
+-    @pytest.mark.xfail
+     def test_i_number_pos_double_huge_exp(self):
+         """
+         i_number_pos_double_huge_exp.json
+         """
+         self._run_fail_json("i_number_pos_double_huge_exp.json")
+ 
+-    @pytest.mark.xfail
+     def test_i_number_real_neg_overflow(self):
+         """
+         i_number_real_neg_overflow.json
+         """
+         self._run_fail_json("i_number_real_neg_overflow.json")
+ 
+-    @pytest.mark.xfail
+     def test_i_number_real_pos_overflow(self):
+         """
+         i_number_real_pos_overflow.json

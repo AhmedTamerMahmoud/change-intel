@@ -1064,8 +1064,12 @@ with a vulnerable filter in a template was called `not_imported`; now `reachable
 fix changed only modules the project never loads, or a template filter no template uses. M3 reach: the 15 old projects still 14 right,
 the 5 new ones 4 (2 before); 0 reachable projects called safe. Needs the next release.
 
-**Plan step 26.9, second part (31 Dec, $0):** the merge check, dependency check and decide summaries use the same plain words as the
-PR comment; a failed vulnerability lookup is no longer shown as "no known vulnerability". Needs the next release.
+**Plan step 26.9, second part (31 Dec, $0):** the merge check, dependency check, decide, gate and nightly summaries use the same plain words
+as the PR comment, verdict first; a failed vulnerability lookup is no longer shown as "no known vulnerability". Needs the next release.
+
+**Plan step 23.2, sealed `holdout6` (31 Dec, $0):** 76 cases from 34 new projects: 40 real commits that opened a hole, 36 harmless.
+Labelled by three separate Claude sessions (the second blind, from the diff alone: it saw 23 of the 40); a check by people is open
+(23.5). Never open or tune on it; plan step 26.8 scores it once.
 
 ## 7. Milestones
 

@@ -1,0 +1,250 @@
+From 2e1d896d3575723341d97df01eaefadce633f6fb
+Subject: perf: merge rows, so eg *.{js,ts} becomes *.@(js|ts)
+
+diff --git a/src/index.ts b/src/index.ts
+index bc69208..728493c 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -305,6 +305,36 @@ const literal = (pattern: string, noext: boolean): string | undefined => {
+   return lit
+ }
+ 
++// True if the portion pattern has the same meaning as an alternative
++// inside `@(...)`. It must not have a `|` or `)` that is not in a
++// closed extglob (those are literal at the top level), an extglob
++// that is not closed (the `)` of the `@(...)` would close it), or a
++// trailing `\` (it would escape the next `|`). A pattern that is
++// only an empty extglob, such as `?()`, is literal on its own, but
++// not in `@(...)`. Posix classes such as `[:alpha:]` can hide a `]`
++// from classEnd, so patterns with them are not merged.
++const extSafe = (pattern: string) => {
++  if (/^[?*+@]\(\)$/.test(pattern) || pattern.includes('[:')) return false
++  let depth = 0
++  for (let i = 0; i < pattern.length; i++) {
++    const c = pattern.charAt(i)
++    if (c === '\\') {
++      if (++i === pattern.length) return false
++    } else if (c === '[') {
++      const close = classEnd(pattern, i)
++      if (close !== -1) i = close
++    } else if ('+@!?*'.includes(c) && pattern.charAt(i + 1) === '(') {
++      depth++
++      i++
++    } else if (c === ')') {
++      if (!depth--) return false
++    } else if (c === '|' && !depth) {
++      return false
++    }
++  }
++  return !depth
++}
++
+ export type ParseReturnFiltered = string | Matcher | typeof GLOBSTAR
+ export type ParseReturn = ParseReturnFiltered | false
+ 
+@@ -468,9 +498,57 @@ export class Minimatch {
+       }
+     }
+ 
++    // with noext, `@(...)` would be literal
++    if (!options.noext) this.mergeRows()
++
+     this.debug(this.pattern, this.set)
+   }
+ 
++  // Merge rows that only differ in one portion, where each of them
++  // is a Matcher, into one row that matches any of them with
++  // `@(a|b|...)`. Then a path is only walked once for all of them,
++  // for example with `**/*.{js,ts}`.
++  mergeRows() {
++    let merged = true
++    while (merged) {
++      merged = false
++      const len = Math.max(0, ...this.set.map(r => r.length))
++      for (let k = 0; k < len; k++) {
++        // the rows that are the same other than at portion k
++        const groups = new Map<string, number[]>()
++        this.set.forEach((row, i) => {
++          if (
++            !(row[k] instanceof Matcher) ||
++            !extSafe(this.globParts[i]![k]!)
++          ) {
++            return
++          }
++          const parts = [...this.globParts[i]!]
++          parts[k] = ''
++          const key = `${row.length}/${parts.join('/')}`
++          const g = groups.get(key)
++          if (g) g.push(i)
++          else groups.set(key, [i])
++        })
++        const drop = new Set<number>()
++        for (const g of groups.values()) {
++          if (g.length < 2) continue
++          const [first, ...rest] = g as [number, ...number[]]
++          const alts = g.map(i => this.globParts[i]![k]!)
++          const glob = `@(${alts.join('|')})`
++          this.globParts[first]![k] = glob
++          this.set[first]![k] = this.parse(glob) as Matcher
++          for (const i of rest) drop.add(i)
++        }
++        if (drop.size) {
++          merged = true
++          this.set = this.set.filter((_, i) => !drop.has(i))
++          this.globParts = this.globParts.filter((_, i) => !drop.has(i))
++        }
++      }
++    }
++  }
++
+   // various transforms to equivalent pattern sets that are
+   // faster to process in a filesystem walk.  The goal is to
+   // eliminate what we can, and push all ** patterns as far
+diff --git a/tap-snapshots/test/escape-has-magic.js.test.cjs b/tap-snapshots/test/escape-has-magic.js.test.cjs
+index 9e1cf0a..1768c94 100644
+--- a/tap-snapshots/test/escape-has-magic.js.test.cjs
++++ b/tap-snapshots/test/escape-has-magic.js.test.cjs
+@@ -1514,17 +1514,7 @@ Array [
+           "nocase": undefined,
+           "noext": false,
+         },
+-        "pattern": "*(b|c)",
+-      },
+-    ],
+-    Array [
+-      Matcher {
+-        "options": Object {
+-          "dot": undefined,
+-          "nocase": undefined,
+-          "noext": false,
+-        },
+-        "pattern": "*(b|d)",
++        "pattern": "@(*(b|c)|*(b|d))",
+       },
+     ],
+   ],
+@@ -2082,17 +2072,7 @@ Array [
+           "nocase": undefined,
+           "noext": false,
+         },
+-        "pattern": "*(a|b)",
+-      },
+-    ],
+-    Array [
+-      Matcher {
+-        "options": Object {
+-          "dot": undefined,
+-          "nocase": undefined,
+-          "noext": false,
+-        },
+-        "pattern": "*(a|c)",
++        "pattern": "@(*(a|b)|*(a|c))",
+       },
+     ],
+   ],
+@@ -2110,17 +2090,7 @@ Array [
+           "nocase": undefined,
+           "noext": false,
+         },
+-        "pattern": "*(a|b)",
+-      },
+-    ],
+-    Array [
+-      Matcher {
+-        "options": Object {
+-          "dot": undefined,
+-          "nocase": undefined,
+-          "noext": false,
+-        },
+-        "pattern": "*(a|c)",
++        "pattern": "@(*(a|b)|*(a|c))",
+       },
+     ],
+   ],
+@@ -2138,17 +2108,7 @@ Array [
+           "nocase": undefined,
+           "noext": false,
+         },
+-        "pattern": "*(a|b|c)",
+-      },
+-    ],
+-    Array [
+-      Matcher {
+-        "options": Object {
+-          "dot": undefined,
+-          "nocase": undefined,
+-          "noext": false,
+-        },
+-        "pattern": "*(a|c)",
++        "pattern": "@(*(a|b|c)|*(a|c))",
+       },
+     ],
+   ],
+diff --git a/test/merge-rows.ts b/test/merge-rows.ts
+new file mode 100644
+index 0000000..b11b3e7
+--- /dev/null
++++ b/test/merge-rows.ts
+@@ -0,0 +1,62 @@
++import t from 'tap'
++import { minimatch, Minimatch } from '../src/index.js'
++
++// rows from brace expansion that only differ in one Matcher portion
++// become one row, with the portions in @(...)
++const cases: [p: string, globParts: string[][]][] = [
++  ['**/*.{js,ts}', [['**', '@(*.js|*.ts)']]],
++  ['{a,b}*/{c,d}*', [['@(a*|b*)', '@(c*|d*)']]],
++  [
++    'x/{*.a,*.b}/{*.c,d}',
++    [
++      ['x', '@(*.a|*.b)', '*.c'],
++      ['x', '@(*.a|*.b)', 'd'],
++    ],
++  ],
++  // strings stay strings, so they have no magic
++  [
++    '{a,b}/x',
++    [
++      ['a', 'x'],
++      ['b', 'x'],
++    ],
++  ],
++  // portions that would change meaning in @(...)
++  ['{x|,y}*', [['x|*'], ['y*']]],
++  ['{@(a,b*}', [['@(a'], ['b*']]],
++  ['{*(a)b),c*}', [['*(a)b)'], ['c*']]],
++  ['{?(),*a}', [['?()'], ['*a']]],
++  ['{[[:alpha:]],*a}', [['[[:alpha:]]'], ['*a']]],
++  ['{a,b}*\\', [['a*\\'], ['b*\\']]],
++]
++
++for (const [p, globParts] of cases) {
++  t.strictSame(new Minimatch(p).globParts, globParts, p)
++}
++
++t.test('set and globParts stay in step', t => {
++  const m = new Minimatch('{a,b}*/{c,d}*')
++  t.equal(m.set.length, m.globParts.length)
++  t.match(m.set, [[{ pattern: '@(a*|b*)' }, { pattern: '@(c*|d*)' }]])
++  t.end()
++})
++
++t.test('not with noext, where @(...) is literal', t => {
++  t.strictSame(new Minimatch('**/*.{js,ts}', { noext: true }).globParts, [
++    ['**', '*.js'],
++    ['**', '*.ts'],
++  ])
++  t.end()
++})
++
++t.test('merged rows match the same paths', t => {
++  for (const f of ['x.js', 'a/x.ts', 'a/x.md', '.x.js', 'a/.x.ts']) {
++    t.equal(
++      minimatch(f, '**/*.{js,ts}'),
++      /^(.*\/)?[^.][^/]*\.[jt]s$/.test(f),
++      f,
++    )
++  }
++  t.equal(minimatch('.x.js', '**/*.{js,ts}', { dot: true }), true)
++  t.end()
++})

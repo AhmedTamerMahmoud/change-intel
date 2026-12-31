@@ -70,20 +70,32 @@ def review_reasons(reasons: list[str]) -> list[str]:
     return out or (["The assessment asks for it."] if reasons else [])
 
 
-def problem(text: str) -> str:
-    """One reason why the gate stops the merge (ci/client_gate.py `evaluate`)."""
+def _check_or_same(reason: str) -> str:
+    """A check's reason is `<job>: <reason>`; the others are already plain."""
+    plain = check_reason(reason)
+    return plain if ": " in reason and plain != cap(reason.partition(": ")[2]) else reason
+
+
+def problem(text: str, why: bool = False) -> str:
+    """One reason why the gate stops the merge (ci/client_gate.py `evaluate`). `why`: also say why an approval is needed
+    (the PR comment already says it in its own section)."""
     if m := re.fullmatch(r"job (\S+): (\d+) (new )?finding\(s\)", text):
         n = int(m[2])
         return f"`{m[1]}` found {n} {m[3] or ''}{'problem' if n == 1 else 'problems'}. Open its report and fix {'it' if n == 1 else 'them'}."
     if m := re.fullmatch(r"job (\S+) failed", text):
         return f"`{m[1]}` failed. Open the job's log to see why."
     if m := re.fullmatch(r"human review required \((.*)\) but job (\S+) is '(\w+)'", text, re.S):
-        return f"A reviewer has not approved the change yet (`{m[2]}`: {m[3]})."
+        reasons = " ".join(r if r.endswith(".") else r + "." for r in map(_check_or_same, review_reasons(m[1].split("; "))))
+        return f"A reviewer has not approved the change yet (`{m[2]}`: {m[3]})." + (f" Why it is needed: {reasons}" if why else "")
     if m := re.fullmatch(r"job (\S+) is '(\w+)'", text):
         return f"`{m[1]}` did not finish ({m[2]}), and the merge needs its result."
     if m := re.fullmatch(r"job (\S+?): (.+)", text, re.S):
         return f"`{m[1]}`: {m[2]}"
     return text
+
+
+STATUS = {"passed": "passed", "findings": "found problems", "error": "failed", "no result": "no readable result",
+          "untrusted result": "result not trusted", "missing": "did not run", "skipped": "did not run", "cancelled": "was cancelled"}
 
 
 def check_reason(text: str) -> str:

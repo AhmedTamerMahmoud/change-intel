@@ -1,0 +1,262 @@
+From 76ee0a8b9ddcca1bf3c44d378ea1a8972e67232d
+Subject: Optimize search for Vietnamese keywords without diacritics in MySQL database
+
+diff --git a/includes/language/vi/functions.php b/includes/language/vi/functions.php
+index 4fda430a9..e76055550 100644
+--- a/includes/language/vi/functions.php
++++ b/includes/language/vi/functions.php
+@@ -32,3 +32,7 @@ function searchPatternByLang($str)
+     $str = strtolower($str);
+     return strtr($str, $unicode);
+ }
++
++function searchKeywordforSQL($keyword) {
++    return searchPatternByLang(nv_EncString($keyword));
++}
+diff --git a/modules/news/funcs/search.php b/modules/news/funcs/search.php
+index 86fe1dc5b..12ab19d36 100755
+--- a/modules/news/funcs/search.php
++++ b/modules/news/funcs/search.php
+@@ -61,7 +61,7 @@ function BoldKeywordInStr($str, $keyword)
+ }
+ 
+ $key = $nv_Request->get_title('q', 'get', '');
+-$key = str_replace('+', ' ', $key);
++$key = str_replace('+', ' ', urldecode($key));
+ $key = trim(nv_substr($key, 0, NV_MAX_SEARCH_LENGTH));
+ $keyhtml = nv_htmlspecialchars($key);
+ 
+@@ -122,8 +122,8 @@ function BoldKeywordInStr($str, $keyword)
+ $tbl_src = '';
+ if (empty($key) and ($catid == 0) and empty($from_date) and empty($to_date)) {
+     $contents .= '<div class="alert alert-danger">' . $lang_module['empty_data_search'] . '</div>';
+-} elseif (!empty($key) and nv_strlen($key) <= 2) {
+-    $contents .= '<div class="alert alert-danger">' . $lang_module['search_word_short'] . '</div>';
++} elseif (!empty($key) and nv_strlen($key) <= NV_MIN_SEARCH_LENGTH) {
++    $contents .= '<div class="alert alert-danger">' . sprintf($lang_module['search_word_short'], NV_MIN_SEARCH_LENGTH) . '</div>';
+ } else {
+     $dbkey = $db_slave->dblikeescape($key);
+     $dbkeyhtml = $db_slave->dblikeescape($keyhtml);
+@@ -163,14 +163,20 @@ function BoldKeywordInStr($str, $keyword)
+                 ]
+             ];
+             // Tim bai viet co internal author trung voi ket qua tim kiem
++            if ($db->dbtype == 'mysql' and function_exists('searchKeywordforSQL')) {
++                $where = 'alias REGEXP :q_alias OR pseudonym REGEXP :q_pseudonym';
++                $_dbkeyhtml = searchKeywordforSQL($dbkeyhtml);
++            } else {
++                $where = 'alias LIKE :q_alias OR pseudonym LIKE :q_pseudonym';
++                $_dbkeyhtml = '%' . $dbkeyhtml . '%';
++            }
+             $db->sqlreset()
+                 ->select('id')
+                 ->from(NV_PREFIXLANG . '_' . $module_data . '_authorlist')
+-                ->where('alias LIKE :q_alias OR pseudonym LIKE :q_pseudonym');
+-
++                ->where($where);
+             $sth = $db->prepare($db->sql());
+-            $sth->bindValue(':q_alias', '%' . $dbkeyhtml . '%', PDO::PARAM_STR);
+-            $sth->bindValue(':q_pseudonym', '%' . $dbkeyhtml . '%', PDO::PARAM_STR);
++            $sth->bindValue(':q_alias', $_dbkeyhtml, PDO::PARAM_STR);
++            $sth->bindValue(':q_pseudonym', $_dbkeyhtml, PDO::PARAM_STR);
+             $sth->execute();
+             $match = [];
+             while ($id_search = $sth->fetch(3)) {
+@@ -225,14 +231,20 @@ function BoldKeywordInStr($str, $keyword)
+                 ]
+             ];
+             // Tim bai viet co internal author trung voi ket qua tim kiem
++            if ($db->dbtype == 'mysql' and function_exists('searchKeywordforSQL')) {
++                $where = 'alias REGEXP :q_alias OR pseudonym REGEXP :q_pseudonym';
++                $_dbkeyhtml = searchKeywordforSQL($dbkeyhtml);
++            } else {
++                $where = 'alias LIKE :q_alias OR pseudonym LIKE :q_pseudonym';
++                $_dbkeyhtml = '%' . $dbkeyhtml . '%';
++            }
+             $db->sqlreset()
+                 ->select('id')
+                 ->from(NV_PREFIXLANG . '_' . $module_data . '_authorlist')
+-                ->where('alias LIKE :q_alias OR pseudonym LIKE :q_pseudonym');
+-
++                ->where($where);
+             $sth = $db->prepare($db->sql());
+-            $sth->bindValue(':q_alias', '%' . $dbkeyhtml . '%', PDO::PARAM_STR);
+-            $sth->bindValue(':q_pseudonym', '%' . $dbkeyhtml . '%', PDO::PARAM_STR);
++            $sth->bindValue(':q_alias', $_dbkeyhtml, PDO::PARAM_STR);
++            $sth->bindValue(':q_pseudonym', $_dbkeyhtml, PDO::PARAM_STR);
+             $sth->execute();
+             $match = [];
+             while ($id_search = $sth->fetch(3)) {
+@@ -330,35 +342,66 @@ function BoldKeywordInStr($str, $keyword)
+         }
+     } else {
+         if ($choose == 1) {
++            if ($db->dbtype == 'mysql' and function_exists('searchKeywordforSQL')) {
++                $_dbkey = searchKeywordforSQL($dbkey);
++                $_dbkeyhtml = searchKeywordforSQL($dbkeyhtml);
++                $where = "AND ( tb1.title REGEXP '" . $_dbkeyhtml . "' OR tb1.hometext REGEXP '" . $_dbkey . "' OR tb2.bodyhtml REGEXP '" . $_dbkey . "' ) ";
++            } else {
++                $_dbkey = '%' . $dbkey . '%';
++                $_dbkeyhtml = '%' . $dbkeyhtml . '%';
++                $where = "AND ( tb1.title LIKE '" . $_dbkeyhtml . "' OR tb1.hometext LIKE '" . $_dbkey . "' OR tb2.bodyhtml LIKE '" . $_dbkey . "' ) ";
++            }
+             $tbl_src = ' LEFT JOIN ' . NV_PREFIXLANG . '_' . $module_data . '_detail tb2 ON ( tb1.id = tb2.id ) ';
+-            $where = "AND ( tb1.title LIKE '%" . $dbkeyhtml . "%' OR tb1.hometext LIKE '%" . $dbkey . "%' OR tb2.bodyhtml LIKE '%" . $dbkey . "%' ) ";
++            
+         } elseif ($choose == 2) {
++            if ($db->dbtype == 'mysql' and function_exists('searchKeywordforSQL')) {
++                $_dbkeyhtml = searchKeywordforSQL($dbkeyhtml);
++                $where = "AND ( tb1.author REGEXP '" . $_dbkeyhtml . "'
++                    OR a.alias REGEXP '" . $_dbkeyhtml . "'
++                    OR a.pseudonym REGEXP '" . $_dbkeyhtml . "') ";
++            } else {
++                $_dbkeyhtml = '%' . $dbkeyhtml . '%';
++                $where = "AND ( tb1.author LIKE '" . $_dbkeyhtml . "'
++                    OR a.alias LIKE '" . $_dbkeyhtml . "'
++                    OR a.pseudonym LIKE '" . $_dbkeyhtml . "') ";
++            }
+             $tbl_src = ' LEFT JOIN ' . NV_PREFIXLANG . '_' . $module_data . '_authorlist a ON (tb1.id = a.id) ';
+-            $where = "AND ( tb1.author LIKE '%" . $dbkeyhtml . "%'
+-                OR a.alias LIKE '%" . $dbkeyhtml . "%'
+-                OR a.pseudonym LIKE '%" . $dbkeyhtml . "%') ";
+         } elseif ($choose == 3) {
+             $qurl = $key;
+             $url_info = parse_url($qurl);
+             if (isset($url_info['scheme']) and isset($url_info['host'])) {
+                 $qurl = $url_info['scheme'] . '://' . $url_info['host'];
+             }
+-            $where = "AND (tb1.sourceid IN (SELECT sourceid FROM " . NV_PREFIXLANG . "_" . $module_data . "_sources WHERE title like '%" . $db_slave->dblikeescape($dbkey) . "%' OR link like '%" . $db_slave->dblikeescape($qurl) . "%'))";
++            $where = "AND (tb1.sourceid IN (SELECT sourceid FROM " . NV_PREFIXLANG . "_" . $module_data . "_sources WHERE title LIKE '%" . $db_slave->dblikeescape($dbkey) . "%' OR link LIKE '%" . $db_slave->dblikeescape($qurl) . "%'))";
+         } else {
+             $qurl = $key;
+             $url_info = parse_url($qurl);
+             if (isset($url_info['scheme']) and isset($url_info['host'])) {
+                 $qurl = $url_info['scheme'] . '://' . $url_info['host'];
+             }
++            if ($db->dbtype == 'mysql' and function_exists('searchKeywordforSQL')) {
++                $_dbkey = searchKeywordforSQL($dbkey);
++                $_dbkeyhtml = searchKeywordforSQL($dbkeyhtml);
++                $where = " AND (( tb1.title REGEXP '" . $_dbkeyhtml . "' 
++                    OR tb1.hometext REGEXP '" . $_dbkey . "' 
++                    OR tb1.author REGEXP '" . $_dbkeyhtml . "' 
++                    OR tb2.bodyhtml REGEXP '" . $_dbkey . "'
++                    OR a.alias REGEXP '" . $_dbkeyhtml . "'
++                    OR a.pseudonym REGEXP '" . $_dbkeyhtml . "') 
++                    OR (tb1.sourceid IN (SELECT sourceid FROM " . NV_PREFIXLANG . "_" . $module_data . "_sources WHERE title LIKE '%" . $db_slave->dblikeescape($dbkey) . "%' OR link LIKE '%" . $db_slave->dblikeescape($qurl) . "%')))";
++            } else {
++                $_dbkey = '%' . $dbkey . '%';
++                $_dbkeyhtml = '%' . $dbkeyhtml . '%';
++                $where = " AND (( tb1.title LIKE '" . $_dbkeyhtml . "' 
++                    OR tb1.hometext LIKE '" . $_dbkey . "' 
++                    OR tb1.author LIKE '" . $_dbkeyhtml . "' 
++                    OR tb2.bodyhtml LIKE '" . $_dbkey . "'
++                    OR a.alias LIKE '" . $_dbkeyhtml . "'
++                    OR a.pseudonym LIKE '" . $_dbkeyhtml . "') 
++                    OR (tb1.sourceid IN (SELECT sourceid FROM " . NV_PREFIXLANG . "_" . $module_data . "_sources WHERE title LIKE '%" . $db_slave->dblikeescape($dbkey) . "%' OR link LIKE '%" . $db_slave->dblikeescape($qurl) . "%')))";
++            }
+             $tbl_src = ' LEFT JOIN ' . NV_PREFIXLANG . '_' . $module_data . '_detail tb2 ON ( tb1.id = tb2.id )';
+             $tbl_src .= ' LEFT JOIN ' . NV_PREFIXLANG . '_' . $module_data . '_authorlist a ON (tb1.id = a.id)';
+-            $where = " AND (( tb1.title LIKE '%" . $dbkeyhtml . "%' 
+-                OR tb1.hometext LIKE '%" . $dbkey . "%' 
+-                OR tb1.author LIKE '%" . $dbkeyhtml . "%' 
+-                OR tb2.bodyhtml LIKE '%" . $dbkey . "%'
+-                OR a.alias LIKE '%" . $dbkeyhtml . "%'
+-                OR a.pseudonym LIKE '%" . $dbkeyhtml . "%') 
+-                OR (tb1.sourceid IN (SELECT sourceid FROM " . NV_PREFIXLANG . "_" . $module_data . "_sources WHERE title like '%" . $db_slave->dblikeescape($dbkey) . "%' OR link like '%" . $db_slave->dblikeescape($qurl) . "%')))";
+         }
+ 
+         if (preg_match('/^([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4})$/', $date_array['to_date'], $m)) {
+diff --git a/modules/news/language/en.php b/modules/news/language/en.php
+index 111e676dc..72f72ab5e 100644
+--- a/modules/news/language/en.php
++++ b/modules/news/language/en.php
+@@ -78,7 +78,7 @@
+ $lang_module['search_on_nuke'] = 'Search on site';
+ $lang_module['search_none'] = 'No result match';
+ $lang_module['empty_data_search'] = 'Empty search data';
+-$lang_module['search_word_short'] = 'The search word is too short. Please enter at least 3 characters';
++$lang_module['search_word_short'] = 'The search word is too short. Please enter at least %d characters';
+ $lang_module['search_in_module'] = 'Search in module';
+ $lang_module['view_all_title'] = 'View all results';
+ $lang_module['pages_title'] = 'Page';
+diff --git a/modules/news/language/fr.php b/modules/news/language/fr.php
+index 323399207..f4d62e24a 100644
+--- a/modules/news/language/fr.php
++++ b/modules/news/language/fr.php
+@@ -78,7 +78,7 @@
+ $lang_module['search_on_nuke'] = 'Rechercher dans le site';
+ $lang_module['search_none'] = 'Aucun résultat';
+ $lang_module['empty_data_search'] = 'Vous devez choisir au moins une lexique de recherche';
+-$lang_module['search_word_short'] = 'Le mot de recherche est trop court. Veuillez saisir au moins 3 caractères';
++$lang_module['search_word_short'] = 'Le mot de recherche est trop court. Veuillez saisir au moins %d caractères';
+ $lang_module['search_in_module'] = 'dans la section';
+ $lang_module['view_all_title'] = 'Voir tous les résultats';
+ $lang_module['pages_title'] = 'Page';
+diff --git a/modules/news/language/vi.php b/modules/news/language/vi.php
+index 1c06bbd2f..b762bbbe5 100644
+--- a/modules/news/language/vi.php
++++ b/modules/news/language/vi.php
+@@ -78,7 +78,7 @@
+ $lang_module['search_on_nuke'] = 'Tìm trong site';
+ $lang_module['search_none'] = 'Không tìm thấy dữ liệu nào có liên quan đến';
+ $lang_module['empty_data_search'] = 'Bạn cần chọn ít nhất 1 trường tìm kiếm';
+-$lang_module['search_word_short'] = 'Từ tìm kiếm quá ngắn. Vui lòng nhập ít nhất 3 ký tự';
++$lang_module['search_word_short'] = 'Từ tìm kiếm quá ngắn. Vui lòng nhập ít nhất %d ký tự';
+ $lang_module['search_in_module'] = 'trong mục';
+ $lang_module['view_all_title'] = 'Xem tất cả các kết quả tìm kiếm';
+ $lang_module['pages_title'] = 'Trang';
+diff --git a/modules/seek/functions.php b/modules/seek/functions.php
+index d7b1721f4..38130bc31 100755
+--- a/modules/seek/functions.php
++++ b/modules/seek/functions.php
+@@ -136,10 +136,21 @@ function BoldKeywordInStr($str, $keyword, $logic)
+  */
+ function nv_like_logic($field, $dbkeyword, $logic)
+ {
+-    if ($logic == 'AND') {
+-        $return = $field . " LIKE '%" . $dbkeyword . "%'";
++    global $db;
++
++    if ($db->dbtype == 'mysql' and function_exists('searchKeywordforSQL')) {
++        $dbkeyword = searchKeywordforSQL($dbkeyword);
++        if ($logic == 'AND') {
++            $return = $field . " REGEXP '" . $dbkeyword . "'";
++        } else {
++            $return = $field . " REGEXP '" . str_replace(" ", "' OR " . $field . " REGEXP '", $dbkeyword) . "'";
++        }
+     } else {
+-        $return = $field . " LIKE '%" . str_replace(" ", "%' OR " . $field . " LIKE '%", $dbkeyword) . "%'";
++        if ($logic == 'AND') {
++            $return = $field . " LIKE '%" . $dbkeyword . "%'";
++        } else {
++            $return = $field . " LIKE '%" . str_replace(" ", "%' OR " . $field . " LIKE '%", $dbkeyword) . "%'";
++        }
+     }
+     return $return;
+ }
+diff --git a/themes/default/modules/news/search.tpl b/themes/default/modules/news/search.tpl
+index 8f43e46e9..60df70046 100644
+--- a/themes/default/modules/news/search.tpl
++++ b/themes/default/modules/news/search.tpl
+@@ -15,7 +15,7 @@ <h3 class="text-center"><em class="fa fa-search">&nbsp;</em>{LANG.info_title}</h
+ 			<div class="form-group">
+ 				<label class="col-sm-7 control-label">{LANG.key_title}</label>
+ 				<div class="col-sm-17">
+-					<input type="text" name="q" value="{KEY}" class="form-control" id="key"/>
++					<input type="text" name="q" value="{KEY}" class="form-control" id="key" maxlength="{NV_MAX_SEARCH_LENGTH}"/>
+ 				</div>
+ 			</div>
+ 
+diff --git a/themes/mobile_default/modules/news/search.tpl b/themes/mobile_default/modules/news/search.tpl
+index 3b70c39ee..9e239bd26 100644
+--- a/themes/mobile_default/modules/news/search.tpl
++++ b/themes/mobile_default/modules/news/search.tpl
+@@ -13,7 +13,7 @@ <h3 class="text-center"><em class="fa fa-search">&nbsp;</em>{LANG.info_title}</h
+ 			<hr />
+ 			<div class="form-group">
+ 				<div class="col-md-8">{LANG.key_title}</div>
+-	  			<div class="col-md-16"><input type="text" name="q" value="{KEY}" class="form-control" id="key"/></div>
++	  			<div class="col-md-16"><input type="text" name="q" value="{KEY}" class="form-control" id="key" maxlength="{NV_MAX_SEARCH_LENGTH}"/></div>
+ 			</div>
+ 
+ 			<div class="form-group">

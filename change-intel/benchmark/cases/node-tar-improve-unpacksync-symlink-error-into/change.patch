@@ -1,0 +1,112 @@
+From 2cb1120bcefe28d7ecc719b41441ade59c52e384
+Subject: fix(unpack): improve UnpackSync symlink error "into" path accuracy
+
+diff --git a/src/unpack.ts b/src/unpack.ts
+index 1744ea9..c32648b 100644
+--- a/src/unpack.ts
++++ b/src/unpack.ts
+@@ -1161,7 +1161,7 @@ export class UnpackSync extends Unpack {
+       if (er) return done()
+       if (st.isSymbolicLink()) {
+         return onError(
+-          new SymlinkError(t, path.resolve(t, parts.join('/'))),
++          new SymlinkError(t, path.resolve(cwd, parts.join('/'))),
+         )
+       }
+     }
+diff --git a/test/pack.js b/test/pack.js
+index 63efc0f..d68e1a6 100644
+--- a/test/pack.js
++++ b/test/pack.js
+@@ -94,8 +94,8 @@ t.test('pack a file', t => {
+ 
+       t.equal(sync.subarray(512).length, data.subarray(512).length)
+       t.equal(
+-        (sync.subarray(512).toString()),
+-        (data.subarray(512).toString()),
++        sync.subarray(512).toString(),
++        data.subarray(512).toString(),
+       )
+       const hs = new Header(sync)
+       t.match(hs, expect)
+diff --git a/test/unpack.js b/test/unpack.js
+index b4edc1a..0509fc6 100644
+--- a/test/unpack.js
++++ b/test/unpack.js
+@@ -3317,7 +3317,11 @@ t.test('ignore self-referential hardlinks', async t => {
+   ])
+   const check = (t, warnings) => {
+     t.matchSnapshot(warnings)
+-    t.strictSame(fs.readdirSync(t.testdirName), [], 'nothing extracted')
++    t.strictSame(
++      fs.readdirSync(t.testdirName),
++      [],
++      'nothing extracted',
++    )
+     t.end()
+   }
+   t.test('async', t => {
+@@ -3450,10 +3454,11 @@ t.test('no linking through a symlink', t => {
+         '',
+         '',
+       ])
+-      const setup = t =>  t.testdir({
+-        x: {},
+-        'exploited-file': 'original content',
+-      })
++      const setup = t =>
++        t.testdir({
++          x: {},
++          'exploited-file': 'original content',
++        })
+       const check = t => {
+         fs.writeFileSync(t.testdirName + '/x/exploit', 'pwned')
+         t.equal(
+@@ -3463,20 +3468,38 @@ t.test('no linking through a symlink', t => {
+       }
+       t.test('sync', t => {
+         const cwd = setup(t)
+-        t.throws(() => {
+-          new UnpackSync({ cwd, strict: true }).end(exploit)
+-        })
++        t.throws(
++          () => {
++            new UnpackSync({ cwd, strict: true }).end(exploit)
++          },
++          {
++            name: 'SymlinkError',
++            message: /^TAR_SYMLINK_ERROR/,
++            path: /a.b.escape.exploited-file$/,
++            symlink: /a.b.escape$/,
++          },
++        )
+         check(t)
+         t.end()
+       })
+       t.test('async', async t => {
+         const cwd = setup(t)
+-        await t.rejects(new Promise((res, rej) => {
+-          new Unpack({ cwd, strict: true })
+-            .on('finish', res)
+-            .on('error', rej)
+-            .end(exploit)
+-        }))
++        await t.rejects(
++          new Promise(
++            (res, rej) => {
++              new Unpack({ cwd, strict: true })
++                .on('finish', res)
++                .on('error', rej)
++                .end(exploit)
++            },
++            {
++              name: 'SymlinkError',
++              message: /^TAR_SYMLINK_ERROR/,
++              path: /a.b.escape.exploited-file$/,
++              symlink: /a.b.escape$/,
++            },
++          ),
++        )
+         check(t)
+       })
+       t.end()

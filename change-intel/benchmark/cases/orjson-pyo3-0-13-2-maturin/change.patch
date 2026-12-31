@@ -1,0 +1,181 @@
+From d06b1dccfd1e557d228132b9f6d3743f261e20b2
+Subject: pyo3 ^0.13.2, maturin==0.9.0, cargo update
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 39d1660..2d24ae9 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -57,7 +57,7 @@ encoding_rs = { version = "0.8", default_features = false }
+ inlinable_string = { version = "0.1" }
+ itoa = { version = "0.4", default_features = false }
+ once_cell = { version = "1", default_features = false }
+-pyo3 = { version = "0.13", default_features = false, features = ["extension-module"]}
++pyo3 = { version = "^0.13.2", default_features = false, features = ["extension-module"]}
+ ryu = { version = "1" }
+ serde = { version = "1", default_features = false }
+ serde_json = { path = "./json", default_features = false, features = ["std"] }
+diff --git a/ci/azure-debug.yml b/ci/azure-debug.yml
+index 528ca68..d33f34e 100644
+--- a/ci/azure-debug.yml
++++ b/ci/azure-debug.yml
+@@ -10,7 +10,7 @@ steps:
+   displayName: rustup
+ - bash: PATH=$(path) rustup default $(toolchain)
+   displayName: ensure toolchain
+-- bash: PATH=$(path) pip install --user --upgrade pip maturin twine
++- bash: PATH=$(path) pip install --user --upgrade pip maturin==0.9.0 twine
+   displayName: build dependencies
+ - bash: PATH=$(path) $(interpreter) -m pip install --user -r test/requirements.txt -r integration/requirements.txt
+   displayName: test dependencies
+diff --git a/ci/azure-linux-container.yml b/ci/azure-linux-container.yml
+index 4a2bf63..a420e91 100644
+--- a/ci/azure-linux-container.yml
++++ b/ci/azure-linux-container.yml
+@@ -11,7 +11,7 @@ steps:
+   displayName: rustup
+ - bash: PATH=$(path) rustup default $(toolchain)
+   displayName: ensure toolchain
+-- bash: PATH=$(path) pip install --user --upgrade pip maturin twine auditwheel
++- bash: PATH=$(path) pip install --user --upgrade pip maturin==0.9.0 twine auditwheel
+   displayName: build dependencies
+ - bash: PATH=$(path) maturin build --no-sdist --release --strip --manylinux $(manylinux) --interpreter $(interpreter) --target $(target)
+   displayName: build
+diff --git a/ci/azure-posix.yml b/ci/azure-posix.yml
+index 39748b8..5888ead 100644
+--- a/ci/azure-posix.yml
++++ b/ci/azure-posix.yml
+@@ -9,7 +9,7 @@ steps:
+   displayName: rustup
+ - bash: rustup default $(toolchain)
+   displayName: ensure toolchain
+-- bash: pip install --upgrade pip maturin twine
++- bash: pip install --upgrade pip maturin==0.9.0 twine
+   displayName: build dependencies
+ - bash: pip install -r test/requirements.txt -r integration/requirements.txt
+   displayName: test dependencies
+diff --git a/ci/azure-sdist.yml b/ci/azure-sdist.yml
+index 17733df..10aabf8 100644
+--- a/ci/azure-sdist.yml
++++ b/ci/azure-sdist.yml
+@@ -8,7 +8,7 @@ steps:
+   displayName: rustup
+ - bash: rustup default $(toolchain)
+   displayName: ensure toolchain
+-- bash: pip install --upgrade pip maturin twine
++- bash: pip install --upgrade pip maturin==0.9.0 twine
+   displayName: build dependencies
+ - bash: python3 -m pip install -r test/requirements.txt -r integration/requirements.txt
+   displayName: test dependencies
+diff --git a/ci/azure-win.yml b/ci/azure-win.yml
+index 425ab81..6031fff 100644
+--- a/ci/azure-win.yml
++++ b/ci/azure-win.yml
+@@ -11,13 +11,13 @@ steps:
+     rustup default $(toolchain)
+     echo "##vso[task.setvariable variable=PATH;]%PATH%;%USERPROFILE%\.cargo\bin"
+   displayName: rustup
+-- script: python.exe -m pip install --upgrade pip maturin twine
++- script: python.exe -m pip install --upgrade pip maturin==0.9.0 twine
+   displayName: build dependencies
+ - script: python.exe -m pip install -r test\requirements.txt -r integration\requirements.txt
+   displayName: test dependencies
+ - script: maturin.exe build --no-sdist --release --strip --interpreter $(interpreter)
+   displayName: build
+-- script: python.exe -m pip install orjson --find-links=D:\a\1\s\target\wheels\
++- script: python.exe -m pip install orjson --no-index --find-links=D:\a\1\s\target\wheels
+   displayName: install
+ - script: python.exe -m pytest -s -rxX -v test
+   displayName: pytest
+diff --git a/ci/drone.yml b/ci/drone.yml
+index da1fe6d..85aee1f 100644
+--- a/ci/drone.yml
++++ b/ci/drone.yml
+@@ -15,7 +15,7 @@ steps:
+       from_secret: twine_password
+   commands:
+     - curl https://sh.rustup.rs -sSf | sh -s -- --default-toolchain nightly-2021-01-31 --profile minimal -y
+-    - python3.10 -m pip install --upgrade pip maturin
++    - python3.10 -m pip install --upgrade pip maturin==0.9.0
+     - maturin build --no-sdist --release --strip --manylinux 2014 --interpreter python3.10
+     - python3.10 -m pip install target/wheels/orjson*.whl
+     - python3.10 -m pip install -r test/requirements.txt -r integration/requirements.txt twine
+@@ -39,7 +39,7 @@ steps:
+       from_secret: twine_password
+   commands:
+     - curl https://sh.rustup.rs -sSf | sh -s -- --default-toolchain nightly-2021-01-31 --profile minimal -y
+-    - python3.9 -m pip install --upgrade pip maturin
++    - python3.9 -m pip install --upgrade pip maturin==0.9.0
+     - maturin build --no-sdist --release --strip --manylinux 2014 --interpreter python3.9
+     - python3.9 -m pip install target/wheels/orjson*.whl
+     - python3.9 -m pip install -r test/requirements.txt -r integration/requirements.txt twine
+@@ -63,7 +63,7 @@ steps:
+       from_secret: twine_password
+   commands:
+     - curl https://sh.rustup.rs -sSf | sh -s -- --default-toolchain nightly-2021-01-31 --profile minimal -y
+-    - python3.8 -m pip install --upgrade pip maturin
++    - python3.8 -m pip install --upgrade pip maturin==0.9.0
+     - maturin build --no-sdist --release --strip --manylinux 2014 --interpreter python3.8
+     - python3.8 -m pip install target/wheels/orjson*.whl
+     - python3.8 -m pip install -r test/requirements.txt -r integration/requirements.txt twine
+@@ -87,7 +87,7 @@ steps:
+       from_secret: twine_password
+   commands:
+     - curl https://sh.rustup.rs -sSf | sh -s -- --default-toolchain nightly-2021-01-31 --profile minimal -y
+-    - python3.7 -m pip install --upgrade pip maturin
++    - python3.7 -m pip install --upgrade pip maturin==0.9.0
+     - maturin build --no-sdist --release --strip --manylinux 2014 --interpreter python3.7
+     - python3.7 -m pip install target/wheels/orjson*.whl
+     - python3.7 -m pip install -r test/requirements.txt -r integration/requirements.txt twine
+@@ -111,7 +111,7 @@ steps:
+       from_secret: twine_password
+   commands:
+     - curl https://sh.rustup.rs -sSf | sh -s -- --default-toolchain nightly-2021-01-31 --profile minimal -y
+-    - python3.6 -m pip install --upgrade pip maturin
++    - python3.6 -m pip install --upgrade pip maturin==0.9.0
+     - maturin build --no-sdist --release --strip --manylinux 2014 --interpreter python3.6
+     - python3.6 -m pip install target/wheels/orjson*.whl
+     - python3.6 -m pip install -r test/requirements.txt -r integration/requirements.txt twine
+diff --git a/pyproject.toml b/pyproject.toml
+index d103831..e32db28 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,7 +4,7 @@ repository = "https://github.com/ijl/orjson"
+ 
+ [build-system]
+ build-backend = "maturin"
+-requires = ["maturin>=0.9.0,<0.10"]
++requires = ["maturin==0.9.0"]
+ 
+ [tool.maturin]
+ manylinux = "off"
+diff --git a/src/ffi.rs b/src/ffi.rs
+index 31987f0..f42b80b 100644
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -3,13 +3,6 @@
+ use pyo3::ffi::*;
+ use std::os::raw::c_char;
+ 
+-pub type _PyCFunctionFastWithKeywords = unsafe extern "C" fn(
+-    slf: *mut PyObject,
+-    args: *const *mut PyObject,
+-    nargs: Py_ssize_t,
+-    kwnames: *mut PyObject,
+-) -> *mut PyObject;
+-
+ #[repr(C)]
+ #[derive(Debug, Copy, Clone)]
+ pub struct PyTypeObject {
+diff --git a/src/lib.rs b/src/lib.rs
+index 21b42f6..22c40a5 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -62,7 +62,7 @@ pub unsafe extern "C" fn PyInit_orjson() -> *mut PyObject {
+         wrapped_dumps = PyMethodDef {
+             ml_name: "dumps\0".as_ptr() as *const c_char,
+             ml_meth: Some(unsafe {
+-                std::mem::transmute::<crate::ffi::_PyCFunctionFastWithKeywords, PyCFunction>(dumps)
++                std::mem::transmute::<pyo3::ffi::_PyCFunctionFastWithKeywords, PyCFunction>(dumps)
+             }),
+             ml_flags: pyo3::ffi::METH_FASTCALL | METH_KEYWORDS,
+             ml_doc: DUMPS_DOC.as_ptr() as *const c_char,

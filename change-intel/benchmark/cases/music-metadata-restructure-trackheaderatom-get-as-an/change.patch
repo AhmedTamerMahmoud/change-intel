@@ -1,0 +1,97 @@
+From 02e86a6447f825f4130ed7747e4e56365a2f3427
+Subject: restructure TrackHeaderAtom.get() as an explicit version switch
+
+diff --git a/lib/mp4/AtomToken.ts b/lib/mp4/AtomToken.ts
+index 40a41b2..adf4bc9 100644
+--- a/lib/mp4/AtomToken.ts
++++ b/lib/mp4/AtomToken.ts
+@@ -507,37 +507,43 @@ export class TrackHeaderAtom implements IGetToken<ITrackHeaderAtom> {
+     const version = Token.UINT8.get(buf, off);
+     const flags = Token.UINT24_BE.get(buf, off + 1);
+ 
+-    if (version === 1) {
+-      // Version 1: 64-bit creation/modification times and duration
+-      return {
+-        version,
+-        flags,
+-        creationTime: SecondsSinceMacEpoch64.get(buf, off + 4),
+-        modificationTime: SecondsSinceMacEpoch64.get(buf, off + 12),
+-        trackId: Token.UINT32_BE.get(buf, off + 20),
+-        // reserved 4 bytes
+-        duration: Number(Token.UINT64_BE.get(buf, off + 28)),
+-        layer: Token.UINT16_BE.get(buf, off + 36),
+-        alternateGroup: Token.UINT16_BE.get(buf, off + 38),
+-        volume: Token.UINT16_BE.get(buf, off + 40) // ToDo: fixed point
+-        // ToDo: add remaining fields
+-      };
+-    }
++    switch (version) {
+ 
+-    // Version 0: 32-bit fields
+-    return {
+-      version,
+-      flags,
+-      creationTime: SecondsSinceMacEpoch.get(buf, off + 4),
+-      modificationTime: SecondsSinceMacEpoch.get(buf, off + 8),
+-      trackId: Token.UINT32_BE.get(buf, off + 12),
+-      // reserved 4 bytes
+-      duration: Token.UINT32_BE.get(buf, off + 20),
+-      layer: Token.UINT16_BE.get(buf, off + 24),
+-      alternateGroup: Token.UINT16_BE.get(buf, off + 26),
+-      volume: Token.UINT16_BE.get(buf, off + 28) // ToDo: fixed point
+-      // ToDo: add remaining fields
+-    };
++      case 0:
++        // Version 0: 32-bit fields
++        return {
++          version,
++          flags,
++          creationTime: SecondsSinceMacEpoch.get(buf, off + 4),
++          modificationTime: SecondsSinceMacEpoch.get(buf, off + 8),
++          trackId: Token.UINT32_BE.get(buf, off + 12),
++          // reserved 4 bytes
++          duration: Token.UINT32_BE.get(buf, off + 20),
++          layer: Token.UINT16_BE.get(buf, off + 24),
++          alternateGroup: Token.UINT16_BE.get(buf, off + 26),
++          volume: Token.UINT16_BE.get(buf, off + 28) // ToDo: fixed point
++          // ToDo: add remaining fields
++        };
++
++      case 1:
++        // Version 1: 64-bit creation/modification times and duration
++        return {
++          version,
++          flags,
++          creationTime: SecondsSinceMacEpoch64.get(buf, off + 4),
++          modificationTime: SecondsSinceMacEpoch64.get(buf, off + 12),
++          trackId: Token.UINT32_BE.get(buf, off + 20),
++          // reserved 4 bytes
++          duration: Number(Token.UINT64_BE.get(buf, off + 28)),
++          layer: Token.UINT16_BE.get(buf, off + 36),
++          alternateGroup: Token.UINT16_BE.get(buf, off + 38),
++          volume: Token.UINT16_BE.get(buf, off + 40) // ToDo: fixed point
++          // ToDo: add remaining fields
++        };
++
++      default:
++        throw new FieldDecodingError('Invalid tkhd version header');
++    }
+   }
+ }
+ 
+diff --git a/test/test-file-mp4.ts b/test/test-file-mp4.ts
+index ffbbbaf..57c9299 100644
+--- a/test/test-file-mp4.ts
++++ b/test/test-file-mp4.ts
+@@ -629,4 +629,11 @@ describe('Track Header (tkhd) atom', () => {
+     assert.strictEqual(header.modificationTime.getTime(), 2000 * 1000, 'modificationTime');
+   });
+ 
++  it('throws on an unsupported version', () => {
++    const buf = new Uint8Array(64);
++    buf[0] = 2; // version
++
++    assert.throws(() => new TrackHeaderAtom(buf.length).get(buf, 0), /Invalid tkhd version header/);
++  });
++
+ });

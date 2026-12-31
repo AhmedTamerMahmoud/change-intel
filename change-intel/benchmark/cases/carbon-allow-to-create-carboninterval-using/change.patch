@@ -1,0 +1,78 @@
+From 8ba7acdaf633e67ccbfe9cff1f4d7b73b5d75655
+Subject: Allow to create CarbonInterval using spec string (#1217)
+
+diff --git a/src/Carbon/CarbonInterval.php b/src/Carbon/CarbonInterval.php
+index 95a70cb7..f9f275ce 100644
+--- a/src/Carbon/CarbonInterval.php
++++ b/src/Carbon/CarbonInterval.php
+@@ -117,27 +117,31 @@ class CarbonInterval extends DateInterval
+      */
+     public function __construct($years = 1, $months = null, $weeks = null, $days = null, $hours = null, $minutes = null, $seconds = null)
+     {
+-        $spec = static::PERIOD_PREFIX;
++        $spec = $years;
+ 
+-        $spec .= $years > 0 ? $years.static::PERIOD_YEARS : '';
+-        $spec .= $months > 0 ? $months.static::PERIOD_MONTHS : '';
++        if (!is_string($spec) || floatval($years) || preg_match('/^[0-9.]/', $years)) {
++            $spec = static::PERIOD_PREFIX;
+ 
+-        $specDays = 0;
+-        $specDays += $weeks > 0 ? $weeks * Carbon::DAYS_PER_WEEK : 0;
+-        $specDays += $days > 0 ? $days : 0;
++            $spec .= $years > 0 ? $years.static::PERIOD_YEARS : '';
++            $spec .= $months > 0 ? $months.static::PERIOD_MONTHS : '';
+ 
+-        $spec .= $specDays > 0 ? $specDays.static::PERIOD_DAYS : '';
++            $specDays = 0;
++            $specDays += $weeks > 0 ? $weeks * Carbon::DAYS_PER_WEEK : 0;
++            $specDays += $days > 0 ? $days : 0;
+ 
+-        if ($hours > 0 || $minutes > 0 || $seconds > 0) {
+-            $spec .= static::PERIOD_TIME_PREFIX;
+-            $spec .= $hours > 0 ? $hours.static::PERIOD_HOURS : '';
+-            $spec .= $minutes > 0 ? $minutes.static::PERIOD_MINUTES : '';
+-            $spec .= $seconds > 0 ? $seconds.static::PERIOD_SECONDS : '';
+-        }
++            $spec .= $specDays > 0 ? $specDays.static::PERIOD_DAYS : '';
++
++            if ($hours > 0 || $minutes > 0 || $seconds > 0) {
++                $spec .= static::PERIOD_TIME_PREFIX;
++                $spec .= $hours > 0 ? $hours.static::PERIOD_HOURS : '';
++                $spec .= $minutes > 0 ? $minutes.static::PERIOD_MINUTES : '';
++                $spec .= $seconds > 0 ? $seconds.static::PERIOD_SECONDS : '';
++            }
+ 
+-        if ($spec === static::PERIOD_PREFIX) {
+-            // Allow the zero interval.
+-            $spec .= '0'.static::PERIOD_YEARS;
++            if ($spec === static::PERIOD_PREFIX) {
++                // Allow the zero interval.
++                $spec .= '0'.static::PERIOD_YEARS;
++            }
+         }
+ 
+         parent::__construct($spec);
+diff --git a/tests/CarbonInterval/ConstructTest.php b/tests/CarbonInterval/ConstructTest.php
+index 1a0df721..eaf3fa63 100644
+--- a/tests/CarbonInterval/ConstructTest.php
++++ b/tests/CarbonInterval/ConstructTest.php
+@@ -18,6 +18,18 @@ use Tests\AbstractTestCase;
+ 
+ class ConstructTest extends AbstractTestCase
+ {
++    public function testInheritedConstruct()
++    {
++        $ci = new CarbonInterval('PT0S');
++        $this->assertSame('PT0S', $ci->spec());
++        $ci = new CarbonInterval('P1Y2M3D');
++        $this->assertSame('P1Y2M3D', $ci->spec());
++        $ci = CarbonInterval::create('PT0S');
++        $this->assertSame('PT0S', $ci->spec());
++        $ci = CarbonInterval::create('P1Y2M3D');
++        $this->assertSame('P1Y2M3D', $ci->spec());
++    }
++
+     public function testDefaults()
+     {
+         $ci = new CarbonInterval();

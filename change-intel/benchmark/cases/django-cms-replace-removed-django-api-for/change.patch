@@ -1,0 +1,98 @@
+From a9ef70d2d479fc1a029e7315be8ea069cf59a0df
+Subject: chore: Replace removed Django API for Django 6.0 (#8116)
+
+diff --git a/cms/admin/pageadmin.py b/cms/admin/pageadmin.py
+index ff02810a9..5e43ca8dd 100644
+--- a/cms/admin/pageadmin.py
++++ b/cms/admin/pageadmin.py
+@@ -136,6 +136,11 @@ class PageAdmin(admin.ModelAdmin):
+         return page_permissions.user_can_change_page_advanced_settings(request.user, page=obj, site=site)
+ 
+     def log_deletion(self, request, object, object_repr):
++        # DJANGO_42
++        # Block the admin log for deletion. A signal takes care of this!
++        return
++
++    def log_deletions(self, request, queryset):
+         # Block the admin log for deletion. A signal takes care of this!
+         return
+ 
+@@ -770,6 +775,11 @@ class PageContentAdmin(admin.ModelAdmin):
+         return
+ 
+     def log_deletion(self, request, object, object_repr):
++        # DJANGO_42
++        # Block the admin log for deletion. A signal takes care of this!
++        return
++
++    def log_deletions(self, request, queryset):
+         # Block the admin log for deletion. A signal takes care of this!
+         return
+ 
+diff --git a/cms/signals/log_entries.py b/cms/signals/log_entries.py
+index 563409ebf..c7ae75357 100644
+--- a/cms/signals/log_entries.py
++++ b/cms/signals/log_entries.py
+@@ -1,3 +1,5 @@
++import json
++
+ from django.contrib.admin.models import ADDITION, CHANGE, DELETION, LogEntry
+ from django.contrib.contenttypes.models import ContentType
+ from django.utils.translation import gettext_lazy as _
+@@ -81,8 +83,18 @@ _placeholder_operations_map = {
+ }
+ 
+ 
+-create_log_entry = LogEntry.objects.log_action
++def create_log_entry(user_id, content_type_id, object_id, object_repr, action_flag, change_message):
++    if isinstance(change_message, list):
++        change_message = json.dumps(change_message)
+ 
++    LogEntry.objects.create(
++            user_id=user_id,
++            content_type_id=content_type_id,
++            object_id=str(object_id),
++            object_repr=object_repr[:200],
++            action_flag=action_flag,
++            change_message=change_message,
++        )
+ 
+ def _is_valid_page_instance(page):
+     """
+diff --git a/cms/tests/test_admin.py b/cms/tests/test_admin.py
+index 1f4531433..4483f3896 100644
+--- a/cms/tests/test_admin.py
++++ b/cms/tests/test_admin.py
+@@ -483,10 +483,18 @@ class NoDBAdminTests(CMSTestCase):
+         return site._registry[Page]
+ 
+     def test_lookup_allowed_site__exact(self):
+-        self.assertTrue(self.admin_class.lookup_allowed('site__exact', '1'))
++        request = self.get_request()
++        if DJANGO_5_1:
++            self.assertTrue(self.admin_class.lookup_allowed('site__exact', '1'))
++        else:
++            self.assertTrue(self.admin_class.lookup_allowed('site__exact', '1', request=request))
+ 
+     def test_lookup_allowed_published(self):
+-        self.assertTrue(self.admin_class.lookup_allowed('published', value='1'))
++        request = self.get_request()
++        if DJANGO_5_1:
++            self.assertTrue(self.admin_class.lookup_allowed('site__exact', '1'))
++        else:
++            self.assertTrue(self.admin_class.lookup_allowed('site__exact', '1', request=request))
+ 
+ 
+ class PluginPermissionTests(AdminTestsBase):
+diff --git a/cms/tests/test_log_entries.py b/cms/tests/test_log_entries.py
+index 2395dfc3d..a81ce182f 100644
+--- a/cms/tests/test_log_entries.py
++++ b/cms/tests/test_log_entries.py
+@@ -159,6 +159,7 @@ class LogPageOperationsTests(CMSTestCase):
+             endpoint = self.get_admin_url(Page, 'delete', page.pk)
+             post_data = {'post': 'yes'}
+ 
++            self.assertEqual(0, LogEntry.objects.count())
+             response = self.client.post(endpoint, post_data)
+             # Test that the end point is valid
+             self.assertEqual(response.status_code, 302)
