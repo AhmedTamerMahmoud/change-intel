@@ -145,7 +145,7 @@ def comment(tmp_path, d, needs) -> str:
 def test_a_finding_of_a_would_skip_job_is_a_miss_in_the_comment(tmp_path):
     d, needs, _ = write(tmp_path, "skip", 1)
     text = comment(tmp_path, d, needs)
-    assert "### Job selection trial" in text and "would skip" in text and "1 new: a miss" in text
+    assert "**Job selection trial**" in text and "that it was expected not to be able to find" in text and "would skip" in text and "1 new: a miss" in text
     assert "<b>" not in text and "@team" not in text
 
 
@@ -154,7 +154,7 @@ def test_a_right_skip_and_a_pending_run(tmp_path):
     assert "nothing new" in comment(tmp_path, d, needs)
     del needs["gate"]
     text = comment(tmp_path, d, needs)
-    assert "would skip" in text and "miss" not in text.split("### Job selection trial")[1].split("###")[0]
+    assert "would skip" in text and "miss" not in text.split("**Job selection trial**")[1].split("<details>")[0]
 
 
 def test_a_replaced_or_odd_answer_is_not_shown(tmp_path):
