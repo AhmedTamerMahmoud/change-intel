@@ -77,6 +77,8 @@ class Recorder:
         self._inner, self.requests, self.spent = inner, 0, 0.0
         if hasattr(inner, "structured"):
             self.structured = lambda s, m, sc: self._keep(inner.structured(s, m, sc))
+        if hasattr(inner, "chat_thinking"):
+            self.chat_thinking = lambda s, m: self._keep(inner.chat_thinking(s, m))
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -635,6 +637,7 @@ def main(argv=None) -> int:
     ap.add_argument("--only", help="comma-separated globs on ids")
     ap.add_argument("--pairs-per-repo", type=int, help="override the real pairs per repository")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--config", type=Path, help="engine settings file instead of change-intel/config.toml (to compare settings)")
     ap.add_argument("--present-state", action="store_true", help="also run the present-state checks (plan step 21.1)")
     args = ap.parse_args(argv)
     global PRESENT_STATE
@@ -642,7 +645,7 @@ def main(argv=None) -> int:
 
     globs = [g.strip() for g in (args.only or "*").split(",") if g.strip()]
     want = lambda i: any(fnmatch.fnmatch(i, g) for g in globs)   # noqa: E731
-    settings = load_settings()
+    settings = load_settings(args.config) if args.config else load_settings()
     settings.semgrep = False          # same for every run; Semgrep is not what is measured here
     inner = None
     if args.model != "none":
