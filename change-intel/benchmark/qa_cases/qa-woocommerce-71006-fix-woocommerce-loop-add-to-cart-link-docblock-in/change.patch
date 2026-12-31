@@ -1,0 +1,74 @@
+diff --git a/plugins/woocommerce/changelog/docs-product-button-add-to-cart-link-hook b/plugins/woocommerce/changelog/docs-product-button-add-to-cart-link-hook
+new file mode 100644
+index 00000000..02ff2c9a
+--- /dev/null
++++ b/plugins/woocommerce/changelog/docs-product-button-add-to-cart-link-hook
+@@ -0,0 +1,4 @@
++Significance: patch
++Type: dev
++Comment: Fix the description and parameter docs of the woocommerce_loop_add_to_cart_link filter in the Product Button block; docs only.
++
+diff --git a/plugins/woocommerce/client/blocks/docs/third-party-developers/extensibility/hooks/filters.md b/plugins/woocommerce/client/blocks/docs/third-party-developers/extensibility/hooks/filters.md
+index d0103dbb..400a351d 100644
+--- a/plugins/woocommerce/client/blocks/docs/third-party-developers/extensibility/hooks/filters.md
++++ b/plugins/woocommerce/client/blocks/docs/third-party-developers/extensibility/hooks/filters.md
+@@ -1307,17 +1307,19 @@ apply_filters( 'woocommerce_loop_add_to_cart_args' )
+ ## woocommerce_loop_add_to_cart_link
+ 
+ 
+-Filters the add to cart button class.
++Filters the add to cart button HTML.
+ 
+ ```php
+-apply_filters( 'woocommerce_loop_add_to_cart_link', string $class )
++apply_filters( 'woocommerce_loop_add_to_cart_link', string $html, \WC_Product $product, array $args )
+ ```
+ 
+ ### Parameters
+ 
+ | Argument | Type | Description |
+ | -------- | ---- | ----------- |
+-| $class | string | The class. |
++| $html | string | The add to cart button HTML. |
++| $product | \WC_Product | The product object. |
++| $args | array | Arguments used to build the button. |
+ 
+ ### Source
+ 
+diff --git a/plugins/woocommerce/phpstan-baseline.neon b/plugins/woocommerce/phpstan-baseline.neon
+index bbef5708..76def283 100644
+--- a/plugins/woocommerce/phpstan-baseline.neon
++++ b/plugins/woocommerce/phpstan-baseline.neon
+@@ -44793,12 +44793,6 @@ parameters:
+ 			count: 1
+ 			path: src/Blocks/BlockTypes/ProductBestSellers.php
+ 
+-		-
+-			message: '#^Expected 3 @param tags, found 1\.$#'
+-			identifier: paramTag.count
+-			count: 1
+-			path: src/Blocks/BlockTypes/ProductButton.php
+-
+ 		-
+ 			message: '#^Method Automattic\\WooCommerce\\Blocks\\BlockTypes\\ProductButton\:\:dequeue_add_to_cart_scripts\(\) has no return type specified\.$#'
+ 			identifier: missingType.return
+diff --git a/plugins/woocommerce/src/Blocks/BlockTypes/ProductButton.php b/plugins/woocommerce/src/Blocks/BlockTypes/ProductButton.php
+index b649f756..708c3be3 100644
+--- a/plugins/woocommerce/src/Blocks/BlockTypes/ProductButton.php
++++ b/plugins/woocommerce/src/Blocks/BlockTypes/ProductButton.php
+@@ -340,11 +340,13 @@ class ProductButton extends AbstractBlock {
+ 
+ 		if ( ! $is_descendant_of_add_to_cart_form ) {
+ 			/**
+-			 * Filters the add to cart button class.
++			 * Filters the add to cart button HTML.
+ 			 *
+ 			 * @since 8.7.0
+ 			 *
+-			 * @param string $class The class.
++			 * @param string      $html    The add to cart button HTML.
++			 * @param \WC_Product $product The product object.
++			 * @param array       $args    Arguments used to build the button.
+ 			 */
+ 			$html = apply_filters(
+ 				'woocommerce_loop_add_to_cart_link',

@@ -1,0 +1,631 @@
+diff --git a/app/assets/javascripts/admin/enterprises/controllers/change_type_form_controller.js.coffee b/app/assets/javascripts/admin/enterprises/controllers/change_type_form_controller.js.coffee
+deleted file mode 100644
+index c2f96f2..0000000
+--- a/app/assets/javascripts/admin/enterprises/controllers/change_type_form_controller.js.coffee
++++ /dev/null
+@@ -1,12 +0,0 @@
+-angular.module("admin.enterprises")
+-  .controller "changeTypeFormCtrl", ($scope, enterprise) ->
+-    $scope.sells = enterprise.sells
+-    $scope.producer_profile_only = enterprise.producer_profile_only
+-    $scope.submitted = false
+-
+-    $scope.valid = (form) ->
+-      $scope.submitted = !form.$valid
+-      form.$valid
+-
+-    $scope.submit = (form) ->
+-      event.preventDefault() unless $scope.valid(form)
+diff --git a/app/controllers/admin/enterprises_controller.rb b/app/controllers/admin/enterprises_controller.rb
+index bd14c9d..1784e8d 100644
+--- a/app/controllers/admin/enterprises_controller.rb
++++ b/app/controllers/admin/enterprises_controller.rb
+@@ -95,20 +95,11 @@ module Admin
+     end
+ 
+     def register
+-      register_params = params.permit(:sells)
+-
+-      if register_params[:sells] == 'unspecified'
+-        flash[:error] = I18n.t(:enterprise_register_package_error)
+-        return render :welcome, layout: "spree/layouts/bare_admin"
+-      end
+-
+-      attributes = { sells: register_params[:sells], visible: "only_through_links" }
+-
+-      if @enterprise.update(attributes)
++      @enterprise.attributes = register_params
++      if @enterprise.save(context: :register)
+         flash[:success] = I18n.t(:enterprise_register_success_notice, enterprise: @enterprise.name)
+         redirect_to admin_dashboard_path
+       else
+-        flash[:error] = I18n.t(:enterprise_register_error, enterprise: @enterprise.name)
+         render :welcome, layout: "spree/layouts/bare_admin"
+       end
+     end
+@@ -490,5 +481,9 @@ module Admin
+     def permitted_resource_params
+       enterprise_params
+     end
++
++    def register_params
++      enterprise_params.slice(:sells).merge(visible: "only_through_links")
++    end
+   end
+ end
+diff --git a/app/models/enterprise.rb b/app/models/enterprise.rb
+index 7146541..a48cac7 100644
+--- a/app/models/enterprise.rb
++++ b/app/models/enterprise.rb
+@@ -145,6 +145,7 @@ class Enterprise < ApplicationRecord
+   validates :external_billing_id,
+             format: { with: /\A\S+\z/ },
+             allow_blank: true
++  validate :sells_specified, on: :register
+ 
+   before_validation :initialize_permalink, if: lambda { permalink.nil? }
+   before_validation :set_unused_address_fields
+@@ -651,6 +652,12 @@ class Enterprise < ApplicationRecord
+     self.permalink = Enterprise.find_available_permalink(name)
+   end
+ 
++  def sells_specified
++    return unless (SELLS - ["unspecified"]).exclude?(sells)
++
++    errors.add(:base, :sells_not_specified)
++  end
++
+   # Touch distributors without them touching their distributors.
+   # We avoid an infinite loop and don't need to touch the whole distributor tree.
+   def touch_distributors
+diff --git a/app/views/admin/enterprises/_change_type_form.html.haml b/app/views/admin/enterprises/_change_type_form.html.haml
+index 685ac39..7f4385e 100644
+--- a/app/views/admin/enterprises/_change_type_form.html.haml
++++ b/app/views/admin/enterprises/_change_type_form.html.haml
+@@ -1,70 +1,59 @@
+ = admin_inject_enterprise(@enterprise)
+ 
+ = form_for @enterprise, url: main_app.register_admin_enterprise_path(@enterprise),
+-  html: { name: "change_type", id: "change_type", novalidate: true, "ng-app" => "admin.enterprises", "ng-controller"=> 'changeTypeFormCtrl' } do |change_type_form|
+-  -# Have to use hidden:'true' on this input rather than type:'hidden' as the latter seems to break ngPattern and therefore validation
+-  %input{ hidden: "true", name: "sells", "ng-required": true, "ng-pattern": "/^(none|own|any)$/", "ng-model": 'sells', "ng-value": "sells" }
++  html: { name: "change_type", id: "change_type", novalidate: true } do |f|
+ 
+   .row
+     .options.container
+-      - if @enterprise.is_primary_producer
+-        .basic_producer.option.six.columns.alpha
+-          %a.full-width.button.selector{ "ng-click": "sells='none'", "ng-class": "{selected: sells=='none'}" }
+-            .top
+-              %h3= t('.producer_profile')
+-              %p= t('.connect_ofn')
+-            .bottom= t('.always_free')
+-          %p.description
+-            = t('.producer_description_text')
+-
+-        .producer_shop.option.six.columns
+-          %a.full-width.button.selector{ "ng-click": "sells='own'", "ng-class": "{selected: sells=='own'}" }
+-            .top
+-              %h3= t('.producer_shop')
+-              %p= t('.sell_your_produce')
+-          %p.description
+-            = t('.producer_shop_description_text')
+-            %br
+-            %br
+-            = t('.producer_shop_description_text2')
+-
+-        .full_hub.option.six.columns.omega
+-          %a.full-width.button.selector{ "ng-click": "sells='any'", "ng-class": "{selected: sells=='any'}" }
+-            .top
+-              %h3= t('.producer_hub')
+-              %p= t('.producer_hub_text')
+-          %p.description
+-            = t('.producer_hub_description_text')
+-
+-      - else
+-        .two.columns.alpha
+-          &nbsp;
+-        .shop_profile.option.six.columns
+-          %a.full-width.button.selector{ "ng-click": "sells='none'", "ng-class": "{selected: sells=='none'}" }
+-            .top
+-              %h3= t('.profile')
+-              %p= t('.get_listing')
+-            .bottom= t('.always_free')
+-          %p.description
+-            = t('.profile_description_text')
+-
+-        .full_hub.option.six.columns
+-          %a.full-width.button.selector{ "ng-click": "sells='any'", "ng-class": "{selected: sells=='any'}" }
+-            .top
+-              %h3= t('.hub_shop')
+-              %p= t('.hub_shop_text')
+-          %p.description
+-            = t('.hub_shop_description_text')
+-        .two.columns.omega
+-          &nbsp;
++      .radio-button-cards
++        - if @enterprise.is_primary_producer
++          = f.label :sells, value: "none", class: "radio-button-card" do
++            %span.header
++              = f.radio_button :sells, "none"
++              %span.title= t('.producer_profile')
++              %span.subtitle
++                = t('.connect_ofn')
++              - if t('.always_free').strip.present? # Avoids empty white background if set to blank e.g. in :fr locale
++                %span.tertiary
++                  = t('.always_free')
++            %span.description= t('.producer_description_text')
++          = f.label :sells, value: "own", class: "radio-button-card" do
++            %span.header
++              = f.radio_button :sells, "own"
++              %span.title= t('.producer_shop')
++              %span.subtitle= t('.sell_your_produce')
++            %span.description
++              = t('.producer_shop_description_text')
++              = t('.producer_shop_description_text2')
++          = f.label :sells, value: "any", class: "radio-button-card" do
++            %span.header
++              = f.radio_button :sells, "any"
++              %span.title= t('.producer_hub')
++              %span.subtitle= t('.producer_hub_text')
++            %span.description= t('.producer_hub_description_text')
++        - else
++          = f.label :sells, value: "none", class: "radio-button-card" do
++            %span.header
++              = f.radio_button :sells, "none"
++              %span.title= t('.profile')
++              %span.subtitle
++                = t('.get_listing')
++              - if t('.always_free').strip.present? # Avoids empty white background if set to blank e.g. in :fr locale
++                %span.tertiary
++                  = t('.always_free')
++            %span.description= t('.profile_description_text')
++          = f.label :sells, value: "any", class: "radio-button-card" do
++            %span.header
++              = f.radio_button :sells, "any"
++              %span.title= t('.hub_shop')
++              %span.subtitle= t('.hub_shop_text')
++            %span.description= t('.hub_shop_description_text')
+ 
+   .row
+     .sixteen.columns.alpha
+-      %span.error{ "ng-show": "(change_type.sells.$error.required || change_type.sells.$error.pattern) && submitted" }
+-        = t('.choose_option')
+-      - if @enterprise.sells == 'unspecified'
+-        %input.button.big{ type: 'submit', value: t(:select_continue), "ng-click": "submit(change_type)" }
+-      - else
+-        %input.button.big{ type: 'submit', value: t('.change_now'), "ng-click": "submit(change_type)" }
++      - if @enterprise.errors.any?
++        .alert-box.error
++          = @enterprise.errors.to_a.to_sentence
++      %input.button.big{ type: 'submit', value: (@enterprise.sells == 'unspecified' ? t(:select_continue) : t('.change_now')) }
+       %br &nbsp;
+       %hr
+diff --git a/app/webpacker/css/admin/all.scss b/app/webpacker/css/admin/all.scss
+index 76b3435..5c2edad 100644
+--- a/app/webpacker/css/admin/all.scss
++++ b/app/webpacker/css/admin/all.scss
+@@ -62,6 +62,7 @@
+ @import "components/per_page_controls";
+ @import "components/product_autocomplete";
+ @import "components/progress";
++@import "components/radio_button_cards";
+ @import "components/save_bar";
+ @import "components/sidebar"; // admin_v3
+ @import "components/simple_modal";
+@@ -83,7 +84,6 @@
+ @import "advanced_settings";
+ @import "alert";
+ @import "animations";
+-@import "pages/change_type_form"; // admin_v3
+ @import "connected_apps";
+ @import "customers";
+ @import "dashboard/dashboard_item"; // admin_v3
+diff --git a/app/webpacker/css/admin/components/radio_button_cards.scss b/app/webpacker/css/admin/components/radio_button_cards.scss
+new file mode 100644
+index 0000000..766c87f
+--- /dev/null
++++ b/app/webpacker/css/admin/components/radio_button_cards.scss
+@@ -0,0 +1,66 @@
++.radio-button-cards {
++  display: flex;
++  gap: 2rem;
++
++  label.radio-button-card {
++    background-color: $spree-light-blue;
++    border-radius: $border-radius;
++    display: flex;
++    flex-basis: 0;
++    flex-direction: column;
++    flex-grow: 1;
++
++    span.header {
++      background-color: $teal;
++      border-radius: $border-radius;
++      display: block;
++      font-weight: $font-weight-bold;
++      outline: 1px solid black;
++      padding: 0.2rem 0 0 0;
++      position: relative;
++      text-align: center;
++
++      input {
++        left: 14px;
++        position: absolute;
++        top: 14px;
++      }
++
++      span.title {
++        color: white;
++        display: block;
++        font-size: $h3-size;
++        line-height: 28px;
++      }
++
++      span.subtitle {
++        color: white;
++        display: block;
++        font-size: $body-font-size;
++        padding: 0.2rem 0;
++      }
++
++      span.tertiary {
++        background: white;
++        display: block;
++        font-size: $h6-size;
++        padding: 0.2rem 0;
++      }
++    }
++
++    span.description {
++      display: block;
++      font-weight: normal;
++      padding: 1rem;
++    }
++
++    &:hover,
++    &:has(input[type="radio"]:checked) {
++      outline: 1px solid black;
++
++      .header {
++        background-color: black;
++      }
++    }
++  }
++}
+diff --git a/app/webpacker/css/admin/pages/change_type_form.scss b/app/webpacker/css/admin/pages/change_type_form.scss
+deleted file mode 100644
+index 0aed7a5..0000000
+--- a/app/webpacker/css/admin/pages/change_type_form.scss
++++ /dev/null
+@@ -1,112 +0,0 @@
+-#change_type {
+-  section {
+-    margin: 2em 0 0 0;
+-
+-    &,
+-    & * {
+-      color: $spree-blue;
+-    }
+-  }
+-
+-  .description {
+-    background-color: $spree-light-blue;
+-    margin-top: -2em;
+-    padding: 4em 2em 2em 1em;
+-
+-    @media all and (max-width: 786px) {
+-      margin-bottom: 2em;
+-    }
+-  }
+-
+-  .admin-cta {
+-    border: 1px solid $spree-blue;
+-
+-    @include border-radius(3px);
+-
+-    text-align: center;
+-    padding: 1em;
+-  }
+-
+-  .error {
+-    display: block;
+-    color: #f57e80;
+-    border: 1px solid #f57e80;
+-    background-color: #fde6e7;
+-
+-    @include border-radius(3px);
+-
+-    margin-bottom: 1em;
+-    padding: 0.5em;
+-  }
+-
+-  a.selector {
+-    position: relative;
+-    border: 2px solid black;
+-    text-align: center;
+-    width: 100%;
+-    cursor: pointer;
+-    line-height: normal;
+-    height: auto;
+-
+-    &,
+-    & * {
+-      color: white;
+-    }
+-
+-    &:after,
+-    &:before {
+-      top: 100%;
+-      left: 50%;
+-      border: solid transparent;
+-      content: " ";
+-      height: 0;
+-      width: 0;
+-      position: absolute;
+-      pointer-events: none;
+-    }
+-
+-    &:after {
+-      border-color: rgba(136, 183, 213, 0);
+-      border-top-color: $spree-blue;
+-      border-width: 12px;
+-      margin-left: -12px;
+-    }
+-
+-    &:hover {
+-      &:after {
+-        border-top-color: $orient;
+-      }
+-    }
+-
+-    &:before {
+-      border-color: rgba(84, 152, 218, 0);
+-      border-top-color: black;
+-      border-width: 15px;
+-      margin-left: -15px;
+-    }
+-
+-    .bottom {
+-      background: repeating-linear-gradient(
+-        60deg,
+-        rgba(84, 152, 218, 0),
+-        rgba(84, 152, 218, 0) 5px,
+-        rgba(255, 255, 255, 0.25) 5px,
+-        rgba(255, 255, 255, 0.25) 10px
+-      );
+-      margin-top: 1em;
+-      margin-left: -15px;
+-      margin-right: -15px;
+-      padding: 5px;
+-      text-transform: uppercase;
+-    }
+-
+-    &.selected {
+-      background-color: black;
+-
+-      &:after,
+-      &:hover &:after {
+-        border-top-color: black;
+-      }
+-    }
+-  }
+-}
+diff --git a/config/locales/en.yml b/config/locales/en.yml
+index 0c6ecbf..f2d116c 100644
+--- a/config/locales/en.yml
++++ b/config/locales/en.yml
+@@ -102,6 +102,8 @@ en:
+         white_label_logo_link: "Link for the logo used in shopfront"
+     errors:
+       models:
++        enterprise:
++          sells_not_specified: "Please choose one of the options above."
+         enterprise_fee:
+           inherit_tax_requires_per_item_calculator: "Inheriting the tax category requires a per-item calculator."
+         enterprise_relationship:
+@@ -1655,7 +1657,6 @@ en:
+         hub_shop: Hub Shop
+         hub_shop_text: Sell produce from others
+         hub_shop_description_text: Your enterprise is the backbone of your local food system. You aggregate produce from other enterprises and can sell it through your shop on the Open Food Network.
+-        choose_option: Please choose one of the options above.
+         change_now: Change now
+       enterprise_user_index:
+         loading_enterprises: LOADING ENTERPRISES
+@@ -3625,7 +3626,6 @@ en:
+     but do not have valid shipping and payment methods.
+     Until you set these up, customers will not be able to shop at these hubs.
+   enterprise_fees_update_notice: Your enterprise fees have been updated.
+-  enterprise_register_package_error: "Please select a package"
+   enterprise_register_error: "Could not complete registration for %{enterprise}"
+   enterprise_register_success_notice: "Congratulations! Registration for %{enterprise} is complete!"
+   enterprise_bulk_update_success_notice: "Enterprises updated successfully"
+diff --git a/spec/controllers/admin/enterprises_controller_spec.rb b/spec/controllers/admin/enterprises_controller_spec.rb
+index 8499e8e..605a505 100644
+--- a/spec/controllers/admin/enterprises_controller_spec.rb
++++ b/spec/controllers/admin/enterprises_controller_spec.rb
+@@ -510,7 +510,7 @@ RSpec.describe Admin::EnterprisesController do
+       end
+ 
+       it "does not allow access" do
+-        spree_post :register, id: enterprise.id, sells: 'none'
++        spree_post :register, id: enterprise.id, enterprise: { sells: 'none' }
+         expect(response).to redirect_to unauthorized_path
+       end
+     end
+@@ -522,7 +522,7 @@ RSpec.describe Admin::EnterprisesController do
+       end
+ 
+       it "does not allow access" do
+-        spree_post :register, id: enterprise.id, sells: 'none'
++        spree_post :register, id: enterprise.id, enterprise: { sells: 'none' }
+         expect(response).to redirect_to unauthorized_path
+       end
+     end
+@@ -534,7 +534,7 @@ RSpec.describe Admin::EnterprisesController do
+ 
+       context "setting 'sells' to 'none'" do
+         it "is allowed" do
+-          spree_post :register, id: enterprise, sells: 'none'
++          spree_post :register, id: enterprise, enterprise: { sells: 'none' }
+           expect(response).to redirect_to admin_dashboard_path
+           expect(flash[:success])
+             .to eq "Congratulations! Registration for #{enterprise.name} is complete!"
+@@ -544,7 +544,8 @@ RSpec.describe Admin::EnterprisesController do
+ 
+       context "setting producer_profile_only" do
+         it "is ignored" do
+-          spree_post :register, id: enterprise, sells: 'none', producer_profile_only: true
++          spree_post :register, id: enterprise,
++                                enterprise: { sells: 'none', producer_profile_only: true }
+           expect(response).to redirect_to admin_dashboard_path
+           expect(enterprise.reload.producer_profile_only).to be false
+         end
+@@ -557,7 +558,7 @@ RSpec.describe Admin::EnterprisesController do
+         end
+ 
+         it "is allowed" do
+-          spree_post :register, id: enterprise, sells: 'own'
++          spree_post :register, id: enterprise, enterprise: { sells: 'own' }
+           expect(response).to redirect_to admin_dashboard_path
+           expect(flash[:success])
+             .to eq "Congratulations! Registration for #{enterprise.name} is complete!"
+@@ -567,7 +568,7 @@ RSpec.describe Admin::EnterprisesController do
+ 
+       context "setting 'sells' to any" do
+         it "is allowed" do
+-          spree_post :register, id: enterprise, sells: 'any'
++          spree_post :register, id: enterprise, enterprise: { sells: 'any' }
+           expect(response).to redirect_to admin_dashboard_path
+           expect(flash[:success])
+             .to eq "Congratulations! Registration for #{enterprise.name} is complete!"
+@@ -576,15 +577,17 @@ RSpec.describe Admin::EnterprisesController do
+       end
+ 
+       context "settiing 'sells' to 'unspecified'" do
++        render_views
++
+         it "is not allowed" do
+-          spree_post :register, id: enterprise, sells: 'unspecified'
++          spree_post :register, id: enterprise, enterprise: { sells: 'unspecified' }
+           expect(response).to render_template :welcome
+-          expect(flash[:error]).to eq "Please select a package"
++          expect(response.body).to include "Please choose one of the options above"
+         end
+       end
+ 
+       it "set visibility to 'only_through_links' by default" do
+-        spree_post :register, id: enterprise, sells: 'none'
++        spree_post :register, id: enterprise, enterprise: { sells: 'none' }
+         expect(enterprise.reload.visible).to eq 'only_through_links'
+       end
+     end
+diff --git a/spec/models/enterprise_spec.rb b/spec/models/enterprise_spec.rb
+index 061a8f3..706a13b 100644
+--- a/spec/models/enterprise_spec.rb
++++ b/spec/models/enterprise_spec.rb
+@@ -493,6 +493,18 @@ RSpec.describe Enterprise do
+       it_behaves_like "an attachment validated only when changed", :white_label_logo
+       it_behaves_like "an attachment validated only when changed", :terms_and_conditions
+     end
++
++    describe "sells" do
++      let(:enterprise) { build(:enterprise, sells: "unspecified") }
++
++      it "can be 'unspecified' when validating in the default context" do
++        expect(enterprise.valid?).to be_truthy
++      end
++
++      it "cannot be 'unspecified' when validating in the :register context" do
++        expect(enterprise.valid?(:register)).to be_falsey
++      end
++    end
+   end
+ 
+   describe "serialisation" do
+diff --git a/spec/system/admin/enterprises_spec.rb b/spec/system/admin/enterprises_spec.rb
+index 42e5373..82e8a1b 100644
+--- a/spec/system/admin/enterprises_spec.rb
++++ b/spec/system/admin/enterprises_spec.rb
+@@ -977,7 +977,7 @@ RSpec.describe '
+         expect(page).not_to have_content "Hub Shop"
+ 
+         # Producer hub option is selected
+-        page.find('a', class: 'selected', text: "Producer Hub")
++        expect(page).to have_checked_field "Producer Hub"
+         expect(enterprise.reload.is_primary_producer).to eq true
+         expect(enterprise.reload.sells).to eq('any')
+ 
+@@ -986,14 +986,14 @@ RSpec.describe '
+         assert_hub_content
+ 
+         # Changes to producer shop
+-        page.find('a', text: "Producer Shop").click
++        choose "Producer Shop"
+         click_button "Change now"
+         expect(page).to have_content update_message
+ 
+         # Checks changes are persistent
+         click_button "Change Package"
+ 
+-        page.find('a', class: 'selected', text: "Producer Shop")
++        expect(page).to have_checked_field "Producer Shop"
+         expect(enterprise.reload.is_primary_producer).to eq true
+         expect(enterprise.reload.sells).to eq('own')
+ 
+@@ -1002,14 +1002,14 @@ RSpec.describe '
+         assert_hub_content
+ 
+         # Changes to producer profile
+-        page.find('a', text: "Producer Profile").click
++        choose "Producer Profile"
+         click_button "Change now"
+         expect(page).to have_content update_message
+ 
+         # Checks changes are persistent
+         click_button "Change Package"
+ 
+-        page.find('a', class: 'selected', text: "Producer Profile")
++        expect(page).to have_checked_field "Producer Profile"
+ 
+         # a primary producer:
+         expect(enterprise.reload.is_primary_producer).to eq true
+@@ -1045,7 +1045,7 @@ RSpec.describe '
+         expect(page).to have_content "Hub Shop"
+ 
+         # Producer hub option is selected
+-        page.find('a', class: 'selected', text: "Hub Shop")
++        expect(page).to have_checked_field "Hub Shop"
+         expect(enterprise.reload.is_primary_producer).to eq false
+         expect(enterprise.reload.producer_profile_only).to eq false
+ 
+@@ -1054,14 +1054,14 @@ RSpec.describe '
+         assert_hub_content
+ 
+         # Changes to producer shop
+-        page.find('a', text: "Profile Only").click
++        choose "Profile Only"
+         click_button "Change now"
+         expect(page).to have_content update_message
+ 
+         # Checks changes are persistent
+         click_button "Change Package"
+ 
+-        page.find('a', class: 'selected', text: "Profile Only")
++        expect(page).to have_checked_field "Profile Only"
+         expect(enterprise.reload.is_primary_producer).to eq false
+         expect(enterprise.reload.producer_profile_only).to eq false
+ 
+diff --git a/spec/system/consumer/registration_spec.rb b/spec/system/consumer/registration_spec.rb
+index 13c7916..95e0a99 100644
+--- a/spec/system/consumer/registration_spec.rb
++++ b/spec/system/consumer/registration_spec.rb
+@@ -152,7 +152,7 @@ RSpec.describe "Registration" do
+       click_link "Go to Enterprise Dashboard"
+       expect(page).to have_content "CHOOSE YOUR PACKAGE"
+ 
+-      page.find('.full_hub h3').click
++      choose "Producer Hub"
+       click_button "Select and Continue"
+       expect(page).to have_content "Your profile live"
+       click_link "Manage My Awesome Enterprise"

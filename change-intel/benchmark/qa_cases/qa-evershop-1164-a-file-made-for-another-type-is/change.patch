@@ -1,0 +1,553 @@
+diff --git a/packages/evershop/src/modules/import/services/issues.ts b/packages/evershop/src/modules/import/services/issues.ts
+index e97b316..b4c5e55 100644
+--- a/packages/evershop/src/modules/import/services/issues.ts
++++ b/packages/evershop/src/modules/import/services/issues.ts
+@@ -29,6 +29,7 @@ export const IMPORT_ISSUE_CODES = [
+   'ROW_WIDTH',
+   'MISSING_COLUMN',
+   'UNKNOWN_COLUMN',
++  'WRONG_FILE_TYPE',
+   'MISSING_REQUIRED',
+   'INVALID_VALUE',
+   'INVALID_JSON',
+diff --git a/packages/evershop/src/modules/import/services/rules/allRules.ts b/packages/evershop/src/modules/import/services/rules/allRules.ts
+index 293cfa4..176f5ee 100644
+--- a/packages/evershop/src/modules/import/services/rules/allRules.ts
++++ b/packages/evershop/src/modules/import/services/rules/allRules.ts
+@@ -958,6 +958,64 @@ export const ALL_23 = defineRule({
+   }
+ });
+ 
++export const ALL_24 = defineRule({
++  id: 'ALL-24',
++  entity: 'all',
++  layer: 'F',
++  source: 'engine',
++  op: 'B',
++  code: 'WRONG_FILE_TYPE',
++  testedBy: 'example',
++  summary:
++    'A file that has the natural-key column of another kind of file (sku, email) is refused: it was made for another import.',
++  examples: {
++    pass: [
++      { name: 'a categories file', ...UPDATE, file: VALID, expect: [] },
++      {
++        name: 'a products file as products',
++        entity: 'product',
++        store: PRODUCT_STORE,
++        file: productFile(productRow()),
++        expect: []
++      },
++      {
++        name: 'a customer addresses file has the email of its customer',
++        entity: 'customerAddress',
++        store: ADDRESS_STORE,
++        file: addressFile(addressRow()),
++        expect: []
++      }
++    ],
++    fail: [
++      {
++        name: 'a products file uploaded as categories',
++        ...UPDATE,
++        file: 'sku,url_key,name,status,price\nA-1,women,Women,1,10\n',
++        expect: [{ code: 'WRONG_FILE_TYPE', column: 'sku' }]
++      },
++      {
++        name: 'a customers file uploaded as categories',
++        ...UPDATE,
++        file: 'email,url_key,name\njane@example.test,women,Women\n',
++        expect: [{ code: 'WRONG_FILE_TYPE', column: 'email' }]
++      },
++      {
++        name: 'a customers file uploaded as products (it would only say that the sku is missing)',
++        entity: 'product',
++        store: PRODUCT_STORE,
++        file: 'email,full_name\njane@example.test,Jane\n',
++        expect: [{ code: 'WRONG_FILE_TYPE', column: 'email' }]
++      },
++      {
++        name: 'a products file uploaded as customers',
++        entity: 'customer',
++        file: 'sku,email,full_name\nA-1,jane@example.test,Jane\n',
++        expect: [{ code: 'WRONG_FILE_TYPE', column: 'sku' }]
++      }
++    ]
++  }
++});
++
+ export const ALL_RULES = [
+   ALL_01,
+   ALL_02,
+@@ -979,5 +1037,6 @@ export const ALL_RULES = [
+   ALL_20,
+   ALL_21,
+   ALL_22,
+-  ALL_23
++  ALL_23,
++  ALL_24
+ ];
+diff --git a/packages/evershop/src/modules/import/services/validate/validateFile.ts b/packages/evershop/src/modules/import/services/validate/validateFile.ts
+index fd55b9d..ecc19ce 100644
+--- a/packages/evershop/src/modules/import/services/validate/validateFile.ts
++++ b/packages/evershop/src/modules/import/services/validate/validateFile.ts
+@@ -9,6 +9,7 @@ import { readCsv } from '../reader/readCsv.js';
+ import type { CsvLimits } from '../reader/readCsv.js';
+ import { say } from '../say.js';
+ import type { ImportIssue } from '../types.js';
++import { wrongFileType } from './wrongFileType.js';
+ 
+ export interface ValidationSummary {
+   /** The data rows of the file (not the header, not blank rows). */
+@@ -179,6 +180,12 @@ async function firstPass(
+       await emit(event.issue, null);
+     } else if (event.type === 'header') {
+       header = headerInfo(event.columns);
++      const wrong = wrongFileType(header, validator.entity);
++      if (wrong) {
++        await emit(wrong, null);
++        summary.stopped = true;
++        break;
++      }
+       const checked = await validator.checkHeader(header, context);
+       for (const issue of checked.issues) {
+         await emit(issue, null);
+diff --git a/packages/evershop/src/modules/import/services/validate/wrongFileType.ts b/packages/evershop/src/modules/import/services/validate/wrongFileType.ts
+new file mode 100644
+index 0000000..2f0a1f9
+--- /dev/null
++++ b/packages/evershop/src/modules/import/services/validate/wrongFileType.ts
+@@ -0,0 +1,49 @@
++import type { HeaderInfo } from '../entities/definition.js';
++import { ALL_24 } from '../rules/allRules.js';
++import { say } from '../say.js';
++import type { Say } from '../say.js';
++import type { ImportEntity, ImportIssue } from '../types.js';
++
++/**
++ * A column that only one kind of file has: the natural key of the products
++ * (`sku`) and of the customers (`email`, which a customer addresses file has
++ * too). A file that has it was most likely made for another kind of import.
++ *
++ * Without this, a products file uploaded as categories is "valid": it has
++ * `url_key`, `name` and `status` like a category file does, the 17 other
++ * columns are only warnings, and starting the import creates a category for
++ * every product.
++ */
++const SIGNATURES: ReadonlyArray<{
++  column: string;
++  belongsTo: readonly ImportEntity[];
++  looksLike: Say;
++}> = [
++  { column: 'sku', belongsTo: ['product'], looksLike: say`a products file` },
++  {
++    column: 'email',
++    belongsTo: ['customer', 'customerAddress'],
++    looksLike: say`a customers file or a customer addresses file`
++  }
++];
++
++/**
++ * The problem to report when the header says the file is not of the kind the
++ * admin chose, or null. It is a file-level error: the rows are not read, because
++ * every message about them would be about the wrong kind of file.
++ */
++export function wrongFileType(
++  header: HeaderInfo,
++  entity: ImportEntity
++): ImportIssue | null {
++  for (const { column, belongsTo, looksLike } of SIGNATURES) {
++    if (header.position.has(column) && !belongsTo.includes(entity)) {
++      return ALL_24.issue({
++        column,
++        params: { column },
++        message: say`This looks like ${looksLike}: it has a "${column}" column. Choose the right type of file when you upload, or remove that column.`
++      });
++    }
++  }
++  return null;
++}
+diff --git a/packages/evershop/src/modules/import/tests/unit/adapters/postgres.test.ts b/packages/evershop/src/modules/import/tests/unit/adapters/postgres.test.ts
+index d230897..3650689 100644
+--- a/packages/evershop/src/modules/import/tests/unit/adapters/postgres.test.ts
++++ b/packages/evershop/src/modules/import/tests/unit/adapters/postgres.test.ts
+@@ -76,13 +76,17 @@ describeDb('the import tables (migration Version-1.0.0)', () => {
+     );
+ 
+   it('puts the tables in the test schema and nowhere else', async () => {
++    // A store may run on this database and have its own `public.import_job`
++    // (its migration ran): the test's table is then another table, not none.
+     const found = await pool().query(
+       `SELECT (SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE c.oid = to_regclass('import_job')) AS schema,
+-              to_regclass('public.import_job')::text AS in_public`
++              to_regclass('import_job')::oid::text AS used,
++              to_regclass('public.import_job')::oid::text AS in_public`
+     );
+     expect(found.rows[0].schema).toBe(db!.schema);
+-    expect(found.rows[0].in_public).toBeNull();
++    expect(found.rows[0].used).not.toBeNull();
++    expect(found.rows[0].used).not.toBe(found.rows[0].in_public);
+   });
+ 
+   it('refuses a status, an entity and a mode that do not exist', async () => {
+diff --git a/packages/evershop/src/modules/import/tests/unit/issues.test.ts b/packages/evershop/src/modules/import/tests/unit/issues.test.ts
+index 8c0b14f..b018a47 100644
+--- a/packages/evershop/src/modules/import/tests/unit/issues.test.ts
++++ b/packages/evershop/src/modules/import/tests/unit/issues.test.ts
+@@ -25,6 +25,7 @@ describe('issue codes', () => {
+         'ROW_WIDTH',
+         'MISSING_COLUMN',
+         'UNKNOWN_COLUMN',
++        'WRONG_FILE_TYPE',
+         'MISSING_REQUIRED',
+         'INVALID_VALUE',
+         'INVALID_JSON',
+diff --git a/packages/evershop/src/modules/import/tests/unit/validate/ruleCatalogue.test.ts b/packages/evershop/src/modules/import/tests/unit/validate/ruleCatalogue.test.ts
+index d29994b..243e0d4 100644
+--- a/packages/evershop/src/modules/import/tests/unit/validate/ruleCatalogue.test.ts
++++ b/packages/evershop/src/modules/import/tests/unit/validate/ruleCatalogue.test.ts
+@@ -37,6 +37,7 @@ const EXPECTED_IDS = [
+   'ALL-21',
+   'ALL-22',
+   'ALL-23',
++  'ALL-24',
+   'ADR-01',
+   'ADR-02',
+   'ADR-03',
+diff --git a/packages/evershop/src/modules/import/tests/unit/validate/wrongFileType.test.ts b/packages/evershop/src/modules/import/tests/unit/validate/wrongFileType.test.ts
+new file mode 100644
+index 0000000..922738e
+--- /dev/null
++++ b/packages/evershop/src/modules/import/tests/unit/validate/wrongFileType.test.ts
+@@ -0,0 +1,113 @@
++import { readFileSync } from 'fs';
++import path from 'path';
++import { fileURLToPath } from 'url';
++import { describe, it, expect } from '@jest/globals';
++import { createIssue } from '../../../services/issues.js';
++import { say } from '../../../services/say.js';
++import { wrongFileType } from '../../../services/validate/wrongFileType.js';
++import type { ImportEntity } from '../../../services/types.js';
++import { validateEntity } from '../helpers/runValidation.js';
++
++const here = path.dirname(fileURLToPath(import.meta.url));
++const fixture = (name: string) =>
++  readFileSync(path.resolve(here, '../../fixtures', name));
++
++const FILES: Record<ImportEntity, Buffer> = {
++  category: fixture('categories.csv'),
++  product: fixture('products.csv'),
++  customer: fixture('customers.csv'),
++  customerAddress: fixture('customer-addresses.csv')
++};
++
++const header = (...columns: string[]) => ({
++  columns,
++  position: new Map(columns.map((column, at) => [column, at]))
++});
++
++describe('a file of the wrong type (ALL-24)', () => {
++  it('refuses a products file uploaded as categories, and says what it looks like', async () => {
++    const result = await validateEntity('category', FILES.product);
++    expect(result.issues).toHaveLength(1);
++    expect(result.issues[0]).toMatchObject({
++      code: 'WRONG_FILE_TYPE',
++      severity: 'error',
++      column: 'sku',
++      params: { column: 'sku' },
++      message:
++        'This looks like a products file: it has a "sku" column. Choose the right type of file when you upload, or remove that column.'
++    });
++    // No row is read: 17 warnings about columns would say nothing useful.
++    expect(result.summary).toMatchObject({
++      stopped: true,
++      errors: 1,
++      warnings: 0,
++      createRows: 0,
++      updateRows: 0
++    });
++    expect(result.opened).toBe(1);
++  });
++
++  // [file of, uploaded as, what the check says]. Where the file has the key of
++  // its own kind and not the other one's, the missing key is what is reported.
++  const CASES: Array<[ImportEntity, ImportEntity, string]> = [
++    ['product', 'category', 'WRONG_FILE_TYPE'],
++    ['customer', 'category', 'WRONG_FILE_TYPE'],
++    ['customerAddress', 'category', 'WRONG_FILE_TYPE'],
++    ['customer', 'product', 'WRONG_FILE_TYPE'],
++    ['customerAddress', 'product', 'WRONG_FILE_TYPE'],
++    ['product', 'customer', 'WRONG_FILE_TYPE'],
++    ['product', 'customerAddress', 'WRONG_FILE_TYPE'],
++    ['category', 'product', 'MISSING_COLUMN'],
++    ['category', 'customer', 'MISSING_COLUMN'],
++    ['category', 'customerAddress', 'MISSING_COLUMN']
++  ];
++  it.each(CASES)(
++    'the %s example file uploaded as %s: the first problem is %s, and nothing is read',
++    async (fileOf, uploadedAs, code) => {
++      const result = await validateEntity(uploadedAs, FILES[fileOf]);
++      expect(result.issues[0].code).toBe(code);
++      expect(result.summary.stopped).toBe(true);
++      expect(result.summary.createRows + result.summary.updateRows).toBe(0);
++    }
++  );
++
++  it('does not refuse the example file of each kind uploaded as itself', async () => {
++    for (const entity of Object.keys(FILES) as ImportEntity[]) {
++      const result = await validateEntity(entity, FILES[entity], {
++        store: undefined
++      });
++      expect(result.issues.map((issue) => issue.code)).not.toContain(
++        'WRONG_FILE_TYPE'
++      );
++    }
++  });
++
++  it('does not tell a customers file from a customer addresses file: both have the e-mail', () => {
++    const file = header('email', 'full_name');
++    expect(wrongFileType(file, 'customer')).toBeNull();
++    expect(wrongFileType(file, 'customerAddress')).toBeNull();
++  });
++
++  it('leaves any other unknown column a warning', async () => {
++    const result = await validateEntity(
++      'category',
++      'url_key,name,status,colour\nwomen,Women,1,red\n'
++    );
++    expect(result.issues.map((issue) => [issue.code, issue.severity])).toEqual([
++      ['UNKNOWN_COLUMN', 'warning']
++    ]);
++    expect(result.summary.stopped).toBe(false);
++  });
++
++  it('keeps the words of the file in its own sentence, so that a translation can reorder them', () => {
++    const issue = wrongFileType(header('sku'), 'category');
++    expect(issue?.say?.t).toBe(
++      'This looks like ${1}: it has a "${2}" column. Choose the right type of file when you upload, or remove that column.'
++    );
++    const same = createIssue({
++      code: 'WRONG_FILE_TYPE',
++      message: say`This looks like ${say`a products file`}: it has a "${'sku'}" column. Choose the right type of file when you upload, or remove that column.`
++    });
++    expect(issue?.say).toEqual(same.say);
++  });
++});
+diff --git a/tests/e2e/admin/specs/import/validation.spec.ts b/tests/e2e/admin/specs/import/validation.spec.ts
+index 7160d49..5a360b3 100644
+--- a/tests/e2e/admin/specs/import/validation.spec.ts
++++ b/tests/e2e/admin/specs/import/validation.spec.ts
+@@ -141,3 +141,25 @@ test('a record that the file needs is deleted after the check: Start finds it, w
+   expect(job.status).toBe('validated');
+   expect(job.started_at).toBeNull();
+ });
++
++test('a products file uploaded as Categories is refused for its type, not accepted with warnings', async ({ page }, info) => {
++  const file = writeCsv(info.outputPath('files'), 'e2e-imp-wrong-type.csv', [
++    ['sku', 'name', 'url_key', 'status', 'price', 'qty'],
++    ['E2E-WRONG-1', 'Blue shirt', 'e2e-imp-wrong-1', '1', '19.99', '5']
++  ]);
++  await uploadFile(page, 'Categories', file);
++  await waitForChecked(page);
++
++  // not "All 1 rows are valid ... warnings": the file is refused, with the reason
++  const text = await viewText(page);
++  expect(text).not.toContain('rows are valid');
++  await expect(page.getByRole('button', { name: 'Start import' })).toHaveCount(0);
++  const table = page.getByTestId('problems');
++  await expect(table).toContainText('WRONG_FILE_TYPE x1');
++  await expect(table).toContainText(
++    'This looks like a products file: it has a "sku" column.'
++  );
++  // the other columns of the file are not listed one by one
++  await expect(table).not.toContainText('UNKNOWN_COLUMN');
++});
++
+diff --git a/translations/de/import.csv b/translations/de/import.csv
+index 88766e1..c863d42 100644
+--- a/translations/de/import.csv
++++ b/translations/de/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes ist ohne variant_group angegeben, daher gehört das Produkt zu keiner Variantengruppe."
+ "warning: ${1}","Warnung: ${1}"
+ "warning: ${1}: ${2}","Warnung: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Das sieht nach ${1} aus: Die Datei hat die Spalte ""${2}"". Wählen Sie beim Hochladen den richtigen Dateityp oder entfernen Sie diese Spalte."
++"a products file","einer Produktdatei"
++"a customers file or a customer addresses file","einer Kundendatei oder einer Kundenadressdatei"
+diff --git a/translations/el/import.csv b/translations/el/import.csv
+index 937929a..230381a 100644
+--- a/translations/el/import.csv
++++ b/translations/el/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","Το variant_axes δίνεται χωρίς variant_group, οπότε το προϊόν δεν ανήκει σε ομάδα παραλλαγών."
+ "warning: ${1}","προειδοποίηση: ${1}"
+ "warning: ${1}: ${2}","προειδοποίηση: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Φαίνεται ότι είναι ${1}: έχει τη στήλη ""${2}"". Επιλέξτε τον σωστό τύπο αρχείου κατά τη μεταφόρτωση ή αφαιρέστε αυτή τη στήλη."
++"a products file","αρχείο προϊόντων"
++"a customers file or a customer addresses file","αρχείο πελατών ή αρχείο διευθύνσεων πελατών"
+diff --git a/translations/es/import.csv b/translations/es/import.csv
+index da5e118..d9edf88 100644
+--- a/translations/es/import.csv
++++ b/translations/es/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes se indica sin variant_group, por lo que el producto no forma parte de ningún grupo de variantes."
+ "warning: ${1}","advertencia: ${1}"
+ "warning: ${1}: ${2}","advertencia: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Parece ser ${1}: tiene una columna ""${2}"". Elige el tipo de archivo correcto al subirlo o elimina esa columna."
++"a products file","un archivo de productos"
++"a customers file or a customer addresses file","un archivo de clientes o un archivo de direcciones de clientes"
+diff --git a/translations/fa/import.csv b/translations/fa/import.csv
+index 646498c..f3142e1 100644
+--- a/translations/fa/import.csv
++++ b/translations/fa/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","در این ردیف variant_axes بدون variant_group آمده است، بنابراین محصول عضو هیچ گروه تنوعی نیست."
+ "warning: ${1}","هشدار: ${1}"
+ "warning: ${1}: ${2}","هشدار: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","به نظر می‌رسد این ${1} است: ستون ""${2}"" را دارد. هنگام بارگذاری، نوع درست فایل را انتخاب کنید یا این ستون را حذف کنید."
++"a products file","فایل محصولات"
++"a customers file or a customer addresses file","فایل مشتریان یا فایل نشانی‌های مشتریان"
+diff --git a/translations/fr/import.csv b/translations/fr/import.csv
+index 17f833a..078c4a6 100644
+--- a/translations/fr/import.csv
++++ b/translations/fr/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes est indiqué sans variant_group : le produit ne fait donc pas partie d'un groupe de variantes."
+ "warning: ${1}","avertissement : ${1}"
+ "warning: ${1}: ${2}","avertissement : ${1} : ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Cela ressemble à ${1} : il contient une colonne ""${2}"". Choisissez le bon type de fichier lors du téléversement, ou supprimez cette colonne."
++"a products file","un fichier des produits"
++"a customers file or a customer addresses file","un fichier des clients ou un fichier des adresses des clients"
+diff --git a/translations/hu/import.csv b/translations/hu/import.csv
+index 7e19a1d..71eed3b 100644
+--- a/translations/hu/import.csv
++++ b/translations/hu/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","A variant_axes variant_group nélkül van megadva, ezért a termék nem tartozik variánscsoporthoz."
+ "warning: ${1}","figyelmeztetés: ${1}"
+ "warning: ${1}: ${2}","figyelmeztetés: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Úgy tűnik, ez ${1}: a fájlban van egy ""${2}"" oszlop. Feltöltéskor válassza ki a megfelelő fájltípust, vagy távolítsa el ezt az oszlopot."
++"a products file","a termékek fájlja"
++"a customers file or a customer addresses file","a vásárlók fájlja vagy a vásárlói címek fájlja"
+diff --git a/translations/it/import.csv b/translations/it/import.csv
+index 46e515e..cad81ac 100644
+--- a/translations/it/import.csv
++++ b/translations/it/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes è indicato senza un variant_group, quindi il prodotto non fa parte di nessun gruppo di varianti."
+ "warning: ${1}","avviso: ${1}"
+ "warning: ${1}: ${2}","avviso: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Sembra ${1}: contiene una colonna ""${2}"". Scegli il tipo di file corretto al caricamento oppure rimuovi quella colonna."
++"a products file","un file dei prodotti"
++"a customers file or a customer addresses file","un file dei clienti o un file degli indirizzi dei clienti"
+diff --git a/translations/mn/import.csv b/translations/mn/import.csv
+index 79ea698..9cd17dd 100644
+--- a/translations/mn/import.csv
++++ b/translations/mn/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes өгөгдсөн боловч variant_group байхгүй тул бүтээгдэхүүн хувилбарын бүлэгт ороогүй."
+ "warning: ${1}","анхааруулга: ${1}"
+ "warning: ${1}: ${2}","анхааруулга: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Энэ нь ${1} шиг харагдаж байна: файлд ""${2}"" багана байна. Байршуулахдаа файлын зөв төрлийг сонгоно уу, эсвэл тэр баганыг устгана уу."
++"a products file","бүтээгдэхүүний файл"
++"a customers file or a customer addresses file","үйлчлүүлэгчдийн файл эсвэл үйлчлүүлэгчийн хаягийн файл"
+diff --git a/translations/nb/import.csv b/translations/nb/import.csv
+index 129639a..5050cef 100644
+--- a/translations/nb/import.csv
++++ b/translations/nb/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes er oppgitt uten variant_group, så produktet er ikke en del av en variantgruppe."
+ "warning: ${1}","advarsel: ${1}"
+ "warning: ${1}: ${2}","advarsel: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Dette ser ut som ${1}: filen har en kolonne ""${2}"". Velg riktig filtype når du laster opp, eller fjern kolonnen."
++"a products file","en fil for produkter"
++"a customers file or a customer addresses file","en fil for kunder eller en fil for kundeadresser"
+diff --git a/translations/ne/import.csv b/translations/ne/import.csv
+index 25fbd67..153b107 100644
+--- a/translations/ne/import.csv
++++ b/translations/ne/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_group बिना variant_axes दिइएको छ, त्यसैले उत्पादन कुनै भेरियन्ट समूहको भाग होइन।"
+ "warning: ${1}","चेतावनी: ${1}"
+ "warning: ${1}: ${2}","चेतावनी: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","यो ${1} जस्तो देखिन्छ: यसमा ""${2}"" स्तम्भ छ। अपलोड गर्दा फाइलको सही प्रकार छान्नुहोस्, वा त्यो स्तम्भ हटाउनुहोस्।"
++"a products file","उत्पादनहरूको फाइल"
++"a customers file or a customer addresses file","ग्राहकहरूको फाइल वा ग्राहकका ठेगानाहरूको फाइल"
+diff --git a/translations/nl/import.csv b/translations/nl/import.csv
+index fa1be8e..9e6a3cc 100644
+--- a/translations/nl/import.csv
++++ b/translations/nl/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes is opgegeven zonder variant_group, dus het product maakt geen deel uit van een variantgroep."
+ "warning: ${1}","waarschuwing: ${1}"
+ "warning: ${1}: ${2}","waarschuwing: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Dit lijkt op ${1}: het heeft een kolom ""${2}"". Kies bij het uploaden het juiste type bestand, of verwijder die kolom."
++"a products file","een bestand met producten"
++"a customers file or a customer addresses file","een bestand met klanten of een bestand met klantadressen"
+diff --git a/translations/pt/import.csv b/translations/pt/import.csv
+index cab3afe..ace1996 100644
+--- a/translations/pt/import.csv
++++ b/translations/pt/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes foi informado sem variant_group, portanto o produto não faz parte de um grupo de variantes."
+ "warning: ${1}","aviso: ${1}"
+ "warning: ${1}: ${2}","aviso: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Parece ser ${1}: ele tem uma coluna ""${2}"". Escolha o tipo de arquivo correto ao enviar ou remova essa coluna."
++"a products file","um arquivo de produtos"
++"a customers file or a customer addresses file","um arquivo de clientes ou um arquivo de endereços de clientes"
+diff --git a/translations/ru/import.csv b/translations/ru/import.csv
+index f054234..cf3fd21 100644
+--- a/translations/ru/import.csv
++++ b/translations/ru/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","Значение variant_axes указано без variant_group, поэтому товар не входит в группу вариантов."
+ "warning: ${1}","предупреждение: ${1}"
+ "warning: ${1}: ${2}","предупреждение: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Похоже, это ${1}: в нём есть столбец ""${2}"". При загрузке выберите правильный тип файла или удалите этот столбец."
++"a products file","файл товаров"
++"a customers file or a customer addresses file","файл клиентов или файл адресов клиентов"
+diff --git a/translations/sr/import.csv b/translations/sr/import.csv
+index 2c692bc..24a2bb7 100644
+--- a/translations/sr/import.csv
++++ b/translations/sr/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes je naveden bez variant_group, pa proizvod nije deo grupe varijanti."
+ "warning: ${1}","upozorenje: ${1}"
+ "warning: ${1}: ${2}","upozorenje: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Izgleda da je ovo ${1}: ima kolonu ""${2}"". Pri otpremanju izaberite odgovarajući tip datoteke ili uklonite tu kolonu."
++"a products file","datoteka proizvoda"
++"a customers file or a customer addresses file","datoteka kupaca ili datoteka adresa kupaca"
+diff --git a/translations/ta/import.csv b/translations/ta/import.csv
+index 0aa619a..3fe2ed1 100644
+--- a/translations/ta/import.csv
++++ b/translations/ta/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","variant_axes கொடுக்கப்பட்டுள்ளது, ஆனால் variant_group இல்லை, எனவே தயாரிப்பு எந்த மாறுபாட்டுக் குழுவிலும் இல்லை."
+ "warning: ${1}","எச்சரிக்கை: ${1}"
+ "warning: ${1}: ${2}","எச்சரிக்கை: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","இது ${1} போல் தெரிகிறது: இதில் ""${2}"" நெடுவரிசை உள்ளது. பதிவேற்றும்போது சரியான கோப்பு வகையைத் தேர்ந்தெடுக்கவும், அல்லது அந்த நெடுவரிசையை நீக்கவும்."
++"a products file","தயாரிப்புகள் கோப்பு"
++"a customers file or a customer addresses file","வாடிக்கையாளர்கள் கோப்பு அல்லது வாடிக்கையாளர் முகவரிகள் கோப்பு"
+diff --git a/translations/vi/import.csv b/translations/vi/import.csv
+index 487214a..611d76b 100644
+--- a/translations/vi/import.csv
++++ b/translations/vi/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","Có variant_axes nhưng không có variant_group nên sản phẩm không thuộc nhóm biến thể nào."
+ "warning: ${1}","cảnh báo: ${1}"
+ "warning: ${1}: ${2}","cảnh báo: ${1}: ${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","Đây có vẻ là ${1}: tệp có cột ""${2}"". Hãy chọn đúng loại tệp khi tải lên, hoặc xóa cột đó."
++"a products file","tệp sản phẩm"
++"a customers file or a customer addresses file","tệp khách hàng hoặc tệp địa chỉ khách hàng"
+diff --git a/translations/zh/import.csv b/translations/zh/import.csv
+index f757eb6..fbde632 100644
+--- a/translations/zh/import.csv
++++ b/translations/zh/import.csv
+@@ -296,3 +296,6 @@
+ "variant_axes is given without a variant_group, so the product is not part of a variant group.","提供了 variant_axes 但没有 variant_group，因此该商品不属于任何变体组。"
+ "warning: ${1}","警告：${1}"
+ "warning: ${1}: ${2}","警告：${1}：${2}"
++"This looks like ${1}: it has a ""${2}"" column. Choose the right type of file when you upload, or remove that column.","这看起来像${1}：其中有一列 ""${2}""。上传时请选择正确的文件类型，或删除该列。"
++"a products file","商品文件"
++"a customers file or a customer addresses file","客户文件或客户地址文件"

@@ -1,0 +1,302 @@
+diff --git a/server/polar/backoffice/users/endpoints.py b/server/polar/backoffice/users/endpoints.py
+index b50a23a8..01bd7689 100644
+--- a/server/polar/backoffice/users/endpoints.py
++++ b/server/polar/backoffice/users/endpoints.py
+@@ -12,7 +12,7 @@ from fastapi import Depends, Form, HTTPException, Query, Request
+ from pydantic import UUID4, BeforeValidator
+ from sqlalchemy import or_, select
+ from sqlalchemy.orm import selectinload
+-from tagflow import classes, tag, text
++from tagflow import attr, classes, tag, text
+ 
+ from polar.backoffice.routing import BackofficeRouter
+ from polar.integrations.stripe.service import stripe as stripe_service
+@@ -33,6 +33,7 @@ from .. import formatters
+ from ..components import (
+     alert,
+     button,
++    confirmation_dialog,
+     datatable,
+     description_list,
+     input,
+@@ -42,6 +43,7 @@ from ..components import (
+ )
+ from ..components._clipboard_button import clipboard_button
+ from ..layout import layout
++from ..responses import HXRedirectResponse
+ from ..toast import add_toast
+ from .views.modals import DeleteIdentityVerificationModal
+ 
+@@ -549,6 +551,21 @@ async def get(
+                             hx_target="#modal",
+                         ):
+                             text("Delete Identity Verification")
++                    if user.blocked_at is None:
++                        with button(
++                            variant="error",
++                            outline=True,
++                            hx_get=str(request.url_for("users:block", id=user.id)),
++                            hx_target="#modal",
++                        ):
++                            text("Block User")
++                    else:
++                        with button(
++                            outline=True,
++                            hx_get=str(request.url_for("users:unblock", id=user.id)),
++                            hx_target="#modal",
++                        ):
++                            text("Unblock User")
+                     with button(
+                         variant="error",
+                         outline=True,
+@@ -732,6 +749,74 @@ async def get(
+                                 text("No connected accounts")
+ 
+ 
++@router.api_route("/{id}/block", name="users:block", methods=["GET", "POST"])
++async def block_user(
++    request: Request,
++    id: UUID4,
++    session: AsyncSession = Depends(get_db_session),
++) -> Any:
++    repository = UserRepository.from_session(session)
++    user = await repository.get_by_id(id)
++
++    if user is None:
++        raise HTTPException(status_code=404)
++
++    if request.method == "POST":
++        if user.blocked_at is not None:
++            await add_toast(request, f"User {user.email} is already blocked", "error")
++        else:
++            await user_service.block(session, user)
++            await add_toast(request, f"User {user.email} has been blocked", "success")
++        return HXRedirectResponse(
++            request, str(request.url_for("users:get", id=user.id)), 303
++        )
++
++    with confirmation_dialog(
++        f"Block User {user.email}",
++        "They will lose access to Polar immediately and won't be able to sign in. "
++        "Their organizations will keep operating.",
++        variant="error",
++        confirm_text="Block User",
++        open=True,
++    ):
++        attr("hx-post", str(request.url))
++        attr("hx-target", "#modal")
++
++
++@router.api_route("/{id}/unblock", name="users:unblock", methods=["GET", "POST"])
++async def unblock_user(
++    request: Request,
++    id: UUID4,
++    session: AsyncSession = Depends(get_db_session),
++) -> Any:
++    repository = UserRepository.from_session(session)
++    user = await repository.get_by_id(id)
++
++    if user is None:
++        raise HTTPException(status_code=404)
++
++    if request.method == "POST":
++        if user.blocked_at is None:
++            await add_toast(request, f"User {user.email} is not blocked", "error")
++        else:
++            await user_service.unblock(session, user)
++            await add_toast(request, f"User {user.email} has been unblocked", "success")
++        return HXRedirectResponse(
++            request, str(request.url_for("users:get", id=user.id)), 303
++        )
++
++    with confirmation_dialog(
++        f"Unblock User {user.email}",
++        "They will be able to sign in again. Sessions and access tokens from "
++        "before the block will work again unless they have expired.",
++        variant="warning",
++        confirm_text="Unblock User",
++        open=True,
++    ):
++        attr("hx-post", str(request.url))
++        attr("hx-target", "#modal")
++
++
+ @router.api_route(
+     "/{id}/delete",
+     name="users:delete",
+diff --git a/server/polar/user/service.py b/server/polar/user/service.py
+index 533d9e4a..4c648610 100644
+--- a/server/polar/user/service.py
++++ b/server/polar/user/service.py
+@@ -12,6 +12,7 @@ from polar.integrations.polar.service import polar_self as polar_self_service
+ from polar.integrations.resend.service import resend as resend_service
+ from polar.integrations.stripe.service import stripe as stripe_service
+ from polar.kit.anonymization import anonymize_email_for_deletion
++from polar.kit.utils import utc_now
+ from polar.models import NotificationRecipient, User
+ from polar.models.user import IdentityVerificationStatus
+ from polar.organization.repository import OrganizationRepository
+@@ -380,6 +381,22 @@ class UserService:
+             },
+         )
+ 
++    async def block(self, session: AsyncSession, user: User) -> User:
++        await session.refresh(user, {"blocked_at"}, with_for_update=True)
++        if user.blocked_at is not None:
++            return user
++
++        repository = UserRepository.from_session(session)
++        user = await repository.update(user, update_dict={"blocked_at": utc_now()})
++        log.info("user.blocked", user_id=user.id)
++        return user
++
++    async def unblock(self, session: AsyncSession, user: User) -> User:
++        repository = UserRepository.from_session(session)
++        user = await repository.update(user, update_dict={"blocked_at": None})
++        log.info("user.unblocked", user_id=user.id)
++        return user
++
+     async def check_can_delete(
+         self,
+         session: AsyncSession,
+diff --git a/server/tests/backoffice/users/test_endpoints.py b/server/tests/backoffice/users/test_endpoints.py
+index 5848b81e..20163d0a 100644
+--- a/server/tests/backoffice/users/test_endpoints.py
++++ b/server/tests/backoffice/users/test_endpoints.py
+@@ -8,6 +8,7 @@ from sqlalchemy import select
+ 
+ from polar.backoffice.app import app as backoffice_app
+ from polar.backoffice.dependencies import get_admin
++from polar.kit.utils import utc_now
+ from polar.models import (
+     Organization,
+     OrganizationSSOConnection,
+@@ -93,6 +94,89 @@ class TestGet:
+         assert "foo@bar.com" in response.text
+ 
+ 
++@pytest.mark.anyio
++class TestBlockUser:
++    async def test_confirmation_does_not_block(
++        self, backoffice_client: httpx2.AsyncClient, user: User
++    ) -> None:
++        response = await backoffice_client.get(f"/users/{user.id}/block")
++
++        assert response.status_code == 200
++        assert f"Block User {user.email}" in response.text
++        assert user.blocked_at is None
++
++    async def test_blocks_user(
++        self, backoffice_client: httpx2.AsyncClient, user: User
++    ) -> None:
++        page = await backoffice_client.get(f"/users/{user.id}")
++        assert f"/users/{user.id}/block" in page.text
++
++        response = await backoffice_client.post(
++            f"/users/{user.id}/block", headers={"HX-Request": "true"}
++        )
++
++        assert response.status_code == 200
++        assert response.headers["HX-Redirect"].endswith(f"/users/{user.id}")
++        assert user.blocked_at is not None
++        assert user.can_authenticate is False
++
++        page = await backoffice_client.get(f"/users/{user.id}")
++        assert "Blocked since" in page.text
++        assert f"/users/{user.id}/block" not in page.text
++        assert f"/users/{user.id}/unblock" in page.text
++
++    async def test_already_blocked_keeps_original_date(
++        self,
++        backoffice_client: httpx2.AsyncClient,
++        save_fixture: SaveFixture,
++        user: User,
++    ) -> None:
++        blocked_at = utc_now()
++        user.blocked_at = blocked_at
++        await save_fixture(user)
++
++        response = await backoffice_client.post(f"/users/{user.id}/block")
++
++        assert response.status_code == 303
++        assert user.blocked_at == blocked_at
++
++
++@pytest.mark.anyio
++class TestUnblockUser:
++    async def test_confirmation_does_not_unblock(
++        self,
++        backoffice_client: httpx2.AsyncClient,
++        save_fixture: SaveFixture,
++        user: User,
++    ) -> None:
++        user.blocked_at = utc_now()
++        await save_fixture(user)
++
++        response = await backoffice_client.get(f"/users/{user.id}/unblock")
++
++        assert response.status_code == 200
++        assert f"Unblock User {user.email}" in response.text
++        assert user.blocked_at is not None
++
++    async def test_unblocks_user(
++        self,
++        backoffice_client: httpx2.AsyncClient,
++        save_fixture: SaveFixture,
++        user: User,
++    ) -> None:
++        user.blocked_at = utc_now()
++        await save_fixture(user)
++
++        response = await backoffice_client.post(
++            f"/users/{user.id}/unblock", headers={"HX-Request": "true"}
++        )
++
++        assert response.status_code == 200
++        assert response.headers["HX-Redirect"].endswith(f"/users/{user.id}")
++        assert user.blocked_at is None
++        assert user.can_authenticate is True
++
++
+ @pytest.mark.anyio
+ class TestDeleteUser:
+     async def test_delete_user_redacts_identity_verification(
+diff --git a/server/tests/user/test_service.py b/server/tests/user/test_service.py
+index 08dfe8e7..43811e0e 100644
+--- a/server/tests/user/test_service.py
++++ b/server/tests/user/test_service.py
+@@ -1,7 +1,7 @@
+ import pytest
+ import stripe as stripe_lib
+ from pytest_mock import MockerFixture
+-from sqlalchemy import select
++from sqlalchemy import select, update
+ from sqlalchemy.exc import IntegrityError
+ 
+ from polar.kit.utils import utc_now
+@@ -91,6 +91,25 @@ class TestGetByEmailOrCreate:
+             await user_service.get_by_email_or_create(session, user.email)
+ 
+ 
++@pytest.mark.anyio
++class TestBlock:
++    async def test_preserves_blocked_at_set_by_concurrent_request(
++        self, session: AsyncSession, user: User
++    ) -> None:
++        blocked_at = utc_now()
++        await session.execute(
++            update(User)
++            .where(User.id == user.id)
++            .values(blocked_at=blocked_at)
++            .execution_options(synchronize_session=False)
++        )
++        assert user.blocked_at is None
++
++        result = await user_service.block(session, user)
++
++        assert result.blocked_at == blocked_at
++
++
+ @pytest.mark.anyio
+ class TestCheckCanDelete:
+     async def test_can_delete_no_organizations(

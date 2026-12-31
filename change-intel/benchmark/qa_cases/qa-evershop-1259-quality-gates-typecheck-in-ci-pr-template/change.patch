@@ -1,0 +1,404 @@
+diff --git a/.github/pull_request_template.md b/.github/pull_request_template.md
+index 8b716ca..611c1c6 100644
+--- a/.github/pull_request_template.md
++++ b/.github/pull_request_template.md
+@@ -1,7 +1,9 @@
+ ## PR Checklist
+ Please check if your PR fulfills the following requirements:
+ 
+-- [ ] Tests for the changes have been added (for bug fixes / features)
++- [ ] Bug fix: the test `<test name>` fails without this fix and passes with it (paste the failing output below)
++- [ ] Feature: every decision and merchant task in the spec has a test (link the spec)
++- [ ] Known bug fixed: its `test.fail()` marker is removed
+ 
+ ## PR Type
+ What kind of change does this PR introduce?
+diff --git a/.github/workflows/build_test.yml b/.github/workflows/build_test.yml
+index 875491e..4300db7 100644
+--- a/.github/workflows/build_test.yml
++++ b/.github/workflows/build_test.yml
+@@ -44,6 +44,9 @@ jobs:
+       - run: npm install
+       - run: npm run compile
+       - run: npm run compile:db
++      # swc (npm run compile) does not check types: a type error would reach dev.
++      # After compile:db, which builds the query builder's type declarations.
++      - run: npm run typecheck
+       # The two scratch databases of the import tests: the schema of a store and nothing
+       # else (the import creates its own tables in a schema of its own).
+       - name: Create the scratch databases
+diff --git a/CLAUDE.md b/CLAUDE.md
+index e07b350..84dfd7e 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -140,6 +140,17 @@ The pitfalls above are syntactic — caught by lint or first compile. The ones b
+ - **`hookable()` keys hooks by the wrapped function's `.name`, so a `…Impl` declaration silently kills its public hooks.** `hookable(fooImpl)` registers under `'fooImpl'`, but a `hookBeforeFoo` helper that calls `hookBefore('foo', …)` registers under `'foo'` — they never meet, the hook never fires, and nothing errors (the wrapped function still runs, the transaction still commits). Wrap a **named function expression** whose intrinsic name *is* the hook key, even if the binding differs: `const fooImpl = async function foo() {…}` (the `checkout.ts:10` idiom — `const _checkout = async function checkout(`). A plain `function fooImpl() {}` declaration sets `.name = 'fooImpl'` and breaks it. See [wiki/hooks.md → Common pitfalls](wiki/hooks.md#common-pitfalls); guard test `modules/oms/tests/unit/hookNameAlignment.test.js`.
+ - **A widget `settingComponent` that reads a list setting as `watch('settings.x') ?? initial` works in the page-builder drawer but throws `items.map is not a function` on the legacy `/admin/widgets/edit` page.** The two surfaces seed settings differently: the drawer's page-level form holds real arrays/objects, but the legacy `<Form>` seeds list fields as a JSON **string** via a hidden `defaultValue={JSON.stringify(...)}` input — and `??` only guards null, so the string reaches `RepeatableAccordion` and would also fail the widget's AJV array schema on save (settings are never parsed in the save path). Read list settings with `useArraySetting('settings.x', initial)` and mutate via `asArray(getValues('settings.x'), initial)` (both from `@components/common/page-builder`), or hold the array with `useFieldArray` like `SlideshowSetting`. See [wiki/page-builder.md → Widget settings run on two surfaces](wiki/page-builder.md#widget-settings-run-on-two-surfaces-list-field-trap).
+ 
++## Quality workflow (every bug fix and feature)
++
++Adopted 2026-12-01 after the 2.4 triage (378 issues, 9 P0). Read [wiki/quality-workflow.md](wiki/quality-workflow.md) before fixing a bug or building a feature. The rules:
++
++- **Bug fix: test first.** Write a test that repeats the bug and run it on the current code: it must fail, for the bug's reason. Then fix it so the test passes. The pull request names the test and shows its failing output.
++- **Feature: spec first.** Every numbered decision and merchant task in the spec gets a test.
++- **Test at the layer where the bug lives.** A bug between the form and the engine needs a test that crosses them; a mocked unit test stays green while the real path is broken (that is how the coupon P0 bugs 303/306/307 survived the react-hook-form migration). Money, stock and status rules get integration tests on a scratch database (name ends in `_scratch_test`, never the dev store's database). Merchant tasks get Playwright scenarios through the real UI, including the edit path, "save unchanged" and the empty state.
++- **Known bugs: `test.fail()` (Jest: `test.failing`) with the issue number, never `expect.soft`.** The suite stays green and still blocks new failures; the fix's pull request removes the marker, and any `ALLOWED` entry in `tests/e2e/release/lib/serverLog.mjs`.
++- **Big rewrites** (form library, module system, UI kit): run the scenario tests before and after; one area per pull request.
++- **Reuse shared building blocks** (list filters, store-time-zone dates, delete confirmation) instead of copying an older screen; copied screens carry their bugs.
++
+ ## Doing work in this repo
+ 
+ - The published package is built from `src/` to `dist/` via SWC (`npm run compile`). Runtime loads `.js` from `dist/`. When editing, edit `.ts` in `src/`.
+diff --git a/jest.config.js b/jest.config.js
+index aea4ec8..4d539fb 100644
+--- a/jest.config.js
++++ b/jest.config.js
+@@ -1,3 +1,15 @@
++import { fileURLToPath } from 'node:url';
++
++// Jest sets NODE_ENV=test, and the `config` package warns ("NODE_ENV value of
++// 'test' did not match any deployment config file names") once per test file
++// when no config file is named for it. The tests get their own config folder
++// with an empty test.json: the warning goes away, and the tests no longer read
++// a developer's git-ignored config/ (CI has none), so local runs match CI.
++// Set here, before Jest starts its workers, which inherit the environment.
++process.env.NODE_CONFIG_DIR ||= fileURLToPath(
++  new URL('./tests/config', import.meta.url)
++);
++
+ export default {
+   testEnvironment: "node",
+   moduleNameMapper: {
+diff --git a/package.json b/package.json
+index 30f5752..33958f0 100644
+--- a/package.json
++++ b/package.json
+@@ -24,6 +24,7 @@
+     "compile:dev": "cd ./packages/evershop && swc ./src/ -d dist/ --config-file .swcrc --copy-files --strip-leading-paths",
+     "compile:db": "rimraf ./packages/postgres-query-builder/dist && cd ./packages/postgres-query-builder && tsc",
+     "compile:tsc": "rimraf ./packages/evershop/dist && cd ./packages/evershop && tsc && copyfiles -u 1 -a -e \"src/**/*.{ts,tsx,js,jsx}\" \"src/**/*\" dist && chmod +x ./dist/bin/evershop.js",
++    "typecheck": "tsc --noEmit -p packages/evershop/tsconfig.json",
+     "start:debug": "node ./packages/evershop/dist/bin/start/index.js --debug",
+     "test": "ALLOW_CONFIG_MUTATIONS=true NODE_OPTIONS=--experimental-vm-modules node_modules/jest/bin/jest.js",
+     "test:e2e": "npm test --prefix tests/e2e",
+diff --git a/tests/config/test.json b/tests/config/test.json
+new file mode 100644
+index 0000000..0967ef4
+--- /dev/null
++++ b/tests/config/test.json
+@@ -0,0 +1 @@
++{}
+diff --git a/tests/e2e/release/run.mjs b/tests/e2e/release/run.mjs
+index 3c91f74..50cfb32 100644
+--- a/tests/e2e/release/run.mjs
++++ b/tests/e2e/release/run.mjs
+@@ -342,14 +342,22 @@ async function runSpecs(
+     for (const spec of suite.specs || []) {
+       for (const t of spec.tests || []) {
+         const last = t.results?.at(-1);
++        // A test marked test.fail() for a known bug that still fails is
++        // "expected" to Playwright. It does not fail the run, but the report
++        // lists it as a known bug, not as passed. Once the bug is fixed the
++        // test passes, Playwright calls that "unexpected", and it fails here.
+         const status =
+           t.status === 'skipped'
+             ? 'skipped'
+             : t.status === 'expected'
+-            ? 'passed'
++            ? t.expectedStatus === 'failed'
++              ? 'known'
++              : 'passed'
+             : t.status === 'flaky'
+             ? 'flaky'
+             : 'failed';
++        const failNote = [...(t.annotations || []), ...(last?.annotations || [])]
++          .find((a) => a.type === 'fail')?.description;
+         const m = spec.title.match(/^(R-[A-Z]+-\d+)\s+(.*)$/);
+         results.push({
+           scenario: store.scenario,
+@@ -363,6 +371,8 @@ async function runSpecs(
+                   .split('\n')
+                   .slice(0, 40)
+                   .join('\n')
++              : status === 'known'
++              ? failNote || 'known bug (test.fail)'
+               : last?.annotations?.map((a) => a.description).join('; ') || '',
+           ms: last?.duration || 0
+         });
+@@ -485,16 +495,22 @@ function writeReport(runDir, candidate) {
+     lines.push(
+       `## ${s} — ${count('passed')} passed, ${count('failed')} failed, ${count(
+         'skipped'
+-      )} skipped${count('flaky') ? `, ${count('flaky')} flaky` : ''}`,
++      )} skipped${count('flaky') ? `, ${count('flaky')} flaky` : ''}${
++        count('known') ? `, ${count('known')} known bugs (test.fail)` : ''
++      }`,
+       ''
+     );
+     for (const r of rs) {
+-      const mark = { passed: '✔', failed: '✘', skipped: '–', flaky: '!' }[
+-        r.status
+-      ];
++      const mark = {
++        passed: '✔',
++        failed: '✘',
++        skipped: '–',
++        flaky: '!',
++        known: '⚑'
++      }[r.status];
+       lines.push(
+         `- ${mark} **${r.id}** ${r.title}${
+-          r.detail && r.status !== 'passed'
++          r.detail && r.status !== 'passed' && r.status !== 'known'
+             ? `\n  \`\`\`\n  ${r.detail.split('\n').join('\n  ')}\n  \`\`\``
+             : r.detail
+             ? ` — ${r.detail}`
+@@ -575,7 +591,7 @@ function printFailures() {
+   log(
+     `${count('passed')} passed, ${count('failed')} failed, ${count(
+       'skipped'
+-    )} skipped`
++    )} skipped, ${count('known')} known bugs (test.fail)`
+   );
+ }
+ 
+diff --git a/tests/e2e/release/specs/01-smoke.spec.ts b/tests/e2e/release/specs/01-smoke.spec.ts
+index bde217f..8cc5335 100644
+--- a/tests/e2e/release/specs/01-smoke.spec.ts
++++ b/tests/e2e/release/specs/01-smoke.spec.ts
+@@ -1,6 +1,7 @@
+ // The store is up: every main page answers and renders without a browser
+ // error or a 5xx. Runs on an empty fresh store and on an upgraded one.
+-import { expect, test } from '../support/test';
++import { KNOWN_BUGS } from '../support/knownBugs';
++import { allowed, expect, test } from '../support/test';
+ 
+ const STOREFRONT_PAGES: [string, string][] = [
+   ['/', 'home page'],
+@@ -47,14 +48,36 @@ test('R-SMK-01 Storefront pages answer and render', async ({ page }) => {
+   }
+ });
+ 
+-test('R-SMK-02 Admin pages answer and render', async ({ adminPage }) => {
+-  for (const [url, what] of ADMIN_PAGES) {
++test.describe('R-SMK-02', () => {
++  // Two of these pages hit the nested <button> bug (React #418). R-SMK-06
++  // catches it on its own, so here only that message is allowed and any other
++  // error on any admin page still fails the test.
++  test.use({ allowedErrors: allowed(KNOWN_BUGS.nestedButtonHydration.message) });
++  test('R-SMK-02 Admin pages answer and render', async ({ adminPage }) => {
++    for (const [url, what] of ADMIN_PAGES) {
++      const res = await adminPage.goto(url);
++      expect(res?.status(), `${what} (${url})`).toBe(200);
++      await expect(
++        adminPage,
++        `${what} (${url}) did not send us back to the login`
++      ).not.toHaveURL(/\/admin\/login/);
++    }
++  });
++});
++
++test('R-SMK-06 The new product form and the widget list hydrate without React error #418', async ({
++  adminPage
++}) => {
++  // Known bug, 2.4 issue list #182 (and the widget grid's New Widget button):
++  // <DialogTrigger><Button/></DialogTrigger> puts a <button> inside a
++  // <button>, so hydration fails with #418 (KNOWN_BUGS.nestedButtonHydration).
++  // The fix removes this line. The pages answering is checked by R-SMK-02.
++  test.fail(true, 'Known bug 182: a <button> inside a <button> (React #418)');
++  for (const url of ['/admin/products/new', '/admin/widgets']) {
+     const res = await adminPage.goto(url);
+-    expect(res?.status(), `${what} (${url})`).toBe(200);
+-    await expect(
+-      adminPage,
+-      `${what} (${url}) did not send us back to the login`
+-    ).not.toHaveURL(/\/admin\/login/);
++    expect(res?.status(), url).toBe(200);
++    // Hydration runs after the scripts load; the error is logged then.
++    await adminPage.waitForLoadState('networkidle');
+   }
+ });
+ 
+diff --git a/tests/e2e/release/specs/02-catalog.spec.ts b/tests/e2e/release/specs/02-catalog.spec.ts
+index 9178521..909b678 100644
+--- a/tests/e2e/release/specs/02-catalog.spec.ts
++++ b/tests/e2e/release/specs/02-catalog.spec.ts
+@@ -587,6 +587,9 @@ test.describe.serial('R-CAT catalog', () => {
+     }) => {
+       // VariantModal.tsx builds the variant's url_key as `<url_key>-<sku>`
+       // without lower-casing it, and the product schema only takes lower case.
++      // Known bug, 2.4 issue list #35: the fix removes this line (and the
++      // "Bug B1" entry in lib/serverLog.mjs).
++      test.fail(true, 'Known bug 35: Add Variant refuses an upper-case SKU');
+       await openForm(adminPage, `/admin/products/edit/${product.uuid}`);
+       await addVariant(adminPage, 'Satin', `${product.sku}-S`);
+     });
+@@ -642,6 +645,8 @@ async function addVariant(
+ test('R-CAT-10 The new-attribute form offers options as soon as Select is chosen', async ({
+   adminPage: page
+ }) => {
++  // Known bug, 2.4 issue list #39: the fix removes this line.
++  test.fail(true, 'Known bug 39: no options section until the first save');
+   await openForm(page, '/admin/attributes/new');
+   await checkRadio(page, 'type', 'select');
+   // attributeEdit+attributeNew/General.tsx keeps `type` in a useState that is
+@@ -655,6 +660,9 @@ test('R-CAT-10 The new-attribute form offers options as soon as Select is chosen
+ test('R-CAT-11 The description editor of the new-category form starts', async ({
+   adminPage: page
+ }) => {
++  // Known bug, 2.4 issue list #47: the fix removes this line (and the
++  // editorHolderMissing entry in support/knownBugs.ts).
++  test.fail(true, 'Known bug 47: the description editor never starts');
+   await openForm(page, '/admin/categories/new');
+   // Fails with EDITOR_HOLDER_MISSING (see the top of this file): the editor
+   // never starts, so there is nothing to type the description into.
+diff --git a/tests/e2e/release/specs/04-checkout.spec.ts b/tests/e2e/release/specs/04-checkout.spec.ts
+index fdcd8b0..f73571a 100644
+--- a/tests/e2e/release/specs/04-checkout.spec.ts
++++ b/tests/e2e/release/specs/04-checkout.spec.ts
+@@ -162,11 +162,9 @@ test('R-CHK-02 A guest checks out with Cash on Delivery: success page with the o
+ });
+ 
+ test.describe('R-CHK-03', () => {
+-  // The storefront logs the failed request of the invalid coupon code. A
+-  // correct store answers 400; a 500 stays a failure (see the test).
+-  test.use({ allowedErrors: [/status of 400/] });
+-
+-  test('R-CHK-03 A percentage coupon made in the admin discounts the cart and the order; an invalid code shows an error', async ({
++  // An unknown code is R-CHK-06's job: it answers 500 today (bug 326), and a
++  // 500 anywhere in a test fails it, so it stays out of this one.
++  test('R-CHK-03 A percentage coupon made in the admin discounts the cart and the order', async ({
+     page,
+     adminPage
+   }) => {
+@@ -202,25 +200,6 @@ test.describe('R-CHK-03', () => {
+       name: 'Enter coupon code'
+     });
+ 
+-    // An unknown code: an error message, and a client error (400), not a 500.
+-    await couponInput.fill(`NOPE${code}`);
+-    const [refused] = await Promise.all([
+-      page.waitForResponse(
+-        (r) =>
+-          /\/api\/carts\/[^/]+\/coupons$/.test(r.url()) &&
+-          r.request().method() === 'POST'
+-      ),
+-      page.getByRole('button', { name: 'Apply' }).click()
+-    ]);
+-    await expect(page.getByText('Invalid coupon')).toBeVisible();
+-    expect
+-      .soft(
+-        refused.status(),
+-        `an unknown coupon code answers 400 (body: ${await refused.text()})`
+-      )
+-      .toBe(400);
+-    await expect(page.getByText(/Discount\(/)).toHaveCount(0);
+-
+     await couponInput.fill(code);
+     const [applied] = await Promise.all([
+       page.waitForResponse(
+@@ -268,6 +247,40 @@ test.describe('R-CHK-03', () => {
+   });
+ });
+ 
++test.describe('R-CHK-06', () => {
++  // The storefront logs the refused request of the unknown code: a 400 is the
++  // correct answer; a 500 stays a failure.
++  test.use({ allowedErrors: [/status of 400/] });
++
++  test('R-CHK-06 An unknown coupon code shows an error and answers 400', async ({
++    page
++  }) => {
++    // Known bug, 2.4 issue list #326: applyCoupon.ts answers every refused
++    // code with HTTP 500 and the resolver's internal message. The fix removes
++    // this line. Adding to the cart is checked by R-CHK-01.
++    test.fail(true, 'Known bug 326: an unknown coupon code answers 500');
++    await addToCart(page, world.product);
++    await page.goto('/cart');
++    await page
++      .getByRole('textbox', { name: 'Enter coupon code' })
++      .fill(unique('NOPE').replace(/[^A-Za-z0-9]/g, '').toUpperCase());
++    const [refused] = await Promise.all([
++      page.waitForResponse(
++        (r) =>
++          /\/api\/carts\/[^/]+\/coupons$/.test(r.url()) &&
++          r.request().method() === 'POST'
++      ),
++      page.getByRole('button', { name: 'Apply' }).click()
++    ]);
++    await expect(page.getByText('Invalid coupon')).toBeVisible();
++    expect(
++      refused.status(),
++      `an unknown coupon code answers 400 (body: ${await refused.text()})`
++    ).toBe(400);
++    await expect(page.getByText(/Discount\(/)).toHaveCount(0);
++  });
++});
++
+ test('R-CHK-04 A customer registers on the storefront, checks out, and finds the order in their account', async ({
+   page
+ }) => {
+diff --git a/tests/e2e/release/specs/05-orders.spec.ts b/tests/e2e/release/specs/05-orders.spec.ts
+index 6e550a8..f5c76fd 100644
+--- a/tests/e2e/release/specs/05-orders.spec.ts
++++ b/tests/e2e/release/specs/05-orders.spec.ts
+@@ -266,6 +266,12 @@ test('R-ORD-04 The admin cancels an order: it is canceled and its stock comes ba
+ test('R-ORD-05 A canceled order cannot be canceled again (no second restock)', async ({
+   adminPage
+ }) => {
++  // Known bug, 2.4 issue list #86: the `canceled` payment status has
++  // isCancelable: true (oms/bootstrap.ts), so the button stays, a second
++  // cancel is accepted and the stock comes back twice. test.fail() keeps the
++  // run green while the bug is there and turns it red once the bug is fixed:
++  // the fix removes this line. The first cancel is checked by R-ORD-04.
++  test.fail(true, 'Known bug 86: a canceled order can be canceled again');
+   const product = await withAdminApi((api) =>
+     createProduct(api, world, { price: 15, qty: 10, label: 'Recancel' })
+   );
+@@ -278,12 +284,10 @@ test('R-ORD-05 A canceled order cannot be canceled again (no second restock)', a
+ 
+   await adminPage.goto(`/admin/order/edit/${order.uuid}`);
+   await expect(adminPage.getByText(`Canceled - ${COD_NAME}`)).toBeVisible();
+-  await expect
+-    .soft(
+-      adminPage.getByRole('button', { name: 'Cancel Order' }),
+-      'a canceled order offers no Cancel Order'
+-    )
+-    .toHaveCount(0);
++  await expect(
++    adminPage.getByRole('button', { name: 'Cancel Order' }),
++    'a canceled order offers no Cancel Order'
++  ).toHaveCount(0);
+ 
+   await withAdminApi(async (api) => {
+     const again = await api.post(`/api/orders/${order.uuid}/cancel`, {
+@@ -291,12 +295,10 @@ test('R-ORD-05 A canceled order cannot be canceled again (no second restock)', a
+     });
+     // Refused = not a success. (The route answers every refusal with a 500
+     // today, e.g. canceling a paid order; the code is not what this checks.)
+-    expect
+-      .soft(
+-        again.ok(),
+-        `a second cancel is refused (answered ${again.status()}: ${await again.text()})`
+-      )
+-      .toBe(false);
++    expect(
++      again.ok(),
++      `a second cancel is refused (answered ${again.status()}: ${await again.text()})`
++    ).toBe(false);
+     // 10 = given back once (R-ORD-04 checks that); 12 = given back twice.
+     expect(
+       (await adminOrderAndStock(api, order.uuid, product.id)).stock,
+diff --git a/tests/e2e/release/support/knownBugs.ts b/tests/e2e/release/support/knownBugs.ts
+index 237dc64..1778e09 100644
+--- a/tests/e2e/release/support/knownBugs.ts
++++ b/tests/e2e/release/support/knownBugs.ts
+@@ -17,7 +17,7 @@ export const KNOWN_BUGS = {
+    */
+   nestedButtonHydration: {
+     message: /Minified React error #418/,
+-    caughtBy: 'R-SMK-02 (visits /admin/products/new and /admin/widgets)'
++    caughtBy: 'R-SMK-06 (visits /admin/products/new and /admin/widgets)'
+   },
+   /**
+    * components/common/form/Editor.tsx seeds its first row with uuidv4() ids

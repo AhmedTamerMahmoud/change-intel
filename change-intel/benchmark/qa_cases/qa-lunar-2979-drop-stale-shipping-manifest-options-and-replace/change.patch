@@ -1,0 +1,245 @@
+diff --git a/docs/extending/shipping.mdx b/docs/extending/shipping.mdx
+index ca93c23..55813a6 100644
+--- a/docs/extending/shipping.mdx
++++ b/docs/extending/shipping.mdx
+@@ -53,7 +53,8 @@ class CustomShippingModifier extends ShippingModifier
+             )
+         );
+ 
+-        // Or add multiple options, it's your responsibility to ensure the identifiers are unique
++        // Or add multiple options, it's your responsibility to ensure the identifiers are unique.
++        // addOption() replaces an option whose identifier is already on the manifest.
+         ShippingManifest::addOptions(collect([
+             new ShippingOption(
+                 name: 'Basic Delivery',
+@@ -87,3 +88,5 @@ public function boot(\Lunar\Base\ShippingModifiers $shippingModifiers)
+     );
+ }
+ ```
++
++Each call to `ShippingManifest::getOptions()` starts by removing the options the modifiers added on the previous call, so the result reflects only the cart being resolved. An option a modifier stops offering, such as free shipping once the basket drops below a threshold, is no longer returned, and an option offered for one cart is never returned for another cart resolved later in the same request, queue job or command. Options added to the manifest outside a modifier are kept.
+diff --git a/packages/core/src/Base/ShippingManifest.php b/packages/core/src/Base/ShippingManifest.php
+index 2e6ccfc..15c9e93 100644
+--- a/packages/core/src/Base/ShippingManifest.php
++++ b/packages/core/src/Base/ShippingManifest.php
+@@ -22,6 +22,16 @@ class ShippingManifest implements ShippingManifestInterface
+      */
+     protected bool $resolving = false;
+ 
++    /**
++     * Identifiers of the options the modifiers published during the latest
++     * run. The next run drops them before the modifiers publish again, so an
++     * option only stays while a modifier still offers it for the cart being
++     * resolved.
++     *
++     * @var array<int, string>
++     */
++    protected array $resolvedIdentifiers = [];
++
+     /**
+      * Initiate the class.
+      */
+@@ -32,16 +42,24 @@ class ShippingManifest implements ShippingManifestInterface
+ 
+     /**
+      * {@inheritDoc}
++     *
++     * Adding an identifier that is already present replaces the stored option
++     * in place, so a modifier that re-prices an option is not ignored.
+      */
+     public function addOption(ShippingOption $option)
+     {
+-        $exists = $this->options->first(function ($opt) use ($option) {
++        $index = $this->options->search(function ($opt) use ($option) {
+             return $opt->getIdentifier() == $option->getIdentifier();
+         });
+ 
+-        // Does this option already exist?
+-        if (! $exists) {
++        if ($index === false) {
+             $this->options->push($option);
++        } else {
++            $this->options->put($index, $option);
++        }
++
++        if ($this->resolving) {
++            $this->resolvedIdentifiers[] = $option->getIdentifier();
+         }
+ 
+         return $this;
+@@ -54,6 +72,10 @@ class ShippingManifest implements ShippingManifestInterface
+     {
+         $this->options = $this->options->merge($options);
+ 
++        if ($this->resolving) {
++            array_push($this->resolvedIdentifiers, ...$options->map(fn (ShippingOption $option) => $option->getIdentifier())->all());
++        }
++
+         return $this;
+     }
+ 
+@@ -63,6 +85,7 @@ class ShippingManifest implements ShippingManifestInterface
+     public function clearOptions()
+     {
+         $this->options = collect();
++        $this->resolvedIdentifiers = [];
+ 
+         return $this;
+     }
+@@ -91,6 +114,14 @@ class ShippingManifest implements ShippingManifestInterface
+ 
+         $this->resolving = true;
+ 
++        // Drop what the modifiers published last time, which may have been for
++        // another cart or for this cart in a state that no longer qualifies.
++        // Options added outside a run are left in place.
++        $this->options = $this->options
++            ->reject(fn (ShippingOption $option) => in_array($option->getIdentifier(), $this->resolvedIdentifiers, true))
++            ->values();
++        $this->resolvedIdentifiers = [];
++
+         try {
+             app(Pipeline::class)
+                 ->send($cart)
+diff --git a/tests/core/Stubs/TestEstimatedShippingModifier.php b/tests/core/Stubs/TestEstimatedShippingModifier.php
+new file mode 100644
+index 0000000..97b0f6a
+--- /dev/null
++++ b/tests/core/Stubs/TestEstimatedShippingModifier.php
+@@ -0,0 +1,47 @@
++<?php
++
++namespace Lunar\Tests\Core\Stubs;
++
++use Closure;
++use Lunar\Base\ShippingModifier;
++use Lunar\DataTypes\Price;
++use Lunar\DataTypes\ShippingOption;
++use Lunar\Facades\ShippingManifest;
++use Lunar\Models\Contracts\Cart as CartContract;
++use Lunar\Models\TaxClass;
++
++class TestEstimatedShippingModifier extends ShippingModifier
++{
++    /**
++     * Carts offered free shipping, the way a free-shipping-over-a-threshold
++     * modifier only offers it to qualifying baskets.
++     *
++     * @var array<int, int>
++     */
++    public static array $qualifying = [];
++
++    public function handle(CartContract $cart, Closure $next)
++    {
++        $remote = ($cart->shippingEstimateMeta['postcode'] ?? null) === 'REMOTE';
++
++        ShippingManifest::addOption(new ShippingOption(
++            name: 'Standard',
++            description: 'Standard',
++            identifier: 'STD',
++            price: new Price($remote ? 2500 : 500, $cart->currency, 1),
++            taxClass: TaxClass::first(),
++        ));
++
++        if (in_array($cart->id, static::$qualifying, true)) {
++            ShippingManifest::addOption(new ShippingOption(
++                name: 'Free Shipping',
++                description: 'Free Shipping',
++                identifier: 'FREESHIP',
++                price: new Price(0, $cart->currency, 1),
++                taxClass: TaxClass::first(),
++            ));
++        }
++
++        return $next($cart);
++    }
++}
+diff --git a/tests/core/Unit/Base/ShippingManifestTest.php b/tests/core/Unit/Base/ShippingManifestTest.php
+index 1d12eac..b642cdf 100644
+--- a/tests/core/Unit/Base/ShippingManifestTest.php
++++ b/tests/core/Unit/Base/ShippingManifestTest.php
+@@ -13,6 +13,7 @@ use Lunar\Models\Price as PriceModel;
+ use Lunar\Models\ProductVariant;
+ use Lunar\Models\TaxClass;
+ use Lunar\Models\TaxRateAmount;
++use Lunar\Tests\Core\Stubs\TestEstimatedShippingModifier;
+ use Lunar\Tests\Core\Stubs\TestRecursiveShippingModifier;
+ use Lunar\Tests\Core\TestCase;
+ 
+@@ -116,7 +117,7 @@ test('can add multiple options', function () {
+     expect($manifestOptions->last())->toBe($options->last());
+ });
+ 
+-test('cannot add the same option identifier more than once', function () {
++test('adding an option identifier again replaces the stored option', function () {
+     expect(ShippingManifest::getOptions($this->cart))->toHaveCount(0);
+ 
+     $taxClass = TaxClass::factory()->create();
+@@ -136,12 +137,15 @@ test('cannot add the same option identifier more than once', function () {
+             name: 'Basic Delivery',
+             description: 'Basic Delivery',
+             identifier: 'BASDEL',
+-            price: new Price(500, $this->cart->currency, 1),
++            price: new Price(750, $this->cart->currency, 1),
+             taxClass: $taxClass
+         )
+     );
+ 
+-    expect(ShippingManifest::getOptions($this->cart))->toHaveCount(1);
++    $options = ShippingManifest::getOptions($this->cart);
++
++    expect($options)->toHaveCount(1)
++        ->and($options->first()->price->value)->toBe(750);
+ });
+ 
+ test('can clear options', function () {
+@@ -285,3 +289,49 @@ test('can not re-enter shipping modifiers while resolving options', function ()
+     // a single calculate runs the modifiers twice. Neither run may re-enter.
+     expect(TestRecursiveShippingModifier::$calls)->toEqual(2);
+ });
++
++test('re-estimating shipping re-prices an option the modifiers already published', function () {
++    TestEstimatedShippingModifier::$qualifying = [];
++    app(ShippingModifiers::class)->add(TestEstimatedShippingModifier::class);
++
++    $local = $this->cart->getEstimatedShipping(['postcode' => 'LOCAL']);
++    $remote = $this->cart->getEstimatedShipping(['postcode' => 'REMOTE']);
++
++    expect($local->price->value)->toBe(500)
++        ->and($remote->price->value)->toBe(2500);
++});
++
++test('an option a modifier published for one cart is not offered to the next', function () {
++    $otherCart = Cart::factory()->create(['currency_id' => $this->cart->currency_id]);
++
++    TestEstimatedShippingModifier::$qualifying = [$this->cart->id];
++    app(ShippingModifiers::class)->add(TestEstimatedShippingModifier::class);
++
++    $forQualifyingCart = ShippingManifest::getOptions($this->cart)->pluck('identifier')->all();
++    $forOtherCart = ShippingManifest::getOptions($otherCart)->pluck('identifier')->all();
++
++    // The same cart stops qualifying, as when its basket drops below a threshold.
++    TestEstimatedShippingModifier::$qualifying = [];
++    $afterDroppingBelow = ShippingManifest::getOptions($this->cart)->pluck('identifier')->all();
++
++    expect($forQualifyingCart)->toContain('FREESHIP')
++        ->and($forOtherCart)->not->toContain('FREESHIP')
++        ->and($afterDroppingBelow)->not->toContain('FREESHIP');
++});
++
++test('an option added outside the modifiers stays in the manifest', function () {
++    ShippingManifest::addOption(new ShippingOption(
++        name: 'Basic Delivery',
++        description: 'Basic Delivery',
++        identifier: 'BASDEL',
++        price: new Price(500, $this->cart->currency, 1),
++        taxClass: TaxClass::factory()->create(),
++    ));
++
++    TestEstimatedShippingModifier::$qualifying = [];
++    app(ShippingModifiers::class)->add(TestEstimatedShippingModifier::class);
++
++    ShippingManifest::getOptions($this->cart);
++
++    expect(ShippingManifest::getOptions($this->cart)->pluck('identifier')->all())->toBe(['BASDEL', 'STD']);
++});

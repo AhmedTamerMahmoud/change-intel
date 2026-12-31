@@ -1,0 +1,151 @@
+diff --git a/server/polar/integrations/stripe/service.py b/server/polar/integrations/stripe/service.py
+index 512d9b66..e8dbf8b9 100644
+--- a/server/polar/integrations/stripe/service.py
++++ b/server/polar/integrations/stripe/service.py
+@@ -404,6 +404,21 @@ class StripeService:
+     async def get_payment_intent(self, id: str) -> stripe_lib.PaymentIntent:
+         return await stripe_lib.PaymentIntent.retrieve_async(id)
+ 
++    async def has_outstanding_payment_intent_for_order(
++        self, customer: str, order_id: uuid.UUID
++    ) -> bool:
++        payment_intents = await stripe_lib.PaymentIntent.list_async(
++            customer=customer, limit=100
++        )
++        async for payment_intent in payment_intents.auto_paging_iter():
++            if (
++                payment_intent.status in {"processing", "succeeded"}
++                and payment_intent.metadata is not None
++                and getattr(payment_intent.metadata, "order_id", None) == str(order_id)
++            ):
++                return True
++        return False
++
+     async def cancel_payment_intent(self, id: str) -> stripe_lib.PaymentIntent:
+         log.info("stripe.payment_intent.cancel", payment_intent_id=id)
+         return await stripe_lib.PaymentIntent.cancel_async(id)
+diff --git a/server/polar/order/tasks.py b/server/polar/order/tasks.py
+index 19a2fb50..ada2e5cb 100644
+--- a/server/polar/order/tasks.py
++++ b/server/polar/order/tasks.py
+@@ -9,6 +9,7 @@ from sqlalchemy.orm import joinedload, selectinload
+ 
+ from polar.config import settings
+ from polar.exceptions import PolarTaskError
++from polar.integrations.stripe.service import stripe as stripe_service
+ from polar.kit.utils import utc_now
+ from polar.logging import Logger
+ from polar.models import Order, Product
+@@ -523,8 +524,17 @@ async def process_stale_payment_lock(
+         )
+         return
+ 
+-    if await payment_repository.has_pending_sepa_debit_for_order(order.id):
+-        log.info("SEPA debit still pending, keeping payment lock", order_id=order.id)
++    stripe_customer_id = order.customer.stripe_customer_id
++    if (
++        stripe_customer_id is not None
++        and await stripe_service.has_outstanding_payment_intent_for_order(
++            stripe_customer_id, order.id
++        )
++    ):
++        log.info(
++            "Payment intent still outstanding, keeping payment lock",
++            order_id=order.id,
++        )
+         return
+ 
+     log.warning(
+diff --git a/server/polar/payment/repository.py b/server/polar/payment/repository.py
+index ff3e77ed..a807b9cd 100644
+--- a/server/polar/payment/repository.py
++++ b/server/polar/payment/repository.py
+@@ -173,18 +173,6 @@ class PaymentRepository(
+         )
+         return await self.get_all(statement)
+ 
+-    async def has_pending_sepa_debit_for_order(self, order_id: UUID) -> bool:
+-        statement = select(
+-            self.get_base_statement()
+-            .where(
+-                Payment.order_id == order_id,
+-                Payment.status == PaymentStatus.pending,
+-                Payment.method == "sepa_debit",
+-            )
+-            .exists()
+-        )
+-        return bool(await self.session.scalar(statement))
+-
+     async def get_latest_for_order(self, order_id: UUID) -> Payment | None:
+         """Get the latest payment for a specific order."""
+         statement = (
+diff --git a/server/tests/order/test_tasks.py b/server/tests/order/test_tasks.py
+index 3d76c3a6..88f3a400 100644
+--- a/server/tests/order/test_tasks.py
++++ b/server/tests/order/test_tasks.py
+@@ -793,8 +793,21 @@ class TestProcessStalePaymentLock:
+ 
+         create_payment_intent.assert_not_called()
+ 
+-    async def test_releases_payment_lock(
++    @pytest.mark.parametrize(
++        ("intent_status", "same_order", "keeps_lock"),
++        [
++            ("processing", True, True),
++            ("succeeded", True, True),
++            ("canceled", True, False),
++            ("processing", False, False),
++        ],
++    )
++    async def test_payment_intent(
+         self,
++        intent_status: str,
++        same_order: bool,
++        keeps_lock: bool,
++        mocker: MockerFixture,
+         session: AsyncSession,
+         save_fixture: SaveFixture,
+         product: Product,
+@@ -810,13 +823,39 @@ class TestProcessStalePaymentLock:
+             - settings.PAYMENT_LOCK_STALE_THRESHOLD
+             - timedelta(minutes=1),
+         )
++        list_payment_intents = mocker.patch(
++            "stripe.PaymentIntent.list_async",
++            return_value=stripe_lib.ListObject.construct_from(
++                {
++                    "object": "list",
++                    "url": "/v1/payment_intents",
++                    "has_more": False,
++                    "data": [
++                        {
++                            "id": "pi_123",
++                            "object": "payment_intent",
++                            "status": intent_status,
++                            "metadata": {
++                                "order_id": str(
++                                    order.id if same_order else uuid.uuid4()
++                                )
++                            },
++                        }
++                    ],
++                },
++                None,
++            ),
++        )
+ 
+         await process_stale_payment_lock(order.id)
+ 
+-        repository = OrderRepository.from_session(session)
+-        updated_order = await repository.get_by_id(order.id)
++        list_payment_intents.assert_called_once_with(
++            customer=customer.stripe_customer_id, limit=100
++        )
++        updated_order = await OrderRepository.from_session(session).get_by_id(order.id)
+         assert updated_order is not None
+-        assert updated_order.payment_lock_acquired_at is None
++        assert updated_order.status == OrderStatus.pending
++        assert (updated_order.payment_lock_acquired_at is not None) is keeps_lock
+ 
+ 
+ @pytest.mark.anyio

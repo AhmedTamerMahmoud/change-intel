@@ -1,0 +1,436 @@
+diff --git a/plugins/woocommerce/includes/class-wc-checkout.php b/plugins/woocommerce/includes/class-wc-checkout.php
+index 2ba4ab37..3a09f532 100644
+--- a/plugins/woocommerce/includes/class-wc-checkout.php
++++ b/plugins/woocommerce/includes/class-wc-checkout.php
+@@ -1660,12 +1660,18 @@ class WC_Checkout {
+ 			throw new Exception( esc_html__( 'Unable to process this order. Please try again.', 'woocommerce' ) );
+ 		}
+ 
+-		// A cancelled order can reach this path after a stale cache read; never revive it without payment.
+-		if ( 0 < $order->get_total() && ! $order->is_paid() && $order->has_status( OrderStatus::CANCELLED ) ) {
++		// Another request, an extension, or a stale cache read can move the order on before this runs. Never mark it paid without payment.
++		$is_unpaid = 0 < $order->get_total() && ! $order->is_paid();
++
++		if ( $is_unpaid && $order->has_status( OrderStatus::CANCELLED ) ) {
+ 			throw new Exception( esc_html__( 'This order cannot be completed without payment. Please try again.', 'woocommerce' ) );
+ 		}
+ 
+-		$order->payment_complete();
++		// An unpaid on-hold order is placed as it is, the same as an offline gateway would leave it.
++		if ( ! ( $is_unpaid && $order->has_status( OrderStatus::ON_HOLD ) ) ) {
++			$order->payment_complete();
++		}
++
+ 		wc_empty_cart();
+ 
+ 		wc_log_order_step(
+diff --git a/plugins/woocommerce/includes/class-wc-form-handler.php b/plugins/woocommerce/includes/class-wc-form-handler.php
+index 16277182..5c1bf734 100644
+--- a/plugins/woocommerce/includes/class-wc-form-handler.php
++++ b/plugins/woocommerce/includes/class-wc-form-handler.php
+@@ -11,6 +11,7 @@ use Automattic\WooCommerce\Enums\OrderStatus;
+ use Automattic\WooCommerce\Enums\PaymentGatewayFeature;
+ use Automattic\WooCommerce\Enums\ProductType;
+ use Automattic\WooCommerce\Internal\Utilities\Users;
++use Automattic\WooCommerce\StoreApi\Utilities\OrderController;
+ 
+ defined( 'ABSPATH' ) || exit;
+ 
+@@ -830,7 +831,14 @@ class WC_Form_Handler {
+ 			// Pay for existing order.
+ 			$order_key = is_string( $_GET['key'] ) ? wp_unslash( $_GET['key'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+ 			$order_id  = absint( $wp->query_vars['order-pay'] ?? 0 );
+-			$order     = wc_get_order( $order_id );
++
++			// Checkout can resume this order in a parallel request. Lock it before reading it so both requests see each other's changes.
++			if ( ! OrderController::lock_order( $order_id ) ) {
++				wc_add_notice( OrderController::get_order_lock_error_message(), 'error' );
++				return;
++			}
++
++			$order = wc_get_order( $order_id );
+ 
+ 			// needs_payment() is true for a checkout-draft, but a draft has not passed checkout validation yet.
+ 			if ( $order instanceof WC_Order && $order_id === $order->get_id() && hash_equals( $order->get_order_key(), $order_key ) && $order->needs_payment() && ! $order->has_status( OrderStatus::CHECKOUT_DRAFT ) ) {
+diff --git a/plugins/woocommerce/src/StoreApi/Routes/V1/Checkout.php b/plugins/woocommerce/src/StoreApi/Routes/V1/Checkout.php
+index 610c0a42..b4718096 100644
+--- a/plugins/woocommerce/src/StoreApi/Routes/V1/Checkout.php
++++ b/plugins/woocommerce/src/StoreApi/Routes/V1/Checkout.php
+@@ -10,7 +10,6 @@ use Automattic\WooCommerce\StoreApi\Exceptions\InvalidCartException;
+ use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
+ use Automattic\WooCommerce\StoreApi\SessionHandler;
+ use Automattic\WooCommerce\StoreApi\Utilities\DraftOrderTrait;
+-use Automattic\WooCommerce\StoreApi\Utilities\OrderController;
+ use Automattic\WooCommerce\StoreApi\Utilities\SessionConcurrencyGuard;
+ use Automattic\WooCommerce\StoreApi\Utilities\CheckoutTrait;
+ use Automattic\WooCommerce\StoreApi\Utilities\ProcessCheckoutTrait;
+@@ -546,24 +545,4 @@ class Checkout extends AbstractCartRoute {
+ 	private function has_persisted_session_changed(): bool {
+ 		return WC()->session && SessionConcurrencyGuard::has_changed( WC()->session );
+ 	}
+-
+-	/**
+-	 * Give this request exclusive use of an order, or confirm that it still has it, and refuse the request otherwise.
+-	 *
+-	 * Checkout and other order writers must hold the same lock so an order cannot change between validation and placement.
+-	 *
+-	 * @see OrderController::lock_order()
+-	 *
+-	 * @throws RouteException If another request is using the order. Returns HTTP 409 with the cart so the client can refresh.
+-	 * @param int $order_id Order ID.
+-	 */
+-	private function lock_order_or_throw( int $order_id ): void {
+-		if ( ! OrderController::lock_order( $order_id ) ) {
+-			throw new RouteException(
+-				'woocommerce_rest_checkout_order_locked',
+-				esc_html( OrderController::get_order_lock_error_message() ),
+-				409
+-			);
+-		}
+-	}
+ }
+diff --git a/plugins/woocommerce/src/StoreApi/Routes/V1/CheckoutOrder.php b/plugins/woocommerce/src/StoreApi/Routes/V1/CheckoutOrder.php
+index 63045715..a7d2b10d 100644
+--- a/plugins/woocommerce/src/StoreApi/Routes/V1/CheckoutOrder.php
++++ b/plugins/woocommerce/src/StoreApi/Routes/V1/CheckoutOrder.php
+@@ -1,11 +1,14 @@
+ <?php
+ namespace Automattic\WooCommerce\StoreApi\Routes\V1;
+ 
++use Automattic\WooCommerce\Caches\OrderCache;
+ use Automattic\WooCommerce\Enums\OrderStatus;
++use Automattic\WooCommerce\Internal\DataStores\Orders\OrdersTableDataStore;
+ use Automattic\WooCommerce\StoreApi\Payments\PaymentResult;
+ use Automattic\WooCommerce\StoreApi\Exceptions\InvalidStockLevelsInCartException;
+ use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
+ use Automattic\WooCommerce\StoreApi\Utilities\OrderAuthorizationTrait;
++use Automattic\WooCommerce\Utilities\OrderUtil;
+ use Automattic\WooCommerce\StoreApi\Utilities\CheckoutTrait;
+ 
+ /**
+@@ -149,7 +152,11 @@ class CheckoutOrder extends AbstractCartRoute {
+ 	 */
+ 	private function pay_for_order( \WP_REST_Request $request ) {
+ 		$order_id = absint( $request['id'] );
+-		$order    = wc_get_order( $order_id );
++
++		// Checkout can resume this order in a parallel request, so hold it until payment is done.
++		$this->lock_order_or_throw( $order_id );
++
++		$order = $this->read_order_from_database( $order_id );
+ 
+ 		if ( ! $order instanceof \WC_Order || ! $order->needs_payment() || $order->has_status( OrderStatus::CHECKOUT_DRAFT ) ) {
+ 			return new \WP_Error(
+@@ -228,6 +235,23 @@ class CheckoutOrder extends AbstractCartRoute {
+ 		);
+ 	}
+ 
++	/**
++	 * Read an order without the copy cached when the authorization check loaded it, before this request held the lock.
++	 *
++	 * @param int $order_id Order ID.
++	 * @return \WC_Order|\WC_Order_Refund|false
++	 */
++	private function read_order_from_database( int $order_id ) {
++		wc_get_container()->get( OrderCache::class )->remove( $order_id );
++		clean_post_cache( $order_id );
++
++		if ( OrderUtil::custom_orders_table_usage_is_enabled() ) {
++			wc_get_container()->get( OrdersTableDataStore::class )->clear_cached_data( array( $order_id ) );
++		}
++
++		return wc_get_order( $order_id );
++	}
++
+ 	/**
+ 	 * Since this endpoint only operates on existing orders, we don't need to do updates based on
+ 	 * the cart data.
+diff --git a/plugins/woocommerce/src/StoreApi/Utilities/CheckoutTrait.php b/plugins/woocommerce/src/StoreApi/Utilities/CheckoutTrait.php
+index 298103b4..b211c414 100644
+--- a/plugins/woocommerce/src/StoreApi/Utilities/CheckoutTrait.php
++++ b/plugins/woocommerce/src/StoreApi/Utilities/CheckoutTrait.php
+@@ -61,6 +61,26 @@ trait CheckoutTrait {
+ 		return $this->order;
+ 	}
+ 
++	/**
++	 * Give this request exclusive use of an order, or confirm that it still has it, and refuse the request otherwise.
++	 *
++	 * Checkout and other order writers must hold the same lock so an order cannot change between validation and placement.
++	 *
++	 * @see OrderController::lock_order()
++	 *
++	 * @throws RouteException If another request is using the order. Returns HTTP 409 with the cart so the client can refresh.
++	 * @param int $order_id Order ID.
++	 */
++	private function lock_order_or_throw( int $order_id ): void {
++		if ( ! OrderController::lock_order( $order_id ) ) {
++			throw new RouteException(
++				'woocommerce_rest_checkout_order_locked',
++				esc_html( OrderController::get_order_lock_error_message() ),
++				409
++			);
++		}
++	}
++
+ 	/**
+ 	 * Stops the request when the order could not be saved, removing a draft order from the session so a later
+ 	 * request does not resume it.
+@@ -97,8 +117,10 @@ trait CheckoutTrait {
+ 	private function process_without_payment( \WP_REST_Request $request, PaymentResult $payment_result ) {
+ 		$order = $this->get_order_or_throw();
+ 
+-		// A cancelled order can reach this path after a stale cache read; never revive it without payment.
+-		if ( 0 < $order->get_total() && ! $order->is_paid() && $order->has_status( OrderStatus::CANCELLED ) ) {
++		// Another request, an extension, or a stale cache read can move the order on before this runs. Never mark it paid without payment.
++		$is_unpaid = 0 < $order->get_total() && ! $order->is_paid();
++
++		if ( $is_unpaid && $order->has_status( OrderStatus::CANCELLED ) ) {
+ 			throw new RouteException(
+ 				'woocommerce_rest_checkout_payment_required',
+ 				esc_html__( 'This order cannot be completed without payment. Please try again.', 'woocommerce' ),
+@@ -106,7 +128,11 @@ trait CheckoutTrait {
+ 			);
+ 		}
+ 
+-		$order->payment_complete();
++		// An unpaid on-hold order is placed as it is, the same as an offline gateway would leave it.
++		if ( ! ( $is_unpaid && $order->has_status( OrderStatus::ON_HOLD ) ) ) {
++			$order->payment_complete();
++		}
++
+ 		$this->validate_order_was_saved();
+ 
+ 		// Mark the payment as successful.
+diff --git a/plugins/woocommerce/tests/php/includes/class-wc-checkout-test.php b/plugins/woocommerce/tests/php/includes/class-wc-checkout-test.php
+index 02bb90de..da0dcf25 100644
+--- a/plugins/woocommerce/tests/php/includes/class-wc-checkout-test.php
++++ b/plugins/woocommerce/tests/php/includes/class-wc-checkout-test.php
+@@ -454,6 +454,35 @@ class WC_Checkout_Test extends \WC_Unit_Test_Case {
+ 		$this->assertNull( $reloaded_order->get_date_paid(), 'The order should not be marked paid.' );
+ 	}
+ 
++	/**
++	 * @testdox Checkout places an unpaid non-zero on-hold order without marking it paid.
++	 */
++	public function test_process_order_without_payment_places_on_hold_order_unpaid(): void {
++		$order = wc_create_order();
++		$order->set_total( 10 );
++		$order->set_status( OrderStatus::ON_HOLD );
++		$order->save();
++
++		add_filter(
++			'woocommerce_checkout_no_payment_needed_redirect',
++			function () {
++				throw new RuntimeException( 'Stop the test before checkout sends its redirect.' );
++			}
++		);
++
++		try {
++			$this->sut->process_order_without_payment( $order->get_id() );
++			$this->fail( 'Checkout should reach its no-payment redirect.' );
++		} catch ( RuntimeException $exception ) {
++			$this->assertSame( 'Stop the test before checkout sends its redirect.', $exception->getMessage() );
++		}
++
++		$reloaded_order = wc_get_order( $order->get_id() );
++		$this->assertSame( OrderStatus::ON_HOLD, $reloaded_order->get_status(), 'The order should stay on-hold.' );
++		$this->assertFalse( $reloaded_order->is_paid(), 'The order should not be marked paid.' );
++		$this->assertNull( $reloaded_order->get_date_paid(), 'The order should not have a paid date.' );
++	}
++
+ 	/**
+ 	 * @testdox Checkout allows extensions to complete a pending non-zero order without payment.
+ 	 */
+diff --git a/plugins/woocommerce/tests/php/includes/class-wc-form-handler-test.php b/plugins/woocommerce/tests/php/includes/class-wc-form-handler-test.php
+index 8ebb4b67..3e759787 100644
+--- a/plugins/woocommerce/tests/php/includes/class-wc-form-handler-test.php
++++ b/plugins/woocommerce/tests/php/includes/class-wc-form-handler-test.php
+@@ -11,6 +11,7 @@ use Automattic\WooCommerce\Blocks\Domain\Services\CheckoutFields;
+ use Automattic\WooCommerce\Blocks\Package;
+ use Automattic\WooCommerce\Enums\OrderStatus;
+ use Automattic\WooCommerce\Enums\ProductStatus;
++use Automattic\WooCommerce\StoreApi\Utilities\OrderController;
+ 
+ /**
+  * WC_Form_Handler tests.
+@@ -342,6 +343,69 @@ class WC_Form_Handler_Test extends WC_Unit_Test_Case {
+ 		return $gateway;
+ 	}
+ 
++	/**
++	 * @testdox pay_action() leaves an order alone while checkout holds its lock in another request.
++	 *
++	 * @covers WC_Form_Handler::pay_action()
++	 */
++	public function test_pay_action_refuses_order_locked_by_another_request(): void {
++		global $wp, $wpdb;
++
++		$customer_id = self::factory()->user->create( array( 'role' => 'customer' ) );
++		wp_set_current_user( $customer_id );
++		$order    = WC_Helper_Order::create_order( $customer_id );
++		$order_id = $order->get_id();
++
++		// Simulate another request replacing this request's lock so acquisition fails without polling for ten seconds.
++		$order_locks_property = new ReflectionProperty( OrderController::class, 'order_locks' );
++		$order_locks_property->setAccessible( true );
++		$original_order_locks     = $order_locks_property->getValue();
++		$order_locks              = $original_order_locks;
++		$order_locks[ $order_id ] = number_format( microtime( true ) + 60, 6, '.', '' );
++
++		$processed = false;
++		add_action(
++			'woocommerce_before_pay_action',
++			function () use ( &$processed ) {
++				$processed = true;
++			}
++		);
++
++		$ob_level = ob_get_level();
++		try {
++			$order_locks_property->setValue( null, $order_locks );
++
++			$inserted = $wpdb->insert(
++				$wpdb->options,
++				array(
++					'option_name'  => OrderController::ORDER_LOCK_OPTION_PREFIX . $order_id,
++					'option_value' => number_format( microtime( true ) + 120, 6, '.', '' ),
++					'autoload'     => 'no',
++				),
++				array( '%s', '%s', '%s' )
++			);
++			$this->assertSame( 1, $inserted, 'The competing request lock should be inserted.' );
++
++			$_GET['key']                       = $order->get_order_key();
++			$_POST['woocommerce_pay']          = '1';
++			$_POST['payment_method']           = WC_Gateway_BACS::ID;
++			$_REQUEST['woocommerce-pay-nonce'] = wp_create_nonce( 'woocommerce-pay' );
++			$wp->query_vars['order-pay']       = $order_id;
++
++			WC_Form_Handler::pay_action();
++		} finally {
++			$order_locks_property->setValue( null, $original_order_locks );
++			while ( ob_get_level() > $ob_level ) {
++				ob_end_clean();
++			}
++			unset( $wp->query_vars['order-pay'], $_GET['key'], $_POST['woocommerce_pay'], $_POST['payment_method'], $_REQUEST['woocommerce-pay-nonce'] );
++		}
++
++		$this->assertFalse( $processed, 'pay_action() must not process an order another request has locked.' );
++		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order_id )->get_status(), 'The order status should not change.' );
++		$this->assertSame( array( OrderController::get_order_lock_error_message() ), wp_list_pluck( wc_get_notices( 'error' ), 'notice' ) );
++	}
++
+ 	/**
+ 	 * @testdox cancel_order() redirects to a clean endpoint when no custom redirect is provided.
+ 	 *
+diff --git a/plugins/woocommerce/tests/php/src/Blocks/StoreApi/Routes/Checkout.php b/plugins/woocommerce/tests/php/src/Blocks/StoreApi/Routes/Checkout.php
+index a0ef0f51..86ed81e4 100644
+--- a/plugins/woocommerce/tests/php/src/Blocks/StoreApi/Routes/Checkout.php
++++ b/plugins/woocommerce/tests/php/src/Blocks/StoreApi/Routes/Checkout.php
+@@ -4778,6 +4778,32 @@ class Checkout extends \WP_Test_REST_TestCase {
+ 		$this->assertNull( $order->get_date_paid(), 'The order should not be marked paid.' );
+ 	}
+ 
++	/**
++	 * @testdox Checkout places an unpaid non-zero order that was moved on-hold without marking it paid.
++	 */
++	public function test_checkout_places_on_hold_order_unpaid(): void {
++		$order_id = 0;
++		add_action(
++			'woocommerce_store_api_checkout_order_processed',
++			function ( \WC_Order $order ) use ( &$order_id ) {
++				$order->set_status( OrderStatus::ON_HOLD );
++				$order->save();
++				$order_id = $order->get_id();
++			}
++		);
++
++		$response = rest_get_server()->dispatch( $this->build_valid_post_request() );
++
++		$this->assertSame( 200, $response->get_status(), print_r( $response->get_data(), true ) );
++		$this->assertSame( 'success', $response->get_data()['payment_result']['payment_status'] );
++		$this->assertGreaterThan( 0, $order_id, 'Checkout should have created an order.' );
++
++		$order = wc_get_order( $order_id );
++		$this->assertSame( OrderStatus::ON_HOLD, $order->get_status(), 'The order should stay on-hold.' );
++		$this->assertFalse( $order->is_paid(), 'The order should not be marked paid.' );
++		$this->assertNull( $order->get_date_paid(), 'The order should not have a paid date.' );
++	}
++
+ 	/**
+ 	 * @testdox Checkout allows extensions to waive payment for a pending non-zero order.
+ 	 */
+@@ -4794,6 +4820,72 @@ class Checkout extends \WP_Test_REST_TestCase {
+ 		$this->assertNotNull( $order->get_date_paid(), 'The intentionally payment-free order should have a paid date.' );
+ 	}
+ 
++	/**
++	 * @testdox Pay for Order leaves an order alone while checkout holds its lock in another request.
++	 */
++	public function test_checkout_order_refuses_order_locked_by_another_request(): void {
++		global $wpdb;
++
++		$order    = \WC_Helper_Order::create_order( 0 );
++		$order_id = $order->get_id();
++
++		// Simulate another request replacing this request's lock so acquisition fails without polling for ten seconds.
++		$order_locks_property = new \ReflectionProperty( OrderController::class, 'order_locks' );
++		$order_locks_property->setAccessible( true );
++		$original_order_locks     = $order_locks_property->getValue();
++		$order_locks              = $original_order_locks;
++		$order_locks[ $order_id ] = number_format( microtime( true ) + 60, 6, '.', '' );
++
++		try {
++			$order_locks_property->setValue( null, $order_locks );
++
++			$inserted = $wpdb->insert(
++				$wpdb->options,
++				array(
++					'option_name'  => OrderController::ORDER_LOCK_OPTION_PREFIX . $order_id,
++					'option_value' => number_format( microtime( true ) + 120, 6, '.', '' ),
++					'autoload'     => 'no',
++				),
++				array( '%s', '%s', '%s' )
++			);
++			$this->assertSame( 1, $inserted, 'The competing request lock should be inserted.' );
++
++			$request = new \WP_REST_Request( 'POST', '/wc/store/v1/checkout/' . $order_id );
++			$request->set_header( 'Nonce', wp_create_nonce( 'wc_store_api' ) );
++			$request->set_query_params(
++				array(
++					'key'           => $order->get_order_key(),
++					'billing_email' => $order->get_billing_email(),
++				)
++			);
++			$billing_address = array(
++				'first_name' => 'Test',
++				'last_name'  => 'User',
++				'address_1'  => '123 Test St',
++				'city'       => 'WooCity',
++				'state'      => 'NY',
++				'postcode'   => '12345',
++				'country'    => 'US',
++				'email'      => $order->get_billing_email(),
++			);
++			$request->set_body_params(
++				array(
++					'billing_address'  => $billing_address,
++					'shipping_address' => array_diff_key( $billing_address, array( 'email' => true ) ),
++					'payment_method'   => WC_Gateway_BACS::ID,
++				)
++			);
++
++			$response = rest_get_server()->dispatch( $request );
++		} finally {
++			$order_locks_property->setValue( null, $original_order_locks );
++		}
++
++		$this->assertSame( 409, $response->get_status(), print_r( $response->get_data(), true ) );
++		$this->assertSame( 'woocommerce_rest_checkout_order_locked', $response->get_data()['code'] );
++		$this->assertSame( OrderStatus::PENDING, wc_get_order( $order->get_id() )->get_status(), 'The order status should not change.' );
++	}
++
+ 	/**
+ 	 * Helper method to register custom order status.
+ 	 *

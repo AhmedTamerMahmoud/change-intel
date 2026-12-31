@@ -1,0 +1,187 @@
+diff --git a/htdocs/comm/action/card.php b/htdocs/comm/action/card.php
+index 76fc6fbad..7bca04868 100644
+--- a/htdocs/comm/action/card.php
++++ b/htdocs/comm/action/card.php
+@@ -11,6 +11,7 @@
+  * Copyright (C) 2019       Ferran Marcet	        <fmarcet@2byte.es>
+  * Copyright (C) 2024-2026	MDW				        <mdeweerd@users.noreply.github.com>
+  * Copyright (C) 2026		Joachim Kueter			<git-jk@bloxera.com>
++ * Copyright (C) 2026		Clarisse Ferand			<clarisse.ferand@pichinov.com>
+  *
+  * This program is free software; you can redistribute it and/or modify
+  * it under the terms of the GNU General Public License as published by
+@@ -1082,15 +1083,18 @@ if (empty($reshook) && $action == 'update' && $usercancreate) {
+ 				$hasPermissionOnLinkedObject = 1;
+ 			}
+ 			// External users: an event can be linked only to a ticket of their third party
+-			if ($hasPermissionOnLinkedObject && $user->socid > 0 && strtolower((string) $modulecodetouseforpermissioncheck) == 'ticket') {
++			if ($hasPermissionOnLinkedObject && $user->socid > 0 && dol_strtolower((string) $modulecodetouseforpermissioncheck) == 'ticket') {
+ 				require_once DOL_DOCUMENT_ROOT.'/core/lib/files.lib.php';
+ 				$hasPermissionOnLinkedObject = dolIsTicketOfExternalUser(GETPOSTINT("fk_element"), $user);
+ 			}
+ 
+-			if ($hasPermissionOnLinkedObject) {
++			if ($hasPermissionOnLinkedObject && GETPOSTISSET('fk_element')) {
+ 				$object->fk_element = GETPOSTINT("fk_element");
+ 				$object->elementid = GETPOSTINT("fk_element");
+ 				$object->elementtype = GETPOST("elementtype", 'alpha');
++				if ($object->fk_element <= 0) {
++					$object->context['actioncomm_unlink_element'] = 1;
++				}
+ 			}
+ 		}
+ 
+@@ -2492,7 +2496,7 @@ if ($id > 0 && $action != 'create') {
+ 				</script>
+ 				<?php
+ 
+-				print $formproject->selectTasks((!empty($societe->id) ? $societe->id : -1), $object->elementid, 'fk_element', 64, 0, '', 1, 0, 0, 'maxwidth500', (string) $object->fk_project, 'all', null, 1);
++				print $formproject->selectTasks((!empty($societe->id) ? $societe->id : -1), $object->elementid, 'fk_element', 64, 0, '1', 1, 0, 0, 'maxwidth500', (string) $object->fk_project, 'all', null, 1);
+ 				print '<input type="hidden" name="elementtype" value="'.$object->elementtype.'">';
+ 
+ 				print '</td>';
+diff --git a/htdocs/comm/action/class/actioncomm.class.php b/htdocs/comm/action/class/actioncomm.class.php
+index a75ce496c..23f606aaf 100644
+--- a/htdocs/comm/action/class/actioncomm.class.php
++++ b/htdocs/comm/action/class/actioncomm.class.php
+@@ -10,6 +10,7 @@
+  * Copyright (C) 2024		William Mead			<william.mead@manchenumerique.fr>
+  * Copyright (C) 2026		Joachim Kueter			<git-jk@bloxera.com>
+  * Copyright (C) 2026		Nick Fragoulis
++ * Copyright (C) 2026		Clarisse Ferand			<clarisse.ferand@pichinov.com>
+  *
+  * This program is free software; you can redistribute it and/or modify
+  * it under the terms of the GNU General Public License as published by
+@@ -1357,6 +1358,8 @@ class ActionComm extends CommonObject
+ 	 *    @param    User		$user			Object user making change
+ 	 *    @param    int<0,1>	$notrigger		1 = disable triggers, 0 = enable triggers
+ 	 *    @return   int<-2,1>   				Return integer <0 if KO, >0 if OK
++	 *
++	 *    The context key 'actioncomm_unlink_element' must be set to 1 to explicitly remove the linked object.
+ 	 */
+ 	public function update(User $user, $notrigger = 0)
+ 	{
+@@ -1435,11 +1438,18 @@ class ActionComm extends CommonObject
+ 		$sql .= ", fk_user_mod = ".((int) $user->id);
+ 		$sql .= ", fk_user_action = ".($userownerid > 0 ? ((int) $userownerid) : "null");
+ 		$sql .= ", fk_task = ".(!empty($this->fk_task) ? ((int) $this->fk_task) : "null");
+-		if (!empty($this->fk_element)) {
+-			$sql .= ", fk_element=".($this->fk_element ? ((int) $this->fk_element) : "null");
+-		}
+-		if (!empty($this->elementtype)) {
+-			$sql .= ", elementtype=".($this->elementtype ? "'".$this->db->escape($this->elementtype)."'" : "null");
++		// Empty properties preserve the existing link unless removal was explicitly requested.
++		$unlink_element = !empty($this->context['actioncomm_unlink_element']);
++		if ($unlink_element) {
++			$sql .= ", fk_element = null";
++			$sql .= ", elementtype = null";
++		} else {
++			if (!empty($this->fk_element)) {
++				$sql .= ", fk_element=".($this->fk_element ? ((int) $this->fk_element) : "null");
++			}
++			if (!empty($this->elementtype)) {
++				$sql .= ", elementtype=".($this->elementtype ? "'".$this->db->escape($this->elementtype)."'" : "null");
++			}
+ 		}
+ 		if (!empty($this->num_vote)) {
+ 			$sql .= ", num_vote=".($this->num_vote ? (int) $this->num_vote : null);
+@@ -1534,6 +1544,7 @@ class ActionComm extends CommonObject
+ 
+ 			if (!$error) {
+ 				$this->db->commit();
++				unset($this->context['actioncomm_unlink_element']);
+ 				return 1;
+ 			} else {
+ 				$this->db->rollback();
+diff --git a/htdocs/core/class/html.formprojet.class.php b/htdocs/core/class/html.formprojet.class.php
+index 04af2dca0..f6dacf501 100644
+--- a/htdocs/core/class/html.formprojet.class.php
++++ b/htdocs/core/class/html.formprojet.class.php
+@@ -334,7 +334,7 @@ class FormProjets extends Form
+ 	 * @param int 		$maxlength 		Maximum length of label
+ 	 * @param int<0,1>	$option_only 	Return only html options lines without the select tag
+ 	 * @param string 	$show_empty 	Add an empty line ('1' or string to show for empty line)
+-	 * @param int<0,2> 	$discard_closed Discard closed projects (0=Keep, 1=hide completely, 2=Disable)
++	 * @param int<0,2> 	$discard_closed Discard closed projects (0=Keep, 1=hide completely except selected task, 2=Disable)
+ 	 * @param int<0,1>	$forcefocus 	Force focus on field (works with javascript only)
+ 	 * @param int<0,1>	$disabled 		Disabled
+ 	 * @param string 	$morecss 		More css added to the select component
+@@ -423,7 +423,7 @@ class FormProjets extends Form
+ 					if ($socid > 0 && (empty($obj->fk_soc) || $obj->fk_soc == $socid) && !$usertofilter->hasRight('societe', 'lire')) {
+ 						// Do nothing
+ 					} else {
+-						if ($discard_closed == 1 && $obj->fk_statut == Project::STATUS_CLOSED) {
++						if ($discard_closed == 1 && $obj->fk_statut == Project::STATUS_CLOSED && $obj->rowid != $selected) { // We discard closed projects except if the task is selected
+ 							$i++;
+ 							continue;
+ 						}
+diff --git a/test/phpunit/ActionCommTest.php b/test/phpunit/ActionCommTest.php
+index 349e56c24..ca1a6059f 100644
+--- a/test/phpunit/ActionCommTest.php
++++ b/test/phpunit/ActionCommTest.php
+@@ -228,6 +228,65 @@ class ActionCommTest extends CommonClassTest
+ 		return $localobject->id;
+ 	}
+ 
++	/**
++	 * testActionCommUpdateLinkedObject
++	 *
++	 * Checks that an empty link is preserved unless removal is explicitly requested.
++	 *
++	 * @return void
++	 */
++	public function testActionCommUpdateLinkedObject()
++	{
++		global $conf,$user,$langs,$db;
++		$conf = $this->savconf;
++		$user = $this->savuser;
++		$langs = $this->savlangs;
++		$db = $this->savdb;
++
++		$localobject = new ActionComm($db);
++		$localobject->type_code = 'AC_OTH';
++		$localobject->label = 'Event used to check the linked object update';
++		$localobject->datep = dol_now();
++		$localobject->datef = $localobject->datep;
++		$localobject->percentage = -1;
++		$localobject->authorid = $user->id;
++		$localobject->userownerid = $user->id;
++		$localobject->fk_element = 12345;
++		$localobject->elementid = 12345;
++		$localobject->elementtype = 'order';
++
++		$id = 0;
++		try {
++			$id = $localobject->create($user);
++			$this->assertGreaterThan(0, $id, 'the event could not be created: '.$localobject->error.' '.implode(' ', $localobject->errors));
++
++			$localobject->fetch($id);
++			$localobject->label = 'Updated without unlinking';
++			$localobject->fk_element = 0;
++			$localobject->elementid = 0;
++			$result = $localobject->update($user);
++			$this->assertGreaterThan(0, $result, 'the event could not be updated: '.$localobject->error.' '.implode(' ', $localobject->errors));
++
++			$fetched = new ActionComm($db);
++			$fetched->fetch($id);
++			$this->assertSame(12345, (int) $fetched->fk_element, 'update() erased the linked object without an explicit unlink request');
++			$this->assertSame('order', $fetched->elementtype, 'update() erased the linked object type without an explicit unlink request');
++
++			$localobject->context['actioncomm_unlink_element'] = 1;
++			$result = $localobject->update($user);
++			$this->assertGreaterThan(0, $result, 'the explicit unlink could not be saved: '.$localobject->error.' '.implode(' ', $localobject->errors));
++
++			$fetched->fetch($id);
++			$this->assertSame(0, (int) $fetched->fk_element, 'the explicit unlink did not clear the linked object');
++			$this->assertSame('', (string) $fetched->elementtype, 'the explicit unlink did not clear the linked object type');
++		} finally {
++			if ($id > 0) {
++				$localobject->fetch($id);
++				$localobject->delete($user);
++			}
++		}
++	}
++
+ 	/**
+ 	 * testActionCommDelete
+ 	 *

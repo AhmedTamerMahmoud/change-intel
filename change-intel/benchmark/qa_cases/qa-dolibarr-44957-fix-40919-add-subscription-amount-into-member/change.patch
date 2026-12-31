@@ -1,0 +1,54 @@
+diff --git a/htdocs/adherents/subscription.php b/htdocs/adherents/subscription.php
+index 4d2d0ca19..6796e8ea6 100644
+--- a/htdocs/adherents/subscription.php
++++ b/htdocs/adherents/subscription.php
+@@ -1003,8 +1003,18 @@ if (($action != 'createsubscription' && $action != 'create_thirdparty')) {
+ 	if ($useonlinepayment) {
+ 		print '<br>';
+ 
++		if (empty($amountonlinepayment)) {
++			// Take the maximum amount among what the member is supposed to pay / has paid in the past
++			$amountonlinepayment = max($adht->amount, $object->first_subscription_amount, $object->last_subscription_amount);
++			if (!empty($adht->caneditamount)) {
++				$amountonlinepayment = max($amountonlinepayment, $adht->minimumamount);
++			}
++			if (empty($amountonlinepayment)) {
++				$amountonlinepayment = 0;
++			}
++		}
+ 		require_once DOL_DOCUMENT_ROOT.'/core/lib/payments.lib.php';
+-		print showOnlinePaymentUrl('membersubscription', $object->ref);
++		print showOnlinePaymentUrl('membersubscription', $object->ref, $amountonlinepayment);
+ 		print '<br>';
+ 	}
+ }
+diff --git a/htdocs/core/class/html.formmail.class.php b/htdocs/core/class/html.formmail.class.php
+index cecbf3db8..2c1112a95 100644
+--- a/htdocs/core/class/html.formmail.class.php
++++ b/htdocs/core/class/html.formmail.class.php
+@@ -1070,7 +1070,24 @@ class FormMail extends Form
+ 					if ($this->param["models"] == 'member') {
+ 						$typeforonlinepayment = 'member'; // TODO use detection on something else than template
+ 					}
+-					$url = getOnlinePaymentUrl(0, $typeforonlinepayment, $this->substit['__REF__']);
++					$amountforonlinepayment = 0;
++					if ($typeforonlinepayment == 'member') {
++						// Get the amount to complete the online payment url for a member (recommended amount or amount of past subscriptions)
++						require_once DOL_DOCUMENT_ROOT.'/adherents/class/adherent.class.php';
++						require_once DOL_DOCUMENT_ROOT.'/adherents/class/adherent_type.class.php';
++						$memberforpaymenturl = new Adherent($this->db);
++						if ($memberforpaymenturl->fetch(0, $this->substit['__REF__']) > 0) {
++							$membertypeforpaymenturl = new AdherentType($this->db);
++							if ($membertypeforpaymenturl->fetch($memberforpaymenturl->typeid) > 0) {
++								// Take the maximum amount among what the member is supposed to pay / has paid in the past
++								$amountforonlinepayment = max($membertypeforpaymenturl->amount, $memberforpaymenturl->first_subscription_amount, $memberforpaymenturl->last_subscription_amount);
++								if (!empty($membertypeforpaymenturl->caneditamount)) {
++									$amountforonlinepayment = max($amountforonlinepayment, $membertypeforpaymenturl->minimumamount);
++								}
++							}
++						}
++					}
++					$url = getOnlinePaymentUrl(0, $typeforonlinepayment, $this->substit['__REF__'], $amountforonlinepayment);
+ 					$paymenturl = $url;
+ 				}
+ 

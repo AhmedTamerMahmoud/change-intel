@@ -1,0 +1,176 @@
+diff --git a/docs/addons/payments/stripe.mdx b/docs/addons/payments/stripe.mdx
+index 2cd3218..2426062 100644
+--- a/docs/addons/payments/stripe.mdx
++++ b/docs/addons/payments/stripe.mdx
+@@ -262,6 +262,8 @@ use Lunar\Stripe\Facades\Stripe;
+ Stripe::getCharges($paymentIntentId);
+ ```
+ 
++This returns an empty collection when Stripe rejects the request, such as for an unknown intent. Other Stripe errors, such as timeouts, rate limits, and server errors, are thrown so callers don't mistake an outage for an intent with no charges.
++
+ ## Capture and Refund
+ 
+ When using the `manual` capture policy, payments are authorized but not captured immediately. The Lunar payments system can then be used to capture or refund transactions.
+diff --git a/packages/stripe/src/Http/Controllers/WebhookController.php b/packages/stripe/src/Http/Controllers/WebhookController.php
+index 009ff74..371b813 100644
+--- a/packages/stripe/src/Http/Controllers/WebhookController.php
++++ b/packages/stripe/src/Http/Controllers/WebhookController.php
+@@ -39,10 +39,11 @@ final class WebhookController extends Controller
+ 
+         $params = app(ProcessesEventParameters::class)->handle($event);
+ 
+-        // Is this payment intent already being processed?
++        // Has this payment intent already been fully processed? An attempt that
++        // threw part-way leaves processed_at unset so the webhook can finish it.
+         $paymentIntentModel = StripePaymentIntent::where('intent_id', $params->paymentIntentId)->first();
+ 
+-        if (! $paymentIntentModel?->processing_at) {
++        if (! $paymentIntentModel?->processed_at) {
+             $paymentIntentModel?->update([
+                 'event_id' => $event->id,
+             ]);
+diff --git a/packages/stripe/src/Managers/StripeManager.php b/packages/stripe/src/Managers/StripeManager.php
+index 04615ff..dfd9f57 100644
+--- a/packages/stripe/src/Managers/StripeManager.php
++++ b/packages/stripe/src/Managers/StripeManager.php
+@@ -205,7 +205,7 @@ class StripeManager
+                     'payment_intent' => $paymentIntentId,
+                 ])['data'] ?? null
+             );
+-        } catch (\Exception $e) {
++        } catch (InvalidRequestException $e) {
+             //
+         }
+ 
+diff --git a/packages/stripe/src/StripePaymentType.php b/packages/stripe/src/StripePaymentType.php
+index 03d9cde..dd27bb1 100644
+--- a/packages/stripe/src/StripePaymentType.php
++++ b/packages/stripe/src/StripePaymentType.php
+@@ -63,7 +63,7 @@ class StripePaymentType extends AbstractPayment
+ 
+         $paymentIntentModel = StripePaymentIntent::where('intent_id', $paymentIntentId)->first();
+ 
+-        if ($paymentIntentModel && ! $paymentIntentModel->isActive()) {
++        if ($paymentIntentModel && ! $paymentIntentModel->isActive() && $paymentIntentModel->processed_at) {
+             $failure = new PaymentAuthorize(
+                 success: false,
+                 message: 'Payment intent already processed',
+diff --git a/tests/stripe/Unit/StripePaymentTypeTest.php b/tests/stripe/Unit/StripePaymentTypeTest.php
+index af919d1..02adb7c 100644
+--- a/tests/stripe/Unit/StripePaymentTypeTest.php
++++ b/tests/stripe/Unit/StripePaymentTypeTest.php
+@@ -1,17 +1,25 @@
+ <?php
+ 
++use Illuminate\Support\Facades\Bus;
+ use Illuminate\Support\Facades\Event;
+ use Lunar\Base\DataTransferObjects\PaymentAuthorize;
+ use Lunar\Models\Currency;
++use Lunar\Models\Order;
+ use Lunar\Models\Transaction;
++use Lunar\Stripe\Concerns\ConstructsWebhookEvent;
+ use Lunar\Stripe\Events\OrphanedPaymentIntentDetected;
+ use Lunar\Stripe\Facades\Stripe;
++use Lunar\Stripe\Jobs\ProcessStripeWebhook;
+ use Lunar\Stripe\Managers\StripeManager;
++use Lunar\Stripe\MockClient;
+ use Lunar\Stripe\Models\StripePaymentIntent;
+ use Lunar\Stripe\StripePaymentType;
+ use Lunar\Tests\Stripe\Unit\TestCase;
+ use Lunar\Tests\Stripe\Utils\CartBuilder;
+ use Lunar\Tests\Stripe\Utils\StripeFake;
++use Stripe\ApiRequestor;
++use Stripe\Exception\ApiConnectionException;
++use Stripe\HttpClient\ClientInterface;
+ 
+ use function Pest\Laravel\assertDatabaseHas;
+ 
+@@ -511,3 +519,88 @@ it('converts capture and refund amounts to stripe scale and stores refunds in lu
+ 
+     expect($refund->amount->value)->toBe(500);
+ });
++
++/**
++ * Wrap the fake so the first charges list for an intent fails the way
++ * stripe-php reports a dropped connection.
++ */
++function failFirstStripeChargesList(MockClient $mock): void
++{
++    ApiRequestor::setHttpClient(new class($mock) implements ClientInterface
++    {
++        private bool $failed = false;
++
++        public function __construct(private MockClient $inner) {}
++
++        public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1')
++        {
++            if (! $this->failed && $method === 'get' && str_ends_with(parse_url($absUrl, PHP_URL_PATH), '/v1/charges')) {
++                $this->failed = true;
++
++                throw new ApiConnectionException('Could not connect to Stripe (Operation timed out).');
++            }
++
++            return $this->inner->request($method, $absUrl, $headers, $params, $hasFile, $apiMode);
++        }
++    });
++}
++
++it('lets a retry place the order when listing the intent charges fails', function () {
++    $cart = CartBuilder::build();
++
++    failFirstStripeChargesList(StripeFake::forCart($cart));
++
++    expect(fn () => (new StripePaymentType)->cart($cart)->withData([
++        'payment_intent' => 'PI_CAPTURE',
++    ])->authorize())->toThrow(ApiConnectionException::class);
++
++    expect($cart->refresh()->draftOrder->placed_at)->toBeNull()
++        ->and(StripePaymentIntent::where('intent_id', 'PI_CAPTURE')->first()->processed_at)->toBeNull();
++
++    $response = (new StripePaymentType)->cart($cart->refresh())->withData([
++        'payment_intent' => 'PI_CAPTURE',
++    ])->authorize();
++
++    expect($response->success)->toBeTrue()
++        ->and($cart->refresh()->completedOrder->placed_at)->not()->toBeNull()
++        ->and($cart->completedOrder->transactions()->count())->toBe(1)
++        ->and(StripePaymentIntent::where('intent_id', 'PI_CAPTURE')->first()->processed_at)->not()->toBeNull();
++});
++
++it('lets the webhook place the order when listing the intent charges fails', function () {
++    $cart = CartBuilder::build();
++
++    failFirstStripeChargesList(StripeFake::forCart($cart));
++
++    try {
++        (new StripePaymentType)->cart($cart)->withData(['payment_intent' => 'PI_CAPTURE'])->authorize();
++    } catch (ApiConnectionException) {
++        //
++    }
++
++    Bus::fake();
++
++    app()->instance(ConstructsWebhookEvent::class, new class implements ConstructsWebhookEvent
++    {
++        public function constructEvent(string $jsonPayload, string $signature, string $secret)
++        {
++            return \Stripe\Event::constructFrom([
++                'id' => 'evt_retry',
++                'type' => 'payment_intent.succeeded',
++                'data' => ['object' => ['id' => 'PI_CAPTURE', 'object' => 'payment_intent', 'metadata' => ['order_id' => null]]],
++            ]);
++        }
++    });
++
++    $this->withHeaders(['Stripe-Signature' => 'signature'])
++        ->postJson(route('lunar.stripe.webhook'))
++        ->assertOk();
++
++    Bus::assertDispatched(ProcessStripeWebhook::class);
++
++    (new ProcessStripeWebhook('PI_CAPTURE', null))->handle();
++
++    expect($cart->refresh()->completedOrder->placed_at)->not()->toBeNull()
++        ->and(Order::count())->toBe(1)
++        ->and($cart->completedOrder->transactions()->count())->toBe(1);
++});
