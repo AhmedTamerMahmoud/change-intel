@@ -1,0 +1,63 @@
+diff --git a/public/course/format/tests/behat/course_courseindex.feature b/public/course/format/tests/behat/course_courseindex.feature
+index f4711943..71f14702 100644
+--- a/public/course/format/tests/behat/course_courseindex.feature
++++ b/public/course/format/tests/behat/course_courseindex.feature
+@@ -470,6 +470,24 @@ Feature: Course index depending on role
+     # Label intro text should be displayed if label name is not set.
+     And I should see "Test label 2" in the "courseindex-content" "region"
+ 
++  @javascript @accessibility
++  Scenario: Hidden course index items remain accessible
++    Given I log in as "teacher1"
++    And I am on "Course 1" course homepage with editing mode on
++    And I hide section "2"
++    And I set the "Activity sample 3" activity visibility to "Hide on course page"
++    And I turn editing mode off
++    # The pages are visited directly rather than by clicking the course index links,
++    # so that the item being checked is not left in its hover state.
++    When I am on "Course 1" course homepage
++    Then the page should meet accessibility standards
++    # Hidden section as the current page.
++    And I am on the "Course 1 > Section 2" "course > section" page
++    And the page should meet accessibility standards
++    # Hidden activity as the current page.
++    And I am on the "sample3" "Activity" page
++    And the page should meet accessibility standards
++
+   @javascript
+   Scenario: Change the section name inline in section page
+     When I am on the "Course 1 > Section 2" "course > section" page logged in as "teacher1"
+diff --git a/public/theme/boost/scss/moodle/courseindex.scss b/public/theme/boost/scss/moodle/courseindex.scss
+index e34120a3..8a7ca6a7 100644
+--- a/public/theme/boost/scss/moodle/courseindex.scss
++++ b/public/theme/boost/scss/moodle/courseindex.scss
+@@ -1,7 +1,10 @@
+ $courseindex-link-color: $list-group-action-color !default;
+ // Text colour of the active row. Null keeps the normal colours of the row, which sits on a light background.
+ $courseindex-link-color-selected: null !default;
+-$courseindex-link-dimmed-color: var(--#{$prefix}gray-600) !default;
++// Hidden rows. --mds-text-muted, like $gray-600, is under 4.5:1 on the drawer in light mode and matches the normal
++// text in dark mode. The body colour at .65 opacity reaches 4.5:1 on every row background in both colour modes, and
++// stays dimmer than the normal text in both.
++$courseindex-link-dimmed-color: rgba(var(--#{$prefix}body-color-rgb), .65) !default;
+ $courseindex-link-hover-color: var(--#{$prefix}black) !default;
+ $courseindex-item-dragging-bg: shift-color($info, -90%) !default;
+ $courseindex-item-dragging-border: shift-color($info, -70%) !default;
+diff --git a/public/theme/boost/style/moodle.css b/public/theme/boost/style/moodle.css
+index 6b818e42..e08962be 100644
+--- a/public/theme/boost/style/moodle.css
++++ b/public/theme/boost/style/moodle.css
+@@ -46971,11 +46971,11 @@ div.editor_atto_toolbar button .icon {
+   border-color: var(--bs-gray-300);
+ }
+ .courseindex .courseindex-item.dimmed {
+-  color: var(--bs-gray-600);
++  color: rgba(var(--bs-body-color-rgb), 0.65);
+ }
+ .courseindex .courseindex-item.dimmed .courseindex-link,
+ .courseindex .courseindex-item.dimmed .courseindex-chevron {
+-  color: var(--bs-gray-600);
++  color: rgba(var(--bs-body-color-rgb), 0.65);
+ }
+ .courseindex .courseindex-item .courseindex-locked {
+   display: none;

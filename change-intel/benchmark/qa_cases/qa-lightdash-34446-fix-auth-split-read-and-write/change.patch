@@ -1,0 +1,315 @@
+diff --git a/packages/backend/src/auth/agentPermissions/capabilityMap.ts b/packages/backend/src/auth/agentPermissions/capabilityMap.ts
+index 659e91207..d1f04caa1 100644
+--- a/packages/backend/src/auth/agentPermissions/capabilityMap.ts
++++ b/packages/backend/src/auth/agentPermissions/capabilityMap.ts
+@@ -904,6 +904,9 @@ export const REST_OPERATION_CAPABILITIES = {
+     'ExternalConnectionController.externalFetch': [
+         AgentCapability.ExternalTools,
+     ],
++    'ExternalConnectionController.externalFetchNonGet': [
++        AgentCapability.ExternalTools,
++    ],
+     'ExternalConnectionController.getExternalConnection': [
+         AgentCapability.ReadDiscover,
+     ],
+@@ -2318,13 +2321,13 @@ export const REST_OPERATION_CAPABILITIES = {
+     'UserController.updateWarehouseCredentials': [
+         AgentCapability.Administration,
+     ],
++    'UserController.verifyEmailPasscode': [AgentCapability.Administration],
+     'UserNotificationPreferencesController.getPreferences': [
+         AgentCapability.ReadDiscover,
+     ],
+     'UserNotificationPreferencesController.updatePreference': [
+         AgentCapability.Administration,
+     ],
+-    'UserService.verifyEmail': [AgentCapability.Administration],
+     'UsersAvatarController.getUserAvatar': [AgentCapability.ReadDiscover],
+     'ValidationController.dismiss': [AgentCapability.Administration],
+     'ValidationController.get': [AgentCapability.ReadDiscover],
+diff --git a/packages/backend/src/auth/oauthScopes/unchecked.test.ts b/packages/backend/src/auth/oauthScopes/unchecked.test.ts
+index 4d5ced748..e59abf405 100644
+--- a/packages/backend/src/auth/oauthScopes/unchecked.test.ts
++++ b/packages/backend/src/auth/oauthScopes/unchecked.test.ts
+@@ -1,6 +1,5 @@
+ import { ForbiddenError } from '@lightdash/common';
+ import Logger from '../../logging/logger';
+-import { UserService } from '../../services/UserService';
+ import { fromOauth, fromSession, toSessionUser } from '../account/account';
+ import { defaultSessionUser } from '../account/account.mock';
+ import {
+@@ -83,20 +82,6 @@ describe.each(
+     });
+ });
+ 
+-it('guards email verification before looking up or consuming the code', async () => {
+-    const lookup = vi.fn();
+-    const service = new UserService({
+-        emailModel: { getPrimaryEmailStatusByUserAndOtp: lookup },
+-    } as unknown as ConstructorParameters<typeof UserService>[0]);
+-    await expect(
+-        service.getPrimaryEmailStatus(
+-            toSessionUser(actor('enforce', ['read'])),
+-            '123456',
+-        ),
+-    ).rejects.toBeInstanceOf(ForbiddenError);
+-    expect(lookup).not.toHaveBeenCalled();
+-});
+-
+ it('preserves anonymous access on routes with optional authentication', () => {
+     const next = vi.fn();
+     requireOAuthScopeOperation('FeatureFlagController.getFeatureFlag')(
+diff --git a/packages/backend/src/auth/oauthScopes/unchecked.ts b/packages/backend/src/auth/oauthScopes/unchecked.ts
+index a248480ae..7899e7d24 100644
+--- a/packages/backend/src/auth/oauthScopes/unchecked.ts
++++ b/packages/backend/src/auth/oauthScopes/unchecked.ts
+@@ -234,7 +234,8 @@ export const OAUTH_UNCHECKED_OPERATIONS = {
+     'DashboardAnalysisController.lookup': 'read',
+     'DashboardAnalysisController.getAnalysis': 'read',
+     'DashboardAnalysisController.investigate': 'write',
+-    'ExternalConnectionController.externalFetch': 'write',
++    'ExternalConnectionController.externalFetch': 'read',
++    'ExternalConnectionController.externalFetchNonGet': 'write',
+     'AppStateController.getAppState': 'read',
+     'AppStateController.getAdminOverview': 'read',
+     'AppStateController.setUserState': 'write',
+@@ -307,7 +308,8 @@ export const OAUTH_UNCHECKED_OPERATIONS = {
+     'organizationRouter.getActiveCreateProjectJob': 'read',
+     'organizationRouter.getOnboarding': 'read',
+     'organizationRouter.setOnboardingSuccessDate': 'write',
+-    'UserService.verifyEmail': 'write',
++    'UserController.getEmailVerificationStatus': 'read',
++    'UserController.verifyEmailPasscode': 'write',
+ } as const;
+ 
+ export const assertOAuthScopeOperation = (
+diff --git a/packages/backend/src/controllers/userController.test.ts b/packages/backend/src/controllers/userController.test.ts
+new file mode 100644
+index 000000000..7dc538620
+--- /dev/null
++++ b/packages/backend/src/controllers/userController.test.ts
+@@ -0,0 +1,67 @@
++import { ForbiddenError } from '@lightdash/common';
++import { type Request } from 'express';
++import { fromOauth } from '../auth/account/account';
++import { defaultSessionUser } from '../auth/account/account.mock';
++import { type ServiceRepository } from '../services/ServiceRepository';
++import { UserController } from './userController';
++
++const oauthRequest = (scopes: string[]) =>
++    ({
++        account: fromOauth(
++            defaultSessionUser,
++            { accessToken: 'secret', client: { id: 'client' }, scope: scopes },
++            {
++                mode: 'enforce',
++                getRequest: () => ({
++                    method: 'GET',
++                    routeTemplate: '/user/me/email/status',
++                }),
++            },
++        ),
++    }) as unknown as Request;
++
++const setup = () => {
++    const getPrimaryEmailStatus = vi.fn(async () => ({
++        email: 'demo@lightdash.com',
++        isVerified: true,
++    }));
++    const controller = new UserController({
++        getUserService: () => ({ getPrimaryEmailStatus }),
++    } as unknown as ServiceRepository);
++    return { controller, getPrimaryEmailStatus };
++};
++
++describe('UserController.getEmailVerificationStatus', () => {
++    it('lets a read-only OAuth token read email status', async () => {
++        const { controller, getPrimaryEmailStatus } = setup();
++        await expect(
++            controller.getEmailVerificationStatus(oauthRequest(['read'])),
++        ).resolves.toMatchObject({ status: 'ok' });
++        expect(getPrimaryEmailStatus).toHaveBeenCalledTimes(1);
++    });
++
++    it('refuses passcode verification to a read-only OAuth token before consuming the code', async () => {
++        const { controller, getPrimaryEmailStatus } = setup();
++        await expect(
++            controller.getEmailVerificationStatus(
++                oauthRequest(['read']),
++                '123456',
++            ),
++        ).rejects.toBeInstanceOf(ForbiddenError);
++        expect(getPrimaryEmailStatus).not.toHaveBeenCalled();
++    });
++
++    it('lets a write OAuth token verify a passcode', async () => {
++        const { controller, getPrimaryEmailStatus } = setup();
++        await expect(
++            controller.getEmailVerificationStatus(
++                oauthRequest(['write']),
++                '123456',
++            ),
++        ).resolves.toMatchObject({ status: 'ok' });
++        expect(getPrimaryEmailStatus).toHaveBeenCalledWith(
++            expect.anything(),
++            '123456',
++        );
++    });
++});
+diff --git a/packages/backend/src/controllers/userController.ts b/packages/backend/src/controllers/userController.ts
+index 0cdac2f5b..3b5ced5f4 100644
+--- a/packages/backend/src/controllers/userController.ts
++++ b/packages/backend/src/controllers/userController.ts
+@@ -59,7 +59,10 @@ import {
+ } from '@tsoa/runtime';
+ import express from 'express';
+ import { serializeAccount, toSessionUser } from '../auth/account';
+-import { requireOAuthScopeOperation } from '../auth/oauthScopes/unchecked';
++import {
++    assertOAuthScopeOperation,
++    requireOAuthScopeOperation,
++} from '../auth/oauthScopes/unchecked';
+ import Logger from '../logging/logger';
+ import { UserModel } from '../models/UserModel';
+ import { getRequestClientAddress } from '../utils/requestClientAddress';
+@@ -203,7 +206,7 @@ export class UserController extends BaseController {
+     @Middlewares([
+         allowApiKeyAuthentication,
+         isAuthenticated,
+-        requireOAuthScopeOperation('UserService.verifyEmail'),
++        requireOAuthScopeOperation('UserController.getEmailVerificationStatus'),
+     ])
+     @Get('/me/email/status')
+     @OperationId('GetEmailVerificationStatus')
+@@ -212,6 +215,12 @@ export class UserController extends BaseController {
+         @Query() passcode?: string,
+     ): Promise<ApiEmailStatusResponse> {
+         assertRegisteredAccount(req.account);
++        if (passcode) {
++            assertOAuthScopeOperation(
++                req.account,
++                'UserController.verifyEmailPasscode',
++            );
++        }
+         // Throws 404 error if not found
+         const status = await this.services
+             .getUserService()
+diff --git a/packages/backend/src/ee/controllers/externalConnectionController.test.ts b/packages/backend/src/ee/controllers/externalConnectionController.test.ts
+new file mode 100644
+index 000000000..2a9e5dda8
+--- /dev/null
++++ b/packages/backend/src/ee/controllers/externalConnectionController.test.ts
+@@ -0,0 +1,64 @@
++import { ForbiddenError, type ExternalFetchRequest } from '@lightdash/common';
++import { type Request } from 'express';
++import { fromOauth } from '../../auth/account/account';
++import { defaultSessionUser } from '../../auth/account/account.mock';
++import { type ServiceRepository } from '../../services/ServiceRepository';
++import { ExternalConnectionController } from './externalConnectionController';
++
++const oauthRequest = (scopes: string[]) =>
++    ({
++        account: fromOauth(
++            defaultSessionUser,
++            { accessToken: 'secret', client: { id: 'client' }, scope: scopes },
++            {
++                mode: 'enforce',
++                getRequest: () => ({
++                    method: 'POST',
++                    routeTemplate: '/apps/{appUuid}/external-fetch',
++                }),
++            },
++        ),
++    }) as unknown as Request;
++
++const setup = () => {
++    const proxyFetch = vi.fn(async () => ({ status: 200 }));
++    const controller = new ExternalConnectionController({
++        getExternalConnectionService: () => ({ proxyFetch }),
++    } as unknown as ServiceRepository);
++    const fetch = (scopes: string[], method?: ExternalFetchRequest['method']) =>
++        controller.externalFetch(oauthRequest(scopes), 'project', 'app', {
++            connectionAlias: 'api',
++            path: '/items',
++            method,
++        });
++    return { fetch, proxyFetch };
++};
++
++describe('ExternalConnectionController.externalFetch', () => {
++    it.each([undefined, 'GET'] as const)(
++        'lets a read-only OAuth token fetch with method %s',
++        async (method) => {
++            const { fetch, proxyFetch } = setup();
++            await expect(fetch(['read'], method)).resolves.toMatchObject({
++                status: 'ok',
++            });
++            expect(proxyFetch).toHaveBeenCalledTimes(1);
++        },
++    );
++
++    it('refuses a non-GET fetch to a read-only OAuth token', async () => {
++        const { fetch, proxyFetch } = setup();
++        await expect(fetch(['read'], 'POST')).rejects.toBeInstanceOf(
++            ForbiddenError,
++        );
++        expect(proxyFetch).not.toHaveBeenCalled();
++    });
++
++    it('lets a write OAuth token send a non-GET fetch', async () => {
++        const { fetch, proxyFetch } = setup();
++        await expect(fetch(['write'], 'POST')).resolves.toMatchObject({
++            status: 'ok',
++        });
++        expect(proxyFetch).toHaveBeenCalledTimes(1);
++    });
++});
+diff --git a/packages/backend/src/ee/controllers/externalConnectionController.ts b/packages/backend/src/ee/controllers/externalConnectionController.ts
+index 8ba533993..9a6d8ffd0 100644
+--- a/packages/backend/src/ee/controllers/externalConnectionController.ts
++++ b/packages/backend/src/ee/controllers/externalConnectionController.ts
+@@ -56,7 +56,10 @@ import {
+     SuccessResponse,
+ } from '@tsoa/runtime';
+ import express from 'express';
+-import { requireOAuthScopeOperation } from '../../auth/oauthScopes/unchecked';
++import {
++    assertOAuthScopeOperation,
++    requireOAuthScopeOperation,
++} from '../../auth/oauthScopes/unchecked';
+ import {
+     allowApiKeyAuthentication,
+     isAuthenticated,
+@@ -907,6 +910,12 @@ export class ExternalConnectionController extends BaseController {
+         if (!req.account) {
+             throw new ForbiddenError('Account is required');
+         }
++        if ((body.method ?? 'GET') !== 'GET') {
++            assertOAuthScopeOperation(
++                req.account,
++                'ExternalConnectionController.externalFetchNonGet',
++            );
++        }
+         this.setStatus(200);
+         const results = await this.getService().proxyFetch(
+             req.account,
+diff --git a/packages/backend/src/services/UserService.ts b/packages/backend/src/services/UserService.ts
+index bfe5f6092..9b01f3048 100644
+--- a/packages/backend/src/services/UserService.ts
++++ b/packages/backend/src/services/UserService.ts
+@@ -113,7 +113,6 @@ import {
+     requestOAuthRefreshWithDeadline,
+     type OAuthRefreshCallback,
+ } from '../auth/oauthRequestDeadline';
+-import { assertOAuthScopeOperation } from '../auth/oauthScopes/unchecked';
+ import EmailClient from '../clients/EmailClient/EmailClient';
+ import { lightdashConfig as configuredLightdashConfig } from '../config/lightdashConfig';
+ import { LightdashConfig } from '../config/parseConfig';
+@@ -2828,7 +2827,6 @@ export class UserService extends BaseService {
+     ): Promise<EmailStatusExpiring> {
+         // Attempt to verify the passcode if it's provided
+         if (passcode) {
+-            assertOAuthScopeOperation(user, 'UserService.verifyEmail');
+             const purpose = user.isSetupComplete
+                 ? 'email_change'
+                 : 'signup_verification';

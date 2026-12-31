@@ -1,0 +1,59 @@
+diff --git a/.changeset/priorities-put-openapi-schema.md b/.changeset/priorities-put-openapi-schema.md
+new file mode 100644
+index 00000000..e8941b4c
+--- /dev/null
++++ b/.changeset/priorities-put-openapi-schema.md
+@@ -0,0 +1,6 @@
++---
++'@rocket.chat/rest-typings': patch
++'@rocket.chat/meteor': patch
++---
++
++Fixes the request body of `PUT /api/v1/livechat/priorities/:priorityId` in the generated API document, which declared a property named `required` instead of marking `name` and `reset` as required and made API importers report errors
+diff --git a/packages/rest-typings/src/v1/omnichannel.test.ts b/packages/rest-typings/src/v1/omnichannel.test.ts
+new file mode 100644
+index 00000000..8d9f519a
+--- /dev/null
++++ b/packages/rest-typings/src/v1/omnichannel.test.ts
+@@ -0,0 +1,17 @@
++import assert from 'node:assert';
++import { describe, it } from 'node:test';
++
++import { isPUTLivechatPriority } from './omnichannel';
++
++describe('isPUTLivechatPriority', () => {
++	it('should accept either a name or a reset flag', () => {
++		assert.ok(isPUTLivechatPriority({ name: 'Very low' }));
++		assert.ok(isPUTLivechatPriority({ reset: true }));
++	});
++
++	it('should reject an empty body, both parameters together and unknown parameters', () => {
++		assert.strictEqual(isPUTLivechatPriority({}), false);
++		assert.strictEqual(isPUTLivechatPriority({ name: 'Very low', reset: true }), false);
++		assert.strictEqual(isPUTLivechatPriority({ name: 'Very low', required: true }), false);
++	});
++});
+diff --git a/packages/rest-typings/src/v1/omnichannel.ts b/packages/rest-typings/src/v1/omnichannel.ts
+index 8b34074d..c16e1fc6 100644
+--- a/packages/rest-typings/src/v1/omnichannel.ts
++++ b/packages/rest-typings/src/v1/omnichannel.ts
+@@ -3873,8 +3873,8 @@ const PUTLivechatPrioritySchema = {
+ 				name: {
+ 					type: 'string',
+ 				},
+-				required: true,
+ 			},
++			required: ['name'],
+ 			additionalProperties: false,
+ 		},
+ 		{
+@@ -3883,8 +3883,8 @@ const PUTLivechatPrioritySchema = {
+ 				reset: {
+ 					type: 'boolean',
+ 				},
+-				required: true,
+ 			},
++			required: ['reset'],
+ 			additionalProperties: false,
+ 		},
+ 	],

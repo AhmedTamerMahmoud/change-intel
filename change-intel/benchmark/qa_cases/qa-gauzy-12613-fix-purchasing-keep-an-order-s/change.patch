@@ -1,0 +1,340 @@
+diff --git a/apps/gauzy/src/app/pages/candidates/edit-candidate/edit-candidate-profile/edit-candidate-profile.component.ts b/apps/gauzy/src/app/pages/candidates/edit-candidate/edit-candidate-profile/edit-candidate-profile.component.ts
+index b57ab4910..a52e0a468 100644
+--- a/apps/gauzy/src/app/pages/candidates/edit-candidate/edit-candidate-profile/edit-candidate-profile.component.ts
++++ b/apps/gauzy/src/app/pages/candidates/edit-candidate/edit-candidate-profile/edit-candidate-profile.component.ts
+@@ -223,7 +223,8 @@ export class EditCandidateProfileComponent extends TranslationBaseComponent impl
+ 			try {
+ 				await this.userService.update(this.selectedCandidate.user.id, {
+ 					...value,
+-					...this.currentPassword.proof
++					// Only a change of email is asked for the password, so a photo is saved without it.
++					...(value.email && this.currentPassword.proof)
+ 				});
+ 				// A photo saved meanwhile leaves the field open: the email still waits for the password.
+ 				if (value.email) {
+diff --git a/apps/gauzy/src/app/pages/candidates/edit-candidate/edit-candidate-profile/edit-candidate-profile.current-password.spec.ts b/apps/gauzy/src/app/pages/candidates/edit-candidate/edit-candidate-profile/edit-candidate-profile.current-password.spec.ts
+index b015c9791..099d67bcf 100644
+--- a/apps/gauzy/src/app/pages/candidates/edit-candidate/edit-candidate-profile/edit-candidate-profile.current-password.spec.ts
++++ b/apps/gauzy/src/app/pages/candidates/edit-candidate/edit-candidate-profile/edit-candidate-profile.current-password.spec.ts
+@@ -182,6 +182,7 @@ describe('EditCandidateProfileComponent, asked for the current password', () =>
+ 		updateUser.mockImplementationOnce(refuseWith(REQUIRED));
+ 		await save();
+ 
++		typePassword('not-it');
+ 		await tab.updateImageAsset({ id: 'image-2' } as any);
+ 		await settle();
+ 
+diff --git a/apps/gauzy/src/app/pages/employees/edit-employee/edit-employee-profile/edit-employee-profile.component.ts b/apps/gauzy/src/app/pages/employees/edit-employee/edit-employee-profile/edit-employee-profile.component.ts
+index e2894e50e..dc6289be2 100644
+--- a/apps/gauzy/src/app/pages/employees/edit-employee/edit-employee-profile/edit-employee-profile.component.ts
++++ b/apps/gauzy/src/app/pages/employees/edit-employee/edit-employee-profile/edit-employee-profile.component.ts
+@@ -370,7 +370,8 @@ export class EditEmployeeProfileComponent extends TranslationBaseComponent imple
+ 				// Update the user using userService
+ 				const updated: IUser = await this._userService.update(userId, {
+ 					...user,
+-					...this._currentPassword.proof
++					// Only a change of email is asked for the password, so a photo is saved without it.
++					...(user.email && this._currentPassword.proof)
+ 				});
+ 				// A photo saved meanwhile leaves the field open: the email still waits for the password.
+ 				if (user.email) {
+diff --git a/apps/gauzy/src/app/pages/employees/edit-employee/edit-employee-profile/edit-employee-profile.current-password.spec.ts b/apps/gauzy/src/app/pages/employees/edit-employee/edit-employee-profile/edit-employee-profile.current-password.spec.ts
+index e265279d0..0138ad504 100644
+--- a/apps/gauzy/src/app/pages/employees/edit-employee/edit-employee-profile/edit-employee-profile.current-password.spec.ts
++++ b/apps/gauzy/src/app/pages/employees/edit-employee/edit-employee-profile/edit-employee-profile.current-password.spec.ts
+@@ -220,11 +220,13 @@ describe('EditEmployeeProfileComponent, asked for the current password', () => {
+ 		updateUser.mockImplementationOnce(refuseWith(REQUIRED));
+ 		await save();
+ 
++		typePassword('not-it');
+ 		await tab.updateImageAsset({ id: 'image-2', fullUrl: 'new.png' } as any);
+ 		await settle(RELOAD_WAIT);
+ 
+ 		expect(updateUser.mock.calls[1][1]).toMatchObject({ imageId: 'image-2' });
+ 		expect(updateUser.mock.calls[1][1]).not.toHaveProperty('email');
++		expect(updateUser.mock.calls[1][1]).not.toHaveProperty('currentPassword');
+ 		expect(field()).not.toBeNull();
+ 		expect(tab.form.value.email).toBe(NEW_EMAIL);
+ 	});
+diff --git a/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.controller.spec.ts b/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.controller.spec.ts
+index 149d60d89..142810a16 100644
+--- a/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.controller.spec.ts
++++ b/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.controller.spec.ts
+@@ -27,7 +27,7 @@ jest.mock('../purchase-order/purchase-order.service', () => ({ PurchaseOrderServ
+ jest.mock('./purchase-order-line.service', () => ({ PurchaseOrderLineService: class {} }));
+ jest.mock('./purchase-order-line.entity', () => ({ PurchaseOrderLine: class {} }));
+ 
+-import { ConflictException } from '@nestjs/common';
++import { BadRequestException, ConflictException } from '@nestjs/common';
+ import { PurchaseOrderLineController } from './purchase-order-line.controller';
+ 
+ /**
+@@ -42,6 +42,13 @@ function lineSurface(closed: string[] = []) {
+ 		update: jest.fn(async (id: string, _changes: Record<string, unknown>) => {
+ 			calls.push(`update ${id}`);
+ 		}),
++		assertChangeable: jest.fn(async () => undefined),
++		addLine: jest.fn(async (id: string, _input: object, _context: object, beforeWrite: () => Promise<unknown>) => {
++			await beforeWrite();
++			calls.push(`add ${id}`);
++
++			return { id: 'line-2' };
++		}),
+ 		delete: jest.fn(async (id: string) => {
+ 			calls.push(`delete ${id}`);
+ 		}),
+@@ -49,15 +56,20 @@ function lineSurface(closed: string[] = []) {
+ 			calls.push(`lines ${id}`);
+ 		})
+ 	};
++	const draftOf = (id: string) => {
++		if (closed.includes(id)) {
++			throw new ConflictException('PURCHASE_ORDER_INVALID_STATE');
++		}
++
++		return { id, currency: 'USD' };
++	};
+ 	const orderService = {
++		assertEditable: jest.fn(async (id: string) => draftOf(id)),
+ 		openForAmendment: jest.fn(async (id: string) => {
+-			if (closed.includes(id)) {
+-				throw new ConflictException('PURCHASE_ORDER_INVALID_STATE');
+-			}
+-
++			const order = draftOf(id);
+ 			calls.push(`open ${id}`);
+ 
+-			return { id, currency: 'USD' };
++			return order;
+ 		}),
+ 		recomputeTotalsFor: jest.fn(async (id: string) => {
+ 			calls.push(`totals ${id}`);
+@@ -103,6 +115,35 @@ describe('PurchaseOrderLineController', () => {
+ 			surface.controller.update('line-1', { purchaseOrderId: 'order-2' } as never)
+ 		).rejects.toBeInstanceOf(ConflictException);
+ 		expect(surface.lineService.update).not.toHaveBeenCalled();
++		expect(surface.calls).toEqual([]);
++	});
++
++	it('leaves the approval of an order alone when the change of its line is refused', async () => {
++		const surface = lineSurface();
++		surface.lineService.assertChangeable.mockRejectedValue(new BadRequestException());
++
++		await expect(surface.controller.update('line-1', { quantity: '0' } as never)).rejects.toBeInstanceOf(
++			BadRequestException
++		);
++		expect(surface.calls).toEqual([]);
++	});
++
++	it('opens the order for amendment once a new line is accepted, right before it is written', async () => {
++		const surface = lineSurface();
++
++		await surface.controller.create({ purchaseOrderId: 'order-1', variantId: 'variant-1' } as never);
++
++		expect(surface.calls).toEqual(['open order-1', 'add order-1', 'lines order-1', 'totals order-1']);
++	});
++
++	it('leaves the approval of an order alone when a new line is refused', async () => {
++		const surface = lineSurface();
++		surface.lineService.addLine.mockRejectedValue(new BadRequestException());
++
++		await expect(
++			surface.controller.create({ purchaseOrderId: 'order-1', variantId: 'variant-1' } as never)
++		).rejects.toBeInstanceOf(BadRequestException);
++		expect(surface.calls).toEqual([]);
+ 	});
+ 
+ 	it('writes none of the counters and derived figures a client states', async () => {
+diff --git a/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.controller.ts b/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.controller.ts
+index 865559cf1..969cee0ea 100644
+--- a/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.controller.ts
++++ b/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.controller.ts
+@@ -29,6 +29,7 @@ import {
+ import { FeatureFlag } from '@gauzy/common';
+ import { PurchasingFeatures } from '../purchasing.features';
+ import { PurchasingPermissions } from '../purchasing.permissions';
++import { PurchaseOrder } from '../purchase-order/purchase-order.entity';
+ import { PurchaseOrderService } from '../purchase-order/purchase-order.service';
+ import { CreatePurchaseOrderLineDTO, UpdatePurchaseOrderLineDTO } from './dto';
+ import { PurchaseOrderLine } from './purchase-order-line.entity';
+@@ -86,7 +87,7 @@ export class PurchaseOrderLineController extends CrudController<PurchaseOrderLin
+ 	@Post()
+ 	@UseValidationPipe({ transform: true, whitelist: true })
+ 	async create(@Body() entity: CreatePurchaseOrderLineDTO): Promise<PurchaseOrderLine> {
+-		const purchaseOrder = await this.purchaseOrderService.openForAmendment(entity.purchaseOrderId);
++		const purchaseOrder = await this.purchaseOrderService.assertEditable(entity.purchaseOrderId);
+ 
+ 		const line = await this.purchaseOrderLineService.addLine(
+ 			purchaseOrder.id,
+@@ -103,7 +104,9 @@ export class PurchaseOrderLineController extends CrudController<PurchaseOrderLin
+ 			},
+ 			// The supplier and the currency are what a line with no stated cost is priced from: the
+ 			// standing agreement with that supplier, in the order's own currency.
+-			{ vendorId: purchaseOrder.vendorId, currency: purchaseOrder.currency }
++			{ vendorId: purchaseOrder.vendorId, currency: purchaseOrder.currency },
++			// A line that is refused leaves the order's approval standing.
++			() => this.purchaseOrderService.openForAmendment(purchaseOrder.id)
+ 		);
+ 
+ 		// The line's own total and the header's totals are both derived, and both are rewritten here:
+@@ -139,10 +142,21 @@ export class PurchaseOrderLineController extends CrudController<PurchaseOrderLin
+ 	): Promise<PurchaseOrderLine> {
+ 		const line = await this.purchaseOrderLineService.findOneByIdString(id);
+ 		const { receivedQuantity, damagedQuantity, billedQuantity, total, ...changes } = entity as any;
+-		const purchaseOrders = [await this.purchaseOrderService.openForAmendment(line.purchaseOrderId)];
++		const orderIds: ID[] = [line.purchaseOrderId];
+ 
+ 		if (changes.purchaseOrderId && changes.purchaseOrderId !== line.purchaseOrderId) {
+-			purchaseOrders.push(await this.purchaseOrderService.openForAmendment(changes.purchaseOrderId));
++			orderIds.push(changes.purchaseOrderId);
++		}
++
++		// A change that is refused leaves the approval of both orders standing.
++		await this.purchaseOrderLineService.assertChangeable(changes);
++		for (const orderId of orderIds) {
++			await this.purchaseOrderService.assertEditable(orderId);
++		}
++
++		const purchaseOrders: PurchaseOrder[] = [];
++		for (const orderId of orderIds) {
++			purchaseOrders.push(await this.purchaseOrderService.openForAmendment(orderId));
+ 		}
+ 
+ 		await this.purchaseOrderLineService.update(id, changes);
+diff --git a/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.service.ts b/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.service.ts
+index 938e496ab..d56e4ac5a 100644
+--- a/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.service.ts
++++ b/packages/plugins/purchasing/src/lib/purchase-order-line/purchase-order-line.service.ts
+@@ -257,6 +257,19 @@ export class PurchaseOrderLineService extends PurchasingCrudService<PurchaseOrde
+ 		id: ID | FindOptionsWhere<PurchaseOrderLine>,
+ 		changes: QueryDeepPartialEntity<PurchaseOrderLine>
+ 	): Promise<PurchaseOrderLine | UpdateResult> {
++		await this.assertChangeable(changes);
++
++		return await super.update(id, changes);
++	}
++
++	/**
++	 * Refuses a change to one line that a line set would refuse as well, and writes nothing.
++	 *
++	 * @param changes The fields to change.
++	 * @throws BadRequestException when the quantity is not positive, or a figure is not an exact decimal.
++	 * @throws ForbiddenException when the change points at a row of another tenant.
++	 */
++	public async assertChangeable(changes: QueryDeepPartialEntity<PurchaseOrderLine>): Promise<void> {
+ 		const stated = changes as Partial<IPurchaseOrderLineInput>;
+ 
+ 		if (stated.quantity !== undefined && !isPositiveQuantity(stated.quantity)) {
+@@ -268,8 +281,6 @@ export class PurchaseOrderLineService extends PurchasingCrudService<PurchaseOrde
+ 		}
+ 
+ 		await this.assertReferencesNotForeign(changes);
+-
+-		return await super.update(id, changes);
+ 	}
+ 
+ 	/**
+@@ -350,13 +361,15 @@ export class PurchaseOrderLineService extends PurchasingCrudService<PurchaseOrde
+ 	 * @param purchaseOrderId The order to add the line to.
+ 	 * @param input The line to add.
+ 	 * @param context The supplier and currency the prices are resolved against, when the caller knows them.
++	 * @param beforeWrite Runs once the line is accepted, right before anything is written.
+ 	 * @returns The line that was written.
+ 	 * @throws ForbiddenException when the line points at a row of another tenant.
+ 	 */
+ 	public async addLine(
+ 		purchaseOrderId: ID,
+ 		input: IPurchaseOrderLineInput,
+-		context: IPurchaseOrderLineContext = {}
++		context: IPurchaseOrderLineContext = {},
++		beforeWrite?: () => Promise<unknown>
+ 	): Promise<PurchaseOrderLine> {
+ 		await this.assertReferencesNotForeign(input);
+ 
+@@ -377,7 +390,11 @@ export class PurchaseOrderLineService extends PurchasingCrudService<PurchaseOrde
+ 
+ 		inputs.push(input);
+ 
+-		const written = await this.replaceLines(purchaseOrderId, inputs, context);
++		const prices = await this.priceLines(inputs, context);
++
++		await beforeWrite?.();
++
++		const written = await this.replaceLines(purchaseOrderId, inputs, context, prices);
+ 
+ 		return written[written.length - 1];
+ 	}
+diff --git a/packages/plugins/purchasing/src/lib/purchase-order/purchase-order.service.spec.ts b/packages/plugins/purchasing/src/lib/purchase-order/purchase-order.service.spec.ts
+index 19ce84ac5..f421b3a7b 100644
+--- a/packages/plugins/purchasing/src/lib/purchase-order/purchase-order.service.spec.ts
++++ b/packages/plugins/purchasing/src/lib/purchase-order/purchase-order.service.spec.ts
+@@ -872,23 +872,38 @@ describe('PurchaseOrderService — amending and deleting a draft (doc 05 §16.1)
+ 		expect(draft.order('order-1')).not.toHaveProperty('approvedAt', null);
+ 	});
+ 
++	it('keeps the approval of an order whose new line set is refused', async () => {
++		const approvedAt = new Date('2026-01-01T00:00:00.000Z');
++		const fixture = orderFixture({ orders: [orderRow('order-1', { approvedAt })], lines: [lineRow('line-1')] });
++
++		await expect(
++			fixture.service.update('order-1', { lines: [{ variantId: OTHER_VARIANT, quantity: '1' }] } as never)
++		).rejects.toThrow(/VENDOR_TERM_NOT_FOUND/);
++
++		expect(fixture.order('order-1')).toMatchObject({ approvedAt, version: 1 });
++	});
++
+ 	it('keeps no approval, and no stale total, over a line set that was replaced only in part', async () => {
+-		// The first line is written before the second is found to have nothing to price it from.
+ 		const fixture = orderFixture({
+ 			orders: [
+ 				orderRow('order-1', { approvedAt: new Date('2026-01-01T00:00:00.000Z'), grandTotal: '20.000000' })
+ 			],
+ 			lines: [lineRow('line-1')]
+ 		});
++		const lineRepository = (fixture.service as any).lineService.typeOrmPurchaseOrderLineRepository;
++		const { save } = lineRepository;
++		jest.spyOn(lineRepository, 'save')
++			.mockImplementationOnce(save)
++			.mockRejectedValueOnce(new Error('The connection was lost.'));
+ 
+ 		await expect(
+ 			fixture.service.update('order-1', {
+ 				lines: [
+ 					{ variantId: VARIANT, quantity: '1000', unitCost: '10' },
+-					{ variantId: OTHER_VARIANT, quantity: '1' }
++					{ variantId: OTHER_VARIANT, quantity: '1', unitCost: '10' }
+ 				]
+ 			} as never)
+-		).rejects.toThrow(/VENDOR_TERM_NOT_FOUND/);
++		).rejects.toThrow('The connection was lost.');
+ 
+ 		expect(fixture.order('order-1')).toMatchObject({ approvedAt: null, grandTotal: '10000.000000' });
+ 		expect(fixture.liveLines()).toEqual([expect.objectContaining({ total: '10000.000000' })]);
+diff --git a/packages/plugins/purchasing/src/lib/purchase-order/purchase-order.service.ts b/packages/plugins/purchasing/src/lib/purchase-order/purchase-order.service.ts
+index 57cadcc3b..c4b757e2f 100644
+--- a/packages/plugins/purchasing/src/lib/purchase-order/purchase-order.service.ts
++++ b/packages/plugins/purchasing/src/lib/purchase-order/purchase-order.service.ts
+@@ -283,6 +283,9 @@ export class PurchaseOrderService extends PurchasingCrudService<PurchaseOrder> {
+ 		let lines = await this.lineService.findForOrder(id);
+ 
+ 		if (replacesLines) {
++			// A line set that is refused leaves the order, and its approval, as they were.
++			const prices = await this.lineService.priceLines(supplied as IPurchaseOrderLineInput[], context);
++
+ 			// The lines are committed before the header is. The approval goes first, so a request that stops between
+ 			// the two cannot leave new lines standing under the approval of the old ones.
+ 			if (purchaseOrder.approvedAt) {
+@@ -295,7 +298,12 @@ export class PurchaseOrderService extends PurchasingCrudService<PurchaseOrder> {
+ 			}
+ 
+ 			lines = await this.restatedOnFailure(purchaseOrder, async () => {
+-				const written = await this.lineService.replaceLines(id, supplied as IPurchaseOrderLineInput[], context);
++				const written = await this.lineService.replaceLines(
++					id,
++					supplied as IPurchaseOrderLineInput[],
++					context,
++					prices
++				);
+ 
+ 				return await this.lineService.writeLineTotals(written, currency);
+ 			});

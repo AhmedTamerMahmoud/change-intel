@@ -1,0 +1,246 @@
+diff --git a/.github/scripts/build-slack-payload.js b/.github/scripts/build-slack-payload.js
+index 3d650c80..b98ae865 100644
+--- a/.github/scripts/build-slack-payload.js
++++ b/.github/scripts/build-slack-payload.js
+@@ -11,9 +11,9 @@ const path = require("path");
+ const env = process.env;
+ const SUMMARY_DIR = "summaries";
+ 
+-// Collect each cell's summary.json (one per artifact subdirectory). Missing or
+-// malformed files are skipped — the overall headline still reflects reality
+-// via the OVERALL job result.
++// Collect each cell's summary.json (one per artifact subdirectory, or straight
++// in summaries/ when only one artifact matched). Missing or malformed files are
++// skipped — the overall headline still reflects reality via the OVERALL job result.
+ function loadCells() {
+   const cells = [];
+   let entries = [];
+@@ -22,8 +22,11 @@ function loadCells() {
+   } catch {
+     return cells;
+   }
+-  for (const entry of entries) {
+-    const file = path.join(SUMMARY_DIR, entry, "summary.json");
++  const files = [
++    path.join(SUMMARY_DIR, "summary.json"),
++    ...entries.map((entry) => path.join(SUMMARY_DIR, entry, "summary.json")),
++  ];
++  for (const file of files) {
+     try {
+       cells.push(JSON.parse(fs.readFileSync(file, "utf8")));
+     } catch {
+diff --git a/.github/workflows/cypress-cloud-platform.yml b/.github/workflows/cypress-cloud-platform.yml
+index 769b0b0e..a6e9be56 100644
+--- a/.github/workflows/cypress-cloud-platform.yml
++++ b/.github/workflows/cypress-cloud-platform.yml
+@@ -16,8 +16,9 @@ on:
+ permissions:
+   contents: read
+ 
++# A run started by another label only skips; its own group keeps it from cancelling a cloud run in progress.
+ concurrency:
+-  group: cypress-cloud-${{ github.event.pull_request.number || github.ref }}
++  group: cypress-cloud-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'run-cypress-cloud' && format('-skip-{0}', github.run_id) || '' }}
+   cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+ 
+ jobs:
+@@ -275,8 +276,9 @@ jobs:
+ 
+   notify-slack:
+     needs: Cypress-Cloud-Platform
++    # Not for a run that was cancelled (replaced by a newer one): it has no result to report.
+     if: >-
+-      always() && needs.Cypress-Cloud-Platform.result != 'skipped'
++      always() && !cancelled() && needs.Cypress-Cloud-Platform.result != 'skipped'
+       && (github.event_name != 'pull_request_target'
+           || github.event.pull_request.head.repo.full_name == github.repository)
+     runs-on: ubuntu-latest
+@@ -296,7 +298,7 @@ jobs:
+         env:
+           CHANNEL: ${{ secrets.SLACK_CHANNEL_ID }}
+           SUITE: Cloud Platform
+-          OVERALL: ${{ needs.Cypress-Cloud-Platform.result == 'failure' && 'failure' || 'success' }}
++          OVERALL: ${{ needs.Cypress-Cloud-Platform.result == 'success' && 'success' || 'failure' }}
+           REPO: ${{ github.repository }}
+           ACTOR: ${{ github.actor }}
+           EVENT: ${{ github.event_name == 'pull_request_target' && 'pull_request' || github.event_name }}
+diff --git a/.github/workflows/cypress-marketplace.yml b/.github/workflows/cypress-marketplace.yml
+index 5c6f9753..373ce967 100644
+--- a/.github/workflows/cypress-marketplace.yml
++++ b/.github/workflows/cypress-marketplace.yml
+@@ -26,9 +26,9 @@ jobs:
+   Cypress-Marketplace:
+     runs-on: ubuntu-22.04
+ 
++    # Label runs follow the label that was just added, not every label on the PR.
+     if: inputs.edition ||
+-      contains(github.event.pull_request.labels.*.name, 'run-cypress') ||
+-      contains(github.event.pull_request.labels.*.name, 'run-cypress-marketplace-ee') ||
++      contains(fromJSON('["run-cypress","run-cypress-marketplace-ee"]'), github.event.label.name) ||
+       github.event_name == 'workflow_dispatch'
+ 
+     strategy:
+@@ -517,7 +517,9 @@ jobs:
+   Cypress-Marketplace-Subpath:
+     runs-on: ubuntu-22.04
+ 
+-    if: contains(github.event.pull_request.labels.*.name, 'run-cypress-marketplace-subpath')
++    if: >-
++      contains(github.event.pull_request.labels.*.name, 'run-cypress-marketplace-subpath')
++      && (github.event_name != 'pull_request_target' || github.event.label.name == 'run-cypress-marketplace-subpath')
+ 
+     steps:
+       # Security: stop before anything else runs if this is a fork PR, or if the
+@@ -660,7 +662,7 @@ jobs:
+     # Run after the matrix whenever at least one test job actually ran (not all
+     # skipped — avoids posting on unrelated labels).
+     if: >-
+-      always() &&
++      always() && !cancelled() &&
+       (needs.Cypress-Marketplace.result != 'skipped' ||
+        needs.Cypress-Marketplace-Subpath.result != 'skipped')
+     runs-on: ubuntu-latest
+@@ -682,10 +684,9 @@ jobs:
+           CHANNEL: ${{ secrets.SLACK_CHANNEL_ID }}
+           # Suite name rendered in the Slack headline (e.g. "❌ Cypress Marketplace Failed").
+           SUITE: Marketplace
+-          # Red unless every test job that ran passed (skipped cells don't count).
++          # Red unless every test job that ran passed (skipped cells don't count; a timed-out job is red).
+           OVERALL: >-
+-            ${{ (needs.Cypress-Marketplace.result == 'failure' ||
+-                 needs.Cypress-Marketplace-Subpath.result == 'failure')
++            ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+                 && 'failure' || 'success' }}
+           REPO: ${{ github.repository }}
+           ACTOR: ${{ github.actor }}
+diff --git a/.github/workflows/cypress-platform.yml b/.github/workflows/cypress-platform.yml
+index 4e555e2c..e2c20679 100644
+--- a/.github/workflows/cypress-platform.yml
++++ b/.github/workflows/cypress-platform.yml
+@@ -40,13 +40,11 @@ jobs:
+   Build-Image:
+     name: 'Build image · cypress'
+     runs-on: ubuntu-22.04
++    # Label runs follow the label that was just added, not every label on the PR.
+     if: >-
+       github.event_name == 'pull_request_target'
+-      && !contains(github.event.pull_request.labels.*.name, 'run-cypress-git-sync-ee')
+-      && !contains(github.event.pull_request.labels.*.name, 'run-cypress-ce')
+-      && !contains(github.event.pull_request.labels.*.name, 'run-cypress-platform-ce')
+-      && (contains(github.event.pull_request.labels.*.name, 'run-cypress')
+-      || contains(github.event.pull_request.labels.*.name, 'run-cypress-platform-ee'))
++      && github.event.pull_request.head.repo.full_name == github.repository
++      && contains(fromJSON('["run-cypress","run-cypress-platform-ee"]'), github.event.label.name)
+     outputs:
+       # digest only, see ci.yml → build-cypress-image
+       digest: ${{ steps.build.outputs.digest }}
+@@ -93,11 +91,7 @@ jobs:
+     # Build-Image is skipped on workflow_call and on non-sharded labels; always() keeps
+     # this job from being skipped with it, the result checks still stop it on a failed build.
+     if: always() && needs.Build-Image.result != 'failure' && needs.Build-Image.result != 'cancelled' && (inputs.edition ||
+-      contains(github.event.pull_request.labels.*.name, 'run-cypress') ||
+-      contains(github.event.pull_request.labels.*.name, 'run-cypress-platform-ce') ||
+-      contains(github.event.pull_request.labels.*.name, 'run-cypress-platform-ee') ||
+-      contains(github.event.pull_request.labels.*.name, 'run-cypress-ce') ||
+-      contains(github.event.pull_request.labels.*.name, 'run-cypress-git-sync-ee'))
++      contains(fromJSON('["run-cypress","run-cypress-platform-ce","run-cypress-platform-ee","run-cypress-ce","run-cypress-git-sync-ee"]'), github.event.label.name))
+ 
+     strategy:
+       fail-fast: false
+@@ -105,14 +99,11 @@ jobs:
+         edition:
+           - ${{
+             inputs.edition ||
+-            (contains(github.event.pull_request.labels.*.name, 'run-cypress-platform-ce') ||
+-            contains(github.event.pull_request.labels.*.name, 'run-cypress-ce')) && 'ce' ||
+-            (contains(github.event.pull_request.labels.*.name, 'run-cypress') ||
+-            contains(github.event.pull_request.labels.*.name, 'run-cypress-platform-ee')) && 'ee' ||
+-            contains(github.event.pull_request.labels.*.name, 'run-cypress-git-sync-ee') && 'ee' || ''
++            contains(fromJSON('["run-cypress-platform-ce","run-cypress-ce"]'), github.event.label.name) && 'ce' ||
++            contains(fromJSON('["run-cypress","run-cypress-platform-ee","run-cypress-git-sync-ee"]'), github.event.label.name) && 'ee' || ''
+             }}
+         label:
+-          - ${{ contains(github.event.pull_request.labels.*.name, 'run-cypress-git-sync-ee') && 'gitsync' || 'default' }}
++          - ${{ !inputs.edition && github.event.label.name == 'run-cypress-git-sync-ee' && 'gitsync' || 'default' }}
+         # ci.yml passes the list; label-triggered EE runs (not git-sync, which runs serially)
+         # get 4 machines. CE and git-sync label runs stay on one.
+         shard: ${{ fromJSON(inputs.shards || (needs.Build-Image.outputs.digest && '[1,2,3,4]') || '[1]') }}
+@@ -575,7 +566,7 @@ jobs:
+       - name: Run Cypress tests
+         working-directory: ./cypress-tests
+         env:
+-          CELL: "Platform / ${{ matrix.edition }}${{ strategy.job-total > 1 && format(' ({0}/{1})', matrix.shard, strategy.job-total) || '' }}"
++          CELL: "${{ matrix.label == 'gitsync' && 'Git Sync' || 'Platform' }} / ${{ matrix.edition }}${{ strategy.job-total > 1 && format(' ({0}/{1})', matrix.shard, strategy.job-total) || '' }}"
+           SHARD_INDEX: ${{ strategy.job-index }}
+           SHARD_TOTAL: ${{ strategy.job-total }}
+           # every machine has its own fresh ToolJet. The first group runs on the first
+@@ -600,7 +591,7 @@ jobs:
+         working-directory: ./cypress-tests
+         run: |
+           if [ ! -f summary.json ]; then
+-            printf '{"cell":"Platform / %s","result":"failure","stats":null}\n' '${{ matrix.edition }}' > summary.json
++            printf '{"cell":"%s / %s","result":"failure","stats":null}\n' '${{ matrix.label == 'gitsync' && 'Git Sync' || 'Platform' }}' '${{ matrix.edition }}' > summary.json
+           fi
+           cat summary.json
+ 
+@@ -2006,7 +1997,7 @@ jobs:
+     # Run after the matrix whenever at least one test job actually ran (not all
+     # skipped — avoids posting on unrelated labels).
+     if: >-
+-      always() &&
++      always() && !cancelled() &&
+       (needs.Cypress-Platform.result != 'skipped' ||
+        needs.Cypress-Platform-Subpath.result != 'skipped' ||
+        needs.Cypress-Platform-Proxy.result != 'skipped' ||
+@@ -2029,13 +2020,10 @@ jobs:
+         env:
+           CHANNEL: ${{ secrets.SLACK_CHANNEL_ID }}
+           # Suite name rendered in the Slack headline (e.g. "❌ Cypress Platform Failed").
+-          SUITE: Platform
+-          # Red unless every test job that ran passed (skipped cells don't count).
++          SUITE: ${{ !inputs.edition && github.event.label.name == 'run-cypress-git-sync-ee' && 'Git Sync' || 'Platform' }}
++          # Red unless every test job that ran passed (skipped cells don't count; a timed-out job is red).
+           OVERALL: >-
+-            ${{ (needs.Cypress-Platform.result == 'failure' ||
+-                 needs.Cypress-Platform-Subpath.result == 'failure' ||
+-                 needs.Cypress-Platform-Proxy.result == 'failure' ||
+-                 needs.Cypress-Platform-Proxy-Subpath.result == 'failure')
++            ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+                 && 'failure' || 'success' }}
+           REPO: ${{ github.repository }}
+           ACTOR: ${{ github.actor }}
+diff --git a/.github/workflows/cypress-tooljet-database.yml b/.github/workflows/cypress-tooljet-database.yml
+index a0409362..33354b28 100644
+--- a/.github/workflows/cypress-tooljet-database.yml
++++ b/.github/workflows/cypress-tooljet-database.yml
+@@ -18,10 +18,10 @@ jobs:
+   Build-Image:
+     name: 'Build image · tooljet database'
+     runs-on: ubuntu-22.04
++    # Label runs follow the label that was just added, not every label on the PR.
+     if: >-
+       github.event.pull_request.head.repo.full_name == github.repository
+-      && (contains(github.event.pull_request.labels.*.name, 'run-cypress')
+-      || contains(github.event.pull_request.labels.*.name, 'run-cypress-tooljet-database-ee'))
++      && contains(fromJSON('["run-cypress","run-cypress-tooljet-database-ee"]'), github.event.label.name)
+     outputs:
+       digest: ${{ steps.build.outputs.digest }}
+     steps:
+@@ -339,7 +339,7 @@ jobs:
+     # Run after the test job whenever it actually ran (not skipped — avoids
+     # posting on unrelated labels).
+     if: >-
+-      always() && github.event.pull_request.head.repo.full_name == github.repository
++      always() && !cancelled() && github.event.pull_request.head.repo.full_name == github.repository
+       && needs.Cypress-ToolJet-Database.result != 'skipped'
+     runs-on: ubuntu-latest
+     steps:
+@@ -361,7 +361,7 @@ jobs:
+           # Suite name rendered in the Slack headline (e.g. "❌ Cypress ToolJet Database Failed").
+           SUITE: ToolJet Database
+           OVERALL: >-
+-            ${{ needs.Cypress-ToolJet-Database.result == 'failure' && 'failure' || 'success' }}
++            ${{ needs.Cypress-ToolJet-Database.result == 'success' && 'success' || 'failure' }}
+           REPO: ${{ github.repository }}
+           ACTOR: ${{ github.actor }}
+           # Normalise pull_request_target → pull_request so the script renders PR context.

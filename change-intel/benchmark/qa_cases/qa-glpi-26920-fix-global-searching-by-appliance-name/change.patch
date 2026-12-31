@@ -1,0 +1,261 @@
+diff --git a/src/Glpi/Search/Provider/SQLProvider.php b/src/Glpi/Search/Provider/SQLProvider.php
+index f016f02..0fcd290 100644
+--- a/src/Glpi/Search/Provider/SQLProvider.php
++++ b/src/Glpi/Search/Provider/SQLProvider.php
+@@ -1208,7 +1208,7 @@ final class SQLProvider implements SearchProviderInterface
+      */
+     public static function getWhereCriteria($nott, $itemtype, $ID, $searchtype, $val, $meta = false): array
+     {
+-        global $DB;
++        global $CFG_GLPI, $DB;
+ 
+         $searchopt = SearchOption::getOptionsForItemtype($itemtype);
+         if (!isset($searchopt[$ID]['table'])) {
+@@ -2221,7 +2221,10 @@ final class SQLProvider implements SearchProviderInterface
+         // Using subquery in the WHERE clause
+         if ($use_subquery_on_id_search || $use_subquery_on_text_search) {
+             // Compute tables and fields names
+-            $main_table = getTableForItemType($itemtype);
++            // AllAssets has no table, use the placeholder that is replaced by the real table in each union subquery
++            $main_table = $itemtype === AllAssets::class
++                ? $CFG_GLPI['union_search_type'][$itemtype]
++                : $orig_table;
+             $fk = getForeignKeyFieldForTable($main_table);
+             $beforejoin = $opt['joinparams']['beforejoin'];
+             $child_table = $opt['table'];
+@@ -2278,6 +2281,13 @@ final class SQLProvider implements SearchProviderInterface
+                 $fk = $beforejoin['joinparams']['field'];
+             }
+ 
++            // `items_id` alone is ambiguous, items of different types may share the same ID
++            $itemtype_condition = [];
++            if (($beforejoin['joinparams']['jointype'] ?? '') === 'itemtype_item') {
++                $itemtype_column = ($beforejoin['joinparams']['specific_itemtype_column'] ?? '') ?: 'itemtype';
++                $itemtype_condition["$link_table.$itemtype_column"] = ($beforejoin['joinparams']['specific_itemtype'] ?? '') ?: $itemtype;
++            }
++
+             $criteria = [];
+             if ($use_subquery_on_id_search) {
+                 // Subquery for "Is not", "Not + is", "Not under" and "Not + Under" search types
+@@ -2293,7 +2303,7 @@ final class SQLProvider implements SearchProviderInterface
+                 if ($val == 0) {
+                     // Special case, search criteria is empty
+                     $subquery_operator = $subquery_operator === "IN" ? "NOT IN" : "IN";
+-                    $subquery_criteria_where = [new QueryExpression('true')];
++                    $subquery_criteria_where = [new QueryExpression('true')] + $itemtype_condition;
+                     if (!empty($addcondition)) {
+                         $subquery_criteria_where[] = $addcondition;
+                     }
+@@ -2312,7 +2322,7 @@ final class SQLProvider implements SearchProviderInterface
+                     $sub_query_criteria = [
+                         'SELECT' => $fk,
+                         'FROM'   => $link_table,
+-                        'WHERE'  => [],
++                        'WHERE'  => $itemtype_condition,
+                     ];
+                     if (!empty($addcondition)) {
+                         $sub_query_criteria['WHERE'][] = $addcondition;
+@@ -2380,6 +2390,7 @@ final class SQLProvider implements SearchProviderInterface
+                 if (!empty($addcondition)) {
+                     $subquery_criteria_where[] = $addcondition;
+                 }
++                $subquery_criteria_where += $itemtype_condition;
+                 $criteria = [
+                     "$main_table.id" => [
+                         $subquery_operator,
+@@ -5433,9 +5444,10 @@ final class SQLProvider implements SearchProviderInterface
+                     $tmpvalues = [];
+                     // AllAssets case
+                     if ($data['itemtype'] == AllAssets::class) {
++                        // Always start a WHERE clause, otherwise the restrictions below would be added to the last JOIN
+                         $tmpquery = $SELECT . ", '{$DB->escape($ctype)}' AS TYPE "
+                             . $FROM
+-                            . $WHERE;
++                            . ($WHERE !== '' ? $WHERE : ' WHERE true ');
+                         $tmpvalues = array_merge($tmpvalues, $SELECT_VALUES, $FROM_VALUES, $WHERE_VALUES);
+ 
+                         $system_criteria_sql = self::getMainItemtypeSystemSQLCriteria($ctype);
+@@ -5458,10 +5470,6 @@ final class SQLProvider implements SearchProviderInterface
+                             $tmpvalues[] = 0;
+                         }
+ 
+-                        $tmpquery .= $GROUPBY
+-                            . $HAVING;
+-                        $tmpvalues = array_merge($tmpvalues, $HAVING_VALUES);
+-
+                         // Replace 'asset_types' by itemtype table name
+                         $tmpquery = str_replace(
+                             $CFG_GLPI["union_search_type"][$data['itemtype']],
+@@ -5543,6 +5551,16 @@ final class SQLProvider implements SearchProviderInterface
+                         $tmpvalues = array_merge($tmpvalues, $it->getValues());
+                     }
+ 
++                    // Must be added after all the restrictions, which belong to the WHERE clause
++                    if ($data['itemtype'] == AllAssets::class) {
++                        $tmpquery .= str_replace(
++                            $CFG_GLPI["union_search_type"][$data['itemtype']],
++                            $ctable,
++                            $GROUPBY . $HAVING
++                        );
++                        $tmpvalues = array_merge($tmpvalues, $HAVING_VALUES);
++                    }
++
+                     // SOFTWARE HACK
+                     if ($ctype == 'Software') {
+                         $tmpquery = str_replace("`glpi_softwares`.`serial`", "''", $tmpquery);
+diff --git a/tests/functional/Glpi/Search/SearchOptionTest.php b/tests/functional/Glpi/Search/SearchOptionTest.php
+index 21dd22e..56da42a 100644
+--- a/tests/functional/Glpi/Search/SearchOptionTest.php
++++ b/tests/functional/Glpi/Search/SearchOptionTest.php
+@@ -356,4 +356,151 @@ class SearchOptionTest extends DbTestCase
+         // `false` would be compared as an empty string to the integer `users_id` field
+         $this->assertSame([0], $users_ids);
+     }
++
++    public static function applianceNameSearchProvider(): iterable
++    {
++        foreach ([\Computer::class, \AllAssets::class] as $itemtype) {
++            foreach (['contains' => false, 'equals' => false, 'notcontains' => true, 'notequals' => true] as $searchtype => $negated) {
++                yield "$itemtype $searchtype" => [$itemtype, $searchtype, $negated];
++            }
++            yield "$itemtype without appliance" => [$itemtype, 'equals', true, 0];
++        }
++    }
++
++    /**
++     * Test that searching assets by appliance name (field 1210) only matches linked items,
++     * even if an item of another type has the same ID.
++     */
++    #[DataProvider('applianceNameSearchProvider')]
++    public function testApplianceNameSearchResults(string $itemtype, string $searchtype, bool $negated, ?int $value = null): void
++    {
++        global $DB;
++
++        $this->login();
++        $entity = $this->getTestRootEntity(true);
++
++        $appliance = $this->createItem(\Appliance::class, [
++            'name'        => 'Appliance used for name search', // Must not match the criterion on the items name
++            'entities_id' => $entity,
++        ]);
++        $linked_computer = $this->createItem(\Computer::class, [
++            'name'        => __FUNCTION__ . ' linked computer',
++            'entities_id' => $entity,
++        ]);
++
++        // Only the monitor is linked to the appliance, but it has the same ID as the unlinked computer.
++        $computer = $this->createItem(\Computer::class, [
++            'name'        => __FUNCTION__ . ' unlinked computer',
++            'entities_id' => $entity,
++        ]);
++        $shared_id = $computer->getID();
++        $DB->updateOrInsert(
++            \Monitor::getTable(),
++            [
++                'name'        => __FUNCTION__ . ' linked monitor',
++                'entities_id' => $entity,
++                'is_deleted'  => 0,
++                'is_template' => 0,
++            ],
++            ['id' => $shared_id]
++        );
++
++        foreach ([[\Computer::class, $linked_computer->getID()], [\Monitor::class, $shared_id]] as [$type, $id]) {
++            $this->createItem(\Appliance_Item::class, [
++                'appliances_id' => $appliance->getID(),
++                'itemtype'      => $type,
++                'items_id'      => $id,
++            ]);
++        }
++
++        $result = \Search::getDatas($itemtype, [
++            'criteria' => [
++                [
++                    'field'      => 1, // Name
++                    'searchtype' => 'contains',
++                    'value'      => __FUNCTION__,
++                ],
++                [
++                    'link'       => 'AND',
++                    'field'      => 1210, // Appliance name
++                    'searchtype' => $searchtype,
++                    'value'      => $value ?? (
++                        str_contains($searchtype, 'contains')
++                            ? $appliance->fields['name']
++                            : $appliance->getID()
++                    ),
++                ],
++            ],
++        ]);
++
++        $linked = [__FUNCTION__ . ' linked computer'];
++        if ($itemtype === \AllAssets::class) {
++            $linked[] = __FUNCTION__ . ' linked monitor';
++        }
++        $expected = $negated ? [__FUNCTION__ . ' unlinked computer'] : $linked;
++
++        $names = array_map(
++            static fn(array $row) => $row[$itemtype . '_1'][0]['name'],
++            $result['data']['rows']
++        );
++        $this->assertEqualsCanonicalizing($expected, $names);
++        $this->assertSame(count($expected), $result['data']['totalcount']);
++    }
++
++    public static function allAssetsRestrictionsProvider(): iterable
++    {
++        yield 'no criteria' => [[]];
++        yield 'criteria in WHERE clause' => [[
++            ['field' => 1210, 'searchtype' => 'contains', 'value' => 'Appliance used for restrictions'],
++        ]];
++        yield 'criteria in HAVING clause' => [[
++            ['field' => 119, 'searchtype' => 'contains', 'value' => 0], // Number of documents
++        ]];
++    }
++
++    /**
++     * Test that AllAssets searches return every matching item and only the items the user is allowed to see.
++     */
++    #[DataProvider('allAssetsRestrictionsProvider')]
++    public function testAllAssetsRestrictions(array $criteria): void
++    {
++        $this->login();
++        $visible_entity = getItemByTypeName(\Entity::class, '_test_child_1', true);
++        $hidden_entity  = getItemByTypeName(\Entity::class, '_test_child_2', true);
++
++        $appliance = $this->createItem(\Appliance::class, [
++            'name'         => 'Appliance used for restrictions',
++            'entities_id'  => $this->getTestRootEntity(true),
++            'is_recursive' => 1,
++        ]);
++        $computers = [
++            'hidden 1'  => ['entities_id' => $hidden_entity],
++            'visible 1' => ['entities_id' => $visible_entity],
++            'deleted'   => ['entities_id' => $visible_entity, 'is_deleted' => 1],
++            'template'  => ['entities_id' => $visible_entity, 'is_template' => 1, 'template_name' => 'template'],
++            'visible 2' => ['entities_id' => $visible_entity],
++            'hidden 2'  => ['entities_id' => $hidden_entity],
++        ];
++        foreach ($computers as $name => $fields) {
++            $computer = $this->createItem(\Computer::class, ['name' => __FUNCTION__ . " $name"] + $fields);
++            $this->createItem(\Appliance_Item::class, [
++                'appliances_id' => $appliance->getID(),
++                'itemtype'      => \Computer::class,
++                'items_id'      => $computer->getID(),
++            ]);
++        }
++
++        $this->assertTrue(\Session::changeActiveEntities($visible_entity, false));
++
++        $result = \Search::getDatas(
++            \AllAssets::class,
++            ['criteria' => $criteria, 'list_limit' => 1000],
++            [1, 1210] // Name and Appliance name, which requires a GROUP BY clause
++        );
++
++        $names = array_map(static fn(array $row) => $row['AllAssets_1'][0]['name'], $result['data']['rows']);
++        $names = array_filter($names, static fn(?string $name) => str_starts_with((string) $name, 'testAllAssetsRestrictions'));
++        $this->assertEqualsCanonicalizing([__FUNCTION__ . ' visible 1', __FUNCTION__ . ' visible 2'], array_values($names));
++        $this->assertCount($result['data']['totalcount'], $result['data']['rows']);
++    }
+ }

@@ -1,0 +1,544 @@
+diff --git a/apps/gauzy/src/app/pages/import-export/export/export.component.html b/apps/gauzy/src/app/pages/import-export/export/export.component.html
+index d77afbd34..c618dfa32 100644
+--- a/apps/gauzy/src/app/pages/import-export/export/export.component.html
++++ b/apps/gauzy/src/app/pages/import-export/export/export.component.html
+@@ -18,7 +18,7 @@
+     </div>
+     <div class="row">
+       <div class="col-sm-12 col-md-6">
+-        <div class="mt-3">
++        <div class="all-entities mt-3">
+           <nb-checkbox
+             [checked]="checkedAll"
+             status="basic"
+@@ -26,6 +26,11 @@
+             >
+             {{ 'MENU.IMPORT_EXPORT.ALL_ENTITIES' | translate }}
+           </nb-checkbox>
++          @if (checkedAll) {
++            <span class="message">{{
++              'MENU.IMPORT_EXPORT.EXPORT_PRIVATE_MESSAGES' | translate
++            }}</span>
++          }
+         </div>
+       </div>
+       <div class="col-sm-12 col-md-6 export-container">
+@@ -69,7 +74,7 @@
+                       class="col-sm-12 col-md-3 float-left p-0"
+                       >
+                       <nb-checkbox
+-                        [checked]="entity.checked"
++                        [checked]="item.checked"
+                         status="basic"
+ 												(checkedChange)="
+ 													onCheckboxChange(
+diff --git a/apps/gauzy/src/app/pages/import-export/export/export.component.scss b/apps/gauzy/src/app/pages/import-export/export/export.component.scss
+index c3f9ea15a..54eb44e53 100644
+--- a/apps/gauzy/src/app/pages/import-export/export/export.component.scss
++++ b/apps/gauzy/src/app/pages/import-export/export/export.component.scss
+@@ -146,6 +146,18 @@ $export-border: var(--gauzy-border-default-color, rgba(126, 126, 143, 0.24));
+     }
+   }
+ 
++  // What the whole archive holds is said beside the box that asks for it, on the line of its label.
++  .all-entities {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: flex-start;
++    column-gap: 0.75rem;
++
++    .message {
++      line-height: 1.25rem;
++    }
++  }
++
+   .download {
+     padding: 0;
+     background-color: transparent;
+diff --git a/apps/gauzy/src/app/pages/import-export/export/export.component.spec.ts b/apps/gauzy/src/app/pages/import-export/export/export.component.spec.ts
+index af32ce3b3..3ec516b74 100644
+--- a/apps/gauzy/src/app/pages/import-export/export/export.component.spec.ts
++++ b/apps/gauzy/src/app/pages/import-export/export/export.component.spec.ts
+@@ -1,11 +1,26 @@
++import { NO_ERRORS_SCHEMA, Pipe, PipeTransform } from '@angular/core';
++import { TestBed } from '@angular/core/testing';
++import { NbCheckboxComponent, NbCheckboxModule } from '@nebular/theme';
++import { TranslateService } from '@ngx-translate/core';
++import { ExportAllService, Store } from '@gauzy/ui-core/core';
+ import { readdirSync, readFileSync } from 'fs';
+ import { join } from 'path';
++import { By } from '@angular/platform-browser';
++import { of } from 'rxjs';
+ import { ExportComponent } from './export.component';
+ 
++jest.mock('file-saver', () => ({ saveAs: jest.fn() }));
++
++@Pipe({ name: 'translate', standalone: false })
++class KeyPipe implements PipeTransform {
++	transform(key: string): string {
++		return key;
++	}
++}
++
+ /**
+- * #10184: the API registers `payroll_run` and `payroll_item` for export, but this page sends the server only the
+- * tables it lists (`GET /export/filter`), so a table missing here is never in the archive, even with
+- * "All entities" ticked.
++ * #10184: the API registers `payroll_run` and `payroll_item` for export, but a selection sends the server only the
++ * tables this page lists (`GET /export/filter`), so a table missing here cannot be picked on its own.
+  */
+ describe('ExportComponent — payroll', () => {
+ 	const I18N_DIR = join(__dirname, '../../../../../../../packages/ui-core/i18n/assets/i18n');
+@@ -60,3 +75,121 @@ describe('ExportComponent — payroll', () => {
+ 		}
+ 	});
+ });
++
++/** The page lists about a third of the tables, and "All entities" used to download the listed ones alone. */
++describe('ExportComponent: all entities', () => {
++	const I18N_DIR = join(__dirname, '../../../../../../../packages/ui-core/i18n/assets/i18n');
++
++	const page = () => {
++		const exportAll = {
++			downloadAllTables: jest.fn(() => of(new Blob())),
++			downloadSpecificTable: jest.fn((_names: string[]) => of(new Blob()))
++		};
++		const component = new ExportComponent(
++			exportAll as any,
++			{ instant: (key: string) => key, onLangChange: of() } as any,
++			{} as any
++		);
++		component.ngOnInit();
++		return { component, exportAll };
++	};
++
++	const entityOf = (component: ExportComponent, value: string) =>
++		component.entities.find((entity) => entity.value === value);
++
++	it('downloads every table of the server while everything is ticked', () => {
++		const { component, exportAll } = page();
++
++		component.onSubmit();
++
++		expect(component.checkedAll).toBe(true);
++		expect(exportAll.downloadAllTables).toHaveBeenCalledTimes(1);
++		expect(exportAll.downloadSpecificTable).not.toHaveBeenCalled();
++		expect(component.loading).toBe(false);
++	});
++
++	it('downloads the chosen tables alone once one is unticked', () => {
++		const { component, exportAll } = page();
++
++		component.onCheckboxChange(false, entityOf(component, 'country'));
++		component.onSubmit();
++
++		expect(component.checkedAll).toBe(false);
++		expect(exportAll.downloadAllTables).not.toHaveBeenCalled();
++		const [names] = exportAll.downloadSpecificTable.mock.calls[0];
++		expect(names).toContain('currency');
++		expect(names).not.toContain('country');
++	});
++
++	it('unticks "All entities" for one line of a group as well', () => {
++		const { component } = page();
++		const [payrollItem] = entityOf(component, 'payroll_run').entities;
++
++		component.onCheckboxChange(false, payrollItem);
++
++		expect(component.checkedAll).toBe(false);
++		expect(component.selectedEntities).toContain('payroll_run');
++		expect(component.selectedEntities).not.toContain('payroll_item');
++	});
++
++	it('ticks "All entities" again when the last missing table is ticked', () => {
++		const { component } = page();
++		const country = entityOf(component, 'country');
++
++		component.onCheckboxChange(false, country);
++		component.onCheckboxChange(true, country);
++
++		expect(component.checkedAll).toBe(true);
++	});
++
++	it('selects nothing after "All entities" is unticked', () => {
++		const { component } = page();
++
++		component.onCheckboxChangeAll(false);
++
++		expect(component.checkedAll).toBe(false);
++		expect(component.selectedEntities).toEqual([]);
++	});
++
++	it('shows a line of a group ticked again once "All entities" is ticked', () => {
++		TestBed.configureTestingModule({
++			imports: [NbCheckboxModule],
++			declarations: [ExportComponent, KeyPipe],
++			providers: [
++				{ provide: ExportAllService, useValue: {} },
++				{ provide: Store, useValue: {} },
++				{ provide: TranslateService, useValue: { instant: (key: string) => key, onLangChange: of() } }
++			],
++			schemas: [NO_ERRORS_SCHEMA]
++		});
++		const fixture = TestBed.createComponent(ExportComponent);
++		fixture.detectChanges();
++		const boxes = fixture.debugElement.queryAll(By.directive(NbCheckboxComponent));
++		const boxOf = (label: string): NbCheckboxComponent =>
++			boxes.find((box) => box.nativeElement.textContent.trim() === label).componentInstance;
++		const allEntities = boxOf('MENU.IMPORT_EXPORT.ALL_ENTITIES');
++		const payrollItem = boxOf('MENU.IMPORT_EXPORT.PAYROLL_ITEM');
++		const tick = (box: NbCheckboxComponent, checked: boolean) => {
++			box.checked = checked;
++			box.checkedChange.emit(checked);
++			fixture.detectChanges();
++		};
++
++		tick(payrollItem, false);
++		expect(allEntities.checked).toBe(false);
++
++		tick(allEntities, true);
++		expect(payrollItem.checked).toBe(true);
++	});
++
++	it('says in every language that the whole archive holds private messages', () => {
++		const dictionaries = readdirSync(I18N_DIR).filter((file) => file.endsWith('.json'));
++		const withoutTheSentence = dictionaries.filter((file) => {
++			const labels = JSON.parse(readFileSync(join(I18N_DIR, file), 'utf8'))?.MENU?.IMPORT_EXPORT ?? {};
++			return !labels.EXPORT_PRIVATE_MESSAGES?.trim();
++		});
++
++		expect(dictionaries.length).toBeGreaterThan(1);
++		expect(withoutTheSentence).toEqual([]);
++	});
++});
+diff --git a/apps/gauzy/src/app/pages/import-export/export/export.component.ts b/apps/gauzy/src/app/pages/import-export/export/export.component.ts
+index fc0ef5177..0283bf4af 100644
+--- a/apps/gauzy/src/app/pages/import-export/export/export.component.ts
++++ b/apps/gauzy/src/app/pages/import-export/export/export.component.ts
+@@ -4,7 +4,7 @@ import { saveAs } from 'file-saver';
+ import { TranslateService } from '@ngx-translate/core';
+ import { UntilDestroy, untilDestroyed } from '@ngneat/until-destroy';
+ import * as _ from 'underscore';
+-import { Subject } from 'rxjs';
++import { Observable, Subject } from 'rxjs';
+ import { finalize, tap } from 'rxjs/operators';
+ import { IEntityModel } from '@gauzy/contracts';
+ import { TranslationBaseComponent } from '@gauzy/ui-core/i18n';
+@@ -63,6 +63,7 @@ export class ExportComponent extends TranslationBaseComponent implements AfterVi
+ 				this.onCheckboxChange(checked, entity);
+ 			}
+ 		});
++		this.selectedCheckboxes();
+ 	}
+ 
+ 	onCheckboxChange(checked: boolean, entity: IEntityModel) {
+@@ -99,13 +100,12 @@ export class ExportComponent extends TranslationBaseComponent implements AfterVi
+ 				return checkbox.value;
+ 			}
+ 		);
++		this.checkedAll = this.selectedModels.every((model: IEntityModel) => model.checked);
+ 	}
+ 
+ 	onSubmit() {
+ 		this.loading = true;
+-		const entities = this.selectedEntities.filter(isNotEmpty);
+-		this.exportAll
+-			.downloadSpecificTable(entities)
++		this.downloadSelection()
+ 			.pipe(
+ 				finalize(() => (this.loading = false)),
+ 				untilDestroyed(this)
+@@ -113,6 +113,18 @@ export class ExportComponent extends TranslationBaseComponent implements AfterVi
+ 			.subscribe((data) => saveAs(data, `archive.zip`));
+ 	}
+ 
++	/**
++	 * The archive of what is ticked. The page lists only a part of the tables, so "All entities" asks for the whole
++	 * archive of the server instead of the names on the page.
++	 */
++	private downloadSelection(): Observable<Blob> {
++		if (this.checkedAll) {
++			return this.exportAll.downloadAllTables();
++		}
++		const entities = this.selectedEntities.filter(isNotEmpty);
++		return this.exportAll.downloadSpecificTable(entities);
++	}
++
+ 	getEntities() {
+ 		this.entities = [
+ 			{
+diff --git a/packages/core/src/lib/export-import/export-redact.entities.spec.ts b/packages/core/src/lib/export-import/export-redact.entities.spec.ts
+index ce5a22ef4..f8d313f40 100644
+--- a/packages/core/src/lib/export-import/export-redact.entities.spec.ts
++++ b/packages/core/src/lib/export-import/export-redact.entities.spec.ts
+@@ -448,6 +448,12 @@ describe('export redaction of the real entity graph', () => {
+ 			expect(redactForExport(address, custom).address).toBe('docs@acme.com');
+ 		});
+ 
++		it('leaves out the address and the keys a browser gave for its push messages', () => {
++			const subscription = pluginEntities.find((entity) => entity.name === 'InboxPushSubscription');
++
++			expect(isExportSkipped(subscription)).toBe(true);
++		});
++
+ 		it('masks the Ever Works connection secrets without breaking the NOT NULL key column', () => {
+ 			const connection = pluginEntities.find((entity) => entity.name === 'EverWorksConnection');
+ 			expect(connection).toBeDefined();
+diff --git a/packages/plugins/inbox/src/lib/delivery/push/inbox-push-subscription.entity.ts b/packages/plugins/inbox/src/lib/delivery/push/inbox-push-subscription.entity.ts
+index 89be0329f..c69ffe0be 100644
+--- a/packages/plugins/inbox/src/lib/delivery/push/inbox-push-subscription.entity.ts
++++ b/packages/plugins/inbox/src/lib/delivery/push/inbox-push-subscription.entity.ts
+@@ -1,6 +1,12 @@
+ import { Injectable } from '@nestjs/common';
+ import { ID, IInboxPushSubscription } from '@gauzy/contracts';
+-import { MikroOrmBaseEntityRepository, MultiORMColumn, MultiORMEntity, TenantOrganizationBaseEntity } from '@gauzy/core';
++import {
++	MikroOrmBaseEntityRepository,
++	MultiORMColumn,
++	MultiORMEntity,
++	SkipExport,
++	TenantOrganizationBaseEntity
++} from '@gauzy/core';
+ 
+ /** The MikroORM repository the entity names (the services run on TypeORM's `DataSource`). */
+ @Injectable()
+@@ -11,7 +17,10 @@ export class MikroOrmInboxPushSubscriptionRepository extends MikroOrmBaseEntityR
+  * browser's `PushSubscription` gives it — the push service's endpoint and the device's keys — and how it fared. The
+  * person's own: registered, listed and removed by them; pushed to by the delivery sweep; removed by the sweep when the
+  * push service says the device is gone, or after `INBOX_PUSH_MAX_FAILURES` failures in a row.
++ *
++ * Never exported: whoever holds the endpoint and the keys can address the device, and without them a row is of no use.
+  */
++@SkipExport()
+ @MultiORMEntity('inbox_push_subscription', { mikroOrmRepository: () => MikroOrmInboxPushSubscriptionRepository })
+ export class InboxPushSubscription extends TenantOrganizationBaseEntity implements IInboxPushSubscription {
+ 	@MultiORMColumn()
+diff --git a/packages/ui-core/core/src/lib/services/import-export/export-all.service.spec.ts b/packages/ui-core/core/src/lib/services/import-export/export-all.service.spec.ts
+new file mode 100644
+index 000000000..7f7dac8cb
+--- /dev/null
++++ b/packages/ui-core/core/src/lib/services/import-export/export-all.service.spec.ts
+@@ -0,0 +1,34 @@
++import { HttpClient, provideHttpClient } from '@angular/common/http';
++import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
++import { TestBed } from '@angular/core/testing';
++import { API_PREFIX } from '@gauzy/ui-core/common';
++import { ExportAllService } from './export-all.service';
++
++describe('ExportAllService', () => {
++	let service: ExportAllService;
++	let backend: HttpTestingController;
++
++	beforeEach(() => {
++		TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
++		service = new ExportAllService(TestBed.inject(HttpClient));
++		backend = TestBed.inject(HttpTestingController);
++	});
++
++	afterEach(() => backend.verify());
++
++	it('asks for the whole archive without naming a table', () => {
++		service.downloadAllTables().subscribe();
++
++		const { request } = backend.expectOne(({ url }) => url === `${API_PREFIX}/export`);
++		expect(request.responseType).toBe('blob');
++		// The server parses `data` and refuses a request without it.
++		expect(request.params.get('data')).toBe('{}');
++	});
++
++	it('names the chosen tables', () => {
++		service.downloadSpecificTable(['country']).subscribe();
++
++		const { request } = backend.expectOne(({ url }) => url === `${API_PREFIX}/export/filter`);
++		expect(JSON.parse(request.params.get('data'))).toEqual({ entities: { names: ['country'] } });
++	});
++});
+diff --git a/packages/ui-core/core/src/lib/services/import-export/export-all.service.ts b/packages/ui-core/core/src/lib/services/import-export/export-all.service.ts
+index f7637d418..6e60b23e3 100644
+--- a/packages/ui-core/core/src/lib/services/import-export/export-all.service.ts
++++ b/packages/ui-core/core/src/lib/services/import-export/export-all.service.ts
+@@ -20,6 +20,16 @@ export class ExportAllService {
+ 		});
+ 	}
+ 
++	/** Every table the server exports, also the ones the Export page does not list. */
++	downloadAllTables() {
++		const data = JSON.stringify({});
++
++		return this.http.get(`${API_PREFIX}/export`, {
++			responseType: 'blob',
++			params: { data }
++		});
++	}
++
+ 	downloadSpecificTable(names: string[]) {
+ 		const data = JSON.stringify({ entities: { names } });
+ 
+diff --git a/packages/ui-core/i18n/assets/i18n/ach.json b/packages/ui-core/i18n/assets/i18n/ach.json
+index db6453a20..b49700ca8 100644
+--- a/packages/ui-core/i18n/assets/i18n/ach.json
++++ b/packages/ui-core/i18n/assets/i18n/ach.json
+@@ -795,6 +795,7 @@
+ 			"MERGE": "crwdns10506:0crwdne10506:0",
+ 			"CLEAN_UP": "crwdns10508:0crwdne10508:0",
+ 			"EXPORT_MESSAGE": "crwdns8590:0crwdne8590:0",
++			"EXPORT_PRIVATE_MESSAGES": "This file also contains private messages in full.",
+ 			"IMPORT_MESSAGE": "crwdns11213:0crwdne11213:0",
+ 			"IMPORT_HISTORY_MESSAGE": "crwdns7944:0crwdne7944:0",
+ 			"SELECT_FILE": "crwdns3798:0crwdne3798:0",
+diff --git a/packages/ui-core/i18n/assets/i18n/ar.json b/packages/ui-core/i18n/assets/i18n/ar.json
+index ee62772df..3768dd915 100644
+--- a/packages/ui-core/i18n/assets/i18n/ar.json
++++ b/packages/ui-core/i18n/assets/i18n/ar.json
+@@ -897,6 +897,7 @@
+ 			"MERGE": "دمج البيانات",
+ 			"CLEAN_UP": "قم بتنظيف قبل الاستيراد",
+ 			"EXPORT_MESSAGE": "انقر على \"تصدير\" لتنزيل جميع الجداول من قاعدة البيانات.",
++			"EXPORT_PRIVATE_MESSAGES": "يحتوي هذا الملف أيضًا على الرسائل الخاصة كاملةً.",
+ 			"IMPORT_MESSAGE": "انقر على \"استيراد\" لإدراج جميع الجداول في قاعدة البيانات. يجب أن يكون اسم الملف المرفق للتحميل هو: \"archive.zip\". اختر أيضًا بين الخيارات \"دمج البيانات\" و \"تنظيف قبل الاستيراد\".",
+ 			"IMPORT_HISTORY_MESSAGE": "يمكنك تتبع الملفات التي تم استيرادها حديثًا هنا",
+ 			"SELECT_FILE": "حدد ملف",
+diff --git a/packages/ui-core/i18n/assets/i18n/bg.json b/packages/ui-core/i18n/assets/i18n/bg.json
+index 0e4d968c2..a9624b08c 100644
+--- a/packages/ui-core/i18n/assets/i18n/bg.json
++++ b/packages/ui-core/i18n/assets/i18n/bg.json
+@@ -925,6 +925,7 @@
+ 			"MERGE": "Обединяване на данни",
+ 			"CLEAN_UP": "Почистване преди импорт",
+ 			"EXPORT_MESSAGE": "Кликнете \"ЕКСПОРТ\" за изтегляне на всички таблици от базата данни.",
++			"EXPORT_PRIVATE_MESSAGES": "Този файл съдържа и личните съобщения в пълен вид.",
+ 			"IMPORT_MESSAGE": "Кликнете \"ИМПОРТ\" за вмъкване на всички таблици в базата данни. Името на файла за качване трябва да бъде: \"archive.zip\". Изберете също между опциите \"Обединяване на данни\" и \"Почистване преди импорт\".",
+ 			"IMPORT_HISTORY_MESSAGE": "Тук можете да проследите наскоро импортираните файлове",
+ 			"SELECT_FILE": "Изберете файл",
+diff --git a/packages/ui-core/i18n/assets/i18n/de.json b/packages/ui-core/i18n/assets/i18n/de.json
+index ae7c7114d..be8a5bfe5 100644
+--- a/packages/ui-core/i18n/assets/i18n/de.json
++++ b/packages/ui-core/i18n/assets/i18n/de.json
+@@ -898,6 +898,7 @@
+ 			"MERGE": "Daten zusammenführen",
+ 			"CLEAN_UP": "Säubern Sie vor dem Import.",
+ 			"EXPORT_MESSAGE": "Klicken Sie auf \"EXPORTIEREN\", um alle Tabellen aus der Datenbank herunterzuladen.",
++			"EXPORT_PRIVATE_MESSAGES": "Diese Datei enthält auch private Nachrichten im vollen Wortlaut.",
+ 			"IMPORT_MESSAGE": "Klicken Sie auf \"IMPORTIEREN\", um alle Tabellen in der Datenbank einzufügen. Der Name der hochzuladenden Datei sollte \"archive.zip\" sein. Wählen Sie außerdem zwischen den Optionen \"Daten zusammenführen\" und \"Bereinigen vor dem Import\".",
+ 			"IMPORT_HISTORY_MESSAGE": "Sie können hier Ihre kürzlich importierten Dateien verfolgen.",
+ 			"SELECT_FILE": "Datei auswählen",
+diff --git a/packages/ui-core/i18n/assets/i18n/en.json b/packages/ui-core/i18n/assets/i18n/en.json
+index 4a69b2a91..03c4ea247 100644
+--- a/packages/ui-core/i18n/assets/i18n/en.json
++++ b/packages/ui-core/i18n/assets/i18n/en.json
+@@ -957,6 +957,7 @@
+ 			"MERGE": "Merge data",
+ 			"CLEAN_UP": "Clean up before import",
+ 			"EXPORT_MESSAGE": "Click \"EXPORT\" to download all tables from the database. ",
++			"EXPORT_PRIVATE_MESSAGES": "This file also contains private messages in full.",
+ 			"IMPORT_MESSAGE": "Click \"IMPORT\" to insert all tables in the database. The name of the file for upload should be: \"archive.zip\". Choose also between options \"Merge data\" and \"Clean up before import\".",
+ 			"IMPORT_HISTORY_MESSAGE": "You can track your recently imported files here",
+ 			"SELECT_FILE": "Select File",
+diff --git a/packages/ui-core/i18n/assets/i18n/es.json b/packages/ui-core/i18n/assets/i18n/es.json
+index 733dfe155..6d00c646d 100644
+--- a/packages/ui-core/i18n/assets/i18n/es.json
++++ b/packages/ui-core/i18n/assets/i18n/es.json
+@@ -900,6 +900,7 @@
+ 			"MERGE": "Combinar datos",
+ 			"CLEAN_UP": "Limpiar antes de importar",
+ 			"EXPORT_MESSAGE": "Haz clic en \"EXPORTAR\" para descargar todas las tablas de la base de datos.",
++			"EXPORT_PRIVATE_MESSAGES": "Este archivo también contiene los mensajes privados completos.",
+ 			"IMPORT_MESSAGE": "Haz clic en \"IMPORTAR\" para insertar todas las tablas en la base de datos. El nombre del archivo para cargar debe ser \"archivo.zip\". También elige entre las opciones \"Combinar datos\" y \"Limpiar antes de importar\".",
+ 			"IMPORT_HISTORY_MESSAGE": "Puedes rastrear tus archivos recientemente importados aquí.",
+ 			"SELECT_FILE": "Seleccionar archivo",
+diff --git a/packages/ui-core/i18n/assets/i18n/fr.json b/packages/ui-core/i18n/assets/i18n/fr.json
+index 3c836c523..81d1f4cc1 100644
+--- a/packages/ui-core/i18n/assets/i18n/fr.json
++++ b/packages/ui-core/i18n/assets/i18n/fr.json
+@@ -899,6 +899,7 @@
+ 			"MERGE": "Fusionner les données.",
+ 			"CLEAN_UP": "Nettoyez avant d'importer",
+ 			"EXPORT_MESSAGE": "Cliquez sur \"EXPORTER\" pour télécharger toutes les tables de la base de données.",
++			"EXPORT_PRIVATE_MESSAGES": "Ce fichier contient aussi les messages privés en entier.",
+ 			"IMPORT_MESSAGE": "Cliquez sur \"IMPORTER\" pour insérer toutes les tables dans la base de données. Le nom du fichier à télécharger doit être : \"archive.zip\". Choisissez également entre les options \"Fusionner les données\" et \"Nettoyer avant l'importation\".",
+ 			"IMPORT_HISTORY_MESSAGE": "Vous pouvez suivre vos fichiers récemment importés ici.",
+ 			"SELECT_FILE": "Sélectionner le fichier",
+diff --git a/packages/ui-core/i18n/assets/i18n/he.json b/packages/ui-core/i18n/assets/i18n/he.json
+index cccffc877..a553a7b58 100644
+--- a/packages/ui-core/i18n/assets/i18n/he.json
++++ b/packages/ui-core/i18n/assets/i18n/he.json
+@@ -902,6 +902,7 @@
+ 			"MERGE": "Merge data",
+ 			"CLEAN_UP": "Clean up before import",
+ 			"EXPORT_MESSAGE": "Click \"EXPORT\" to download all tables from the database. ",
++			"EXPORT_PRIVATE_MESSAGES": "קובץ זה כולל גם הודעות פרטיות במלואן.",
+ 			"IMPORT_MESSAGE": "Click \"IMPORT\" to insert all tables in the database. The name of the file for upload should be: \"archive.zip\". Choose also between options \"Merge data\" and \"Clean up before import\".",
+ 			"IMPORT_HISTORY_MESSAGE": "You can track your recently imported files here",
+ 			"SELECT_FILE": "Select File",
+diff --git a/packages/ui-core/i18n/assets/i18n/it.json b/packages/ui-core/i18n/assets/i18n/it.json
+index 53be226af..3bc46f291 100644
+--- a/packages/ui-core/i18n/assets/i18n/it.json
++++ b/packages/ui-core/i18n/assets/i18n/it.json
+@@ -898,6 +898,7 @@
+ 			"MERGE": "Unire dati",
+ 			"CLEAN_UP": "Pulisci prima dell'importazione",
+ 			"EXPORT_MESSAGE": "Clicca su \"ESPORTA\" per scaricare tutte le tabelle dal database",
++			"EXPORT_PRIVATE_MESSAGES": "Questo file contiene anche i messaggi privati per intero.",
+ 			"IMPORT_MESSAGE": "Clicca su \"IMPORTA\" per inserire tutte le tabelle nel database. Il nome del file da caricare dovrebbe essere: \"archive.zip\". Scegli anche tra le opzioni \"Unisci dati\" e \"Pulisci prima dell'importazione\"",
+ 			"IMPORT_HISTORY_MESSAGE": "Puoi tracciare i tuoi file di recente importazione qui",
+ 			"SELECT_FILE": "Seleziona File",
+diff --git a/packages/ui-core/i18n/assets/i18n/nl.json b/packages/ui-core/i18n/assets/i18n/nl.json
+index 6abece0b9..1b75ad67f 100644
+--- a/packages/ui-core/i18n/assets/i18n/nl.json
++++ b/packages/ui-core/i18n/assets/i18n/nl.json
+@@ -898,6 +898,7 @@
+ 			"MERGE": "Gegevens samenvoegen",
+ 			"CLEAN_UP": "Ruim op voordat u importeert",
+ 			"EXPORT_MESSAGE": "Klik op \"EXPORTEREN\" om alle tabellen uit de database te downloaden.",
++			"EXPORT_PRIVATE_MESSAGES": "Dit bestand bevat ook de volledige privéberichten.",
+ 			"IMPORT_MESSAGE": "Klik op \"IMPORTEREN\" om alle tabellen in de database in te voegen. De naam van het te uploaden bestand moet \"archive.zip\" zijn. Kies ook tussen de opties \"Gegevens samenvoegen\" en \"Opschonen voor import\".",
+ 			"IMPORT_HISTORY_MESSAGE": "Je kunt hier je recent geïmporteerde bestanden volgen.",
+ 			"SELECT_FILE": "Selecteer bestand",
+diff --git a/packages/ui-core/i18n/assets/i18n/pl.json b/packages/ui-core/i18n/assets/i18n/pl.json
+index 6d81c3b4b..7fe35d000 100644
+--- a/packages/ui-core/i18n/assets/i18n/pl.json
++++ b/packages/ui-core/i18n/assets/i18n/pl.json
+@@ -897,6 +897,7 @@
+ 			"MERGE": "Scal dane",
+ 			"CLEAN_UP": "Posprzątaj przed zaimportowaniem",
+ 			"EXPORT_MESSAGE": "Kliknij \"EXPORT\" to pobrać wszystkie tabele z bazy danych",
++			"EXPORT_PRIVATE_MESSAGES": "Ten plik zawiera także pełną treść prywatnych wiadomości.",
+ 			"IMPORT_MESSAGE": "Kliknij \"IMPORTUJ\", aby wstawić wszystkie tabele do bazy danych. Nazwa pliku do przesłania powinna być: \"archive.zip\". Wybierz również spośród opcji \"Scal dane\" i \"Wyczyść przed importem\"",
+ 			"IMPORT_HISTORY_MESSAGE": "Możesz śledzić tutaj swoje niedawno zaimportowane pliki",
+ 			"SELECT_FILE": "Wybierz plik",
+diff --git a/packages/ui-core/i18n/assets/i18n/pt.json b/packages/ui-core/i18n/assets/i18n/pt.json
+index 5432ab6f8..0542c95d3 100644
+--- a/packages/ui-core/i18n/assets/i18n/pt.json
++++ b/packages/ui-core/i18n/assets/i18n/pt.json
+@@ -957,6 +957,7 @@
+ 			"MERGE": "Mesclar dados",
+ 			"CLEAN_UP": "Limpar antes da importação",
+ 			"EXPORT_MESSAGE": "Clique em \"EXPORTAR\" para baixar todas as tabelas do banco de dados. ",
++			"EXPORT_PRIVATE_MESSAGES": "Este arquivo também contém as mensagens privadas na íntegra.",
+ 			"IMPORT_MESSAGE": "Clique em \"IMPORTAR\" para inserir todas as tabelas no banco de dados. O nome do arquivo para upload deve ser: \"archive.zip\". Escolha também entre as opções \"Mesclar dados\" e \"Limpar antes da importação\".",
+ 			"IMPORT_HISTORY_MESSAGE": "Você pode acompanhar aqui os arquivos importados recentemente",
+ 			"SELECT_FILE": "Selecionar Arquivo",
+diff --git a/packages/ui-core/i18n/assets/i18n/ru.json b/packages/ui-core/i18n/assets/i18n/ru.json
+index 210686f05..1b452e781 100644
+--- a/packages/ui-core/i18n/assets/i18n/ru.json
++++ b/packages/ui-core/i18n/assets/i18n/ru.json
+@@ -906,6 +906,7 @@
+ 			"MERGE": "Объединить данные",
+ 			"CLEAN_UP": "Очистить перед импортом",
+ 			"EXPORT_MESSAGE": "Нажмите \"EXPORT\" для загрузки всех таблиц из базы данных. ",
++			"EXPORT_PRIVATE_MESSAGES": "Этот файл также содержит личные сообщения полностью.",
+ 			"IMPORT_MESSAGE": "Нажмите \"ВАЖНО\" для вставки всех таблиц в базу данных. Имя файла для загрузки должно быть: \"archive. Также выберите между опциями \"Объединить данные\" и \"Очистить перед импортом\".",
+ 			"IMPORT_HISTORY_MESSAGE": "Здесь вы можете отслеживать ваши недавно импортированные файлы",
+ 			"SELECT_FILE": "Выбрать файл",
+diff --git a/packages/ui-core/i18n/assets/i18n/zh.json b/packages/ui-core/i18n/assets/i18n/zh.json
+index c8bc64c95..329c7b8d2 100644
+--- a/packages/ui-core/i18n/assets/i18n/zh.json
++++ b/packages/ui-core/i18n/assets/i18n/zh.json
+@@ -957,6 +957,7 @@
+ 			"MERGE": "合并数据",
+ 			"CLEAN_UP": "导入前清理",
+ 			"EXPORT_MESSAGE": "点击“导出”按钮，下载数据库中的所有表格。",
++			"EXPORT_PRIVATE_MESSAGES": "此文件还包含完整的私人消息。",
+ 			"IMPORT_MESSAGE": "点击“导入”按钮将所有表格插入到数据库中。上传文件的名称应为：“archive.zip”。还可以在“合并数据”和“导入前清理”选项之间进行选择。",
+ 			"IMPORT_HISTORY_MESSAGE": "你可以在这里追踪你最近导入的文件",
+ 			"SELECT_FILE": "选择文件",

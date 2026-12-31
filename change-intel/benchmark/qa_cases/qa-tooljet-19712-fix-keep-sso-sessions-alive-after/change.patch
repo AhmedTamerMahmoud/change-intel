@@ -1,0 +1,312 @@
+diff --git a/server/ee b/server/ee
+index 71ad64c7..168b0dce 160000
+--- a/server/ee
++++ b/server/ee
+@@ -1 +1 @@
+-Subproject commit 71ad64c7b45d9cdeca9652e6521dbb1a3500291a
++Subproject commit 168b0dceb29f1c8b5a898a3a8cd198e8f7beada4
+diff --git a/server/src/entities/user.entity.ts b/server/src/entities/user.entity.ts
+index 068bb352..9575c66d 100644
+--- a/server/src/entities/user.entity.ts
++++ b/server/src/entities/user.entity.ts
+@@ -245,6 +245,7 @@ export class User extends BaseEntity {
+   isSSOLogin: boolean;
+   /** Workspace whose own identity provider signed this session in. */
+   ssoOrganizationId?: string;
++  ssoType?: string;
+   sessionId: string;
+   roleGroup: USER_ROLE;
+   workspaceAuthentication?: WorkspaceAuthentication;
+diff --git a/server/src/modules/auth/AGENTS.md b/server/src/modules/auth/AGENTS.md
+index 80f9aea1..ae9776a9 100644
+--- a/server/src/modules/auth/AGENTS.md
++++ b/server/src/modules/auth/AGENTS.md
+@@ -44,6 +44,7 @@ recorded in `User.source` (`SOURCE` enum, `@modules/users/constants/lifecycle.ts
+ ## Invariants & gotchas
+ 
+ - Cookie/JWT issuance is session-module territory: `SessionUtilService.generateLoginResultPayload()` sets `tj_auth_token`; controllers must use `@Res({ passthrough: true })` or the response hangs.
++- SSO sign-in passes `ssoType: sso` in `extraData`; it lands in the JWT (`JWTPayload.ssoType`, newest SSO login wins, inherited on workspace switch). EE `OidcRefreshService` refreshes stored OIDC tokens only for `openid` sessions (or legacy sessions without `ssoType`) and only against an enabled, resolvable OIDC config — leftover OIDC tokens from an earlier provider never log a Google/GitHub/SAML/LDAP session out.
+ - Guard layering: `FeatureAbilityGuard` is class-level on every controller; auth routes use their own `AuthGuard('jwt')` subclasses (not session's `JwtAuthGuard`); oauth sign-in uses session's `OrganizationAuthGuard`.
+ - Invite-redirect login (`redirectTo` starts with `/organization-invitations/` or `/invitations/`) authenticates against `INVITED` workspace status and downgrades to global login (`organizationId` cleared).
+ - Global login auto-creates "My workspace" only when super admin or `ALLOW_PERSONAL_WORKSPACE` instance setting is `'true'`; archived workspaces are excluded from login resolution.
+diff --git a/server/src/modules/auth/oauth/service.ts b/server/src/modules/auth/oauth/service.ts
+index 6a8219c2..c28fbf7a 100644
+--- a/server/src/modules/auth/oauth/service.ts
++++ b/server/src/modules/auth/oauth/service.ts
+@@ -344,7 +344,8 @@ export class OauthService implements IOAuthService {
+             { invitationToken: organizationToken, organizationId: organization.id },
+             manager,
+             personalWorkspace,
+-            'sso'
++            'sso',
++            sso
+           );
+         }
+       }
+@@ -390,8 +391,13 @@ export class OauthService implements IOAuthService {
+         manager,
+         isInviteRedirect ? loginOrganiaztionId : null,
+         isInviteRedirect
+-          ? { oauthAuthenticationReset: true, ssoOrganizationId }
+-          : { oauthAuthenticationMethod: sso, oauthAuthenticationProviderId: configId || null, ssoOrganizationId }
++          ? { ssoType: sso, oauthAuthenticationReset: true, ssoOrganizationId }
++          : {
++              ssoType: sso,
++              oauthAuthenticationMethod: sso,
++              oauthAuthenticationProviderId: configId || null,
++              ssoOrganizationId,
++            }
+       );
+     });
+   }
+diff --git a/server/src/modules/onboarding/interfaces/IUtilService.ts b/server/src/modules/onboarding/interfaces/IUtilService.ts
+index ebd0d2c7..f3f963e6 100644
+--- a/server/src/modules/onboarding/interfaces/IUtilService.ts
++++ b/server/src/modules/onboarding/interfaces/IUtilService.ts
+@@ -43,7 +43,8 @@ export interface IOnboardingUtilService {
+     organizationParams: Partial<OrganizationUser>,
+     manager?: EntityManager,
+     defaultOrganization?: Organization,
+-    source?: string
++    source?: string,
++    ssoType?: string
+   ): Promise<{
+     session: any;
+     organizationInviteUrl: string;
+diff --git a/server/src/modules/onboarding/util.service.ts b/server/src/modules/onboarding/util.service.ts
+index 6f477faf..711ce43f 100644
+--- a/server/src/modules/onboarding/util.service.ts
++++ b/server/src/modules/onboarding/util.service.ts
+@@ -406,7 +406,8 @@ export class OnboardingUtilService implements IOnboardingUtilService {
+     organizationParams: Partial<OrganizationUser>,
+     manager?: EntityManager,
+     defaultOrganization = null,
+-    source = 'signup'
++    source = 'signup',
++    ssoType?: string
+   ) {
+     return dbTransactionWrap(async (manager: EntityManager) => {
+       const { invitationToken, organizationId } = organizationParams;
+@@ -421,9 +422,10 @@ export class OnboardingUtilService implements IOnboardingUtilService {
+             passwordLogin,
+             null,
+             manager,
+-            organizationId
++            organizationId,
++            ssoType ? { ssoType } : undefined
+           )
+-        : await this.sessionUtilService.generateInviteSignupPayload(response, user, source, manager);
++        : await this.sessionUtilService.generateInviteSignupPayload(response, user, source, manager, ssoType);
+       const organizationInviteUrl = generateOrgInviteURL(invitationToken, organizationId, false);
+       return { ...session, organizationInviteUrl };
+     }, manager);
+diff --git a/server/src/modules/session/jwt/jwt.strategy.ts b/server/src/modules/session/jwt/jwt.strategy.ts
+index a637a6b9..88a1751c 100644
+--- a/server/src/modules/session/jwt/jwt.strategy.ts
++++ b/server/src/modules/session/jwt/jwt.strategy.ts
+@@ -162,6 +162,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
+           // The OAuth service authorizes the chosen destination separately.
+           user.organizationId = payload.workspaceAuthentication?.organizationId;
+           user.isSSOLogin = payload.isSSOLogin;
++          user.ssoType = payload.ssoType;
+           user.isPasswordLogin = payload.isPasswordLogin;
+           user.workspaceAuthentication = payload.workspaceAuthentication;
+         }
+@@ -220,6 +221,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
+         user.isPasswordLogin = payload.isPasswordLogin;
+         user.isSSOLogin = payload.isSSOLogin;
+         user.ssoOrganizationId = payload.ssoOrganizationId;
++        user.ssoType = payload.ssoType;
+         user.sessionId = payload.sessionId;
+         user.tjApiSource = payload.tj_api_source;
+         user.aiAppId = payload.aiAppId;
+diff --git a/server/src/modules/session/types/index.ts b/server/src/modules/session/types/index.ts
+index a117d52f..2cd936fc 100644
+--- a/server/src/modules/session/types/index.ts
++++ b/server/src/modules/session/types/index.ts
+@@ -13,6 +13,8 @@ export type JWTPayload = {
+   isPasswordLogin: boolean;
+   isSSOLogin: boolean;
+   ssoOrganizationId?: string;
++  /* SSO provider (SSOType) that authenticated this session; absent on sessions issued before it was recorded */
++  ssoType?: string;
+   invitedOrganizationId?: string;
+   isPATLogin?: boolean;
+   token?: string;
+diff --git a/server/src/modules/session/util.service.ts b/server/src/modules/session/util.service.ts
+index cd2574de..4a24af4a 100644
+--- a/server/src/modules/session/util.service.ts
++++ b/server/src/modules/session/util.service.ts
+@@ -130,6 +130,7 @@ export class SessionUtilService {
+         oauthAuthenticationMfaVerified,
+         oauthAuthenticationReset: explicitReset,
+         ssoOrganizationId: loginSsoOrganizationId,
++        ssoType: loginSsoType,
+         ...publicExtraData
+       } = extraData || {};
+       // Each SSO login sets or clears it; re-issues keep the session's value.
+@@ -139,6 +140,10 @@ export class SessionUtilService {
+           : loggedInUser?.id === user.id
+             ? loggedInUser.ssoOrganizationId
+             : undefined;
++      // Newest SSO login wins; a workspace switch or same-user re-login keeps it.
++      const ssoType: string | undefined = isPatLogin
++        ? undefined
++        : (loginSsoType ?? (loggedInUser?.id === user.id ? loggedInUser?.ssoType : undefined));
+       // Legacy OIDC may use a configured verifier; its browser login cannot authorize MCP consent.
+       const oauthAuthenticationReset =
+         explicitReset || (oauthAuthenticationMethod === 'openid' && oauthAuthenticationMcpVerified !== true);
+@@ -170,6 +175,7 @@ export class SessionUtilService {
+         isSSOLogin: isPatLogin ? false : loggedInUser?.isSSOLogin || isInstanceSSO,
+         ...(!isPatLogin && ssoOrganizationId ? { ssoOrganizationId } : {}),
+         isPasswordLogin: isPatLogin ? false : loggedInUser?.isPasswordLogin || isPasswordLogin,
++        ...(ssoType ? { ssoType } : {}),
+         ...(invitedOrganizationId ? { invitedOrganizationId } : {}),
+         ...(isPatLogin ? { isPATLogin: true } : {}),
+         ...(isPatLogin && extraData?.token ? { token: extraData?.token } : {}),
+@@ -448,7 +454,8 @@ export class SessionUtilService {
+     response: Response,
+     user: User,
+     source: string,
+-    manager?: EntityManager
++    manager?: EntityManager,
++    ssoType?: string
+   ): Promise<any> {
+     const request = RequestContext?.currentContext?.req;
+     const clientIp = (request as any)?.clientIp;
+@@ -471,6 +478,7 @@ export class SessionUtilService {
+       organizationIds: [],
+       isSSOLogin: source === 'sso',
+       isPasswordLogin: source === 'signup',
++      ...(source === 'sso' && ssoType ? { ssoType } : {}),
+     };
+ 
+     const cookieOptions: CookieOptions = {
+diff --git a/server/test/modules/session/unit/session-login-payload-sso-type.spec.ts b/server/test/modules/session/unit/session-login-payload-sso-type.spec.ts
+new file mode 100644
+index 00000000..79ce5406
+--- /dev/null
++++ b/server/test/modules/session/unit/session-login-payload-sso-type.spec.ts
+@@ -0,0 +1,122 @@
++/**
++ * SessionUtilService.generateLoginResultPayload — records which SSO provider authenticated the session.
++ * @group platform
++ */
++const mockManager = {
++  update: jest.fn(),
++};
++jest.mock('src/helpers/database.helper', () => ({
++  dbTransactionWrap: jest.fn((cb: (manager: unknown) => Promise<unknown>) => cb(mockManager)),
++}));
++
++import { SessionUtilService } from '@modules/session/util.service';
++import { User } from '@entities/user.entity';
++
++const makeSvc = () => {
++  const svc = Object.create(SessionUtilService.prototype) as SessionUtilService;
++  const internals = svc as unknown as Record<string, unknown>;
++  internals.configService = { get: jest.fn().mockReturnValue(undefined) };
++  internals.mcpOAuthService = { captureAuthentication: jest.fn().mockResolvedValue(undefined) };
++  internals.sign = jest.fn().mockReturnValue('signed-jwt');
++  internals.createSession = jest.fn().mockResolvedValue({ id: 'new-session' });
++  internals.getPermissionDataToAuthorize = jest.fn().mockResolvedValue({});
++  internals.checkUserWorkspaceStatus = jest.fn().mockResolvedValue(false);
++  return svc;
++};
++
++const signedPayload = (svc: SessionUtilService) =>
++  ((svc as unknown as { sign: jest.Mock }).sign.mock.calls[0] as [Record<string, unknown>])[0];
++
++const user = { id: 'user-1', email: 'user@tooljet.io' } as User;
++const organization = { id: 'org-1', name: 'Workspace', slug: 'workspace' };
++const response = () => ({ cookie: jest.fn() });
++
++describe('SessionUtilService.generateLoginResultPayload | SSO provider on the session', () => {
++  afterEach(() => jest.clearAllMocks());
++
++  it('should store the SSO provider of a fresh SSO login in the session token', async () => {
++    const svc = makeSvc();
++    await svc.generateLoginResultPayload(
++      response() as never,
++      user,
++      organization,
++      true,
++      false,
++      undefined,
++      undefined,
++      null,
++      {
++        ssoType: 'google',
++        oauthAuthenticationMethod: 'google',
++      }
++    );
++
++    expect(signedPayload(svc)).toMatchObject({ isSSOLogin: true, ssoType: 'google' });
++  });
++
++  it('should keep the SSO provider when the same user switches workspace', async () => {
++    const svc = makeSvc();
++    const loggedInUser = {
++      ...user,
++      sessionId: 's-1',
++      isSSOLogin: true,
++      ssoType: 'openid',
++      organizationIds: [],
++    } as User;
++    await svc.generateLoginResultPayload(response() as never, user, organization, true, false, loggedInUser);
++
++    expect(signedPayload(svc)).toMatchObject({ sessionId: 's-1', ssoType: 'openid' });
++  });
++
++  it('should replace the SSO provider when the same user logs in again with another provider', async () => {
++    const svc = makeSvc();
++    const loggedInUser = {
++      ...user,
++      sessionId: 's-1',
++      isSSOLogin: true,
++      ssoType: 'openid',
++      organizationIds: [],
++    } as User;
++    await svc.generateLoginResultPayload(
++      response() as never,
++      user,
++      organization,
++      true,
++      false,
++      loggedInUser,
++      undefined,
++      null,
++      {
++        ssoType: 'google',
++      }
++    );
++
++    expect(signedPayload(svc)).toMatchObject({ ssoType: 'google' });
++  });
++
++  it('should not carry the SSO provider of a different previously logged-in user', async () => {
++    const svc = makeSvc();
++    const otherUser = { id: 'user-2', sessionId: 's-2', isSSOLogin: true, ssoType: 'openid' } as User;
++    await svc.generateLoginResultPayload(response() as never, user, organization, false, true, otherUser);
++
++    expect(signedPayload(svc)).not.toHaveProperty('ssoType');
++  });
++
++  it('should not return the SSO provider in the login response body', async () => {
++    const svc = makeSvc();
++    const result = await svc.generateLoginResultPayload(
++      response() as never,
++      user,
++      organization,
++      true,
++      false,
++      undefined,
++      undefined,
++      null,
++      { ssoType: 'google', redirectTo: '/apps' }
++    );
++
++    expect(result).not.toHaveProperty('sso_type');
++    expect(result).toMatchObject({ redirect_to: '/apps' });
++  });
++});

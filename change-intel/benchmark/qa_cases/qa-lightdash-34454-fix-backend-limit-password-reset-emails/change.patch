@@ -1,0 +1,367 @@
+diff --git a/packages/backend/src/models/PasswordResetLinkModel.test.ts b/packages/backend/src/models/PasswordResetLinkModel.test.ts
+new file mode 100644
+index 000000000..2501dda50
+--- /dev/null
++++ b/packages/backend/src/models/PasswordResetLinkModel.test.ts
+@@ -0,0 +1,87 @@
++import knex from 'knex';
++import { getTracker, MockClient, Tracker } from 'knex-mock-client';
++import { lightdashConfigMock } from '../config/lightdashConfig.mock';
++import { PasswordResetLinkModel } from './PasswordResetLinkModel';
++
++describe('PasswordResetLinkModel', () => {
++    const database = knex({ client: MockClient, dialect: 'pg' });
++    const model = new PasswordResetLinkModel({
++        database,
++        lightdashConfig: lightdashConfigMock,
++    });
++    const limit = { maxLinks: 3, windowSeconds: 60 * 60 };
++    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
++    let tracker: Tracker;
++
++    const mockEmailWithRecentLinks = (count: number) => {
++        tracker.on
++            .select('from "emails"')
++            .response([{ email_id: 7, email: 'user@example.com' }]);
++        tracker.on
++            .select('from "password_reset_links"')
++            .response([{ count: String(count) }]);
++        tracker.on
++            .insert('password_reset_links')
++            .response([{ email_id: 7, expires_at: expiresAt }]);
++    };
++
++    beforeAll(() => {
++        tracker = getTracker();
++    });
++
++    afterEach(() => {
++        tracker.reset();
++    });
++
++    it('creates a link while the email is under the limit', async () => {
++        mockEmailWithRecentLinks(2);
++
++        const link = await model.createWithinLimit(
++            'code',
++            expiresAt,
++            'user@example.com',
++            limit,
++        );
++
++        expect(link).toMatchObject({
++            code: 'code',
++            email: 'user@example.com',
++            expiresAt,
++        });
++        expect(tracker.history.insert).toHaveLength(1);
++    });
++
++    it('creates nothing once the email has reached the limit', async () => {
++        mockEmailWithRecentLinks(3);
++
++        const link = await model.createWithinLimit(
++            'code',
++            expiresAt,
++            'user@example.com',
++            limit,
++        );
++
++        expect(link).toBeUndefined();
++        expect(tracker.history.insert).toHaveLength(0);
++    });
++
++    it("counts only that email's links inside the window, under a row lock", async () => {
++        mockEmailWithRecentLinks(0);
++
++        await model.createWithinLimit(
++            'code',
++            expiresAt,
++            'user@example.com',
++            limit,
++        );
++
++        const [lockEmail, countLinks] = tracker.history.select;
++        expect(lockEmail.sql).toContain('for update');
++        expect(lockEmail.bindings).toContain('user@example.com');
++        expect(countLinks.sql).toContain('"email_id" = $1');
++        expect(countLinks.sql).toContain(
++            "created_at >= NOW() - ($2 * INTERVAL '1 second')",
++        );
++        expect(countLinks.bindings).toEqual([7, 60 * 60]);
++    });
++});
+diff --git a/packages/backend/src/models/PasswordResetLinkModel.ts b/packages/backend/src/models/PasswordResetLinkModel.ts
+index a8df16ee7..a10b3db5c 100644
+--- a/packages/backend/src/models/PasswordResetLinkModel.ts
++++ b/packages/backend/src/models/PasswordResetLinkModel.ts
+@@ -59,33 +59,55 @@ export class PasswordResetLinkModel {
+         };
+     }
+ 
+-    async create(
++    /**
++     * Creates a reset link, unless the email already has `maxLinks` links
++     * created in the last `windowSeconds`. Returns undefined when it does.
++     */
++    async createWithinLimit(
+         code: string,
+         expiresAt: Date,
+         email: string,
+-    ): Promise<PasswordResetLink> {
++        {
++            maxLinks,
++            windowSeconds,
++        }: { maxLinks: number; windowSeconds: number },
++    ): Promise<PasswordResetLink | undefined> {
+         const codeHash = PasswordResetLinkModel._hash(code);
+-        const emails = await this.database(EmailTableName)
+-            .where('email', email)
+-            .select('*');
+-        if (emails.length === 0) {
+-            throw new NotFoundError('Cannot find email');
+-        }
+-        const result = emails[0];
+-        const links = await this.database(PasswordResetTableName)
+-            .insert({
+-                email_id: result.email_id,
+-                code_hash: codeHash,
+-                expires_at: expiresAt,
+-            })
+-            .returning('*');
+-        return {
+-            code,
+-            email: result.email,
+-            expiresAt: links[0].expires_at,
+-            url: this.transformCodeToUrl(code),
+-            isExpired: links[0].expires_at <= new Date(),
+-        };
++        return this.database.transaction(async (trx) => {
++            // Lock the email row so concurrent requests count one at a time
++            const emails = await trx(EmailTableName)
++                .where('email', email)
++                .select('*')
++                .forUpdate();
++            if (emails.length === 0) {
++                throw new NotFoundError('Cannot find email');
++            }
++            const result = emails[0];
++            // created_at has no time zone: compare against the database clock
++            const [{ count }] = await trx(PasswordResetTableName)
++                .where('email_id', result.email_id)
++                .whereRaw("created_at >= NOW() - (? * INTERVAL '1 second')", [
++                    windowSeconds,
++                ])
++                .count<{ count: string }[]>('* as count');
++            if (Number(count) >= maxLinks) {
++                return undefined;
++            }
++            const links = await trx(PasswordResetTableName)
++                .insert({
++                    email_id: result.email_id,
++                    code_hash: codeHash,
++                    expires_at: expiresAt,
++                })
++                .returning('*');
++            return {
++                code,
++                email: result.email,
++                expiresAt: links[0].expires_at,
++                url: this.transformCodeToUrl(code),
++                isExpired: links[0].expires_at <= new Date(),
++            };
++        });
+     }
+ 
+     async deleteByCode(code: string) {
+diff --git a/packages/backend/src/services/UserService.test.ts b/packages/backend/src/services/UserService.test.ts
+index d3bff9314..9e990f7ab 100644
+--- a/packages/backend/src/services/UserService.test.ts
++++ b/packages/backend/src/services/UserService.test.ts
+@@ -194,6 +194,7 @@ const inviteLinkModel = {
+ const emailClient = {
+     sendInviteEmail: vi.fn(),
+     sendOneTimePasscodeEmail: vi.fn(),
++    sendPasswordRecoveryEmail: vi.fn(),
+ };
+ 
+ const organizationModel = {
+@@ -268,9 +269,11 @@ type UserServiceTestOverrides = {
+         OrganizationAllowedEmailDomainsModel,
+         'findAllowedEmailDomains'
+     >;
+-    passwordResetLinkModel?: Pick<
+-        PasswordResetLinkModel,
+-        'getByCode' | 'deleteByCode'
++    passwordResetLinkModel?: Partial<
++        Pick<
++            PasswordResetLinkModel,
++            'getByCode' | 'deleteByCode' | 'createWithinLimit'
++        >
+     >;
+     rolesModel?: Partial<
+         Pick<
+@@ -3979,6 +3982,86 @@ describe('UserService', () => {
+         });
+     });
+ 
++    describe('password reset email limit', () => {
++        const email = 'user@example.com';
++        const passwordResetLinkModel = {
++            getByCode: vi.fn(),
++            deleteByCode: vi.fn(),
++            createWithinLimit: vi.fn<
++                PasswordResetLinkModel['createWithinLimit']
++            >(async (code, expiresAt) => ({
++                code,
++                email,
++                expiresAt,
++                url: `https://test.lightdash.cloud/reset-password/${code}`,
++                isExpired: false,
++            })),
++        };
++        const service = createUserService(lightdashConfigMock, {
++            passwordResetLinkModel,
++        });
++
++        test('allows 3 reset links per address per hour', async () => {
++            vi.mocked(userModel.findUserByEmail).mockResolvedValueOnce(
++                sessionUser,
++            );
++
++            await service.recoverPassword({ email });
++
++            expect(
++                passwordResetLinkModel.createWithinLimit,
++            ).toHaveBeenCalledWith(
++                expect.any(String),
++                expect.any(Date),
++                email,
++                { maxLinks: 3, windowSeconds: 60 * 60 },
++            );
++            expect(emailClient.sendPasswordRecoveryEmail).toHaveBeenCalledTimes(
++                1,
++            );
++        });
++
++        test('sends nothing and gives the same response when the address is over the limit', async () => {
++            vi.mocked(userModel.findUserByEmail).mockResolvedValueOnce(
++                sessionUser,
++            );
++            passwordResetLinkModel.createWithinLimit.mockResolvedValueOnce(
++                undefined,
++            );
++
++            await expect(
++                service.recoverPassword({ email }),
++            ).resolves.toBeUndefined();
++            expect(
++                emailClient.sendPasswordRecoveryEmail,
++            ).not.toHaveBeenCalled();
++            expect(analyticsMock.track).not.toHaveBeenCalledWith(
++                expect.objectContaining({
++                    event: 'password_reset_link.created',
++                }),
++            );
++        });
++
++        test('releases the link when the email fails to send', async () => {
++            vi.mocked(userModel.findUserByEmail).mockResolvedValueOnce(
++                sessionUser,
++            );
++            const sendError = new Error('SMTP unavailable');
++            emailClient.sendPasswordRecoveryEmail.mockRejectedValueOnce(
++                sendError,
++            );
++
++            await expect(service.recoverPassword({ email })).rejects.toThrow(
++                sendError,
++            );
++            const [code] =
++                passwordResetLinkModel.createWithinLimit.mock.calls[0];
++            expect(passwordResetLinkModel.deleteByCode).toHaveBeenCalledWith(
++                code,
++            );
++        });
++    });
++
+     describe('per-organization password policy enforcement', () => {
+         type MatchingMethod = Awaited<
+             ReturnType<OrganizationSsoModel['findEnabledMethodsForEmailDomain']>
+diff --git a/packages/backend/src/services/UserService.ts b/packages/backend/src/services/UserService.ts
+index 9b01f3048..9d3f1dfa4 100644
+--- a/packages/backend/src/services/UserService.ts
++++ b/packages/backend/src/services/UserService.ts
+@@ -375,6 +375,10 @@ export class UserService extends BaseService {
+ 
+     private readonly emailOneTimePasscodeResendIntervalSeconds = 60;
+ 
++    private readonly passwordResetLinkMaxPerWindow = 3;
++
++    private readonly passwordResetLinkWindowSeconds = 60 * 60;
++
+     constructor({
+         snowflakeAgentClientResolver,
+         lightdashConfig,
+@@ -2362,16 +2366,30 @@ export class UserService extends BaseService {
+             }
+             const code = nanoid(30);
+             const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // expires in 1 day
+-            const link = await this.passwordResetLinkModel.create(
++            const link = await this.passwordResetLinkModel.createWithinLimit(
+                 code,
+                 expiresAt,
+                 data.email,
++                {
++                    maxLinks: this.passwordResetLinkMaxPerWindow,
++                    windowSeconds: this.passwordResetLinkWindowSeconds,
++                },
+             );
++            // Over the limit: same response as a sent email, nothing sent
++            if (!link) {
++                return;
++            }
+             this.analytics.track({
+                 userId: user.userUuid,
+                 event: 'password_reset_link.created',
+             });
+-            await this.emailClient.sendPasswordRecoveryEmail(link);
++            try {
++                await this.emailClient.sendPasswordRecoveryEmail(link);
++            } catch (e) {
++                // No email went out: a failed send must not use up the limit
++                await this.passwordResetLinkModel.deleteByCode(link.code);
++                throw e;
++            }
+         }
+     }
+ 
+diff --git a/packages/frontend/src/hooks/usePasswordReset.ts b/packages/frontend/src/hooks/usePasswordReset.ts
+index 7c7fce578..2eb0e51e8 100644
+--- a/packages/frontend/src/hooks/usePasswordReset.ts
++++ b/packages/frontend/src/hooks/usePasswordReset.ts
+@@ -58,7 +58,7 @@ export const usePasswordResetLinkMutation = () => {
+             mutationKey: ['send_password_reset_email'],
+             onSuccess: async () => {
+                 showToastSuccess({
+-                    title: 'Password recovery email sent successfully',
++                    title: 'If an account exists for this email, a reset link is on its way',
+                 });
+             },
+             onError: ({ error }) => {
+diff --git a/packages/frontend/src/pages/PasswordRecoveryForm.tsx b/packages/frontend/src/pages/PasswordRecoveryForm.tsx
+index b83c9b3ad..5e98935a6 100644
+--- a/packages/frontend/src/pages/PasswordRecoveryForm.tsx
++++ b/packages/frontend/src/pages/PasswordRecoveryForm.tsx
+@@ -86,8 +86,9 @@ export const PasswordRecoveryForm: FC = () => {
+                         Check your inbox!
+                     </Title>
+                     <Text ta="left" mb="lg" c="dimmed">
+-                        We have emailed you instructions about how to reset your
+-                        password. Haven’t received anything yet?
++                        If an account exists for this email, we have sent
++                        instructions to reset your password. Haven’t received
++                        anything yet?
+                     </Text>
+ 
+                     <List size="sm" spacing="xs">

@@ -1,0 +1,474 @@
+diff --git a/.clj-kondo/config/modules/config.edn b/.clj-kondo/config/modules/config.edn
+index e411d3a5f..566e9ced7 100644
+--- a/.clj-kondo/config/modules/config.edn
++++ b/.clj-kondo/config/modules/config.edn
+@@ -5061,7 +5061,6 @@
+            api
+            app-db
+            appearance
+-           channel
+            collections
+            lib.schema
+            logger
+diff --git a/enterprise/backend/src/metabase_enterprise/serialization/v2/load.clj b/enterprise/backend/src/metabase_enterprise/serialization/v2/load.clj
+index 38112443f..d292c4994 100644
+--- a/enterprise/backend/src/metabase_enterprise/serialization/v2/load.clj
++++ b/enterprise/backend/src/metabase_enterprise/serialization/v2/load.clj
+@@ -5,7 +5,6 @@
+    [clojure.string :as str]
+    [metabase-enterprise.serialization.settings :as serialization.settings]
+    [metabase-enterprise.serialization.v2.ingest :as serdes.ingest]
+-   [metabase.channel.settings :as channel.settings]
+    [metabase.search.core :as search]
+    [metabase.serialization.core :as serialization]
+    [metabase.settings.core :as setting]
+@@ -14,36 +13,17 @@
+ 
+ (set! *warn-on-reflection* true)
+ 
+-(def ^:private skipped-settings
+-  "Settings an import never sets. A real export never contains the SMTP settings, and setting the server from an
+-  archive would send the stored password to it."
+-  (into #{:workspaces-enabled}
+-        (mapcat keys)
+-        [channel.settings/smtp-setting-keys channel.settings/smtp-override-setting-keys]))
+-
+-(defn- skip-reason
+-  "Why an import does not set the setting named `key`, or nil when it does. An import sets only what an export writes
+-  (see [[setting/exportable-settings]]): an archive is edited by hand or comes from elsewhere, and an `:internal` or
+-  unexported setting can point Metabase at a server it sends a credential to, such as `llm-proxy-base-url` and the
+-  premium token. Skipped rather than refused, so that an archive from a release that still exported a setting imports.
+-  A name that is no setting is left to [[setting/set-string!]] to refuse."
+-  [key]
+-  (when-let [{setting-name :name, :keys [visibility], :as definition}
+-             (try (setting/resolve-setting key) (catch Exception _ nil))]
+-    (cond
+-      (skipped-settings (keyword setting-name)) "an import does not set it"
+-      (= visibility :internal)                  "it is internal"
+-      (not (:export? definition))               "it is not exported")))
+-
+ (defn- load-settings!
+   "Sets the exported `settings` the way any other write of a setting does, returning with `continue-on-error` the
+-  errors of those it could not set, which it skips, and never setting one an export does not write (see
+-  [[skip-reason]])."
++  errors of those it could not set, which it leaves out.
++  Skips those an export never contains (see [[setting/unexportable-reason]]), logging why, so an archive from a version
++  that still exported one imports."
+   [settings continue-on-error]
+   (into []
+         (keep (fn [{:keys [key value]}]
+                 (try
+-                  (if-let [reason (skip-reason key)]
++                  ;; an archive can be edited by hand, and an unexported setting can decide where a credential is sent
++                  (if-let [reason (setting/unexportable-reason key)]
+                     (log/warnf "Skipping Setting %s: %s" key reason)
+                     (setting/set-string! (keyword key) (some-> value str)))
+                   nil
+diff --git a/enterprise/backend/test/metabase_enterprise/serialization/load_test.clj b/enterprise/backend/test/metabase_enterprise/serialization/load_test.clj
+index 13eae9e1c..03e985f79 100644
+--- a/enterprise/backend/test/metabase_enterprise/serialization/load_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/serialization/load_test.clj
+@@ -1,8 +1,11 @@
+ (ns metabase-enterprise.serialization.load-test
+   (:require
+    [clojure.test :refer :all]
++   [metabase-enterprise.remote-sync.settings]
+    [metabase-enterprise.serialization.v2.ingest :as serdes.ingest]
+    [metabase-enterprise.serialization.v2.load :as serdes.load]
++   [metabase-enterprise.workspaces.settings]
++   [metabase.channel.settings :as channel.settings]
+    [metabase.settings.core :as setting]
+    [metabase.test :as mt]))
+ 
+@@ -42,6 +45,16 @@
+             (testing "the other settings still import"
+               (is (= "After" (setting/get :site-name))))))))))
+ 
++(deftest import-never-sets-protected-settings-test
++  ;; a new mail server or Git repository would get the stored credential, and turning workspaces off can delete table
++  ;; remappings
++  (testing "an archive can't change the mail server, the Git repository or workspaces"
++    (doseq [setting-key (concat [:git-sync-url :smtp-override-enabled :workspaces-enabled]
++                                (keys channel.settings/smtp-setting-keys)
++                                (keys channel.settings/smtp-override-setting-keys))]
++      (is (some? (setting/unexportable-reason setting-key))
++          (str setting-key " must not be marked :export? true")))))
++
+ (deftest import-sets-only-exported-settings-test
+   (mt/with-premium-features #{:metabase-ai-managed}
+     (mt/with-temporary-setting-values [llm-proxy-base-url         "https://proxy.example"
+@@ -63,3 +76,20 @@
+               (is (= before (unexported))))
+             (testing "the other settings still import"
+               (is (= "After" (setting/get :site-name))))))))))
++
++(defn- import-settings!
++  "Imports a `settings.yaml` with `settings` and no other files, without reindexing, returning what
++  [[serdes.load/load-metabase!]] does."
++  [settings & {:as options}]
++  (serdes.load/load-metabase! (settings-ingestion settings) (merge {:reindex? false} options)))
++
++(deftest import-logs-why-it-skips-a-setting-test
++  (mt/with-log-messages-for-level [messages [metabase-enterprise.serialization.v2.load :warn]]
++    (import-settings! {"admin-email" "after@example.com"})
++    (is (= ["Skipping Setting admin-email: it is not exported"] (map :message (messages))))))
++
++(deftest import-of-unknown-setting-test
++  (testing "an unknown setting fails the import, or with continue-on-error is reported as an error"
++    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown setting" (import-settings! {"no-such-setting" "x"})))
++    (is (= ["Failed to load Setting no-such-setting"]
++           (map ex-message (:errors (import-settings! {"no-such-setting" "x"} :continue-on-error true)))))))
+diff --git a/src/metabase/actions/settings.clj b/src/metabase/actions/settings.clj
+index 5b0f987fe..38573967b 100644
+--- a/src/metabase/actions/settings.clj
++++ b/src/metabase/actions/settings.clj
+@@ -72,4 +72,4 @@
+   :type             :boolean
+   :visibility       :public
+   :database-local   :only
+-  :export?          true)
++  :export?          false)
+diff --git a/src/metabase/dashboards/settings.clj b/src/metabase/dashboards/settings.clj
+index 461f2abf2..c219848b5 100644
+--- a/src/metabase/dashboards/settings.clj
++++ b/src/metabase/dashboards/settings.clj
+@@ -6,5 +6,5 @@
+   "Whether dashboards should default to a user's last used parameters on load."
+   :default true
+   :visibility :internal
+-  :export? true
++  :export? false
+   :type :boolean)
+diff --git a/src/metabase/driver/settings.clj b/src/metabase/driver/settings.clj
+index 817dc9bab..920f2ba1f 100644
+--- a/src/metabase/driver/settings.clj
++++ b/src/metabase/driver/settings.clj
+@@ -306,7 +306,7 @@
+   (str "Maximum length of a JSON string before skipping it during sync for JSON unfolding. If this is set "
+        "too high it could lead to slow syncs or out of memory errors.")
+   :visibility :internal
+-  :export?    true
++  :export?    false
+   :type       :integer
+   :default    50000)
+ 
+@@ -315,7 +315,7 @@
+        " Not to be confused with total number of synced fields. For every chosen leaf field, all intermediate fields"
+        " from root to leaf are synced as well.")
+   :visibility :internal
+-  :export? true
++  :export? false
+   :type :integer
+   :default 1000)
+ 
+@@ -324,6 +324,6 @@
+   this, only the first (by name) are synced and the rest are skipped -- keeps document databases with very large or
+   dynamic schemas (e.g. MongoDB) from creating an unbounded number of Fields."
+   :visibility :internal
+-  :export?    true
++  :export?    false
+   :type       :integer
+   :default    10000)
+diff --git a/src/metabase/query_processor/settings.clj b/src/metabase/query_processor/settings.clj
+index f66d274f9..4b9c3d33b 100644
+--- a/src/metabase/query_processor/settings.clj
++++ b/src/metabase/query_processor/settings.clj
+@@ -61,7 +61,7 @@
+ (defsetting attachment-row-limit
+   "Row limit in file attachments excluding the header."
+   :visibility :internal
+-  :export?    true
++  :export?    false
+   :type       :positive-integer)
+ 
+ ;;; TODO (Cam 8/19/25) -- Make this a function backed by a dynamic variable so we can override it in tests without
+@@ -84,7 +84,7 @@
+ (defsetting download-row-limit
+   "Row limit in file exports excluding the header. Enforces 1048575 excluding header as minimum. xlsx downloads are inherently limited to 1048575 rows even if this limit is higher."
+   :visibility :internal
+-  :export?    true
++  :export?    false
+   :type       :positive-integer
+   :getter     (fn []
+                 (let [limit (setting/get-value-of-type :positive-integer :download-row-limit)]
+diff --git a/src/metabase/settings/core.clj b/src/metabase/settings/core.clj
+index eb1114b81..39421f24e 100644
+--- a/src/metabase/settings/core.clj
++++ b/src/metabase/settings/core.clj
+@@ -88,7 +88,6 @@
+ (p/import-vars
+  [metabase.settings.models.setting
+   admin-write-only?
+-  admin-writable-site-wide-settings
+   anonymous-readable-visibilities
+   authenticated-readable-visibilities
+   can-read-setting?
+@@ -103,7 +102,6 @@
+   env-var-source
+   env-var-value
+   exportable-settings
+-  export?
+   get
+   get-raw-value
+   get-raw-value-source
+@@ -125,6 +123,7 @@
+   unreadable-user-settings-key
+   user-facing-value
+   user-readable-values-map
++  unexportable-reason
+   uuid-nonce-base
+   validate-driver-feature-for-db
+   validate-settings-formatting!
+diff --git a/src/metabase/settings/models/setting.clj b/src/metabase/settings/models/setting.clj
+index 7e3e90f72..6790d15af 100644
+--- a/src/metabase/settings/models/setting.clj
++++ b/src/metabase/settings/models/setting.clj
+@@ -91,7 +91,7 @@
+   Primarily used in test to disable retired setting check."
+   false)
+ 
+-(declare admin-writable-site-wide-settings get-value-of-type set-value-of-type!)
++(declare get-value-of-type set-value-of-type!)
+ 
+ (methodical/defmethod t2/table-name :model/Setting [_model] :setting)
+ 
+@@ -100,17 +100,6 @@
+ 
+ (methodical/defmethod t2/primary-keys :model/Setting [_model] [:key])
+ 
+-(declare export?)
+-
+-(defn exportable-settings
+-  "The site-wide settings an admin can write, that serialization exports, as `{:key :value}` maps with string values:
+-  the ones whose value isn't set by an environment variable."
+-  []
+-  (for [{:keys [key value is_env_setting]} (admin-writable-site-wide-settings
+-                                            :getter (partial get-value-of-type :string))
+-        :when (and (export? key) (not is_env_setting))]
+-    {:key key :value value}))
+-
+ (defn- export-keys
+   "Exports the keys of Settings as strings."
+   [_store _settings ks _opts]
+@@ -1494,7 +1483,9 @@
+ 
+   ###### `:export?`
+ 
+-  Whether this Setting is included when producing a serializing settings export.
++  Whether this Setting is included in the `settings.yaml` of a serialization export, and whether an import sets it.
++  See [[unexportable-reason]] for the other conditions.
++  It does not apply to Database-local values: the export of their Database decides which of those to include.
+ 
+   ###### `:getter`
+ 
+@@ -1698,10 +1689,17 @@
+ (defn- set-via-env-var? [setting]
+   (some? (env-var-value setting)))
+ 
+-(defn export?
+-  "Whether the Setting with `setting-name` should be exported."
+-  [setting-name]
+-  (:export? (core/get @registered-settings (keyword setting-name))))
++(defn unexportable-reason
++  "Why a serialization export never contains the setting, as text for a log message, or nil when it can contain it.
++  An export also leaves out a value that an environment variable sets, which this does not check.
++  Resolves a name the way a write does, so a snake_case or deprecated name is the setting it names.
++  Throws for an unknown setting."
++  [setting-definition-or-name]
++  (let [setting (resolve-setting setting-definition-or-name)]
++    (cond
++      (= (:visibility setting) :internal)      "it is internal"
++      (not (:export? setting))                 "it is not exported"
++      (not (allows-site-wide-values? setting)) "it has no site-wide value")))
+ 
+ (defn- user-facing-info
+   [{:keys [default description], k :name, :as setting} & {:as options}]
+@@ -1772,23 +1770,17 @@
+               (:include-in-list? setting)))
+        options))))
+ 
+-(defn admin-writable-site-wide-settings
+-  "Returns a sequence of site-wide Settings maps, similar to [[writable-settings]]. However, this function
+-  excludes User-local Settings in addition to Database-local Settings. Settings that are optionally user-local will
+-  be included with their site-wide value, if a site-wide value is set.
+-
+-  `options` are passed to [[user-facing-value]].
+-
+-  This is used in [[metabase-enterprise.serialization.dump/dump-settings]] to serialize site-wide Settings."
+-  [& {:as options}]
++(defn exportable-settings
++  "The settings that serialization exports, as `{:key :value}` maps with string values.
++  Leaves out those with an [[unexportable-reason]], and those whose value an environment variable sets."
++  []
+   ;; ignore User-local and Database-local values
+-  (binding [*user-local-values* (delay (atom nil))
++  (binding [*user-local-values*     (delay (atom nil))
+             *database-local-values* nil]
+-    (user-facing-settings-matching
+-     (fn [setting]
+-       (and (not= (:visibility setting) :internal)
+-            (allows-site-wide-values? setting)))
+-     options)))
++    (into []
++          (comp (remove :is_env_setting)
++                (map #(select-keys % [:key :value])))
++          (user-facing-settings-matching (comp nil? unexportable-reason) {:getter (partial get-value-of-type :string)}))))
+ 
+ (defn can-read-setting?
+   "Returns true if a setting can be read according to the provided set of `allowed-visibilities`, and false otherwise.
+diff --git a/src/metabase/sync/settings.clj b/src/metabase/sync/settings.clj
+index 2f7b35c66..86553d839 100644
+--- a/src/metabase/sync/settings.clj
++++ b/src/metabase/sync/settings.clj
+@@ -27,7 +27,7 @@
+   :database-local :only
+   :visibility     :internal
+   :default        []
+-  :export?        true
++  :export?        false
+   :encryption     :no)
+ 
+ (defsetting auto-cruft-tables
+@@ -36,7 +36,7 @@
+   :type           :json
+   :database-local :only
+   :visibility     :internal
+-  :export?        true
++  :export?        false
+   :default        []
+   :encryption     :no)
+ 
+@@ -45,7 +45,7 @@
+   are skipped when scanning field values -- scanning that many fields would load them all into memory and, on non-SQL
+   drivers like MongoDB, issue a warehouse request per field."
+   :visibility :internal
+-  :export?    true
++  :export?    false
+   :type       :integer
+   :default    10000)
+ 
+@@ -54,7 +54,7 @@
+   skipped during fingerprinting analysis -- loading that many fields into memory at once can exhaust the heap (this has
+   OOM'd instances syncing document databases like MongoDB with very large or dynamic schemas)."
+   :visibility :internal
+-  :export?    true
++  :export?    false
+   :type       :integer
+   :default    10000)
+ 
+@@ -65,7 +65,7 @@
+   `scan-max-fields-per-table` and `fingerprint-max-fields-per-table` the skipped fields are not abandoned -- they stay
+   NULL and so are picked up by the following sync, which is why this can be set far higher than those two."
+   :visibility :internal
+-  :export?    true
++  :export?    false
+   :type       :integer
+   :default    100000)
+ 
+diff --git a/test/metabase/cmd/env_var_dox_test.clj b/test/metabase/cmd/env_var_dox_test.clj
+index 6c65601db..4f09e8d32 100644
+--- a/test/metabase/cmd/env_var_dox_test.clj
++++ b/test/metabase/cmd/env_var_dox_test.clj
+@@ -2,7 +2,9 @@
+   (:require
+    [clojure.string :as str]
+    [clojure.test :refer :all]
+-   [metabase.cmd.env-var-dox :as sut]))
++   [metabase.cmd.env-var-dox :as sut]
++   [metabase.settings.core :as setting]
++   [metabase.util :as u]))
+ 
+ (def ^:private ns-set (sut/get-settings #{"metabase.system.settings"}))
+ 
+@@ -148,3 +150,14 @@
+       (is (empty? (sut/format-env-var-docs [(assoc setting :can-read-from-env? false)]))))
+     (testing "and a setting that reads its environment variable gets one"
+       (is (= 1 (count (sut/format-env-var-docs [setting])))))))
++
++(deftest exported-settings-are-exportable-test
++  (testing "a setting marked :export? true is one that an export can contain"
++    ;; tests define settings that break this on purpose
++    (is (= {}
++           (u/for-map [{setting-name :name, :keys [export? namespace]}
++                       (sut/get-settings #(re-matches #"metabase.*\.settings" %))
++                       :when (and export? (not (str/ends-with? (str namespace) "-test")))
++                       :let  [reason (setting/unexportable-reason setting-name)]
++                       :when reason]
++             [setting-name reason])))))
+diff --git a/test/metabase/settings/models/setting_test.clj b/test/metabase/settings/models/setting_test.clj
+index 401e0be89..588d28646 100644
+--- a/test/metabase/settings/models/setting_test.clj
++++ b/test/metabase/settings/models/setting_test.clj
+@@ -238,6 +238,13 @@
+     (setting/validate-settings-formatting!)
+     (is (= nil (#'setting/read-setting :test-setting-custom-init)))))
+ 
++(deftest export-without-initialization-test
++  (testing "An export does not initialize a setting that it leaves out"
++    (mt/discard-setting-changes [:test-setting-custom-init]
++      (clear-setting-if-leak!)
++      (setting/exportable-settings)
++      (is (nil? (#'setting/read-setting :test-setting-custom-init))))))
++
+ (deftest init-requires-db-test
+   (testing "We will fail instead of implicitly initializing a setting if the db is not ready"
+     (mt/discard-setting-changes [:test-setting-custom-init]
+@@ -502,7 +509,7 @@
+                   (some (fn [{:keys [key description]}]
+                           (when (= :test-dynamic-i18n-setting key)
+                             description))
+-                        (setting/admin-writable-site-wide-settings)))]
++                        (setting/writable-settings)))]
+           (test-i18n-setting! "test-setting-value!")
+           (is (= "Test setting - with i18n: test-setting-value!"
+                  (description)))
+@@ -1743,7 +1750,7 @@
+                  (mt/latest-audit-log-entry :setting-update))))))))
+ 
+ (defsetting exported-setting
+-  "This setting would be serialized"
++  "Marked :export?, but :internal, so an export leaves it out"
+   :export? true
+   :encryption :when-encryption-key-set
+   ;; make sure it's internal so it doesn't interfere with export test
+@@ -1754,12 +1761,34 @@
+   :encryption :when-encryption-key-set
+   :export? false)
+ 
+-(deftest export?-test
+-  (testing "The :export? property is exposed"
+-    (is (#'setting/export? :exported-setting))
+-    (is (not (#'setting/export? :non-exported-setting))))
+-  (testing "By default settings are not exported"
+-    (is (not (#'setting/export? :test-setting-1)))))
++(deftest unexportable-reason-test
++  (let [exported {:name :exported, :export? true, :visibility :admin}]
++    (testing "an export can contain a setting marked :export? that isn't :internal and has a site-wide value"
++      (is (nil? (setting/unexportable-reason exported)))
++      (is (nil? (setting/unexportable-reason :site-name))))
++    (testing "the reason names what keeps a setting out of an export"
++      (are [reason setting] (= reason (setting/unexportable-reason setting))
++        "it is internal"            :exported-setting
++        "it is not exported"        :non-exported-setting
++        ;; settings are not exported by default
++        "it is not exported"        :test-setting-1
++        "it has no site-wide value" (assoc exported :user-local :only)
++        "it has no site-wide value" (assoc exported :database-local :only)))
++    (testing "a snake_case or deprecated name is the setting it names"
++      (is (nil? (setting/unexportable-reason "site_name")))
++      (is (= "it is internal" (setting/unexportable-reason :old-test-setting-name))))
++    (testing "an unknown setting throws"
++      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown setting"
++                            (setting/unexportable-reason :no-such-setting))))))
++
++(deftest exportable-settings-test
++  (letfn [(exported-keys [] (into #{} (map :key) (setting/exportable-settings)))]
++    (mt/with-temp-env-var-value! [mb-site-name nil]
++      (is (contains? (exported-keys) :site-name))
++      (is (not (contains? (exported-keys) :exported-setting))))
++    (testing "a setting whose value an environment variable sets is left out"
++      (mt/with-temp-env-var-value! [mb-site-name "Env Name"]
++        (is (not (contains? (exported-keys) :site-name)))))))
+ 
+ (deftest realize-throwing-test
+   (testing "The realize function ensures all nested lazy values are calculated"

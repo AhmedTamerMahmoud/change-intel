@@ -1,0 +1,496 @@
+diff --git a/packages/core/src/index.ts b/packages/core/src/index.ts
+index 7acbcdfc7..f83532b6c 100644
+--- a/packages/core/src/index.ts
++++ b/packages/core/src/index.ts
+@@ -508,6 +508,12 @@ export * from './lib/database/database.module';
+ // entity is registered for export automatically, which is right for authored records and wrong for
+ // tables the platform rebuilds after an import.
+ export { isExportSkipped, SKIP_EXPORT_METADATA, SkipExport, skipExport } from './lib/export-import/skip-export.decorator';
++// Export opt-in for plugin entities whose rows without a tenant are published to every tenant.
++export {
++	SHARED_ROWS_METADATA,
++	shareRowsWithEveryTenant,
++	sharesRowsWithEveryTenant
++} from './lib/export-import/shared-rows';
+ // Column-level counterpart: mark a credential column so the CSV export writes it masked. Public for
+ // the same reason — plugin entities carry credentials too, and `csv-writer` reads properties
+ // directly, so class-transformer's `@Exclude` does not reach them (GHSA-j5h5-r956-rxc3).
+diff --git a/packages/core/src/lib/export-import/export-redact.entities.spec.ts b/packages/core/src/lib/export-import/export-redact.entities.spec.ts
+index bd6c8604d..ed2976ed2 100644
+--- a/packages/core/src/lib/export-import/export-redact.entities.spec.ts
++++ b/packages/core/src/lib/export-import/export-redact.entities.spec.ts
+@@ -273,7 +273,9 @@ describe('export redaction of the real entity graph', () => {
+ 			'hash',
+ 			'credential',
+ 			'credentials',
+-			'salt'
++			'salt',
++			'ciphertext',
++			'pin'
+ 		]);
+ 
+ 		/**
+@@ -398,6 +400,13 @@ describe('export redaction of the real entity graph', () => {
+ 			expect(unmarked).toEqual([]);
+ 		});
+ 
++		it('leaves out the error log of the installation, whose groups count the errors of every tenant', () => {
++			const errorLog = pluginEntities.filter((entity) => /^AdminError(Group|Occurrence)$/.test(entity.name));
++
++			expect(errorLog).toHaveLength(2);
++			expect(errorLog.every((entity) => isExportSkipped(entity))).toBe(true);
++		});
++
+ 		it('actually walks the plugin entities, including the ones this advisory marked', () => {
+ 			// Without this, a broken glob or a plugin that fails to load would leave the guard above
+ 			// passing over an empty plugin list — green, and checking nothing.
+diff --git a/packages/core/src/lib/export-import/export/export.service.own-company.db.spec.ts b/packages/core/src/lib/export-import/export/export.service.own-company.db.spec.ts
+new file mode 100644
+index 000000000..58206b109
+--- /dev/null
++++ b/packages/core/src/lib/export-import/export/export.service.own-company.db.spec.ts
+@@ -0,0 +1,178 @@
++import 'reflect-metadata';
++import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { DataSource, EntitySchema } from 'typeorm';
++import { RequestContext } from '../../core/context';
++import { IRepositoryModel, RepositoriesService } from '../repositories/repositories.service';
++import { shareRowsWithEveryTenant } from '../shared-rows';
++import { ExportService, IExportJob } from './export.service';
++
++let pluginEntities: Function[] = [];
++jest.mock('@gauzy/plugin', () => ({
++	...jest.requireActual('@gauzy/plugin'),
++	getEntitiesFromPlugins: () => pluginEntities
++}));
++
++const OWN = 'tenant-own';
++const OTHER = 'tenant-other';
++
++class Company {}
++class Integration {}
++class Label {}
++class ErrorGroup {}
++class News {}
++
++shareRowsWithEveryTenant(News);
++
++const id = { type: 'varchar', primary: true } as const;
++const text = { type: 'varchar', nullable: true } as const;
++const company = { type: 'many-to-one', target: () => Company, joinColumn: { name: 'tenantId' } } as const;
++
++const schemaOf = (target: Function, tableName: string) =>
++	new EntitySchema<any>({
++		target,
++		name: target.name,
++		tableName,
++		columns: { id, name: text, tenantId: text, organizationId: text },
++		relations: { tenant: company }
++	});
++
++const SCHEMAS = [
++	new EntitySchema<any>({ target: Company, name: 'Company', tableName: 'tenant', columns: { id, name: text } }),
++	new EntitySchema<any>({
++		target: Integration,
++		name: 'Integration',
++		tableName: 'integration',
++		columns: { id, name: text },
++		relations: {
++			labels: {
++				type: 'many-to-many',
++				target: () => Label,
++				joinTable: {
++					name: 'tag_integration',
++					joinColumn: { name: 'integrationId' },
++					inverseJoinColumn: { name: 'tagId' }
++				}
++			}
++		}
++	}),
++	schemaOf(Label, 'tag'),
++	schemaOf(ErrorGroup, 'admin_error_group'),
++	schemaOf(News, 'changelog')
++];
++
++/**
++ * The archive of a tenant is its own data and the rows the platform shares with everybody. The list of tenants came
++ * out whole, and rows without a tenant were added from every plugin table.
++ */
++describe('ExportService keeps to the exporting tenant', () => {
++	let database: DataSource;
++	let folder: string;
++	let files: Record<string, string>;
++
++	/** One row of the exporting tenant, one of another tenant and one without a tenant. */
++	const rowsOf = (table: string) => [
++		{ id: `${table}-own`, name: 'own', tenantId: OWN, organizationId: 'org-own' },
++		{ id: `${table}-other`, name: 'other', tenantId: OTHER, organizationId: 'org-other' },
++		{ id: `${table}-nobody`, name: 'nobody', tenantId: null, organizationId: null }
++	];
++
++	const graphOfTheTables = async (): Promise<IRepositoryModel[]> => {
++		const repositories = Object.create(RepositoriesService.prototype);
++		Object.assign(repositories, {
++			_connectionEntityManager: database.manager,
++			configService: { plugins: [] },
++			baseEntityRelationFields: [],
++			dynamicEntitiesClassMap: []
++		});
++		pluginEntities = [ErrorGroup, News];
++		await repositories.createDynamicInstanceForPluginEntities();
++		repositories.repositories = [
++			{
++				repository: database.getRepository(Company),
++				substitute: { substituteField: 'id', originalField: 'tenantId' }
++			},
++			{ repository: database.getRepository(Integration), isStatic: true },
++			{ repository: database.getRepository(Label) },
++			...repositories.dynamicEntitiesClassMap
++		];
++		return repositories.buildRepositoriesRelationsGraph();
++	};
++
++	beforeAll(async () => {
++		database = await new DataSource({
++			type: 'better-sqlite3',
++			database: ':memory:',
++			synchronize: true,
++			entities: SCHEMAS
++		}).initialize();
++		await database.getRepository(Company).insert([
++			{ id: OWN, name: 'Our company' },
++			{ id: OTHER, name: 'Their company' }
++		]);
++		await database.getRepository(Integration).insert({ id: 'github', name: 'GitHub' });
++		for (const [target, table] of [
++			[Label, 'tag'],
++			[ErrorGroup, 'admin_error_group'],
++			[News, 'changelog']
++		] as const) {
++			await database.getRepository(target).insert(rowsOf(table));
++		}
++		for (const label of ['tag-own', 'tag-other', 'tag-nobody']) {
++			await database.query('INSERT INTO tag_integration ("integrationId", "tagId") VALUES (?, ?)', [
++				'github',
++				label
++			]);
++		}
++
++		jest.spyOn(RequestContext, 'currentTenantId').mockReturnValue(OWN);
++		folder = await mkdtemp(join(tmpdir(), 'export-own-company-'));
++		const graph = await graphOfTheTables();
++		const service = new ExportService({ buildRepositoriesRelationsGraph: async () => graph } as any);
++		await service.exportTables({ csvDir: folder } as IExportJob, undefined as any);
++
++		files = {};
++		for (const name of await readdir(folder)) {
++			files[name] = await readFile(join(folder, name), 'utf8');
++		}
++	});
++
++	afterAll(async () => {
++		jest.restoreAllMocks();
++		await database?.destroy();
++		await rm(folder, { recursive: true, force: true });
++	});
++
++	it('writes the exporting tenant alone into the list of tenants', () => {
++		expect(files['tenant.csv']).toContain('Our company');
++		expect(files['tenant.csv']).not.toContain('Their company');
++	});
++
++	it('writes no row of another tenant into any file', () => {
++		const everything = Object.values(files).join('\n');
++
++		expect(everything).not.toMatch(/-other/);
++	});
++
++	it('links the shared integrations to own and to shared labels only', () => {
++		expect(files['integration.csv']).toContain('GitHub');
++		expect(files['tag_integration.csv']).toContain('tag-own');
++		expect(files['tag_integration.csv']).toContain('tag-nobody');
++	});
++
++	it('leaves rows without a tenant out of a plugin table', () => {
++		expect(files['admin_error_group.csv']).toContain('admin_error_group-own');
++		expect(files['admin_error_group.csv']).not.toContain('admin_error_group-nobody');
++	});
++
++	it('adds the rows a plugin shares with every tenant', () => {
++		expect(files['changelog.csv']).toContain('changelog-own');
++		expect(files['changelog.csv']).toContain('changelog-nobody');
++	});
++
++	it('adds the shared rows of a core table, as before', () => {
++		expect(files['tag.csv']).toContain('tag-own');
++		expect(files['tag.csv']).toContain('tag-nobody');
++	});
++});
+diff --git a/packages/core/src/lib/export-import/export/export.service.ts b/packages/core/src/lib/export-import/export/export.service.ts
+index d8a885b5e..48c2d0799 100644
+--- a/packages/core/src/lib/export-import/export/export.service.ts
++++ b/packages/core/src/lib/export-import/export/export.service.ts
+@@ -1,6 +1,7 @@
+ import { Injectable, Logger } from '@nestjs/common';
+ import { FindManyOptions, IsNull, Repository } from 'typeorm';
+ import { ColumnMetadata } from 'typeorm/metadata/ColumnMetadata';
++import { RelationMetadata } from 'typeorm/metadata/RelationMetadata';
+ import { v4 as uuidv4 } from 'uuid';
+ // archiver 8 is ES modules with one class per format (the `archiver('zip')` factory is gone).
+ import { ZipArchive } from 'archiver';
+@@ -171,7 +172,9 @@ export class ExportService {
+ 		organizationId?: string
+ 	): Promise<boolean> {
+ 		const conditions: FindManyOptions = {};
+-		if (item.isTenantBased !== false) {
++		// The table of the tenants has no `tenantId`: its substitute names the column that holds the exporting one.
++		const isScopedToTenant = item.isTenantBased !== false || isNotEmpty(item.substitute);
++		if (isScopedToTenant) {
+ 			conditions['where'] = {
+ 				tenantId: where['tenantId']
+ 			};
+@@ -452,6 +455,8 @@ export class ExportService {
+ 					`;
+ 					if (entity.isTenantBased !== false) {
+ 						sql += ` WHERE "${masterTable}"."tenantId" = '${where['tenantId']}'`;
++					} else {
++						sql += this.linksOfTenantSql(item, referenceTableName, where.tenantId);
+ 					}
+ 
+ 					const items = await repository.manager.query(sql);
+@@ -467,6 +472,29 @@ export class ExportService {
+ 		}
+ 	}
+ 
++	/**
++	 * Narrows the links of a table that every tenant shares to those that lead to a row of the exporting tenant or to
++	 * a shared one: the integration catalogue is linked to the tags of all tenants.
++	 *
++	 * @param relation - The many-to-many relation of the shared table.
++	 * @param junctionTable - The table that holds its links.
++	 * @param tenantId - The exporting tenant.
++	 * @returns The SQL to append, empty when the linked table is shared as well.
++	 */
++	private linksOfTenantSql(relation: RelationMetadata, junctionTable: string, tenantId: string): string {
++		const linked = relation.inverseEntityMetadata;
++		const [linkedColumn] = relation.inverseJoinColumns;
++		const belongsToTenants = !!linked.findColumnWithPropertyName('tenantId');
++		if (!linkedColumn || !belongsToTenants) {
++			return '';
++		}
++
++		return `
++						INNER JOIN "${linked.tableName}"
++							ON "${junctionTable}"."${linkedColumn.propertyName}" = "${linked.tableName}"."${linkedColumn.referencedColumn.propertyName}"
++						WHERE "${linked.tableName}"."tenantId" = '${tenantId}' OR "${linked.tableName}"."tenantId" IS NULL`;
++	}
++
+ 	/**
+ 	 * Refuses to write junction rows that carry anything besides the junction table's own columns.
+ 	 *
+diff --git a/packages/core/src/lib/export-import/repositories/repositories.service.ts b/packages/core/src/lib/export-import/repositories/repositories.service.ts
+index a7acfd5fd..09bc7a082 100644
+--- a/packages/core/src/lib/export-import/repositories/repositories.service.ts
++++ b/packages/core/src/lib/export-import/repositories/repositories.service.ts
+@@ -6,6 +6,7 @@ import { ConfigService } from '@gauzy/config';
+ import { getEntitiesFromPlugins } from '@gauzy/plugin';
+ import { isFunction } from '@gauzy/utils';
+ import { ConnectionEntityManager } from '../../database/connection-entity-manager';
++import { sharesRowsWithEveryTenant } from '../shared-rows';
+ import { isExportSkipped } from '../skip-export.decorator';
+ import {
+ 	AccountingTemplate,
+@@ -1348,7 +1349,10 @@ export class RepositoriesService implements OnModuleInit {
+ 
+ 			const repositoryRelationsGraph = await this.getRepositoryRelationsGraph(repository);
+ 
+-			this.dynamicEntitiesClassMap.push(repositoryRelationsGraph);
++			this.dynamicEntitiesClassMap.push({
++				...repositoryRelationsGraph,
++				excludeGlobalDefaults: !sharesRowsWithEveryTenant(entity)
++			});
+ 		}
+ 	}
+ 
+diff --git a/packages/core/src/lib/export-import/shared-rows.ts b/packages/core/src/lib/export-import/shared-rows.ts
+new file mode 100644
+index 000000000..4186857e5
+--- /dev/null
++++ b/packages/core/src/lib/export-import/shared-rows.ts
+@@ -0,0 +1,31 @@
++import { isFunction } from '@gauzy/utils';
++
++/** Reflect metadata key of the "rows without a tenant are shared with every tenant" marker. */
++export const SHARED_ROWS_METADATA = 'sharedRows';
++
++/**
++ * Marks plugin entities whose rows without a tenant and an organization are published to every tenant, such as the
++ * changelog of the platform. An export adds those rows to the tenant's own ones.
++ *
++ * Without the marker such rows stay out of the archive. They are the installation's (the error groups of the admin
++ * console) or belong to a tenant nobody recorded, and neither is the exporting tenant's to carry.
++ *
++ * Call it where the plugin is composed, next to its list of entities.
++ *
++ * @param entities - The entity classes whose rows without a tenant are shared.
++ */
++export function shareRowsWithEveryTenant(...entities: Function[]): void {
++	for (const entity of entities) {
++		Reflect.defineMetadata(SHARED_ROWS_METADATA, true, entity);
++	}
++}
++
++/**
++ * Whether an entity carries the marker of {@link shareRowsWithEveryTenant} itself. A class that only extends a marked
++ * one does not.
++ *
++ * @param entity - The entity class to test.
++ */
++export function sharesRowsWithEveryTenant(entity: Function): boolean {
++	return isFunction(entity) && Reflect.getOwnMetadata(SHARED_ROWS_METADATA, entity) === true;
++}
+diff --git a/packages/plugins/admin-console/src/lib/errors/admin-error-group.entity.ts b/packages/plugins/admin-console/src/lib/errors/admin-error-group.entity.ts
+index 8dde734d1..b682b1d60 100644
+--- a/packages/plugins/admin-console/src/lib/errors/admin-error-group.entity.ts
++++ b/packages/plugins/admin-console/src/lib/errors/admin-error-group.entity.ts
+@@ -7,6 +7,7 @@ import {
+ 	JsonColumn,
+ 	MultiORMColumn,
+ 	MultiORMEntity,
++	SkipExport,
+ 	TenantOrganizationBaseEntity
+ } from '@gauzy/core';
+ import { MikroOrmAdminErrorGroupRepository } from './repository/mikro-orm-admin-error-group.repository';
+@@ -17,6 +18,8 @@ import { MikroOrmAdminErrorGroupRepository } from './repository/mikro-orm-admin-
+  */
+ @ColumnIndex('UQ_admin_error_group_fingerprint', ['fingerprint'], { unique: true })
+ @ColumnIndex('IDX_admin_error_group_status_last_seen', ['status', 'lastSeenAt'])
++// The installation's own log: a group counts the errors of every tenant, and an occurrence needs its group.
++@SkipExport()
+ @MultiORMEntity('admin_error_group', { mikroOrmRepository: () => MikroOrmAdminErrorGroupRepository })
+ export class AdminErrorGroup extends TenantOrganizationBaseEntity implements IAdminErrorGroup {
+ 	/** SHA-256, hex: the table holds it as `char(64)`. */
+diff --git a/packages/plugins/admin-console/src/lib/errors/admin-error-occurrence.entity.ts b/packages/plugins/admin-console/src/lib/errors/admin-error-occurrence.entity.ts
+index a13c5e070..64e2386de 100644
+--- a/packages/plugins/admin-console/src/lib/errors/admin-error-occurrence.entity.ts
++++ b/packages/plugins/admin-console/src/lib/errors/admin-error-occurrence.entity.ts
+@@ -1,7 +1,7 @@
+ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+ import { IsInt, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+ import { IAdminErrorOccurrence, ID } from '@gauzy/contracts';
+-import { ColumnIndex, MultiORMColumn, MultiORMEntity, TenantOrganizationBaseEntity } from '@gauzy/core';
++import { ColumnIndex, MultiORMColumn, MultiORMEntity, SkipExport, TenantOrganizationBaseEntity } from '@gauzy/core';
+ import { MikroOrmAdminErrorOccurrenceRepository } from './repository/mikro-orm-admin-error-occurrence.repository';
+ 
+ /**
+@@ -12,6 +12,8 @@ import { MikroOrmAdminErrorOccurrenceRepository } from './repository/mikro-orm-a
+ @ColumnIndex('IDX_admin_error_occurrence_group_occurred', ['groupId', 'occurredAt'])
+ @ColumnIndex('IDX_admin_error_occurrence_tenant_occurred', ['tenantId', 'occurredAt'])
+ @ColumnIndex('IDX_admin_error_occurrence_trace', ['traceId'])
++// The installation's own log: a group counts the errors of every tenant, and an occurrence needs its group.
++@SkipExport()
+ @MultiORMEntity('admin_error_occurrence', { mikroOrmRepository: () => MikroOrmAdminErrorOccurrenceRepository })
+ export class AdminErrorOccurrence extends TenantOrganizationBaseEntity implements IAdminErrorOccurrence {
+ 	@ApiProperty({ type: () => String })
+diff --git a/packages/plugins/admin-console/src/lib/jobs/admin-job-entities.orm-parity.spec.ts b/packages/plugins/admin-console/src/lib/jobs/admin-job-entities.orm-parity.spec.ts
+index 579ee8431..1ab70d719 100644
+--- a/packages/plugins/admin-console/src/lib/jobs/admin-job-entities.orm-parity.spec.ts
++++ b/packages/plugins/admin-console/src/lib/jobs/admin-job-entities.orm-parity.spec.ts
+@@ -10,6 +10,7 @@ jest.mock('@gauzy/core', () => ({
+ 	...jest.requireActual('@gauzy/core/src/lib/core/entities/internal'),
+ 	...jest.requireActual('@gauzy/core/src/lib/core/decorators/entity'),
+ 	...jest.requireActual('@gauzy/core/src/lib/concurrency/versioned-column.decorator'),
++	...jest.requireActual('@gauzy/core/src/lib/export-import/skip-export.decorator'),
+ 	...jest.requireActual('@gauzy/core/src/lib/shared/pipes/column-numeric-transformer.pipe'),
+ 	...jest.requireActual('@gauzy/core/src/lib/core/repository/mikro-orm-base-entity.repository'),
+ 	...jest.requireActual('@gauzy/core/src/lib/database/migration-helpers')
+diff --git a/packages/plugins/admin-console/src/lib/testing/job-services-core.ts b/packages/plugins/admin-console/src/lib/testing/job-services-core.ts
+index da6d4a5f5..21a31e2c7 100644
+--- a/packages/plugins/admin-console/src/lib/testing/job-services-core.ts
++++ b/packages/plugins/admin-console/src/lib/testing/job-services-core.ts
+@@ -35,6 +35,7 @@ export function jobServicesCore(): Record<string, unknown> {
+ 		JsonColumn: decorator,
+ 		MultiORMColumn: decorator,
+ 		MultiORMEntity: decorator,
++		SkipExport: decorator,
+ 		VersionedColumn: decorator
+ 	};
+ }
+diff --git a/packages/plugins/changelog/src/lib/changelog.plugin.spec.ts b/packages/plugins/changelog/src/lib/changelog.plugin.spec.ts
+new file mode 100644
+index 000000000..08a52c4f2
+--- /dev/null
++++ b/packages/plugins/changelog/src/lib/changelog.plugin.spec.ts
+@@ -0,0 +1,19 @@
++import 'reflect-metadata';
++
++jest.mock('@gauzy/core', () => ({
++	SeederModule: class {},
++	shareRowsWithEveryTenant: jest.fn()
++}));
++jest.mock('./changelog.module', () => ({ ChangelogModule: class {} }));
++jest.mock('./changelog.entity', () => ({ Changelog: class Changelog {} }));
++jest.mock('./changelog-seeder.service', () => ({ ChangelogSeederService: class {} }));
++
++import { shareRowsWithEveryTenant } from '@gauzy/core';
++import { Changelog } from './changelog.entity';
++import './changelog.plugin';
++
++describe('ChangelogPlugin', () => {
++	it('shares the entries of the platform, which an export adds to those of the tenant', () => {
++		expect(shareRowsWithEveryTenant).toHaveBeenCalledWith(Changelog);
++	});
++});
+diff --git a/packages/plugins/changelog/src/lib/changelog.plugin.ts b/packages/plugins/changelog/src/lib/changelog.plugin.ts
+index 2447e1f13..c0e1f67e9 100644
+--- a/packages/plugins/changelog/src/lib/changelog.plugin.ts
++++ b/packages/plugins/changelog/src/lib/changelog.plugin.ts
+@@ -1,10 +1,13 @@
+ import * as chalk from 'chalk';
+-import { SeederModule } from '@gauzy/core';
++import { SeederModule, shareRowsWithEveryTenant } from '@gauzy/core';
+ import { GauzyCorePlugin as Plugin, IOnPluginBootstrap, IOnPluginDestroy, IOnPluginSeedable } from '@gauzy/plugin';
+ import { ChangelogModule } from './changelog.module';
+ import { Changelog } from './changelog.entity';
+ import { ChangelogSeederService } from './changelog-seeder.service';
+ 
++// The entries of the platform have no tenant, and every tenant reads them.
++shareRowsWithEveryTenant(Changelog);
++
+ @Plugin({
+ 	imports: [ChangelogModule, SeederModule],
+ 	entities: [Changelog],
+diff --git a/packages/plugins/entitlement/src/lib/entitlement-key/entitlement-key.entity.ts b/packages/plugins/entitlement/src/lib/entitlement-key/entitlement-key.entity.ts
+index 626b154e8..ffb3d685b 100644
+--- a/packages/plugins/entitlement/src/lib/entitlement-key/entitlement-key.entity.ts
++++ b/packages/plugins/entitlement/src/lib/entitlement-key/entitlement-key.entity.ts
+@@ -82,6 +82,7 @@ export class EntitlementKey extends TenantOrganizationBaseEntity {
+ 	@MaxLength(512)
+ 	@IsSecret()
+ 	@Exclude({ toPlainOnly: true })
++	@ExportRedacted({ blank: true })
+ 	@MultiORMColumn({ length: 512, nullable: true, hidden: true })
+ 	keyCiphertext?: string;
+ 
+diff --git a/packages/plugins/promotion/src/lib/gift-card/gift-card.entity.ts b/packages/plugins/promotion/src/lib/gift-card/gift-card.entity.ts
+index bd4dc9d9b..2a59abc0b 100644
+--- a/packages/plugins/promotion/src/lib/gift-card/gift-card.entity.ts
++++ b/packages/plugins/promotion/src/lib/gift-card/gift-card.entity.ts
+@@ -4,6 +4,7 @@ import { IsEnum, IsNotEmpty, IsOptional, IsString, IsUUID, Length, MaxLength } f
+ import {
+ 	ColumnIndex,
+ 	ColumnNumericTransformerPipe,
++	ExportRedacted,
+ 	JsonColumn,
+ 	MultiORMColumn,
+ 	MultiORMEntity,
+@@ -97,6 +98,7 @@ export class GiftCard extends TenantOrganizationBaseEntity implements IGiftCard
+ 	@IsString()
+ 	@MaxLength(255)
+ 	@Exclude({ toPlainOnly: true })
++	@ExportRedacted({ blank: true })
+ 	@MultiORMColumn({ type: 'varchar', length: 255, nullable: true, select: false, hidden: true })
+ 	pin?: string;
+ 

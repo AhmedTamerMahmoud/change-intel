@@ -20,8 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchlib import parse_patch  # noqa: E402
 
 QA_DIR = Path(__file__).resolve().parent / "qa_cases"
-QA_SPLITS = ("qa_dev", "qa_holdout", "qa_holdout2")
-SEALED_SPLITS = ("qa_holdout", "qa_holdout2")   # labelled twice; scored once (19.6 / 20.5)
+QA_SPLITS = ("qa_dev", "qa_holdout", "qa_holdout2", "qa_holdout3")
+SEALED_SPLITS = ("qa_holdout", "qa_holdout2", "qa_holdout3")   # labelled twice; scored once (19.6 / 20.5 / 25.4)
 QA_LEVELS = ("none", "consider", "required")
 QA_RULES = {"required": ("R1", "R2", "R3", "R4", "R5", "R6"), "consider": ("C1", "C2", "C3", "C4", "C5", "C6")}
 LABEL_KEYS = {"level", "rules", "files", "journeys", "must_check", "note", "labelled_by"}

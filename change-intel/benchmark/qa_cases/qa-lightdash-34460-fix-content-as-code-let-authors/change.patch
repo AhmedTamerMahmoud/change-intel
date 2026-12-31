@@ -1,0 +1,590 @@
+diff --git a/packages/backend/src/analytics/LightdashAnalytics.ts b/packages/backend/src/analytics/LightdashAnalytics.ts
+index 657cfe79f..998d3af4a 100644
+--- a/packages/backend/src/analytics/LightdashAnalytics.ts
++++ b/packages/backend/src/analytics/LightdashAnalytics.ts
+@@ -4610,6 +4610,12 @@ export type ContentDraftReopenedEvent = BaseTrack & {
+     properties: ContentDraftProperties;
+ };
+ 
++export type ContentDraftDiscardedEvent = BaseTrack & {
++    event: 'content_draft.discarded';
++    userId: string;
++    properties: ContentDraftProperties;
++};
++
+ export type ContentDraftRebasedEvent = BaseTrack & {
+     event: 'content_draft.rebased';
+     userId: string;
+@@ -5202,6 +5208,7 @@ type TypedEvent =
+     | ContentDraftWrittenBackEvent
+     | ContentDraftDismissedEvent
+     | ContentDraftReopenedEvent
++    | ContentDraftDiscardedEvent
+     | ContentDraftRebasedEvent
+     | ContentAsCodeProposedEvent
+     | ContentAsCodeWritebackFailedEvent
+diff --git a/packages/backend/src/auth/agentPermissions/capabilityMap.ts b/packages/backend/src/auth/agentPermissions/capabilityMap.ts
+index d1f04caa1..b1d32ac4b 100644
+--- a/packages/backend/src/auth/agentPermissions/capabilityMap.ts
++++ b/packages/backend/src/auth/agentPermissions/capabilityMap.ts
+@@ -1720,6 +1720,9 @@ export const REST_OPERATION_CAPABILITIES = {
+         AgentCapability.Administration,
+     ],
+     'ProjectCoderController.renameContentSlug': [AgentCapability.ContentWrite],
++    'ProjectCoderController.discardContentDraft': [
++        AgentCapability.ContentWrite,
++    ],
+     'ProjectCoderController.reopenContentDraft': [AgentCapability.ContentWrite],
+     'ProjectCoderController.stampContentAsCodeSettings': [
+         AgentCapability.Administration,
+diff --git a/packages/backend/src/auth/operationAccess/guardedOperations.ts b/packages/backend/src/auth/operationAccess/guardedOperations.ts
+index b1646abf1..743f0f8bc 100644
+--- a/packages/backend/src/auth/operationAccess/guardedOperations.ts
++++ b/packages/backend/src/auth/operationAccess/guardedOperations.ts
+@@ -11,6 +11,7 @@ import { type OperationAccess } from './classification';
+ export const GUARDED_OPERATIONS = {
+     'ProjectCoderController.rebaseContentDraft': 'write',
+     'ProjectCoderController.reopenContentDraft': 'write',
++    'ProjectCoderController.discardContentDraft': 'write',
+     'ExploreController.GetExplore': 'read',
+     'ProjectController.CompileMergeQuery': 'read',
+     'ProjectController.RunMergeQuery': 'read',
+diff --git a/packages/backend/src/auth/operationAccess/routeInventory.test.ts b/packages/backend/src/auth/operationAccess/routeInventory.test.ts
+index 9ace5d5a4..c58894d17 100644
+--- a/packages/backend/src/auth/operationAccess/routeInventory.test.ts
++++ b/packages/backend/src/auth/operationAccess/routeInventory.test.ts
+@@ -202,7 +202,11 @@ it.each([
+     },
+ );
+ 
+-it.each(['rebaseContentDraft', 'reopenContentDraft'] as const)(
++it.each([
++    'rebaseContentDraft',
++    'reopenContentDraft',
++    'discardContentDraft',
++] as const)(
+     'requires write scope for the %s mutation behind a view-only CASL check',
+     (method) => {
+         const id = `ProjectCoderController.${method}` as const;
+diff --git a/packages/backend/src/controllers/ProjectCoderController.ts b/packages/backend/src/controllers/ProjectCoderController.ts
+index cb8a9a36a..0a436d141 100644
+--- a/packages/backend/src/controllers/ProjectCoderController.ts
++++ b/packages/backend/src/controllers/ProjectCoderController.ts
+@@ -580,6 +580,31 @@ export class ProjectCoderController extends BaseController {
+         return codeSuccess(toDraftSummary(draft));
+     }
+ 
++    /**
++     * Discard the caller's dismissed drafts for the same content
++     * @summary Discard content draft
++     */
++    @Tags('Projects')
++    @Middlewares([
++        ...CODE_WRITE_MIDDLEWARES,
++        requireOperationAccess('ProjectCoderController.discardContentDraft'),
++    ])
++    @SuccessResponse('200', 'Success')
++    @Post('/code/drafts/{draftUuid}/discard')
++    @OperationId('discardContentDraft')
++    async discardContentDraft(
++        @Path() projectUuid: string,
++        @Path() draftUuid: string,
++        @Request() req: express.Request,
++    ): Promise<ApiSuccessEmpty> {
++        assertRegisteredAccount(req.account);
++        this.setStatus(200);
++        await this.services
++            .getContentAsCodeWritebackService()
++            .discardDraft(toSessionUser(req.account), projectUuid, draftUuid);
++        return { status: 'ok', results: undefined };
++    }
++
+     /**
+      * Persist the repo's content_as_code flags as project-level state.
+      * Called by the CLI at upload time so the instance learns what the
+diff --git a/packages/backend/src/models/ContentDraftModel.ts b/packages/backend/src/models/ContentDraftModel.ts
+index 7ab0f1af3..d8670f6b5 100644
+--- a/packages/backend/src/models/ContentDraftModel.ts
++++ b/packages/backend/src/models/ContentDraftModel.ts
+@@ -254,6 +254,23 @@ export class ContentDraftModel {
+         return row ? parseRow(row) : undefined;
+     }
+ 
++    async discardDismissedForContent(
++        projectUuid: string,
++        contentType: string,
++        contentUuid: string,
++        authorUserUuid: string,
++    ): Promise<void> {
++        await this.database(ContentDraftsTableName)
++            .where({
++                project_uuid: projectUuid,
++                content_type: contentType,
++                content_uuid: contentUuid,
++                author_user_uuid: authorUserUuid,
++                status: 'dismissed',
++            })
++            .update({ status: 'discarded', updated_at: new Date() });
++    }
++
+     async listOpenForContent(
+         projectUuid: string,
+         contentType: string,
+@@ -332,6 +349,7 @@ export class ContentDraftModel {
+                 `${ContentDraftsTableName}.author_user_uuid`,
+             )
+             .where(`${ContentDraftsTableName}.project_uuid`, projectUuid)
++            .whereNot(`${ContentDraftsTableName}.status`, 'discarded')
+             .select<
+                 (DbContentDraft & {
+                     author_name: string | null;
+diff --git a/packages/backend/src/services/ContentAsCodeWritebackService/ContentAsCodeWritebackService.test.ts b/packages/backend/src/services/ContentAsCodeWritebackService/ContentAsCodeWritebackService.test.ts
+index 804992f75..59756a9f4 100644
+--- a/packages/backend/src/services/ContentAsCodeWritebackService/ContentAsCodeWritebackService.test.ts
++++ b/packages/backend/src/services/ContentAsCodeWritebackService/ContentAsCodeWritebackService.test.ts
+@@ -202,6 +202,7 @@ const buildService = (overrides: Overrides = {}) => {
+             .mockResolvedValue(overrides.openDraftCount ?? 0),
+         findOpenDraft: vi.fn().mockResolvedValue(undefined),
+         update: vi.fn(),
++        discardDismissedForContent: vi.fn(),
+         dismissOpenBySlugs: vi.fn().mockResolvedValue(0),
+     };
+     const userModel = {
+@@ -395,6 +396,64 @@ describe('ContentAsCodeWritebackService', () => {
+         expect(contentDraftModel.update).not.toHaveBeenCalled();
+     });
+ 
++    it('discards every dismissed draft the author has on the content', async () => {
++        const { service, contentDraftModel } = buildService({
++            draft: dismissedDraft,
++        });
++
++        await service.discardDraft(author, 'project-uuid', 'draft-uuid');
++        expect(
++            contentDraftModel.discardDismissedForContent,
++        ).toHaveBeenCalledWith(
++            'project-uuid',
++            'dashboard',
++            'dashboard-uuid',
++            'author-uuid',
++        );
++    });
++
++    it('does not let another user discard an author draft', async () => {
++        const { service, contentDraftModel } = buildService({
++            draft: dismissedDraft,
++        });
++        const otherUser = {
++            ...author,
++            userUuid: 'other-user-uuid',
++        } as SessionUser;
++
++        await expect(
++            service.discardDraft(otherUser, 'project-uuid', 'draft-uuid'),
++        ).rejects.toBeInstanceOf(ForbiddenError);
++        expect(
++            contentDraftModel.discardDismissedForContent,
++        ).not.toHaveBeenCalled();
++    });
++
++    it('does not discard a draft that is still open', async () => {
++        const { service, contentDraftModel } = buildService({
++            draft: { ...dismissedDraft, status: 'open' },
++        });
++
++        await expect(
++            service.discardDraft(author, 'project-uuid', 'draft-uuid'),
++        ).rejects.toBeInstanceOf(ConflictError);
++        expect(
++            contentDraftModel.discardDismissedForContent,
++        ).not.toHaveBeenCalled();
++    });
++
++    it('keeps a discarded draft discarded when it is dismissed or written back', async () => {
++        const { service, contentDraftModel } = buildService({
++            draft: { ...dismissedDraft, status: 'discarded' },
++        });
++
++        await service.dismissDraft(user, 'project-uuid', 'draft-uuid');
++        await expect(
++            service.writeBackDraft(user, 'project-uuid', 'draft-uuid'),
++        ).rejects.toBeInstanceOf(ConflictError);
++        expect(contentDraftModel.update).not.toHaveBeenCalled();
++    });
++
+     it('shows the same reopened row in the review queue immediately', async () => {
+         const { service, contentDraftModel } = buildService({
+             draft: dismissedDraft,
+diff --git a/packages/backend/src/services/ContentAsCodeWritebackService/ContentAsCodeWritebackService.ts b/packages/backend/src/services/ContentAsCodeWritebackService/ContentAsCodeWritebackService.ts
+index eb503a901..2ebb987ce 100644
+--- a/packages/backend/src/services/ContentAsCodeWritebackService/ContentAsCodeWritebackService.ts
++++ b/packages/backend/src/services/ContentAsCodeWritebackService/ContentAsCodeWritebackService.ts
+@@ -1052,6 +1052,9 @@ export class ContentAsCodeWritebackService extends BaseService {
+         if (!draft || draft.projectUuid !== projectUuid) {
+             throw new ParameterError('Draft not found');
+         }
++        if (draft.status === 'discarded') {
++            throw new ConflictError('This draft was discarded by its author');
++        }
+         if (
+             draft.contentType !== 'chart' &&
+             draft.contentType !== 'dashboard'
+@@ -1149,6 +1152,7 @@ export class ContentAsCodeWritebackService extends BaseService {
+         if (!draft || draft.projectUuid !== projectUuid) {
+             throw new ParameterError('Draft not found');
+         }
++        if (draft.status === 'discarded') return;
+         await this.contentDraftModel.update(draft.uuid, {
+             status: 'dismissed',
+         });
+@@ -1361,6 +1365,46 @@ export class ContentAsCodeWritebackService extends BaseService {
+         return { ...draft, status: 'open' };
+     }
+ 
++    // Discards every dismissed draft the author has on the content, so an
++    // older one does not resurface.
++    async discardDraft(
++        user: SessionUser,
++        projectUuid: string,
++        draftUuid: string,
++    ): Promise<void> {
++        await this.assertCanViewContentAsCode(user, projectUuid);
++        const draft = await this.contentDraftModel.get(draftUuid);
++        if (!draft || draft.projectUuid !== projectUuid) {
++            throw new ParameterError('Draft not found');
++        }
++        if (draft.authorUserUuid !== user.userUuid) {
++            throw new ForbiddenError();
++        }
++        if (draft.status === 'discarded') return;
++        if (draft.status !== 'dismissed') {
++            throw new ConflictError('Only dismissed drafts can be discarded');
++        }
++        await this.contentDraftModel.discardDismissedForContent(
++            projectUuid,
++            draft.contentType,
++            draft.contentUuid,
++            user.userUuid,
++        );
++        this.analytics.track({
++            event: 'content_draft.discarded',
++            userId: user.userUuid,
++            properties: {
++                projectId: projectUuid,
++                draftId: draft.uuid,
++                contentType:
++                    ContentAsCodeWritebackService.toWritebackContentType(
++                        draft.contentType,
++                    ),
++                contentId: draft.contentUuid,
++            },
++        });
++    }
++
+     // A merged-but-not-yet-deployed PR should read "merged, applies on the
+     // next deploy" instead of a stale pending badge.
+     private async refreshOpenPullRequestStates(
+diff --git a/packages/frontend/src/components/Explorer/SavedChartsHeader/index.tsx b/packages/frontend/src/components/Explorer/SavedChartsHeader/index.tsx
+index d9a2501a0..4fbaa0d23 100644
+--- a/packages/frontend/src/components/Explorer/SavedChartsHeader/index.tsx
++++ b/packages/frontend/src/components/Explorer/SavedChartsHeader/index.tsx
+@@ -24,6 +24,7 @@ import { useCanUploadContentAsCode } from '../../../features/contentAsCode/hooks
+ import {
+     useDraftStaleness,
+     useRebaseDraftMutation,
++    useDiscardDraftMutation,
+     useReopenDraftMutation,
+ } from '../../../features/contentAsCode/hooks/useContentDrafts';
+ import {
+@@ -191,6 +192,8 @@ const SavedChartsHeader: FC = () => {
+         });
+     const { mutate: reopenDraft, isLoading: isReopeningDraft } =
+         useReopenDraftMutation(projectUuid);
++    const { mutate: discardDraft, isLoading: isDiscardingDraft } =
++        useDiscardDraftMutation(projectUuid);
+     const { mutate: rebaseDraft, isLoading: isRebasingDraft } =
+         useRebaseDraftMutation(projectUuid);
+     const { data: draftStalenessDetails } = useDraftStaleness(
+@@ -846,7 +849,11 @@ const SavedChartsHeader: FC = () => {
+             {savedChart?.dismissedDraftUuid ? (
+                 <DismissedDraftAlert
+                     isReopening={isReopeningDraft}
++                    isDiscarding={isDiscardingDraft}
+                     onReopen={() => reopenDraft(savedChart.dismissedDraftUuid!)}
++                    onDiscard={() =>
++                        discardDraft(savedChart.dismissedDraftUuid!)
++                    }
+                 />
+             ) : null}
+ 
+diff --git a/packages/frontend/src/features/contentAsCode/components/DismissedDraftAlert.test.tsx b/packages/frontend/src/features/contentAsCode/components/DismissedDraftAlert.test.tsx
+index 72e8e4811..409911513 100644
+--- a/packages/frontend/src/features/contentAsCode/components/DismissedDraftAlert.test.tsx
++++ b/packages/frontend/src/features/contentAsCode/components/DismissedDraftAlert.test.tsx
+@@ -3,11 +3,17 @@ import { renderWithProviders } from '../../../testing/testUtils';
+ import DismissedDraftAlert from './DismissedDraftAlert';
+ 
+ describe('DismissedDraftAlert', () => {
+-    it('lets the author reopen their preserved draft', () => {
++    it('lets the author reopen or discard their preserved draft', () => {
+         const onReopen = vi.fn();
++        const onDiscard = vi.fn();
+ 
+         renderWithProviders(
+-            <DismissedDraftAlert isReopening={false} onReopen={onReopen} />,
++            <DismissedDraftAlert
++                isReopening={false}
++                isDiscarding={false}
++                onReopen={onReopen}
++                onDiscard={onDiscard}
++            />,
+         );
+ 
+         expect(
+@@ -19,5 +25,8 @@ describe('DismissedDraftAlert', () => {
+ 
+         fireEvent.click(screen.getByRole('button', { name: 'Reopen draft' }));
+         expect(onReopen).toHaveBeenCalledOnce();
++
++        fireEvent.click(screen.getByRole('button', { name: 'Discard draft' }));
++        expect(onDiscard).toHaveBeenCalledOnce();
+     });
+ });
+diff --git a/packages/frontend/src/features/contentAsCode/components/DismissedDraftAlert.tsx b/packages/frontend/src/features/contentAsCode/components/DismissedDraftAlert.tsx
+index 4425ac2be..adf0b9bc6 100644
+--- a/packages/frontend/src/features/contentAsCode/components/DismissedDraftAlert.tsx
++++ b/packages/frontend/src/features/contentAsCode/components/DismissedDraftAlert.tsx
+@@ -5,12 +5,16 @@ import MantineIcon from '../../../components/common/MantineIcon';
+ 
+ type DismissedDraftAlertProps = {
+     isReopening: boolean;
++    isDiscarding: boolean;
+     onReopen: () => void;
++    onDiscard: () => void;
+ };
+ 
+ const DismissedDraftAlert: FC<DismissedDraftAlertProps> = ({
+     isReopening,
++    isDiscarding,
+     onReopen,
++    onDiscard,
+ }) => (
+     <Alert
+         color="blue"
+@@ -21,16 +25,30 @@ const DismissedDraftAlert: FC<DismissedDraftAlertProps> = ({
+     >
+         <Group justify="space-between" wrap="nowrap">
+             <Text size="sm">
+-                Reopen it to continue editing and send it back for review.
++                Reopen it to continue editing and send it back for review, or
++                discard it to keep the published version.
+             </Text>
+-            <Button
+-                size="xs"
+-                variant="light"
+-                loading={isReopening}
+-                onClick={onReopen}
+-            >
+-                Reopen draft
+-            </Button>
++            <Group gap="xs" wrap="nowrap">
++                <Button
++                    size="xs"
++                    variant="subtle"
++                    color="gray"
++                    loading={isDiscarding}
++                    disabled={isReopening}
++                    onClick={onDiscard}
++                >
++                    Discard draft
++                </Button>
++                <Button
++                    size="xs"
++                    variant="light"
++                    loading={isReopening}
++                    disabled={isDiscarding}
++                    onClick={onReopen}
++                >
++                    Reopen draft
++                </Button>
++            </Group>
+         </Group>
+     </Alert>
+ );
+diff --git a/packages/frontend/src/features/contentAsCode/hooks/useContentDrafts.ts b/packages/frontend/src/features/contentAsCode/hooks/useContentDrafts.ts
+index aafef6a63..de8714377 100644
+--- a/packages/frontend/src/features/contentAsCode/hooks/useContentDrafts.ts
++++ b/packages/frontend/src/features/contentAsCode/hooks/useContentDrafts.ts
+@@ -218,3 +218,36 @@ export const useReopenDraftMutation = (projectUuid: string | undefined) => {
+         },
+     );
+ };
++
++export const useDiscardDraftMutation = (projectUuid: string | undefined) => {
++    const lightdashApi = useLightdashApi();
++    const { showToastSuccess, showToastError } = useToaster();
++    const queryClient = useQueryClient();
++    return useMutation<null, ApiError, string>(
++        (draftUuid) =>
++            lightdashApi<null>({
++                url: `/projects/${projectUuid}/code/drafts/${draftUuid}/discard`,
++                method: 'POST',
++                body: undefined,
++            }),
++        {
++            onSuccess: () => {
++                void Promise.all([
++                    queryClient.invalidateQueries([
++                        'content-drafts',
++                        projectUuid,
++                    ]),
++                    queryClient.invalidateQueries(['saved_dashboard_query']),
++                    queryClient.invalidateQueries(['saved_query']),
++                ]);
++                showToastSuccess({ title: 'Draft discarded' });
++            },
++            onError: (error) => {
++                showToastError({
++                    title: 'Failed to discard draft',
++                    subtitle: error.error.message,
++                });
++            },
++        },
++    );
++};
+diff --git a/packages/frontend/src/features/explorer/store/explorerSlice.test.ts b/packages/frontend/src/features/explorer/store/explorerSlice.test.ts
+index 3cec6b335..6eb1a009b 100644
+--- a/packages/frontend/src/features/explorer/store/explorerSlice.test.ts
++++ b/packages/frontend/src/features/explorer/store/explorerSlice.test.ts
+@@ -425,6 +425,26 @@ describe('explorerSlice saved chart metadata', () => {
+         expect(result.unsavedColorPaletteUuid).toBe('staged-palette');
+     });
+ 
++    it('drops metadata the server no longer returns', () => {
++        const withChart = explorerReducer(
++            undefined,
++            explorerActions.setSavedChart({
++                ...savedChart,
++                dismissedDraftUuid: 'draft-uuid',
++            }),
++        );
++
++        const result = explorerReducer(
++            withChart,
++            explorerActions.setSavedChartMetadata(savedChart),
++        );
++
++        expect(result.savedChart?.dismissedDraftUuid).toBeUndefined();
++        expect(result.savedChart?.metricQuery).toEqual({
++            metrics: ['orders_count'],
++        });
++    });
++
+     it('ignores metadata for a session with no saved chart', () => {
+         const result = explorerReducer(
+             undefined,
+diff --git a/packages/frontend/src/features/explorer/store/explorerSlice.ts b/packages/frontend/src/features/explorer/store/explorerSlice.ts
+index 7c17ca928..39c57d1ba 100644
+--- a/packages/frontend/src/features/explorer/store/explorerSlice.ts
++++ b/packages/frontend/src/features/explorer/store/explorerSlice.ts
+@@ -32,6 +32,7 @@ import {
+     current,
+     type PayloadAction,
+ } from '@reduxjs/toolkit';
++import { pick } from 'es-toolkit/compat';
+ import { type QueryResultsProps } from '../../../hooks/useQueryResults';
+ import { defaultState } from '../../../providers/Explorer/defaultState';
+ import {
+@@ -179,7 +180,20 @@ const explorerSlice = createSlice({
+                 merge,
+                 ...metadata
+             } = action.payload;
+-            state.savedChart = { ...state.savedChart, ...metadata };
++            // Version fields stay; metadata is replaced so keys the server
++            // dropped (e.g. a discarded draft) do not linger.
++            state.savedChart = {
++                ...metadata,
++                ...pick(state.savedChart, [
++                    'metricQuery',
++                    'chartConfig',
++                    'tableConfig',
++                    'pivotConfig',
++                    'parameters',
++                    'colorPaletteUuid',
++                    'merge',
++                ]),
++            };
+         },
+         setColorPaletteUuid: (state, action: PayloadAction<string | null>) => {
+             state.unsavedColorPaletteUuid = action.payload;
+diff --git a/packages/frontend/src/pages/Dashboard.editChartUrl.test.tsx b/packages/frontend/src/pages/Dashboard.editChartUrl.test.tsx
+index 9d3501a2c..9e05ff4c0 100644
+--- a/packages/frontend/src/pages/Dashboard.editChartUrl.test.tsx
++++ b/packages/frontend/src/pages/Dashboard.editChartUrl.test.tsx
+@@ -176,6 +176,7 @@ vi.mock('../hooks/useServerOrClientFeatureFlag', () => ({
+ 
+ vi.mock('../features/contentAsCode/hooks/useContentDrafts', () => ({
+     useReopenDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
++    useDiscardDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
+     useRebaseDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
+     useDraftStaleness: () => ({ data: undefined }),
+ }));
+diff --git a/packages/frontend/src/pages/Dashboard.editLifecycle.characterization.test.tsx b/packages/frontend/src/pages/Dashboard.editLifecycle.characterization.test.tsx
+index 2c97673fe..827509017 100644
+--- a/packages/frontend/src/pages/Dashboard.editLifecycle.characterization.test.tsx
++++ b/packages/frontend/src/pages/Dashboard.editLifecycle.characterization.test.tsx
+@@ -273,6 +273,7 @@ vi.mock('../hooks/useServerOrClientFeatureFlag', () => ({
+ }));
+ vi.mock('../features/contentAsCode/hooks/useContentDrafts', () => ({
+     useReopenDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
++    useDiscardDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
+     useRebaseDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
+     useDraftStaleness: () => ({ data: undefined }),
+ }));
+diff --git a/packages/frontend/src/pages/Dashboard.tsx b/packages/frontend/src/pages/Dashboard.tsx
+index 6f1694b33..24e95682c 100644
+--- a/packages/frontend/src/pages/Dashboard.tsx
++++ b/packages/frontend/src/pages/Dashboard.tsx
+@@ -55,6 +55,7 @@ import DraftStaleAlert from '../features/contentAsCode/components/DraftStaleAler
+ import {
+     useDraftStaleness,
+     useRebaseDraftMutation,
++    useDiscardDraftMutation,
+     useReopenDraftMutation,
+ } from '../features/contentAsCode/hooks/useContentDrafts';
+ import {
+@@ -177,6 +178,8 @@ const Dashboard: FC = () => {
+             : (dashboard?.slug ?? routeDashboardIdentifier);
+     const { mutate: reopenDraft, isLoading: isReopeningDraft } =
+         useReopenDraftMutation(projectUuid);
++    const { mutate: discardDraft, isLoading: isDiscardingDraft } =
++        useDiscardDraftMutation(projectUuid);
+     const { mutate: rebaseDraft, isLoading: isRebasingDraft } =
+         useRebaseDraftMutation(projectUuid);
+     const { data: draftStalenessDetails } = useDraftStaleness(
+@@ -1677,9 +1680,13 @@ const Dashboard: FC = () => {
+                     {dashboard.dismissedDraftUuid ? (
+                         <DismissedDraftAlert
+                             isReopening={isReopeningDraft}
++                            isDiscarding={isDiscardingDraft}
+                             onReopen={() =>
+                                 reopenDraft(dashboard.dismissedDraftUuid!)
+                             }
++                            onDiscard={() =>
++                                discardDraft(dashboard.dismissedDraftUuid!)
++                            }
+                         />
+                     ) : null}
+ 
+diff --git a/packages/frontend/src/pages/Dashboard.viewModeTileEdit.test.tsx b/packages/frontend/src/pages/Dashboard.viewModeTileEdit.test.tsx
+index 327009dca..b24bf983f 100644
+--- a/packages/frontend/src/pages/Dashboard.viewModeTileEdit.test.tsx
++++ b/packages/frontend/src/pages/Dashboard.viewModeTileEdit.test.tsx
+@@ -207,6 +207,7 @@ vi.mock('../hooks/useServerOrClientFeatureFlag', () => ({
+ 
+ vi.mock('../features/contentAsCode/hooks/useContentDrafts', () => ({
+     useReopenDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
++    useDiscardDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
+     useRebaseDraftMutation: () => ({ mutate: vi.fn(), isLoading: false }),
+     useDraftStaleness: () => ({ data: undefined }),
+ }));

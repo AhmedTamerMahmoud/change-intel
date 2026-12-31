@@ -1,0 +1,51 @@
+diff --git a/test/metabase/notification/test_util.clj b/test/metabase/notification/test_util.clj
+index e16d6e19b..902fd269f 100644
+--- a/test/metabase/notification/test_util.clj
++++ b/test/metabase/notification/test_util.clj
+@@ -74,16 +74,20 @@
+                 :content "<svg width=\"300\" height=\"130\" xmlns=\"http://www.w3.org/2000/svg\">\n  <rect width=\"200\" height=\"100\" x=\"10\" y=\"10\" rx=\"20\" ry=\"20\" fill=\"blue\" />\n</svg>"})]
+      ~@body))
+ 
++(def ^:private ^:dynamic *captured-messages* nil)
++
+ (defn do-with-captured-channel-send!
+   [thunk]
+   (with-javascript-visualization-stub
+     (with-send-notification-sync
+-      (let [channel-messages (atom {})]
++      (binding [*captured-messages* (atom {})]
++        ;; Other threads see this redef too. Without the binding, their messages are dropped.
+         (with-redefs [channel/send! (fn [channel message]
+-                                      (swap! channel-messages update (:type channel) u/conjv
+-                                             (email-test/keep-attachment-files message)))]
++                                      (some-> *captured-messages*
++                                              (swap! update (:type channel) u/conjv
++                                                     (email-test/keep-attachment-files message))))]
+           (thunk)
+-          @channel-messages)))))
++          @*captured-messages*)))))
+ 
+ (defmacro with-captured-channel-send!
+   "Macro that captures all messages sent to channels in the body of the macro.
+diff --git a/test/metabase/notification/test_util_test.clj b/test/metabase/notification/test_util_test.clj
+new file mode 100644
+index 000000000..c084096e8
+--- /dev/null
++++ b/test/metabase/notification/test_util_test.clj
+@@ -0,0 +1,16 @@
++(ns metabase.notification.test-util-test
++  (:require
++   [clojure.test :refer [deftest is]]
++   [metabase.channel.core :as channel]
++   [metabase.notification.test-util :as notification.tu]))
++
++(set! *warn-on-reflection* true)
++
++(deftest with-captured-channel-send-ignores-other-threads-test
++  (let [captured (notification.tu/with-captured-channel-send!
++                   (let [t (Thread. ^Runnable #(channel/send! {:type :channel/email} {:from :other-thread}))]
++                     (.start t)
++                     (.join t))
++                   (channel/send! {:type :channel/email} {:from :current-thread}))]
++    (is (= {:channel/email [{:from :current-thread}]}
++           captured))))

@@ -1,0 +1,91 @@
+diff --git a/templates/generic_show_form.html.twig b/templates/generic_show_form.html.twig
+index beeafa6..a892b94 100644
+--- a/templates/generic_show_form.html.twig
++++ b/templates/generic_show_form.html.twig
+@@ -65,6 +65,10 @@
+                   {% block form_fields %}
+                       {% for field in field_order %}
+                           {% set specific_field_options = field_options|merge(additional_field_options[field]|default({})) %}
++                          {% if field in ['name', 'firstname', 'template_name'] %}
++                              {# the value must fit into its varchar(255) column #}
++                              {% set specific_field_options = {'maxlength': 255}|merge(specific_field_options) %}
++                          {% endif %}
+ 
+                           {% if field is same as 'name' %}
+                               {{ fields.autoNameField('name', item, (item_type == 'Contact' ? __('Surname') : __('Name')), withtemplate, specific_field_options) }}
+diff --git a/tests/functional/ComputerTest.php b/tests/functional/ComputerTest.php
+index adb2860..45f772e 100644
+--- a/tests/functional/ComputerTest.php
++++ b/tests/functional/ComputerTest.php
+@@ -39,6 +39,7 @@ use Glpi\Asset\Asset_PeripheralAsset;
+ use Glpi\Tests\DbTestCase;
+ use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+ use PHPUnit\Framework\Attributes\DataProvider;
++use Symfony\Component\DomCrawler\Crawler;
+ 
+ /* Test for inc/computer.class.php */
+ 
+@@ -750,6 +751,31 @@ class ComputerTest extends DbTestCase
+         $this->assertEquals('my_template', $template->fields['template_name']);
+     }
+ 
++    public function testTemplateFormLimitsNamesToTheColumnLength(): void
++    {
++        $this->login();
++        $this->setEntity('_test_root_entity', true);
++
++        $template = $this->createItem(\Computer::class, [
++            'name'          => 'computer from template',
++            'template_name' => 'my_template',
++            'is_template'   => 1,
++            'entities_id'   => $this->getTestRootEntity(true),
++        ]);
++
++        ob_start();
++        $template->showForm($template->getID(), ['withtemplate' => 1]);
++        $crawler = new Crawler(ob_get_clean());
++
++        foreach (['name', 'template_name'] as $field) {
++            $this->assertSame(
++                '255',
++                $crawler->filter('input[name="' . $field . '"]')->attr('maxlength'),
++                $field,
++            );
++        }
++    }
++
+     #[AllowMockObjectsWithoutExpectations]
+     public function testTransfer()
+     {
+diff --git a/tests/functional/ContactTest.php b/tests/functional/ContactTest.php
+index c1835cf..7c488c8 100644
+--- a/tests/functional/ContactTest.php
++++ b/tests/functional/ContactTest.php
+@@ -35,9 +35,27 @@
+ namespace tests\units;
+ 
+ use Glpi\Tests\DbTestCase;
++use Symfony\Component\DomCrawler\Crawler;
+ 
+ class ContactTest extends DbTestCase
+ {
++    public function testNameFieldsAreLimitedToTheColumnLength(): void
++    {
++        $this->login();
++
++        ob_start();
++        (new \Contact())->showForm(-1);
++        $crawler = new Crawler(ob_get_clean());
++
++        foreach (['name', 'firstname'] as $field) {
++            $this->assertSame(
++                '255',
++                $crawler->filter('input[name="' . $field . '"]')->attr('maxlength'),
++                $field,
++            );
++        }
++    }
++
+     public function testClone()
+     {
+         $this->login();

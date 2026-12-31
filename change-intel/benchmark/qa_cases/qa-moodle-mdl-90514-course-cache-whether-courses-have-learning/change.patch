@@ -1,0 +1,207 @@
+diff --git a/public/course/classes/output/learning_outcomes_alert.php b/public/course/classes/output/learning_outcomes_alert.php
+index 205ecbd8..9f7e485a 100644
+--- a/public/course/classes/output/learning_outcomes_alert.php
++++ b/public/course/classes/output/learning_outcomes_alert.php
+@@ -83,7 +83,14 @@ class learning_outcomes_alert implements react_component_renderable, renderable
+             // The user has dismissed the prompt in this course.
+             return null;
+         }
+-        if ($DB->record_exists('grade_outcomes_courses', ['courseid' => $course->id])) {
++        // Whether the course has learning outcomes is cached, as this is checked on every course page load.
++        $cache = \cache::make('core', 'course_has_learning_outcomes');
++        $hasoutcomes = $cache->get($course->id);
++        if ($hasoutcomes === false) {
++            $hasoutcomes = (int) $DB->record_exists('grade_outcomes_courses', ['courseid' => $course->id]);
++            $cache->set($course->id, $hasoutcomes);
++        }
++        if ($hasoutcomes) {
+             // Learning outcomes have already been set up in the course.
+             return null;
+         }
+diff --git a/public/course/tests/output/learning_outcomes_alert_test.php b/public/course/tests/output/learning_outcomes_alert_test.php
+index 0bcfdff7..ceb3b8c9 100644
+--- a/public/course/tests/output/learning_outcomes_alert_test.php
++++ b/public/course/tests/output/learning_outcomes_alert_test.php
+@@ -18,6 +18,7 @@ namespace core_course\output;
+ 
+ use core\url;
+ use core_user;
++use grade_outcome;
+ use PHPUnit\Framework\Attributes\CoversClass;
+ use PHPUnit\Framework\Attributes\CoversFunction;
+ use PHPUnit\Framework\Attributes\DataProvider;
+@@ -42,6 +43,14 @@ final class learning_outcomes_alert_test extends \advanced_testcase {
+     /** @var \stdClass A student in the course. */
+     private \stdClass $student;
+ 
++    #[\Override]
++    public static function setUpBeforeClass(): void {
++        global $CFG;
++
++        parent::setUpBeforeClass();
++        require_once($CFG->libdir . '/gradelib.php');
++    }
++
+     #[\Override]
+     protected function setUp(): void {
+         parent::setUp();
+@@ -107,6 +116,61 @@ final class learning_outcomes_alert_test extends \advanced_testcase {
+         $this->assertNotNull(learning_outcomes_alert::setup_prompt($othercourse));
+     }
+ 
++    /**
++     * Once whether the course has learning outcomes is cached, the setup prompt makes no database reads.
++     */
++    public function test_setup_prompt_makes_no_reads_once_cached(): void {
++        global $DB;
++
++        $this->setUser($this->teacher);
++
++        // The first call loads the cache, as well as the user's access data and preferences.
++        $this->assertNotNull(learning_outcomes_alert::setup_prompt($this->course));
++        // The course page has always loaded the course context by this point, in require_login().
++        \context_course::instance($this->course->id);
++
++        $reads = $DB->perf_get_reads();
++        $this->assertNotNull(learning_outcomes_alert::setup_prompt($this->course));
++        $this->assertSame(0, $DB->perf_get_reads() - $reads);
++    }
++
++    /**
++     * Adding learning outcomes to a course, or removing them, clears the cached state used by the setup prompt.
++     */
++    public function test_setup_prompt_cache_cleared(): void {
++        $cache = \cache::make('core', 'course_has_learning_outcomes');
++        $courseid = $this->course->id;
++        $this->setUser($this->teacher);
++
++        // Showing the prompt caches that the course has no learning outcomes.
++        $this->assertNotNull(learning_outcomes_alert::setup_prompt($this->course));
++        $this->assertSame(0, $cache->get($courseid));
++
++        // Adding a course outcome clears the cache, so the prompt checks again and is hidden.
++        $record = $this->getDataGenerator()->create_grade_outcome(['courseid' => $courseid, 'shortname' => 'local']);
++        $this->assertFalse($cache->get($courseid));
++        $this->assertNull(learning_outcomes_alert::setup_prompt($this->course));
++        $this->assertSame(1, $cache->get($courseid));
++
++        // Deleting it.
++        grade_outcome::fetch(['id' => $record->id])->delete();
++        $this->assertFalse($cache->get($courseid));
++        $this->assertNotNull(learning_outcomes_alert::setup_prompt($this->course));
++        $this->assertSame(0, $cache->get($courseid));
++
++        // Using a site outcome in the course.
++        $record = $this->getDataGenerator()->create_grade_outcome(['shortname' => 'site']);
++        grade_outcome::fetch(['id' => $record->id])->use_in($courseid);
++        $this->assertFalse($cache->get($courseid));
++        $this->assertNull(learning_outcomes_alert::setup_prompt($this->course));
++        $this->assertSame(1, $cache->get($courseid));
++
++        // Removing the course's grades, as course reset and deletion do.
++        remove_course_grades($courseid, false);
++        $this->assertFalse($cache->get($courseid));
++        $this->assertNotNull(learning_outcomes_alert::setup_prompt($this->course));
++    }
++
+     /**
+      * The recommended minimum reminder is shown while the course has fewer learning outcomes than recommended.
+      *
+diff --git a/public/grade/edit/outcome/course.php b/public/grade/edit/outcome/course.php
+index cf84d9ca..bdea6b73 100644
+--- a/public/grade/edit/outcome/course.php
++++ b/public/grade/edit/outcome/course.php
+@@ -86,6 +86,9 @@ foreach (grade_outcome::get_used_outcomes_in_course($courseid) as $oid) {
+     }
+ }
+ 
++// The fixes above, or an add or remove that redirected back here, may have changed whether the course has outcomes.
++\cache::make('core', 'course_has_learning_outcomes')->delete($courseid);
++
+ // find all unused standard course outcomes - candidates for removal
+ foreach ($standardoutcomes as $oid=>$outcome) {
+     if (in_array($oid, $courseused)) {
+diff --git a/public/lang/en/cache.php b/public/lang/en/cache.php
+index 0ac58496..2ba29ecd 100644
+--- a/public/lang/en/cache.php
++++ b/public/lang/en/cache.php
+@@ -57,6 +57,7 @@ $string['cachedef_coursecontacts'] = 'List of course contacts';
+ $string['cachedef_coursehiddengroups'] = 'Number of groups on a course with restricted visibility';
+ $string['cachedef_coursemodinfo'] = 'Accumulated information about modules and sections for each course';
+ $string['cachedef_courseeditorstate'] = 'Session course state cache keys to detect course changes in the frontend';
++$string['cachedef_course_has_learning_outcomes'] = 'Whether courses have learning outcomes';
+ $string['cachedef_course_image'] = 'Course images';
+ $string['cachedef_course_user_dates'] = 'The user dates for courses set to relative dates mode';
+ $string['cachedef_completion'] = 'Activity completion status';
+diff --git a/public/lib/db/caches.php b/public/lib/db/caches.php
+index 7de15f1c..eba52f3e 100644
+--- a/public/lib/db/caches.php
++++ b/public/lib/db/caches.php
+@@ -541,6 +541,14 @@ $definitions = array(
+         'staticaccelerationsize' => 100
+     ],
+ 
++    // Whether a course has any learning outcomes.
++    'course_has_learning_outcomes' => [
++        'mode' => cache_store::MODE_APPLICATION,
++        'simplekeys' => true,
++        'simpledata' => true,
++        'staticacceleration' => true,
++    ],
++
+     // Course image cache.
+     'course_image' => [
+         'mode' => cache_store::MODE_APPLICATION,
+diff --git a/public/lib/grade/grade_outcome.php b/public/lib/grade/grade_outcome.php
+index 73ea371c..023f8b4f 100644
+--- a/public/lib/grade/grade_outcome.php
++++ b/public/lib/grade/grade_outcome.php
+@@ -112,6 +112,7 @@ class grade_outcome extends grade_object {
+         }
+         if (!empty($this->courseid)) {
+             $DB->delete_records('grade_outcomes_courses', array('outcomeid' => $this->id, 'courseid' => $this->courseid));
++            \cache::make('core', 'course_has_learning_outcomes')->delete($this->courseid);
+         }
+         if (parent::delete($source)) {
+             $context = context_system::instance();
+@@ -262,6 +263,7 @@ class grade_outcome extends grade_object {
+                 $goc->courseid = $this->courseid;
+                 $goc->outcomeid = $this->id;
+                 $DB->insert_record('grade_outcomes_courses', $goc);
++                \cache::make('core', 'course_has_learning_outcomes')->delete($this->courseid);
+             }
+         }
+         return $result;
+@@ -305,6 +307,7 @@ class grade_outcome extends grade_object {
+             $goc->courseid  = $courseid;
+             $goc->outcomeid = $this->id;
+             $DB->insert_record('grade_outcomes_courses', $goc);
++            \cache::make('core', 'course_has_learning_outcomes')->delete($courseid);
+         }
+         return true;
+     }
+diff --git a/public/lib/gradelib.php b/public/lib/gradelib.php
+index 4302d36a..9a708168 100644
+--- a/public/lib/gradelib.php
++++ b/public/lib/gradelib.php
+@@ -1525,6 +1525,7 @@ function remove_course_grades($courseid, $showfeedback) {
+     }
+ 
+     $DB->delete_records('grade_outcomes_courses', array('courseid'=>$courseid));
++    \cache::make('core', 'course_has_learning_outcomes')->delete($courseid);
+     if ($showfeedback) {
+         echo $OUTPUT->notification($strdeleted.' - '.get_string('outcomes', 'grades'), 'notifysuccess');
+     }
+diff --git a/public/version.php b/public/version.php
+index 896d21ca..3a290611 100644
+--- a/public/version.php
++++ b/public/version.php
+@@ -29,7 +29,7 @@
+ 
+ defined('MOODLE_INTERNAL') || die();
+ 
+-$version  = 2026121000.00;              // YYYYMMDD      = weekly release date of this DEV branch.
++$version  = 2026121000.01;              // YYYYMMDD      = weekly release date of this DEV branch.
+                                         //         RR    = release increments - 00 in DEV branches.
+                                         //           .XX = incremental changes.
+ $release  = '6.0dev (Build: 20261208)';    // Human-friendly version name

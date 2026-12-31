@@ -1,0 +1,144 @@
+diff --git a/src/metabase/lib/schema/visualization.cljc b/src/metabase/lib/schema/visualization.cljc
+index 3fda6e70d..c6aad70eb 100644
+--- a/src/metabase/lib/schema/visualization.cljc
++++ b/src/metabase/lib/schema/visualization.cljc
+@@ -335,14 +335,17 @@
+ 
+ (defn- normalize-visualization-settings
+   "The `settings` with keyword keys all the way down, but for the keys of `:column_settings`, keeping the order of the
+-  entries, and with the settings that replaced the deprecated ones of older settings."
++  entries, with the settings that replaced the deprecated ones of older settings, and without nil `:column_settings`."
+   [settings]
+   (if (map? settings)
+     (normalize-pie-percent-visibility
+      (into (empty settings)
+-           (map (fn [[k v]]
+-                  (let [k (keywordize-key k)]
+-                    [k (cond-> v (not= k :column_settings) keywordize-keys)])))
++           (keep (fn [[k v]]
++                   (let [k (keywordize-key k)]
++                     ;; Serialization imports up to v64 stored nil column settings on dashcards that had none. Kept,
++                     ;; the nil replaces the card's column settings when the two are merged (#91373).
++                     (when-not (and (= k :column_settings) (nil? v))
++                       [k (cond-> v (not= k :column_settings) keywordize-keys)]))))
+            settings))
+     settings))
+ 
+diff --git a/test/metabase/api/downloads_exports_test.clj b/test/metabase/api/downloads_exports_test.clj
+index 6ec7b067c..5527d06ec 100644
+--- a/test/metabase/api/downloads_exports_test.clj
++++ b/test/metabase/api/downloads_exports_test.clj
+@@ -1086,6 +1086,28 @@
+                    {:card-download     (first card-result)
+                     :dashcard-download (first dashcard-result)}))))))))
+ 
++(deftest ^:parallel dashcard-nil-column-settings-downloads-test
++  (testing "A dashcard stored with nil column settings keeps the column names of its card in downloads (#91373)"
++    (mt/with-temp [:model/Card card {:display                :table
++                                     :dataset_query          (lib/native-query
++                                                              (mt/metadata-provider)
++                                                              "SELECT ID, CATEGORY FROM PRODUCTS LIMIT 1")
++                                     :visualization_settings {:column_settings {"[\"name\",\"CATEGORY\"]"
++                                                                                {:column_title "CUSTOM"}}}}
++                   :model/Dashboard {dashboard-id :id} {}
++                   :model/DashboardCard {dashcard-id :id} {:dashboard_id dashboard-id
++                                                           :card_id      (:id card)}]
++      ;; written past the model, which normalizes the settings, as the rows of older versions hold it
++      (t2/query-one {:update :report_dashboardcard
++                     :set    {:visualization_settings "{\"column_settings\":null}"}
++                     :where  [:= :id dashcard-id]})
++      (let [dashcard (t2/select-one :model/DashboardCard :id dashcard-id)]
++        (doseq [export-format [:csv :xlsx :json]]
++          (testing export-format
++            (is (= ["ID" "CUSTOM"]
++                   (map name (first (dashcard-download dashcard {:export-format export-format
++                                                                 :format-rows   true})))))))))))
++
+ (deftest ^:parallel dashcard-table-columns-shorter-than-result-downloads-test
+   (testing "A dashcard download includes the columns that the dashcard's table.columns leaves out (#52041)"
+     (let [entry (fn [col-name enabled?] {:name col-name, :enabled enabled?})]
+diff --git a/test/metabase/lib/schema/visualization_test.clj b/test/metabase/lib/schema/visualization_test.clj
+index 56f9c82cc..cefbf9b9a 100644
+--- a/test/metabase/lib/schema/visualization_test.clj
++++ b/test/metabase/lib/schema/visualization_test.clj
+@@ -59,6 +59,15 @@
+               {"[\"ref\",[\"expression\",\"expression\"]]" {:number_style "currency"}}}
+              (lib/normalize ::lib.schema.visualization/visualization-settings viz-settings))))))
+ 
++(deftest ^:parallel normalize-drops-nil-column-settings-test
++  (testing "nil column settings, which older serialization imports stored, are dropped (#91373)"
++    (are [settings] (= {:table.pivot_column nil}
++                       (lib/normalize ::lib.schema.visualization/visualization-settings settings))
++      {"column_settings"    nil
++       "table.pivot_column" nil}
++      {:column_settings    nil
++       :table.pivot_column nil})))
++
+ (deftest ^:parallel normalize-column-names-and-legacy-refs-test
+   (testing "settings that refer to columns keep names, even ones like \"expression\", and normalize legacy refs"
+     (is (= {:pivot_table.column_split   {:rows    ["expression" "TAX"]
+diff --git a/test/metabase/pulse/dashboard_subscription_test.clj b/test/metabase/pulse/dashboard_subscription_test.clj
+index e89e5fa18..a1c60d46e 100644
+--- a/test/metabase/pulse/dashboard_subscription_test.clj
++++ b/test/metabase/pulse/dashboard_subscription_test.clj
+@@ -1493,6 +1493,36 @@
+       (is (not= (header-col-count true) (header-col-count false))
+           "the pivoted CSV header shape must differ from the flat CSV header shape"))))
+ 
++(deftest dashcard-nil-column-settings-subscription-test
++  (testing "A dashcard stored with nil column settings keeps the column names of its card in subscriptions (#91373)"
++    (do-test!
++     {:card       {:dataset_query          (lib/native-query
++                                            (mt/metadata-provider)
++                                            "SELECT ID, CATEGORY FROM PRODUCTS LIMIT 1")
++                   :visualization_settings {:column_settings {"[\"name\",\"CATEGORY\"]" {:column_title "CUSTOM"}}}}
++      :display    :table
++      :pulse-card {:include_csv true}
++      :fixture
++      (fn [{:keys [dashboard-id]} thunk]
++        ;; written past the model, which normalizes the settings, as the rows of older versions hold it
++        (t2/query-one {:update :report_dashboardcard
++                       :set    {:visualization_settings "{\"column_settings\":null}"}
++                       :where  [:= :dashboard_id dashboard-id]})
++        (thunk))
++      :assert
++      {:email
++       (fn [_ [{[body :as parts] :message}]]
++         (testing "in the table of the email"
++           (is (re-find #"CUSTOM</th>" (:content body))))
++         (testing "in the attached CSV file"
++           (is (str/ends-with? (->> parts
++                                    (m/find-first #(= "text/csv" (:content-type %)))
++                                    :content
++                                    slurp
++                                    str/split-lines
++                                    first)
++                               "ID,CUSTOM"))))}})))
++
+ (deftest dashboard-subscription-email-branding-respects-whitelabel-test
+   (testing "the 'Made with Metabase' footer in dashboard subscription emails respects the :whitelabel premium feature"
+     (let [mp            (mt/metadata-provider)
+diff --git a/test_resources/serialization/normalize/output/collections/main/card_nils_and_unknown_keys_in_result_metadata.yaml b/test_resources/serialization/normalize/output/collections/main/card_nils_and_unknown_keys_in_result_metadata.yaml
+index a875cd016..8b9e46558 100644
+--- a/test_resources/serialization/normalize/output/collections/main/card_nils_and_unknown_keys_in_result_metadata.yaml
++++ b/test_resources/serialization/normalize/output/collections/main/card_nils_and_unknown_keys_in_result_metadata.yaml
+@@ -124,7 +124,6 @@ result_metadata:
+   settings:
+     card.title: null
+     click_behavior: null
+-    column_settings: null
+     funnel.dimension: null
+     funnel.metric: null
+     funnel.rows: null
+diff --git a/test_resources/serialization/normalize/output/collections/main/dashboard_nils_and_unknown_keys_in_visualization_settings.yaml b/test_resources/serialization/normalize/output/collections/main/dashboard_nils_and_unknown_keys_in_visualization_settings.yaml
+index acbf26cb2..3221506bd 100644
+--- a/test_resources/serialization/normalize/output/collections/main/dashboard_nils_and_unknown_keys_in_visualization_settings.yaml
++++ b/test_resources/serialization/normalize/output/collections/main/dashboard_nils_and_unknown_keys_in_visualization_settings.yaml
+@@ -15,7 +15,6 @@ dashcards:
+   series: []
+   visualization_settings:
+     click_behavior: null
+-    column_settings: null
+     funnel.rows: null
+     link: null
+     pie.percent_visibility: null
