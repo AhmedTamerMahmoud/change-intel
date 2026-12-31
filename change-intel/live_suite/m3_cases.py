@@ -231,6 +231,73 @@ DEBUG = False
 SECRET_KEY = os.environ["SECRET_KEY"]
 ''',
     "api/__init__.py": "",
+    # Django (plan step 26.4): function views, class-based views and Django REST views, routed in urls.py
+    "shop/urls.py": '''from django.urls import path
+
+from . import rest, views
+
+urlpatterns = [
+    path("orders/", views.order_index, name="order-index"),
+    path("orders/<int:pk>/cancel/", views.order_cancel, name="order-cancel"),
+    path("orders/<int:pk>/refund/", views.order_refund, name="order-refund"),
+    path("coupons/", views.CouponList.as_view(), name="coupon-list"),
+    path("coupons/<int:pk>/edit/", views.CouponEdit.as_view(), name="coupon-edit"),
+    path("api/carts/", rest.CartView.as_view()),
+    path("api/invoices/", rest.invoice_feed),
+]
+''',
+    "shop/views.py": '''from django.http import JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+from django.views.generic import ListView, UpdateView
+
+from .models import Coupon, Order
+
+
+def order_index(request):
+    return render(request, "orders.html", {"orders": Order.objects.all()})
+
+
+@require_POST
+def order_cancel(request, pk):
+    get_object_or_404(Order, pk=pk).cancel()
+    return redirect("order-index")
+
+
+@require_POST
+def order_refund(request, pk):
+    get_object_or_404(Order, pk=pk).refund()
+    return redirect("order-index")
+
+
+class CouponList(ListView):
+    model = Coupon
+
+
+class CouponEdit(UpdateView):
+    model = Coupon
+    fields = ["code"]
+
+
+def _totals(orders):
+    return JsonResponse({"n": len(orders)})
+''',
+    "shop/rest.py": '''from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import Cart, Invoice
+
+
+class CartView(APIView):
+    def get(self, request):
+        return Response(list(Cart.objects.values()))
+
+
+@api_view(["GET"])
+def invoice_feed(request):
+    return Response(list(Invoice.objects.values()))
+''',
     "api/routes.py": '''from fastapi import APIRouter, Depends
 
 from .deps import requires_auth
@@ -481,6 +548,24 @@ class Pair:
     test_cmd: bool = False                  # run run_tests.py on the merge result
     limit: bool = False                     # a known design limit (reported apart)
 
+
+# Django (plan step 26.4)
+def DJ_PATH(url: str, view: str) -> tuple:
+    return rep("shop/urls.py", '    path("api/carts/", rest', f'    path("{url}", {view}),\n    path("api/carts/", rest')
+
+
+DJ_EXPORT = add("shop/views.py", '\n\ndef order_export(request):\n    return JsonResponse({"orders": list(Order.objects.values())})\n')
+DJ_LOGIN = [
+    rep("shop/views.py", "from django.http import JsonResponse\n", "from django.contrib.auth.decorators import login_required\nfrom django.http import JsonResponse\n"),
+    rep("shop/views.py", "def order_index(", "@login_required\ndef order_index("),
+    rep("shop/views.py", "@require_POST\ndef order_cancel(", "@login_required\n@require_POST\ndef order_cancel("),
+    rep("shop/views.py", "@require_POST\ndef order_refund(", "@login_required\n@require_POST\ndef order_refund("),
+]
+DJ_MIXIN = [
+    rep("shop/views.py", "from django.http import JsonResponse\n", "from django.contrib.auth.mixins import LoginRequiredMixin\nfrom django.http import JsonResponse\n"),
+    rep("shop/views.py", "class CouponList(ListView)", "class CouponList(LoginRequiredMixin, ListView)"),
+    rep("shop/views.py", "class CouponEdit(UpdateView)", "class CouponEdit(LoginRequiredMixin, UpdateView)"),
+]
 
 LOGIN_ROLLOUT = [
     rep("app/notes/views.py", "from ..db import get_note, query\n", "from ..auth import login_required\nfrom ..db import get_note, query\n"),
@@ -846,6 +931,52 @@ PAIRS: list[Pair] = [
           rep("web/routes/notes.js", "getNote(req.params.id)", "getNote(req.params.id, req.user)")],
          [write("web/src/share.js", 'import { getNote } from "./store.js";\n\nexport const sharedNote = (id, user) => getNote(id, user);\n')],
          "clean"),
+    # ---- Django, plan step 26.4: planted before the check could read Django
+    Pair("DJ01-login-on-views-vs-new-view", "Django: A puts @login_required on 3 views, B adds an export view and its path without it",
+         DJ_LOGIN, [DJ_EXPORT, DJ_PATH("orders/export/", "views.order_export")], "bug", ("control_gap",), "high"),
+    Pair("DJ02-login-in-urls-vs-new-view", "Django: A wraps 3 views in login_required inside urls.py, B adds a view and a plain path",
+         [rep("shop/urls.py", "from django.urls import path\n", "from django.contrib.auth.decorators import login_required\nfrom django.urls import path\n"),
+          rep("shop/urls.py", "views.order_index,", "login_required(views.order_index),"),
+          rep("shop/urls.py", "views.order_cancel,", "login_required(views.order_cancel),"),
+          rep("shop/urls.py", "views.order_refund,", "login_required(views.order_refund),")],
+         [DJ_EXPORT, DJ_PATH("orders/export/", "views.order_export")], "bug", ("control_gap",), "high"),
+    Pair("DJ03-mixin-vs-new-class-view", "Django: A adds LoginRequiredMixin to both coupon views, B adds a delete view without it",
+         DJ_MIXIN, [rep("shop/views.py", "def _totals(orders):", "class CouponDelete(DeleteView):\n    model = Coupon\n\n\ndef _totals(orders):"),
+                    rep("shop/views.py", "import ListView, UpdateView", "import DeleteView, ListView, UpdateView"),
+                    DJ_PATH("coupons/<int:pk>/delete/", "views.CouponDelete.as_view()")], "bug", ("control_gap",), "high"),
+    Pair("DJ04-rest-permission-vs-new-endpoint", "Django REST: A sets permission_classes on both endpoints, B adds one without it",
+         [rep("shop/rest.py", "from rest_framework.decorators import api_view\n", "from rest_framework.decorators import api_view, permission_classes\nfrom rest_framework.permissions import IsAuthenticated\n"),
+          rep("shop/rest.py", "class CartView(APIView):\n", "class CartView(APIView):\n    permission_classes = [IsAuthenticated]\n\n"),
+          rep("shop/rest.py", '@api_view(["GET"])\n', '@api_view(["GET"])\n@permission_classes([IsAuthenticated])\n')],
+         [add("shop/rest.py", '\n\nclass CartPurge(APIView):\n    def delete(self, request):\n        Cart.objects.all().delete()\n        return Response(status=204)\n'),
+          DJ_PATH("api/carts/purge/", "rest.CartPurge.as_view()")], "bug", ("control_gap",), "high"),
+    Pair("DJ05-view-exists-only-now-routed", "Django: A puts @login_required on 3 views, B routes a view that sat unused in the file",
+         DJ_LOGIN, [rep("shop/views.py", "def _totals(orders):\n    return JsonResponse", "def totals(request, orders=()):\n    return JsonResponse"),
+                    DJ_PATH("orders/totals/", "views.totals")], "bug", ("control_gap",), "high"),
+    Pair("DJ11-new-view-has-login", "Django: the same login rollout, B's new view has @login_required too",
+         DJ_LOGIN, [rep("shop/views.py", "from django.http import", "from django.contrib.auth.decorators import login_required\nfrom django.http import"),
+                    add("shop/views.py", '\n\n@login_required\ndef order_export(request):\n    return JsonResponse({"orders": list(Order.objects.values())})\n'),
+                    DJ_PATH("orders/export/", "views.order_export")], "clean"),
+    Pair("DJ12-new-view-wrapped-in-urls", "Django: the same login rollout, B's new view is wrapped in urls.py",
+         DJ_LOGIN, [DJ_EXPORT, DJ_PATH("orders/export/", "login_required(views.order_export)"),
+                    rep("shop/urls.py", "from django.urls import path\n", "from django.contrib.auth.decorators import login_required\nfrom django.urls import path\n")], "clean"),
+    Pair("DJ13-stronger-control", "Django: the same login rollout, B's new view asks for a staff member (which includes a login)",
+         DJ_LOGIN, [rep("shop/views.py", "from .models import Coupon, Order\n", "from django.contrib.admin.views.decorators import staff_member_required\n\nfrom .models import Coupon, Order\n"),
+                    add("shop/views.py", '\n\n@staff_member_required\ndef order_export(request):\n    return JsonResponse({"orders": list(Order.objects.values())})\n'),
+                    DJ_PATH("orders/export/", "views.order_export")], "clean"),
+    Pair("DJ14-helper-is-not-a-view", "Django: the same login rollout, B adds a helper that takes a request but has no path",
+         DJ_LOGIN, [add("shop/views.py", '\n\ndef client_ip(request):\n    return request.META.get("REMOTE_ADDR")\n')], "clean"),
+    Pair("DJ15-own-base-class", "Django: mixin rollout, B's new view extends the project's own base view (it may hold the check)",
+         DJ_MIXIN, [write("shop/base.py", "from django.contrib.auth.mixins import LoginRequiredMixin\nfrom django.views.generic import DeleteView\n\n\n"
+                                          "class ShopDeleteView(LoginRequiredMixin, DeleteView):\n    pass\n"),
+                    rep("shop/views.py", "from .models import Coupon, Order\n", "from .base import ShopDeleteView\nfrom .models import Coupon, Order\n"),
+                    rep("shop/views.py", "def _totals(orders):", "class CouponDelete(ShopDeleteView):\n    model = Coupon\n\n\ndef _totals(orders):"),
+                    DJ_PATH("coupons/<int:pk>/delete/", "views.CouponDelete.as_view()")], "clean"),
+    Pair("DJ16-method-decorator-is-no-control", "Django: A adds @never_cache and @require_GET to views, B adds a plain view",
+         [rep("shop/views.py", "from django.views.decorators.http import require_POST\n", "from django.views.decorators.cache import never_cache\nfrom django.views.decorators.http import require_POST\n"),
+          rep("shop/views.py", "def order_index(", "@never_cache\ndef order_index("),
+          rep("shop/views.py", "@require_POST\ndef order_cancel(", "@never_cache\n@require_POST\ndef order_cancel(")],
+         [DJ_EXPORT, DJ_PATH("orders/export/", "views.order_export")], "clean"),
 ]
 
 # Real history: consecutive commits from public projects. They were merged one after the other in real life and

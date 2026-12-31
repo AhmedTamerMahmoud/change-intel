@@ -67,6 +67,7 @@ change-intel/
     effect.py                 proof in code that a change alters only the form of a refusal (plan step 22.3)
     engine.py, cli.py         library API and `change-intel assess | merge-check | depfix | check`
     merge_check.py            M3: logic bugs that appear only when two branches are merged
+    merge_django.py           Django views, their paths and controls for the merge check (plan step 26.4)
     merge_js.py               JS / TS routes, controls and signatures for the merge check (plan step 3.1)
     fixsym.py                 vulnerable functions from advisories' fix commits, for `reach` (plan step 3.3)
     lockfiles.py              dependencies of dependencies from npm / yarn / pnpm / poetry / uv / Pipfile lockfiles (3.4)
@@ -1053,6 +1054,10 @@ checks both drafts against the code and writes the final answer, which replaces 
 **Plan step 26 agreed, 26.9 first part (31 Dec, $0):** step 26 improves every feature, weakest first, for at most $8. The client PR
 comment is rewritten for people: risk and what to do now first, plain words (`ci/plain_words.py`), details folded, failures always
 shown; decisions and the gate are unchanged. In pipelines from the next release.
+
+**Plan step 26.4, the merge check reads Django (31 Dec, rules only, $0; Abdelrahman to review):** 5 of 5 planted gaps found (0 before),
+0 of 6 clean pairs and 0 of the 66 real pairs flagged; 159 long history windows of 6 Django projects: 0 findings; a login check
+removed from 30 real views: noticed 30 times. Needs the next release.
 
 ## 7. Milestones
 
