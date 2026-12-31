@@ -58,6 +58,7 @@ from ci_common import load_assessment, safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load, result_path  # noqa: E402
 from client_results import count_findings, load_changed_lines  # noqa: E402
 from decide import decide  # noqa: E402
+import plain_words as plain  # noqa: E402
 import shadow  # noqa: E402
 
 HANDOVER_OUTPUT = "handover"        # decide's output: "<file>=<sha256> ..." for the files it hands to the gate
@@ -291,9 +292,13 @@ def main(argv: list[str] | None = None) -> int:
                               answers=trusted_answers(args.assessment, needs, args.decide_job))
     problems = tampered + problems
 
-    lines = ["## Change-intel gate", "", "| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
+    from client_comment import say                 # it imports this module: only needed here
+    lines = ["## Change-intel gate", "", ("❌ **Not ready to merge.** To fix:" if problems else
+                                          "✅ **Ready to merge:** all required checks passed."), ""]
+    lines += [f"- {say(plain.problem(p, why=True), 600)}" for p in problems] + ([""] if problems else [])
+    lines += ["| Job | Kind | Status | Findings | OK |", "|---|---|---|---|---|"]
     for _jid, job, kind, status, _findings, ok, shown in rows:
-        lines.append(f"| `{job}` | {kind} | {status} | {shown} | {'✅' if ok else '❌'} |")
+        lines.append(f"| `{job}` | {kind} | {plain.STATUS.get(status, status)} | {shown} | {'✅' if ok else '❌'} |")
     lines.append("")
     if changed is None and any(cat.counts_new_only(job) for job in cat.jobs.values()):   # check rows are not catalogue jobs
         lines += [f"- ⚠️ every finding counts: the pull request's changed lines are unknown ({diff_problem})", ""]
@@ -301,7 +306,6 @@ def main(argv: list[str] | None = None) -> int:
         lines += [f"- ⚠️ the hand-over is not fingerprinted ({args.decide_job} has no `outputs.{HANDOVER_OUTPUT}`): "
                   "a job of this run that runs the pull request's code could have replaced its files "
                   "(ci/github/client-pipeline-example.yml shows the fingerprint steps)", ""]
-    lines += [f"- ❌ {p}" for p in problems] or ["- ✅ all required checks passed"]
     text = "\n".join(lines) + "\n"
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

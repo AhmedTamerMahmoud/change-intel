@@ -87,7 +87,7 @@ def test_cli(tmp_path):
     argv = ["--catalogue", str(cat), "--results", str(tmp_path / "results"), "--require-fingerprints",
             "--summary", str(summary)]
     assert client_nightly.main(argv + ["--needs-json", json.dumps(needs)]) == 1
-    assert "**1 need a look**" in summary.read_text(encoding="utf-8")
+    assert "**1 job needs a look.**" in summary.read_text(encoding="utf-8")
     _, needs = setup(tmp_path / "b")
     argv[3] = str(tmp_path / "b" / "results")
     assert client_nightly.main(argv + ["--needs-json", json.dumps(needs)]) == 0
@@ -154,7 +154,7 @@ def test_nothing_is_listed_for_a_clean_or_untrusted_result(tmp_path):
     f = tmp_path / "results" / "change-intel-result-gitleaks" / "gitleaks.sarif"
     f.write_text(json.dumps(sarif(2)), encoding="utf-8")                  # replaced after the job: not trusted
     text = summary_text(tmp_path, needs)
-    assert "untrusted result" in text and "`r0`" not in text
+    assert "result not trusted" in text and "`r0`" not in text
 
 
 yaml = pytest.importorskip("yaml")
