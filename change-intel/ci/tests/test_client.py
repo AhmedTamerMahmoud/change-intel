@@ -830,7 +830,7 @@ def test_cli_fails_on_a_replaced_diff(tmp_path, capsys):
     needs["decide"]["outputs"] = {"handover": handover}
     assert gate_cli(tmp_path, d, cat, needs) == 1
     out = capsys.readouterr().out
-    assert "changes.diff is not the file decide wrote" in out and "1 finding" in out   # and every finding counts
+    assert "changes.diff is not the file decide wrote" in out and "found 1 problem" in out   # and every finding counts
 
 
 def test_cli_ignores_a_diff_decide_did_not_write(tmp_path, capsys):
@@ -854,7 +854,7 @@ def test_cli_fails_on_a_replaced_assessment(tmp_path, capsys):
     needs["decide"]["outputs"] = {"handover": handover}
     assert gate_cli(tmp_path, d, cat, needs) == 1
     out = capsys.readouterr().out
-    assert "assessment.json is not the file decide wrote" in out and "human review required" in out
+    assert "assessment.json is not the file decide wrote" in out and "A reviewer has not approved the change yet" in out
 
 
 def test_cli_requires_a_handover_when_asked(tmp_path, capsys):
@@ -1204,3 +1204,10 @@ def test_a_policy_file_change_requires_review_whatever_the_risk(tmp_path):
     assert any("human review required" in p for p in problems)
     needs["human-review"] = {"result": "success"}
     assert client_gate.evaluate(cat, a, [], results, needs)[0] == []
+
+
+def test_the_gate_says_why_an_approval_is_needed():
+    import plain_words as p
+    text = p.problem("human review required (risk high is at or above the review level medium; change-intel-deps: pyyaml 5.3.1 (pypi): "
+                     "added or changed here, 2 known advisories, reachable) but job human-review is 'missing'", why=True)
+    assert "The risk is high." in text and "brings in pyyaml 5.3.1" in text and "Why it is needed" in text

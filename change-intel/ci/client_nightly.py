@@ -27,6 +27,7 @@ from ci_common import safe_console  # noqa: E402
 from client_catalogue import ClientCatalogue, load, result_path  # noqa: E402
 from client_gate import result_untrusted  # noqa: E402
 from client_results import count_findings, sarif_finding_list  # noqa: E402
+import plain_words as plain  # noqa: E402
 from render_comment import code, esc  # noqa: E402
 
 MAX_LISTED = 20  # findings listed per job
@@ -74,12 +75,18 @@ def finding_details(cat: ClientCatalogue, results_dir, rows: list[tuple]) -> dic
 
 def render(cat: ClientCatalogue, rows: list[tuple], details: dict | None = None) -> str:
     bad = [r for r in rows if not r[5]]
-    lines = ["## change-intel nightly full scan (client jobs)", "",
-             f"{len(rows)} jobs on the whole default branch, every finding counts: "
-             + (f"**{len(bad)} need a look**" if bad else "nothing found"), "",
-             "| | Job | Kind | Status | Findings / detail |", "|---|---|---|---|---|"]
+    n = len(rows)
+    what = f"{n} security job{'s' if n != 1 else ''} checked the whole main branch, old code included."
+    if bad:
+        head = f"⚠️ **{len(bad)} {'job needs' if len(bad) == 1 else 'jobs need'} a look.** {what}"
+    elif cat.errors:
+        head = f"❌ **The catalogue has errors, so this scan proves nothing.** {what}"
+    else:
+        head = f"✅ **Nothing found.** {what}"
+    lines = ["## Nightly security scan", "", head, "",
+             "| | Job | Kind | Result | Findings / detail |", "|---|---|---|---|---|"]
     for _jid, job, kind, status, shown, _ok in sorted(rows, key=lambda r: (r[5], r[0])):
-        lines.append(f"| {ICON.get(status, '❌')} | `{job}` | {kind} | {status} | {shown.replace('|', '/')} |")
+        lines.append(f"| {ICON.get(status, '❌')} | `{job}` | {kind} | {plain.STATUS.get(status, status)} | {shown.replace('|', '/')} |")
     for jid, (found, total) in sorted((details or {}).items()):
         if not found:
             continue
