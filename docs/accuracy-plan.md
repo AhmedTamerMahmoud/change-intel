@@ -578,6 +578,23 @@ and similar cases for practice come from other projects.
 | 25.6 | **People grade the explanations.** 20 `qa_dev` changes, old and new comment side by side in random order without saying which is which, graded by two people: is it true, does it name the real effect, could a tester follow the steps | new one preferred on at least 15 of 20; steps usable on at least 16 of 20; every false statement counted and reported | 25.3 | Ahmed Ibrahim, Abdelrahman |
 | 25.7 | **Score `qa_holdout3` once**, frozen code, 3 passes, today's version alongside | step 19.5's targets, reported whatever they show | 25.4-25.6 | Ahmed Ibrahim |
 
+**Added 31 Dec (the team agreed to try whatever improves the result, within the key's $70 limit; reported by Ahmed Tamer):**
+
+| # | What | Done when | Needs | Who |
+|---|---|---|---|---|
+| 25.8 | **Score first, write second.** Each model answers a short question with two scores from 0 to 100 (would a careful head of testing want any manual look; would they insist on a full test). The scores are averaged and fixed cut-offs give the level; the tester's text (25.2) is written only for changes that need one. A third small model, Qwen4-35B-A3B, may join for this question only (about 93B in all, inside the 350B rule). The security question keeps its two models | the rule below | 25.4 practice half | Ahmed Tamer |
+
+Rules for 25.8, written before any new practice case was looked at:
+1. Models and prompt are compared on `qa_dev`; a cut-off is always judged on projects it was not fitted on.
+2. First check on the new practice cases: cut-offs fitted on the old 60 only, applied once, reported whatever they show. Then
+   the cut-offs may be refitted on all practice cases.
+3. Kept only if, on all practice cases with cut-offs from other projects, macro F1 is above the current engine's on the same cases, and any
+   level on `none` is not higher.
+4. The model may say `required` only under 25.5's condition (right at least 75% of the time, on at most 10% of `none` cases).
+   It stays advice: it never blocks, never lowers the fixed rules' level.
+5. `qa_holdout3` is scored once (25.7), after the code is frozen. Its second labels may come from another separate Claude session, which is
+   said wherever kappa is reported; a person's review stays open.
+
 **Before the final presentation (3-7 Jan):** 25.1-25.3 can be shown as a preview, with `required` still coming from the rules only.
 The client demo stays on its frozen release unless the team decides otherwise. 25.4-25.7 follow; until then no new accuracy
 number is claimed.
