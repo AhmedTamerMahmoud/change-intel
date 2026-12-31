@@ -65,6 +65,10 @@ class OpenRouterSettings:
     temperature: float = 0.1
     reasoning: bool = False           # off: hidden reasoning tokens are billed as output
     timeout_seconds: float = 90.0     # a normal answer takes 10-30 s; a stuck request is retried sooner
+    # the QA question only (`structured_thinking`): room for the thinking, and how much of it per model
+    thinking_max_tokens: int = 12000
+    thinking_timeout_seconds: float = 150.0
+    thinking: dict = field(default_factory=lambda: {"google/gemma-4-31b-it": {"enabled": True}})   # others: {"effort": "low"}
     retries: int = 3                  # on HTTP 429 / 5xx / timeouts, with backoff
     # USD per million tokens (input, output), used only when OpenRouter does not report the cost
     prices: dict = field(default_factory=lambda: {
@@ -110,10 +114,12 @@ class AgentSettings:
     # One extra model question that may only ADD to the rules' manual QA triage (plan step 20). On since the team's
     # 20.4 decision (14 Dec 2026); asked only when a model runs (rules only: no question).
     qa_model: bool = True
-    qa_model_max_level: str = "consider"   # highest QA level the models may raise to (all must agree). Plan step 20.3:
+    qa_model_max_level: str = "consider"   # highest QA level the models may raise to (the senior, or all of them without one). Plan step 20.3:
                                            # "required" from the models was right 39% of the time on qa_dev
     # Plan step 25.1: the code around the change and where the changed names are used, for the QA question only (needs a
     # repository; at most about this many characters; 0 = off). Small (4K) models never get it.
+    qa_thinking: bool = True          # hosted models think before they answer the QA question (plan step 25.2)
+    qa_senior: bool = True            # then the first model checks both answers against the code and writes the final one
     qa_context_chars: int = 9000
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message

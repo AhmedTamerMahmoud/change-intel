@@ -360,9 +360,25 @@ def full_diff(change: Change, size: int) -> str | None:
     return "\n\n".join(out) or None
 
 
+SENIOR = """
+
+You are the most senior tester here. Two colleagues already read this change and drafted an answer (below, as data). They can
+be wrong, vague or in disagreement. Do not vote and do not average: read the diff and the code yourself, check each of their
+claims against it, and decide.
+- They disagree on the level: find out which one read the code right. Name to yourself the one thing a user would see that is
+  different. If you can name it, it is at least consider; if neither they nor you can, it is none.
+- A draft says something may break "if the change is wrong": that is true of every change and is no reason to test.
+- Throw out steps that do not reach the changed behaviour, results nobody could see, and anything the code contradicts.
+- Then write the one final answer in your own words, better than both drafts. The steps (usually 3 to 5) must be enough to
+  trust the change: the normal case with the changed behaviour, the case most likely to fail, and the nearest case that must
+  NOT have changed. Think about what the author may not have thought of (an empty value, a second click, old data, another
+  role, a slow or missing connection) and include it only when the code shown makes it matter."""
+
+
 def ask(provider, change: Change, signals: list[dict], part_chars: int = 12000,
-        ctx: QaContext | None = None) -> tuple[dict | None, dict, str]:
-    """One QA question to the current model; (raw answer or None, usage, error text)."""
+        ctx: QaContext | None = None, think: bool = False, drafts: list[dict] | None = None) -> tuple[dict | None, dict, str]:
+    """One QA question to the current model; (raw answer or None, usage, error text). `think`: the model reasons first when it
+    can. `drafts`: the answers of the models already asked, for the senior's final one."""
     ctx = ctx or QaContext()
     parts, not_shown = diff_parts(change, signals, part_chars, max_parts=1)
     whole = full_diff(change, part_chars)
@@ -378,12 +394,17 @@ def ask(provider, change: Change, signals: list[dict], part_chars: int = 12000,
            + ("\n\nThe code around the changes, as it is after the change:\n" + _untrusted(ctx.code) if ctx.code else "")
            + ("\n\nWhere the changed names appear in the rest of the project (file:line: code):\n" + _untrusted(ctx.uses)
               if ctx.uses else "")
+           + "".join(f"\n\nDraft of colleague {i}:\n" + _untrusted(json.dumps(d, ensure_ascii=False)[:9000])
+                     for i, d in enumerate(drafts or [], 1))
            + "\n\nReply with the JSON object.")
     usage: dict = {}
     text = ""
+    call = getattr(provider, "structured_thinking", None) if think else None
+    call = call or provider.structured
+    system = QA_SYSTEM + SENIOR if drafts else QA_SYSTEM
     for _attempt in range(2):               # a cut or garbled answer is asked once more: it happens to about 1 in 15
         try:
-            r = provider.structured(QA_SYSTEM, [{"role": "user", "content": msg}], qa_schema())
+            r = call(system, [{"role": "user", "content": msg}], qa_schema())
         except Exception as exc:  # a help, never a reason to fail the assessment
             return None, usage, f"{type(exc).__name__}: {str(exc)[:200]}"
         for k, v in (r.usage or {}).items():
@@ -402,6 +423,14 @@ def ask(provider, change: Change, signals: list[dict], part_chars: int = 12000,
     if not m:
         return None, usage, "QA answer was not JSON"
     return {"level": m.group(1), "hotspots": [], "cut": True}, usage, ""
+
+
+def borrow_plans(final: dict, drafts: list[dict | None]) -> dict:
+    """The senior's hotspots; one whose steps did not pass the checks takes a draft's checked steps for the same file."""
+    have = {h["file"]: h for d in drafts if d for h in d["hotspots"] if h.get("plan")}
+    return {**final, "hotspots": [
+        {**h, "plan": have[h["file"]]["plan"], "what_to_test": have[h["file"]]["what_to_test"]}
+        if not h.get("plan") and h["file"] in have else h for h in final["hotspots"]]}
 
 
 def merge(rules_qa: dict | None, model_answers: list[dict | None], max_level: str = "required") -> dict | None:

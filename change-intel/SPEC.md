@@ -136,6 +136,10 @@ or more and it would otherwise have no category; signal categories are always ke
     words of one model, never a mix; `sees_no_need` (a rule asks for a look, the model saw nothing), `not_agreed` (one model
     wanted a test, the level stays `none`) with `look` = that model's first planned hotspot. All text here is model output:
     escape it before showing it.
+  Hosted models think before they answer (`agent.qa_thinking`; the security question does not). With a pair, the first model then
+  reads both drafts, as untrusted data, against the code and writes the final answer (`agent.qa_senior`; `meta.qa_drafts` = the
+  drafts' levels): it settles a disagreement, still only above the rules' level and up to `qa_model_max_level`. Without a final
+  answer the level needs both drafts, as before.
   The QA question reads the function around each change and where its names are used (`qa_context.py`, at most
   `agent.qa_context_chars`; private files never), and the pull request's title and description from the file named by
   `CHANGE_INTEL_QA_PR_TEXT`, as untrusted text. The security question gets none of this.

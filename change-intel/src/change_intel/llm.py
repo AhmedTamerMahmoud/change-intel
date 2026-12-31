@@ -376,7 +376,8 @@ class OpenRouterProvider:
                     out.append({"role": "user", "content": m["note"]})
         return out
 
-    def _post(self, payload: dict) -> dict:
+    def _post(self, payload: dict, timeout: float | None = None) -> dict:
+        extra = {"timeout": timeout} if timeout else {}
         headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
                    "X-Title": "change-intel"}
         last = ""
@@ -384,7 +385,7 @@ class OpenRouterProvider:
             if attempt:
                 time.sleep(min(30, 2 ** attempt))
             try:
-                resp = self.client.post(f"{self.base}/chat/completions", json=payload, headers=headers)
+                resp = self.client.post(f"{self.base}/chat/completions", json=payload, headers=headers, **extra)
             except httpx.HTTPError as exc:
                 last = f"cannot reach OpenRouter ({type(exc).__name__})"
                 continue
@@ -412,15 +413,22 @@ class OpenRouterProvider:
                 "max_tokens": self.cfg.max_tokens, "temperature": self.cfg.temperature,
                 "reasoning": {"enabled": bool(self.cfg.reasoning)}, "usage": {"include": True}}
 
-    def structured(self, system: str, messages: list[dict], schema: dict) -> Reply:
+    def structured_thinking(self, system: str, messages: list[dict], schema: dict) -> Reply:
+        """`structured`, but the model reasons first (whatever `reasoning` says for the other questions)."""
+        return self.structured(system, messages, schema, think=True)
+
+    def structured(self, system: str, messages: list[dict], schema: dict, think: bool = False) -> Reply:
         """One reply with no tools, constrained to JSON matching `schema` (OpenAI-style `response_format`).
         `require_parameters` makes OpenRouter pick only a provider that honours it, so the constraint is
         never silently dropped."""
         payload = self._payload(system, messages)
+        if think:
+            payload["reasoning"] = dict(self.cfg.thinking.get(self.model, {"effort": "low"}))
+            payload["max_tokens"] = self.cfg.thinking_max_tokens
         payload["response_format"] = {"type": "json_schema",
                                       "json_schema": {"name": "answer", "strict": False, "schema": schema}}
         payload["provider"] = {"require_parameters": True}
-        return self._reply(self._post(payload), messages)
+        return self._reply(self._post(payload, self.cfg.thinking_timeout_seconds if think else None), messages)
 
     def chat(self, system: str, messages: list[dict], tools: list[dict]) -> Reply:
         payload = self._payload(system, messages)
