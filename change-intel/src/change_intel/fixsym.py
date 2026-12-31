@@ -763,6 +763,107 @@ class FixResult:
     commits: list[str] = field(default_factory=list)
     complete: bool = False
     notes: list[str] = field(default_factory=list)
+    # plan step 26.5: every package file the fixes changed, in the version the project uses (empty: not known for sure),
+    # and what each module of that version imports (PyPI only)
+    files: list[str] = field(default_factory=list)
+    imports: dict[str, set[str]] = field(default_factory=dict)
+    filters: set[str] = field(default_factory=set)      # Jinja: the fixes changed only these template filters
+
+
+def _module(path: str, modules: list[str]) -> str | None:
+    """src/jinja2/sandbox.py -> jinja2.sandbox (None: not a module of the package)."""
+    parts = list(PurePosixPath(path).with_suffix("").parts)
+    firsts = {m.split(".")[0] for m in modules}
+    at = next((i for i, p in enumerate(parts) if p in firsts), None)
+    if at is None:
+        return None
+    parts = parts[at:]
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _builds_own_names(tree: ast.AST, root: str) -> bool:
+    """The module imports by a computed name that it may build itself from the package's own (`import_module("." + x,
+    __package__)`, `f"{root}.plugins.{x}"`, pkgutil). A name handed in by a caller (`import_string(name)`) is not that: the
+    caller writes it as a string, which is looked for in the package and in the project."""
+    computed = own = False
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and (getattr(n.func, "attr", None) or getattr(n.func, "id", None)) in ("import_module", "__import__"):
+            if not (n.args and isinstance(n.args[0], ast.Constant)):
+                computed = True
+                own = own or any(isinstance(x, ast.Name) and x.id == "__name__" or isinstance(x, ast.Constant) and isinstance(
+                    x.value, str) and x.value.startswith(".") for a in n.args for x in ast.walk(a))
+        elif isinstance(n, ast.Name) and n.id in ("__package__", "__path__") or isinstance(n, ast.Attribute) and n.attr in (
+                "iter_modules", "walk_packages"):
+            own = True
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(re.escape(root) + r"\.[\w.]*",
+                                                                                                             n.value):
+            own = True
+    return computed and own
+
+
+def import_graph(files: dict[str, str], modules: list[str]) -> dict[str, set[str]]:
+    """module -> the package's own modules it may load. Every import counts wherever it stands (inside a function, under
+    `if`), a package counts with its parents, and so does a module name written in a string (`import_module("x.y")`)."""
+    mods = {m: (p, t) for p, t in files.items() if p.endswith(".py") and (m := _module(p, modules))}
+    out: dict[str, set[str]] = {}
+    for m, (path, text) in mods.items():
+        got: set[str] = set()
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            out[m] = set(mods)              # cannot be read: it may load anything
+            continue
+        pkg = m.split(".") if path.endswith("__init__.py") else m.split(".")[:-1]
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                got |= {a.name for a in n.names}
+            elif isinstance(n, ast.ImportFrom):
+                base = ".".join([*pkg[: len(pkg) - n.level + 1], *([n.module] if n.module else [])]) if n.level else n.module or ""
+                got |= {base} | {f"{base}.{a.name}" for a in n.names}
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 120:
+                v = n.value.strip(". :")
+                got |= {x for x in mods if v == x or v.startswith((x + ".", x + ":")) or "." in x and v == x.split(".", 1)[1]}
+        if _builds_own_names(tree, m.split(".")[0]):
+            got |= set(mods)
+        out[m] = {x for x in got if x in mods}
+    return out
+
+
+def loaded(imports: dict[str, set[str]], start: set[str]) -> set[str]:
+    """Every module that importing `start` can load, parents included."""
+    todo, seen = list(start), set()
+    while todo:
+        m = todo.pop()
+        while m:
+            if m in imports and m not in seen:
+                seen.add(m)
+                todo += imports[m]
+            m = m.rpartition(".")[0]
+    return seen
+
+
+def _filters_only(g: Graph, start: list[str]) -> set[str]:
+    """The Jinja filters (`do_xmlattr` -> xmlattr) when they are all that `start` can change: every changed name is a filter
+    of filters.py, or a private helper there that only filters use. Otherwise empty."""
+    out: set[str] = set()
+    todo, seen = list(start), set()
+    while todo:
+        n = g.nodes[todo.pop()]
+        if n.id in seen:
+            continue
+        seen.add(n.id)
+        if PurePosixPath(n.file).name != "filters.py" or not n.name:
+            return set()
+        if n.name.startswith("do_"):
+            out.add(n.name[3:])
+        elif n.name.startswith("_"):
+            users = [r for r in g.nodes.values() if n.name in r.refs and r is not n]
+            if not users:
+                return set()
+            todo += [r.id for r in users]
+        else:
+            return set()
+    return out
 
 
 def _in_package(path: str, ecosystem: str, modules: list[str]) -> bool:
@@ -824,6 +925,7 @@ def analyze(advisories: list[dict], package: str, ecosystem: str, modules: list[
     for r, s in commits:
         by_repo.setdefault(r, []).append(s)
     any_package_change = False
+    files_known, touched = len(commits) == len(fix_commits(advisories)), set()
     parent_graphs: list[tuple[Graph, list[str]]] = []
     for repo_name, shas in by_repo.items():
         repo, have, err = fetch(repo_name, shas, root)
@@ -831,7 +933,7 @@ def analyze(advisories: list[dict], package: str, ecosystem: str, modules: list[
             res.notes.append(f"{repo_name}: {err or 'fetch failed'}")
         for sha in shas:
             if sha not in have:
-                complete = False
+                complete = files_known = False
                 res.notes.append(f"{repo_name}@{sha[:10]}: not fetched")
                 continue
             res.commits.append(f"{repo_name}@{sha[:10]}")
@@ -839,18 +941,18 @@ def analyze(advisories: list[dict], package: str, ecosystem: str, modules: list[
             pkg_files = [p for p in changed if _in_package(p, ecosystem, modules)]
             other_src = [p for p in changed if p not in pkg_files and _source(p, ecosystem)]
             if not pkg_files:
-                complete = False
+                complete = files_known = False
                 res.notes.append(f"{repo_name}@{sha[:10]}: changes no {ecosystem} source of {package}"
                                  + (f" ({', '.join(other_src[:3])})" if other_src else ""))
                 continue
             any_package_change = True
             if other_src:
-                complete = False
+                complete = files_known = False
                 res.notes.append(f"{repo_name}@{sha[:10]}: also changes {', '.join(other_src[:3])} (not walked)")
             old_g, why = _graph(repo, f"{sha}^", ecosystem, modules, package, memo)
             new_g, why2 = _graph(repo, sha, ecosystem, modules, package, memo)
             if old_g is None or new_g is None:
-                complete = False
+                complete = files_known = False
                 res.notes.append(f"{repo_name}@{sha[:10]}: {why or why2}")
                 continue
             parsed_tails = {"/".join(PurePosixPath(p).parts[-2:]) for p in pkg_files
@@ -863,6 +965,8 @@ def analyze(advisories: list[dict], package: str, ecosystem: str, modules: list[
                     res.notes.append(f"{p}: does not parse")
                     continue
                 fc = changed[p]
+                if p in old_g.by_file or p in old_g.lines:       # a file the fix added is not in the vulnerable version
+                    touched.add(p)
                 old_names = {n.name for n in old_g.by_file.get(p, []) if n.name}
                 # a line that only lost or gained a trailing `,` / `;` at the same place (`a = 1;` -> `a = 1,` when a
                 # declarator is added after it) is no change; compared in place, never against the whole file
@@ -908,6 +1012,7 @@ def analyze(advisories: list[dict], package: str, ecosystem: str, modules: list[
             except Exception as exc:  # no network, no such release: fall back to the fix's parent
                 files = None
                 memo[key + ("why",)] = f"{type(exc).__name__}: {str(exc)[:100]}"
+            memo[key + ("files",)] = files
             memo[key] = (py_graph(files) if ecosystem != "npm" else js_graph(files, package)) if files else None
         vg = memo[key]
     if vg is not None:
@@ -916,6 +1021,17 @@ def analyze(advisories: list[dict], package: str, ecosystem: str, modules: list[
             complete = False
             res.notes.append(f"not found in {package} {version}: {', '.join(missing[:5])} (renamed or moved)")
         reached, private_dead = _closure(vg, start)
+        src = memo.get(key + ("files",)) or {}
+        if ecosystem != "npm" and files_known and src:
+            have_mods = {_module(p, modules): p for p in src}
+            want = {_module(p, modules) for p in touched}
+            if want and None not in want and want <= set(have_mods):
+                if key + ("imports",) not in memo:
+                    memo[key + ("imports",)] = import_graph(src, modules)
+                res.imports, res.files = memo[key + ("imports",)], sorted(want)
+                if modules == ["jinja2"]:       # a name the version does not have is judged by its users before the fix
+                    parts = [_filters_only(vg, start)] + ([_filters_only(g, ids) for g, ids in parent_graphs] if missing else [])
+                    res.filters = set().union(*parts) if all(parts) else set()
         res.names |= reached
         res.notes.append(f"walked the code of {package} {version}")
     else:

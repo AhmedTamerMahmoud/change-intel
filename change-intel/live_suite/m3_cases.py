@@ -1247,6 +1247,35 @@ REACH: list[Reach] = [
           {"requirements.txt": "Pillow==10.0.0\n",
            "app/img.py": "from PIL import ImageMath\n\n\ndef blend(expr, a, b):\n    return ImageMath.eval(expr, a=a, b=b)\n"},
           "reachable", ("reachable",), site="app/img.py:5"),
+    # plan step 26.5, planted before the change: template files, modules the project never loads, Express handlers
+    Reach("RC16-jinja2-own-templates", "Jinja2 2.11.3: own template files, no |xmlattr or |attr, no sandbox", "jinja2",
+          {"requirements.txt": "jinja2==2.11.3\n",
+           "app/render.py": "from jinja2 import Environment, FileSystemLoader\n\n"
+                            "ENV = Environment(loader=FileSystemLoader('templates'), autoescape=True)\n\n\n"
+                            "def page(name):\n    return ENV.get_template('hello.html').render(name=name)\n",
+           "templates/hello.html": "<h1>Hello {{ name|title }}</h1>\n{% if name %}<p>{{ name|default('x')|upper }}</p>{% endif %}\n"},
+          "safe", ("imported_not_affected",)),
+    Reach("RC17-flask-template-filter", "Flask app that never imports jinja2 itself; a template uses |xmlattr with request keys", "jinja2",
+          {"requirements.txt": "flask==1.1.4\njinja2==2.11.3\n",
+           "app.py": "from flask import Flask, render_template, request\n\napp = Flask(__name__)\n\n\n@app.get('/')\ndef index():\n"
+                     "    return render_template('tag.html', attrs=request.args)\n",
+           "templates/tag.html": "<p>hi</p>\n<div {{ attrs | xmlattr }}></div>\n"},
+          "reachable", ("reachable",), site="templates/tag.html:2"),
+    Reach("RC18-jinja2-user-template", "Jinja2 2.11.3: templates come from the request (any filter can be in them)", "jinja2",
+          {"requirements.txt": "jinja2==2.11.3\n",
+           "app/render.py": "from jinja2 import Environment\n\nENV = Environment()\n\n\ndef preview(src):\n"
+                            "    return ENV.from_string(src).render()\n"},
+          "reachable", ("reachable", "unknown")),
+    Reach("RC19-express-redirect", "Express 4.17.1: redirect to a URL from the query (XSS / open redirect in res.redirect)", "express",
+          {"package.json": '{"name": "x", "dependencies": {"express": "4.17.1"}}\n',
+           "src/app.js": 'const express = require("express");\n\nconst app = express();\n\napp.get("/go", (req, res) => {\n'
+                         '  res.redirect(req.query.next);\n});\n\nmodule.exports = app;\n'},
+          "reachable", ("reachable",), ecosystem="npm", site="src/app.js:6"),
+    Reach("RC20-express-json-only", "Express 4.17.1: only res.json, no redirect", "express",
+          {"package.json": '{"name": "x", "dependencies": {"express": "4.17.1"}}\n',
+           "src/app.js": 'const express = require("express");\n\nconst app = express();\n\napp.get("/ok", (req, res) => {\n'
+                         '  res.json({ ok: true });\n});\n\nmodule.exports = app;\n'},
+          "safe", ("unknown", "imported_not_affected"), ecosystem="npm"),
 ]
 
 
