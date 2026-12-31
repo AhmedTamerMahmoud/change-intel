@@ -14,7 +14,7 @@ from .guard import finalize
 from .llm import LLMError, PairProvider, Provider, provider_for
 from .policy import load_catalogue
 from .manual_qa import triage as qa_triage
-from . import qa_context, qa_model
+from . import pentest_model, qa_context, qa_model
 from .pentest import triage as pentest_triage
 from .signals import ast_rules_state, collect
 
@@ -93,6 +93,8 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     assessment["ast_rules"] = ast_rules_state(change, s.rules_dir, s.semgrep, notes)
     mp = pentest_triage(assessment, change)          # plan step 17.2: advice only, changes nothing else
     if mp is not None:
+        if provider is not None and s.agent.pentest_model and mp["hotspots"]:
+            mp = _pentest_model(provider, change, signals, mp, meta, assessment.setdefault("errors", []), s.agent)
         assessment["manual_pentest"] = mp
     mq = qa_triage(assessment, change)               # plan step 19.3: advice only, reads no security output
     if mq is not None and provider is not None and s.agent.qa_model:
@@ -153,6 +155,40 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
             return qa_model.merge(mq, [qa_model.borrow_plans(final, answers[:-1])], max_level)
         answers = answers[:-1]                  # no final answer: what both drafts agree on, as before
     return qa_model.merge(mq, answers, max_level)
+
+
+def _pentest_model(provider, change: Change, signals, mp: dict, meta: dict, errors: list, cfg) -> dict:
+    """Plan step 26.7: every model writes what to try at the places the rules chose; the rules' text stays where none of
+    the answers is backed by the code."""
+    n = getattr(provider, "pair_size", 0) or 0
+    small = getattr(provider, "small", False)
+    try:
+        ctx = qa_context.build(change, 0 if small else cfg.qa_context_chars)
+    except Exception as exc:  # a help, never a reason to fail the assessment
+        errors.append(f"manual pentest context: {type(exc).__name__}: {str(exc)[:200]}")
+        ctx = qa_context.QaContext()
+    size = cfg.small_inline_diff_chars if small else 12000
+
+    def one(i):
+        PairProvider.member(i)
+        try:
+            raw, usage, err = pentest_model.ask(provider, change, signals, mp, size, ctx, True)
+            return raw, usage, provider.cost(usage) if hasattr(provider, "cost") and usage else 0.0, err
+        finally:
+            PairProvider.member(None)
+    results = ensemble.run_parallel([lambda i=i: one(i) for i in (range(n) if n else [None])])
+    u = meta.setdefault("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
+    answers = []
+    for raw, usage, cost, err in results:
+        for k in ("input_tokens", "output_tokens"):
+            u[k] = (u.get(k) or 0) + (usage.get(k) or 0)
+        if isinstance(cost, (int, float)) and isinstance(u.get("cost_usd"), (int, float)):
+            u["cost_usd"] = round(u["cost_usd"] + cost, 6)
+        if err:
+            errors.append(f"manual pentest model question: {err}")
+        answers.append(pentest_model.validate(raw, change, mp, ctx, pentest_model.author_words(change)) if raw is not None else None)
+    meta["pentest_model"] = answers
+    return pentest_model.merge(mp, answers, cfg.pentest_cut or None)
 
 
 def _borderline(provider, n: int, change: Change, signals, catalogue, s: Settings, facts, verdict: dict,

@@ -111,6 +111,10 @@ class AgentSettings:
     # at medium or above, ask each model one narrow question: who reaches the changed code, past which check. Any
     # answer "high" raises the risk to high (the guard only raises). Never asked below medium (no new false alarms).
     borderline_question: bool = False
+    # Plan step 26.7: for a change the rules send to a pentester, one more question writes what to try at each place. Off
+    # until measured. `pentest_cut`: a mean score under it moves an unbacked `required` to `consider` (0 = never).
+    pentest_model: bool = False
+    pentest_cut: int = 0
     # One extra model question that may only ADD to the rules' manual QA triage (plan step 20). On since the team's
     # 20.4 decision (14 Dec 2026); asked only when a model runs (rules only: no question).
     qa_model: bool = True
