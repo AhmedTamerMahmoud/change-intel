@@ -112,6 +112,9 @@ class AgentSettings:
     qa_model: bool = True
     qa_model_max_level: str = "consider"   # highest QA level the models may raise to (all must agree). Plan step 20.3:
                                            # "required" from the models was right 39% of the time on qa_dev
+    # Plan step 25.1: the code around the change and where the changed names are used, for the QA question only (needs a
+    # repository; at most about this many characters; 0 = off). Small (4K) models never get it.
+    qa_context_chars: int = 9000
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     # Direct mode, large models: the enclosing function of each changed block (NEW version) and the file's imports,

@@ -18,7 +18,7 @@ PATCH = ("diff --git a/web/profile.html b/web/profile.html\n--- a/web/profile.ht
 def answer(level="consider", file="web/profile.html", line='<p class="hint">Up to 20 characters</p>', rule="C2"):
     return {"text": json.dumps({"level": level, "hotspots": [
         {"file": file, "changed_line": line, "journey": "Edit profile", "rule": rule,
-         "what_to_test": [{"scenario": "Type 21 characters", "expected": "Field stops at 20"}]}]})}
+         "steps": [{"do": "Type 21 characters", "expect": "Field stops at 20"}]}]})}
 
 
 def change():
@@ -54,7 +54,8 @@ def test_merge_only_adds():
              "hotspots": [{"file": "web/profile.html", "journey": "j", "rule": "r"}]}
     lower = qa_model.validate(json.loads(answer()["text"]), change())
     out = qa_model.merge(rules, [lower, lower])
-    assert out["level"] == "required" and out["hotspots"] == rules["hotspots"]      # never lowered, no duplicate file
+    assert out["level"] == "required" and [h["file"] for h in out["hotspots"]] == ["web/profile.html"] and \
+        out["hotspots"][0]["rule"] == "r"      # never lowered, no duplicate file
     none = {"level": "none", "reasons": [], "hotspots": []}
     out = qa_model.merge(none, [lower, lower])
     assert out["level"] == "consider" and out["hotspots"][0]["source"] == "model"
@@ -85,18 +86,21 @@ def test_required_needs_a_quoted_r_rule():
 def test_a_cut_answer_keeps_only_its_level_and_raises_nothing():
     from change_intel.llm import Reply
     cut = Reply('{\n  "user_consequence": "None.",\n  "level": "none"' + " " * 50, [], {"output_tokens": 4096}, None, "length")
-    p = FakeProvider([cut], name="fake")
+    p = FakeProvider([cut, cut], name="fake")
     raw, _u, err = qa_model.ask(p, change(), [])
     assert err == "" and raw["level"] == "none" and raw["hotspots"] == []
-    p = FakeProvider([Reply('{"level": "required", "hotsp', [], {}, None, "length")], name="fake")
+    p = FakeProvider([Reply('{"level": "required", "hotsp', [], {}, None, "length")] * 2, name="fake")
     raw, _u, _e = qa_model.ask(p, change(), [])
     assert qa_model.validate(raw, change())["level"] == "none"          # no backed hotspot: nothing raised
-    p = FakeProvider([Reply("garbage", [], {}, None, "stop")], name="fake")
+    p = FakeProvider([Reply("garbage", [], {}, None, "stop")] * 2, name="fake")
     assert qa_model.ask(p, change(), [])[2] == "QA answer was not JSON"
 
 
 def test_prompt_asks_for_the_consequence_first():
-    assert qa_model.qa_schema()["required"][0] == "user_consequence"
+    order = qa_model.qa_schema()["required"]
+    assert order == sorted(order) and order.index("b_user_consequence") < order.index("e_level")
+    # some hosts sort the fields: reading must come before the level in both orders
+    assert "a_what_changed" in qa_model.QA_SYSTEM and "e_level" in qa_model.QA_SYSTEM
     assert "Materiality" in qa_model.QA_SYSTEM and "lower one" in qa_model.QA_SYSTEM
 
 
@@ -189,9 +193,11 @@ def test_model_scenarios_must_match_the_code_operation():
     c = Change.from_text(patch)
     raw = {"level": "consider", "hotspots": [{
         "file": "app.py", "changed_line": "def delete_note(i):", "journey": "Delete a note", "rule": "C1",
-        "what_to_test": [{"scenario": "Another user tries to update the note", "expected": "403"},
-                         {"scenario": "Delete a note you own", "expected": "204"},
-                         {"scenario": "Open the list afterwards", "expected": "the note is gone"}]}]}
+        "steps": [{"do": "Delete a note you own", "expect": "204"},
+                  {"do": "Open the list afterwards", "expect": "the note is gone"}]}]}
     h = qa_model.validate(raw, c)["hotspots"][0]
     assert h["function"] == "delete_note"
     assert [s["scenario"] for s in h["what_to_test"]] == ["Delete a note you own", "Open the list afterwards"]
+    raw["hotspots"][0]["steps"] = [{"do": "Update the note", "expect": "saved"}]      # never tests the delete
+    h = qa_model.validate(raw, c)["hotspots"][0]
+    assert h["what_to_test"] == [] and "plan" not in h

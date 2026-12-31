@@ -271,14 +271,14 @@ def test_manual_qa_section(tmp_path):
     """Plan step 19.4: the journeys, where, and scenarios with expected results; advice only."""
     a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": QA})
     text = run(tmp_path, a, needs, checks)
-    assert "### Manual QA" in text and "🧪 **Recommended**" in text and "does not block the merge" in text
+    assert "### Manual QA" in text and "Yes, have someone test this by hand" in text and "does not block the merge" in text
     assert "**Customer completes an order**: A business calculation changed." in text
-    assert "Where: shop/checkout.py:40-48 (`order_total`)" in text
-    assert "| Run checkout with a discount. | Totals agree. |" in text
+    assert "shop/checkout.py:40-48 (`order_total`)" in text
+    assert "1. Run checkout with a discount.\n   - You should see: Totals agree." in text
 
 
 def test_manual_qa_shows_at_most_three_journeys(tmp_path):
-    spots = [{**QA["hotspots"][0], "journey": f"Journey {i}", "file": f"f{i}.py"} for i in range(5)]
+    spots = [{**QA["hotspots"][0], "journey": f"Journey {i}", "file": f"f{i}.py", "rule": f"r{i}"} for i in range(5)]
     a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": {**QA, "hotspots": spots}})
     text = run(tmp_path, a, needs, checks)
     assert "**Journey 2**" in text and "**Journey 3**" not in text and "2 more in the assessment" in text
@@ -288,7 +288,59 @@ def test_manual_qa_text_is_escaped(tmp_path):
     bad = {**QA["hotspots"][0], "journey": "x | <script>", "what_to_test": [{"scenario": "a|b", "expected": "`c`"}]}
     a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": {**QA, "hotspots": [bad]}})
     text = run(tmp_path, a, needs, checks)
-    assert "<script>" not in text and "| a|b |" not in text
+    assert "<script>" not in text
+
+
+STORY = {"before": "Logging out ended the session.", "after": "Logging out only clears `sid`.", "file": "app.py", "line": 9,
+         "consequence": "c", "why": "The old session still works.", "questions": ["Was this intended?"],
+         "affected": [{"who": "Every user", "workflow": "logging out", "effect": "stays logged in", "file": "app.py", "line": 9}]}
+PLAN = {"setup": ["A user"], "steps": [{"do": "Log out.", "expect": "The home page.", "broken_if": "The notes still open."}],
+        "recheck": ["Log in again"]}
+
+
+def test_manual_qa_reads_like_a_tester_wrote_it(tmp_path):
+    """Plan step 25.3: verdict, what changed, who notices, exact steps; a rule's general advice does not bury them."""
+    mq = {**QA, "story": STORY, "hotspots": [QA["hotspots"][0], {**QA["hotspots"][0], "file": "app.py", "journey": "Logging out",
+                                                                 "plan": PLAN}]}
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": mq})
+    text = run(tmp_path, a, needs, checks)
+    part = text[text.index("### Manual QA"):]
+    order = ["The old session still works.", "- Before: Logging out ended", "- Now: Logging out only clears `sid`.",
+             "Every user, logging out: stays logged in", "**Logging out**", "- A user", "1. Log out.",
+             "- You should see: The home page.", "- It is broken if: The notes still open.", "- Log in again",
+             "Also changed, worth opening once: shop/checkout.py", "- Was this intended?"]
+    at = [part.index(x) for x in order]
+    assert at == sorted(at) and "Run checkout with a discount" not in part
+
+
+def test_manual_qa_none_says_why_in_one_line_and_disagreement_is_said(tmp_path):
+    none = {"level": "none", "reasons": [], "hotspots": [], "story": {**STORY, "why": "Only comments changed."}}
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": none})
+    text = run(tmp_path, a, needs, checks)
+    assert "**No manual test needed.** Only comments changed." in text and "How to test it" not in text
+    (tmp_path / "d").mkdir()
+    a, needs, checks = setup_run(tmp_path / "d", {**load_fixture("none.json"), "manual_qa": {**none, "story": {**STORY, "why": ""}}})
+    assert "**No manual test needed.** The AI reviews read the change" in run(tmp_path / "d", a, needs, checks)
+    none["story"]["not_agreed"] = True
+    (tmp_path / "b").mkdir()
+    tmp_path = tmp_path / "b"
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": none})
+    text = run(tmp_path, a, needs, checks)
+    assert "**Probably no manual test needed.** One of the AI reviews" in text and "<details><summary>If you" not in text
+    none["story"]["look"] = {**QA["hotspots"][0], "plan": PLAN}
+    (tmp_path / "c").mkdir()
+    a, needs, checks = setup_run(tmp_path / "c", {**load_fixture("none.json"), "manual_qa": none})
+    text = run(tmp_path / "c", a, needs, checks)
+    assert text.index("<details><summary>If you") < text.index("1. Log out.") < text.index("</details>")
+
+
+def test_manual_qa_story_text_is_inert(tmp_path):
+    bad = "x `a` <img src=x> [l](http://e.example) @team #1 `<script>`"
+    mq = {**QA, "story": {k: bad if isinstance(v, str) else [bad] if k == "questions" else v for k, v in STORY.items()}}
+    a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": mq})
+    text = run(tmp_path, a, needs, checks)
+    text = text[text.index("### Manual QA"):text.index("### Security jobs")]
+    assert "<img" not in text and "](http" not in text and "@team" not in text and "`<script>`" in text
 
 
 def test_no_manual_qa_section_when_none_or_missing(tmp_path):

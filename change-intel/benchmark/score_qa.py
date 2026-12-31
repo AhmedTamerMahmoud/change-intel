@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +39,9 @@ def load(split: str) -> list[dict]:
     for d in sorted(p for p in QA_DIR.iterdir() if (p / "case.toml").is_file()):
         t = tomllib.loads((d / "case.toml").read_text(encoding="utf-8"))
         if t.get("split") == split:
-            out.append({"id": t["id"], "dir": d, "label": t["labels"]["qa"]})
+            m = re.match(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)", t.get("source_url", ""))
+            out.append({"id": t["id"], "dir": d, "label": t["labels"]["qa"], "title": t.get("title", ""),
+                        "repo": f"{m[1]}__{m[2]}" if m else "", "head": f"refs/pr/{m[3]}" if m else ""})
     return out
 
 
@@ -72,18 +76,30 @@ def metrics(rows: list[dict]) -> dict:
                        "gold_positive": len(pos), "file_hits": hits}}
 
 
-def run(cases: list[dict], model: str = "none") -> tuple[list[dict], dict]:
+def run(cases: list[dict], model: str = "none", repos: Path | None = None, jobs: int = 1) -> tuple[list[dict], dict]:
     """Rules-only `manual_qa`, plus (with a model) only the optional QA question: the security assessment stays
-    rules-only here, since the QA triage reads none of its output (cheaper, same `manual_qa`)."""
+    rules-only here, since the QA triage reads none of its output (cheaper, same `manual_qa`). With `repos`
+    (benchmark/fetch_qa_repos.py) the QA question also reads the project at the pull request's head and its title, as in
+    a pipeline (plan step 25.1)."""
     s = Settings()
     provider = None
     if model not in ("", "none"):
         s.agent.qa_model = True
         provider = provider_for(model, s.ollama, s.anthropic, s.openrouter)
-    rows, total = [], {"cost_usd": 0.0, "model_errors": 0, "dropped_hotspots": 0}
-    for c in cases:
-        a, meta = assess_change(Change.from_diff(c["dir"] / "change.patch", change_id="qa-case"),
-                                model, s, provider=provider, security_model=False)
+    rows, total = [], {"cost_usd": 0.0, "model_errors": 0, "dropped_hotspots": 0, "plans_dropped": 0, "no_repository": 0}
+
+    def one(c: dict):
+        ch = Change.from_diff(c["dir"] / "change.patch", change_id="qa-case")
+        if repos is not None and provider is not None:
+            ch.qa_description = c["title"]
+            if (repos / c["repo"]).is_dir():
+                ch.repo, ch.head = repos / c["repo"], c["head"]
+        return assess_change(ch, model, s, provider=provider, security_model=False)
+    with ThreadPoolExecutor(max(1, jobs)) as pool:
+        results = list(pool.map(one, cases))
+    for c, (a, meta) in zip(cases, results):
+        total["no_repository"] += int(repos is not None and not (repos / c["repo"]).is_dir())
+        total["plans_dropped"] += sum((x or {}).get("plans_dropped", 0) for x in meta.get("qa_model") or [])
         mq = a.get("manual_qa") or {}
         total["cost_usd"] = round(total["cost_usd"] + (meta.get("usage", {}).get("cost_usd") or 0), 6)
         total["model_errors"] += sum(1 for e in a.get("errors", []) if "manual QA model" in str(e))
@@ -92,7 +108,8 @@ def run(cases: list[dict], model: str = "none") -> tuple[list[dict], dict]:
                      "gold_rules": c["label"].get("rules", []), "pred_rules": [x.get("label") for x in mq.get("reasons", [])],
                      "gold_files": c["label"].get("files", []),
                      "hotspot_files": [h.get("file") for h in mq.get("hotspots", [])],
-                     "model_levels": [(x or {}).get("level") for x in meta.get("qa_model") or []]})
+                     "model_levels": [(x or {}).get("level") for x in meta.get("qa_model") or []],
+                     "manual_qa": mq})
     return rows, total
 
 
@@ -117,6 +134,8 @@ def main(argv=None) -> int:
     ap.add_argument("--open-sealed", action="store_true", help="required for qa_holdout (scored once, plan step 19.6)")
     ap.add_argument("--cases", action="store_true", help="print each case (qa_dev only)")
     ap.add_argument("--model", default="none", help="also ask this model the optional QA question (exploratory)")
+    ap.add_argument("--repos", type=Path, help="projects fetched by fetch_qa_repos.py: the model also reads the code around")
+    ap.add_argument("--jobs", type=int, default=1, help="cases asked at the same time (model runs)")
     ap.add_argument("--no-save", action="store_true")
     a = ap.parse_args(argv)
     if a.split != "qa_dev" and not a.open_sealed:
@@ -126,12 +145,13 @@ def main(argv=None) -> int:
     if a.cases and a.split != "qa_dev":
         print("error: --cases is for qa_dev only", file=sys.stderr)
         return 2
-    rows, total = run(load(a.split), a.model)
+    rows, total = run(load(a.split), a.model, a.repos, a.jobs)
     m = metrics(rows)
     print(report(m))
     if a.model != "none":
         print(f"\nmodel {a.model}: cost ${total['cost_usd']:.4f}, QA question errors {total['model_errors']}, "
-              f"model hotspots dropped (quote not a changed line) {total['dropped_hotspots']}")
+              f"model hotspots dropped (quote not a changed line) {total['dropped_hotspots']}, "
+              f"test plans dropped {total['plans_dropped']}, cases without their project {total['no_repository']}")
     if a.cases:
         print()
         for r in rows:

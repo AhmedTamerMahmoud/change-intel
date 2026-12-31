@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -93,6 +94,11 @@ def cmd_assess(args) -> int:
     except subprocess.CalledProcessError as exc:
         print(f"error: git failed: {(exc.stderr or b'').decode('utf-8', 'replace').strip()[:300]}", file=sys.stderr)
         return 2
+    # Plan step 25.1: the pull request's title and description, for the manual QA question only. An environment variable,
+    # not an option: an older engine image ignores it, where an unknown option would fail the run.
+    pr_text = os.environ.get("CHANGE_INTEL_QA_PR_TEXT", "")
+    if pr_text and Path(pr_text).is_file():
+        change.qa_description = Path(pr_text).read_text(encoding="utf-8", errors="replace")[:4000]
     a, meta = assess_change(change, args.model, s)
     text = json.dumps(a, indent=2, ensure_ascii=False) + "\n"
     if args.out:

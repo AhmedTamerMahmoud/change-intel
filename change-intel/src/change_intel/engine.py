@@ -14,7 +14,7 @@ from .guard import finalize
 from .llm import LLMError, PairProvider, Provider, provider_for
 from .policy import load_catalogue
 from .manual_qa import triage as qa_triage
-from . import qa_model
+from . import qa_context, qa_model
 from .pentest import triage as pentest_triage
 from .signals import ast_rules_state, collect
 
@@ -97,7 +97,7 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     mq = qa_triage(assessment, change)               # plan step 19.3: advice only, reads no security output
     if mq is not None and provider is not None and s.agent.qa_model:
         mq = _qa_model(provider, change, signals, mq, meta, assessment.setdefault("errors", []),
-                       s.agent.qa_model_max_level)
+                       s.agent.qa_model_max_level, s.agent)
     if mq is not None:
         assessment["manual_qa"] = mq
     meta["guard"] = guard_notes
@@ -108,14 +108,22 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     return assessment, meta
 
 
-def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: list, max_level: str) -> dict:
+def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: list, max_level: str,
+              cfg=None) -> dict:
     """Optional QA question to every model (each in its own thread for a pair); answers only add to `mq`."""
     n = getattr(provider, "pair_size", 0) or 0
+    small = getattr(provider, "small", False)
+    try:
+        ctx = qa_context.build(change, 0 if small or cfg is None else cfg.qa_context_chars)
+    except Exception as exc:  # a help, never a reason to fail the assessment
+        errors.append(f"manual QA context: {type(exc).__name__}: {str(exc)[:200]}")
+        ctx = qa_context.QaContext()
+    size = cfg.small_inline_diff_chars if small and cfg is not None else 12000
 
     def one(i):
         PairProvider.member(i)
         try:
-            raw, usage, err = qa_model.ask(provider, change, signals)
+            raw, usage, err = qa_model.ask(provider, change, signals, size, ctx)
             cost = provider.cost(usage) if hasattr(provider, "cost") and usage else 0.0
             return raw, usage, cost, err
         finally:
@@ -130,7 +138,7 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
             u["cost_usd"] = round(u["cost_usd"] + cost, 6)
         if err:
             errors.append(f"manual QA model question: {err}")      # recorded; the rules' triage stands
-        answers.append(qa_model.validate(raw, change) if raw is not None else None)
+        answers.append(qa_model.validate(raw, change, ctx, qa_model.author_words(change)) if raw is not None else None)
     meta["qa_model"] = answers
     return qa_model.merge(mq, answers, max_level)
 
