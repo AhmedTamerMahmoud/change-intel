@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import PROJECT_DIR, safe_console, write_github_output  # noqa: E402
+import plain_words as plain  # noqa: E402
 from render_comment import esc  # noqa: E402
 
 MANIFESTS = ("requirements", "pyproject.toml", "package.json", "package-lock.json", "npm-shrinkwrap.json", "poetry.lock", "uv.lock",
@@ -63,29 +64,42 @@ def decide(report: dict | None, error: str | None, manifest_touched: bool) -> tu
     return bool(reasons), reasons
 
 
-def render(report: dict | None, review: bool, reasons: list[str], error: str | None) -> str:
+def failure(report: dict | None, error) -> str | None:
+    """Why the check has no answer, or None: no report, an error, or a lookup that did not work."""
+    if error or report is None:
+        return str(error or "no report")
+    return None if report.get("status") == "ok" else str(report.get("status") or "no status").replace("_", " ")
+
+
+def render(report: dict | None, review: bool, reasons: list[str], error: str | None, conclusion: bool = True) -> str:
+    """`conclusion=False`: only what was checked (the PR comment says the conclusion itself, once)."""
     lines = ["### Dependencies", ""]
-    if report is None or error:
-        lines.append(f"The dependency check did not complete: {esc(error or 'no report')}.")
+    if why := failure(report, error):
+        lines.append(f"The dependency check did not complete: {esc(why)}.")
+        lines += [f"- {esc(n, 300)}" for n in (report or {}).get("notes", [])]
     else:
         pk = report.get("packages", [])
         lines.append(f"{report.get('checked', 0)} direct and {report.get('checked_transitive', 0)} transitive "
-                     f"dependencies checked (lockfiles), {len(pk)} with known advisories.")
+                     f"dependencies checked (lockfiles), {len(pk)} with known vulnerabilities.")
         if pk:
-            lines += ["", "| Package | Version | Changed here | Advisories | Reachability | Where |", "|---|---|---|---|---|---|"]
+            lines += ["", "| Package | Version | Changed here | Known vulnerabilities | Does your code use the vulnerable part? "
+                      "| Where |", "|---|---|---|---|---|---|"]
             for p in pk[:30]:
                 where = ", ".join(f"`{esc(s, 120)}`" for s in p.get("sites", [])[:3]) or "-"
                 if p.get("transitive"):
                     where = f"via {esc(p.get('via') or 'a dependency', 160)}" + ("" if where == "-" else f"; {where}")
                 lines.append(f"| {esc(p['package'], 80)} | {esc(p['version'], 40)} | {'yes' if p.get('changed') else 'no'} | "
-                             f"{int(p.get('advisories', 0))} | {esc(p.get('verdict'), 40)} | {where} |")
+                             f"{int(p.get('advisories', 0))} | "
+                             f"{esc(plain.VERDICTS.get(str(p.get('verdict')), p.get('verdict')), 60)} | {where} |")
         lines += [f"- {esc(n, 300)}" for n in report.get("notes", [])]
     lines.append("")
-    if review:
-        lines += ["**Review required:**"] + [f"- {esc(r, 300)}" for r in reasons]
-    else:
-        lines.append("No dependency added or changed by this PR is reachable through a known advisory. Pre-existing "
-                     "advisories stay on the dependency scan's list.")
+    if not conclusion:
+        pass
+    elif review:
+        lines += ["**Review required:**"] + [f"- {esc(plain.dependency_reason(r), 300)}" for r in reasons]
+    elif not failure(report, error):
+        lines.append("This pull request brings in no package with a known vulnerability that your code uses. Older ones "
+                     "stay on the dependency scan's list.")
     return "\n".join(lines) + "\n"
 
 

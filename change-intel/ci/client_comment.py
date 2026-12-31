@@ -63,7 +63,7 @@ def _merge_section(pairs: list[dict], review: bool, reasons: list[str], full: li
     out = ["### Merge check", ""]
     if review:
         out += ["⚠️ **Merged together, these changes can break in a way git does not show.** Run the full tests on the merged "
-                "result before merging."] + [f"- {say(r, 300)}" for r in reasons]
+                "result before merging."] + [f"- {say(plain.merge_reason(r), 300)}" for r in reasons]
     elif found:
         out.append("ℹ️ Something to know before merging; it does not need a review.")
     elif not failed:
@@ -71,17 +71,18 @@ def _merge_section(pairs: list[dict], review: bool, reasons: list[str], full: li
     if failed:
         out += ["", f"⚠️ {len(failed)} of {len(pairs)} comparisons could not be made, so this result is not complete."]
     if clash:
-        out += ["", f"It edits the same lines as {', '.join(esc(p['label'], 60) for p in clash[:5])}: whoever merges second has to "
+        out += ["", f"It edits the same lines as {', '.join(esc(plain.side(p['label']), 60) for p in clash[:5])}: whoever merges second has to "
                 "resolve that in git."]
     return [*out, "", *fold("What was compared", full)]
 
 
 def _deps_section(rep: dict | None, review: bool, reasons: list[str], error, full: list[str]) -> list[str]:
+    import run_deps
     out = ["### Dependencies", ""]
     if review:
         out += ["⚠️ **A package needs attention:**"] + [f"- {say(plain.dependency_reason(r), 300)}" for r in reasons]
-    elif rep is None or error:
-        out.append(f"⚠️ The dependency check did not complete: {esc(error or 'no report', 300)}.")
+    elif why := run_deps.failure(rep, error):
+        out.append(f"⚠️ The dependency check did not complete: {esc(why, 300)}.")
     else:
         known = len(rep.get("packages") or [])
         out.append("✅ This change brings in no package with a known vulnerability that your code uses."
@@ -113,12 +114,12 @@ def render_check(job: str, path: Path, needs: dict, require: bool) -> list[str]:
         if kind == "merge" and isinstance(r.get("pairs"), list):
             import run_merge
             return _merge_section(r["pairs"], r["review_required"], reasons,
-                                  run_merge.render(r["pairs"], r["review_required"], reasons).splitlines()[2:])
+                                  run_merge.render(r["pairs"], r["review_required"], reasons, conclusion=False).splitlines()[2:])
         if kind == "deps":
             import run_deps
             rep = r.get("report") if isinstance(r.get("report"), dict) else None
             return _deps_section(rep, r["review_required"], reasons, r.get("error"),
-                                 run_deps.render(rep, r["review_required"], reasons, r.get("error")).splitlines()[2:])
+                                 run_deps.render(rep, r["review_required"], reasons, r.get("error"), conclusion=False).splitlines()[2:])
     except (KeyError, TypeError, AttributeError, ValueError):
         pass                                    # an odd report: fall back to the review line alone
     out = [f"### {title}", "", "Review required." if r["review_required"] else "Nothing that needs review."]

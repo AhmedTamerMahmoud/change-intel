@@ -89,7 +89,43 @@ def problem(text: str) -> str:
 def check_reason(text: str) -> str:
     """A review asked for by a check, as client_gate.read_checks gives it: `<job>: <reason>`."""
     _job, _, reason = text.partition(": ")
-    return cap(dependency_reason(reason or text))
+    return cap(dependency_reason(merge_reason(reason or text)))
+
+
+VERDICTS = {"reachable": "yes", "not_imported": "no: never imported", "imported_not_affected": "no: the vulnerable part is not used",
+            "test_only": "only in tests", "unknown": "could not tell"}
+MERGE_KINDS = {"control_gap": "missing protection", "removed_symbol_used": "uses something that was removed",
+               "signature_mismatch": "calls a function the old way", "duplicate_definition": "defined twice",
+               "emergent_risk": "riskier together", "tests_fail_after_merge": "tests fail together",
+               "stale_reference": "uses something that is gone", "syntax_error": "the merged code does not parse"}
+
+
+def merge_kind(kind) -> str:
+    return MERGE_KINDS.get(str(kind), str(kind).replace("_", " "))
+
+
+def side(label) -> str:
+    """The other side of a merge check: `base branch now`, `pr-7`."""
+    s = str(label)
+    m = re.fullmatch(r"pr-(\d+)", s)
+    return "the main branch" if s == "base branch now" else f"pull request {m[1]}" if m else s
+
+
+def merge_sides(text, label) -> str:
+    """merge_check calls the two sides A (the other one) and B (this pull request); code in backticks stays as it is."""
+    parts = str(text or "").split("`")
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"\b(on|which) (A|B)\b",
+                          lambda m: f"{m[1]} {'this pull request' if m[2] == 'B' else side(label)}", parts[i])
+    return "`".join(parts)
+
+
+def merge_reason(text: str) -> str:
+    """ci/run_merge.py `decide`: `<side>: [<severity>] <kind>: <title>`."""
+    m = re.fullmatch(r"(.+?): \[(\w+)\] (\w+): (.+)", text, re.S)
+    if not m:
+        return text
+    return f"With {side(m[1])}, {m[2]} risk, {merge_kind(m[3])}: {merge_sides(m[4], m[1])}"
 
 
 def dependency_reason(text: str) -> str:

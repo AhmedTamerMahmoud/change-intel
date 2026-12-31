@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_common import PROJECT_DIR, risk_rank, safe_console, write_github_output  # noqa: E402
+import plain_words as plain  # noqa: E402
 from render_comment import esc  # noqa: E402
 
 LABEL = re.compile(r"[A-Za-z0-9_.-]{1,40}")
@@ -83,34 +84,34 @@ def decide(pairs: list[dict]) -> tuple[bool, list[str]]:
     return bool(reasons), reasons
 
 
-def render(pairs: list[dict], review: bool, reasons: list[str]) -> str:
-    lines = ["### Merge check", "", "In the findings, A is the other side (the base branch now, or another open "
-             "pull request) and B is this pull request.", ""]
+def render(pairs: list[dict], review: bool, reasons: list[str], conclusion: bool = True) -> str:
+    lines = ["### Merge check", "", "Would this pull request still work once it is merged with the others?", ""]
     for p in pairs:
-        head = f"**{esc(p['label'], 60)}**"
+        head = f"**With {esc(plain.side(p['label']), 60)}**"
         if p["error"]:
             lines.append(f"- {head}: not checked ({esc(p['error'], 200)})" + ("" if p["required"] else ", note only"))
             continue
         r = p["report"]
         if r.get("clean_merge") is False:
-            lines.append(f"- {head}: textual conflicts in {len(r.get('conflicts', []))} file(s); git blocks the merge "
-                         "until they are resolved")
+            lines.append(f"- {head}: both change the same lines in {len(r.get('conflicts', []))} file(s); git blocks "
+                         "the merge until someone resolves it")
         if not r["findings"]:
             if r.get("clean_merge") is not False:
-                lines.append(f"- {head}: no logic conflict found")
+                lines.append(f"- {head}: no hidden conflict found")
             continue
-        lines.append(f"- {head}: verdict **{esc(r.get('verdict'), 20)}**, risk {esc(r.get('risk_level'), 20)}")
+        lines.append(f"- {head}: **needs attention**, {esc(r.get('risk_level'), 20)} risk")
         for f in r["findings"][:8]:
             ev = f.get("evidence") or [{}]
             where = ev[0].get("file", "")
             if ev[0].get("line"):
                 where += f":{ev[0]['line']}"
-            lines.append(f"  - [{esc(f.get('severity'), 20)}] {esc(f.get('kind'), 40)}: {esc(f.get('title'), 200)}"
+            lines.append(f"  - {esc(plain.cap(plain.merge_kind(f.get('kind'))), 60)} ({esc(f.get('severity'), 20)}): "
+                         + esc(plain.merge_sides(f.get('title'), p['label']), 250)
                          + (f" (`{esc(where, 120)}`)" if where else ""))
     lines.append("")
-    if review:
+    if review and conclusion:
         lines += ["**Review required:** the merged code can break in a way git does not see. The full test suite "
-                  "should run on the merge result."] + [f"- {esc(r, 300)}" for r in reasons]
+                  "should run on the merge result."] + [f"- {esc(plain.merge_reason(r), 300)}" for r in reasons]
     return "\n".join(lines) + "\n"
 
 
