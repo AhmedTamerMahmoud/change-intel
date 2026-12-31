@@ -542,6 +542,49 @@ touch no label, rule or prompt. `holdout6` is sealed: selection rule committed b
 Limits known now: this step measures better, it does not raise area naming (F1 0.68-0.79 on the hidden sets; steps 10 and 11
 showed more model questions do not help) and does not make the time saved larger.
 
+## Step 25: Manual QA that thinks like a senior tester (proposed 31 Dec by plan change, management's request; NOT YET AGREED by the team; at most $3)
+
+**Status:** proposed, waiting for the team's agreement. Step 24 is another open proposal (PR #165); neither depends on the other.
+
+Management asked (31 Dec, reported by Ahmed Tamer) for manual QA that understands what changed, judges it, says whether a
+tester is needed, explains how the change may affect the project or a workflow, says exactly how to test it, and reads as if
+a person wrote it.
+
+Why today's answer falls short (read in the code of `main` c2a70d0, the saved runs and the client demo; no new run, $0):
+- **The model sees too little.** The QA question gets the changed lines only (the first 12,000 characters): not the function
+  around them, not who calls it, not the pull request's title or description, though the pipeline has the whole repository.
+- **Its explanation is thrown away.** The model already writes what a user would notice (`user_consequence`);
+  `qa_model.validate` drops it, and the comment shows one fixed sentence per rule instead.
+- **Ready-made scenarios win over specific ones.** When a rule and the model point at the same file, the model's scenarios are
+  dropped. On `qa_dev` a rule set the first reason on 22 of the 35-36 changes that got advice.
+- **It misses a broken workflow.** Demo PR #17 leaves a user's session alive after logout: rated high, pentest advice, but no
+  Manual QA section at all. Demo PR #16 got "Flows that use import_notes" and one general scenario.
+- **`required` is weak.** Allowed to say `required`, the model was right 36-45% of the time on `qa_dev` (20.3), so it is capped
+  at `consider`. `qa_dev` has only 6 `required` cases, too few to tune on.
+- **Nothing measures the explanation.** The scores cover the level and the file, not whether the text is true or usable.
+
+**Rules kept:** QA stays advice and changes no risk, test, review or gate result; the model only adds to the rules' level; the
+security question, prompt and measures are unchanged; everything from the repository or the pull request is untrusted data, and
+private files (`change.private_path`) are never sent. The demo repository is never tuned on: #16 and #17 are examples only,
+and similar cases for practice come from other projects.
+
+| Step | What | Target | Depends on | Owner |
+|---|---|---|---|---|
+| 25.1 | **Read the change like a tester.** The QA question also gets the function around each change (`context.py`), the places that call it (a search in code, not by the model) and the PR title and description, each within a fixed size. Something that does not fit is named as not shown. A missing repository gives today's input | tests for size limits, private files and text that tries to give instructions; security measures unchanged | step agreed | Ahmed Tamer |
+| 25.2 | **A senior tester's answer.** New fields: behaviour before and after; who is affected and which workflow step; what goes wrong if the change is wrong; whether a tester is needed and why; a test plan (set-up, numbered steps, expected result, sign of a failure, nearby things to recheck). Each claim cites a changed line or a shown line, or is dropped; what the code does not show is written as a question for the author. The model's specific scenarios replace the fixed ones for the same file; the fixed ones stay as the fallback | unit tests; no uncited claim reaches the comment | 25.1 | Ahmed Tamer |
+| 25.3 | **A comment written for people.** Verdict first, then plain sentences, then the test steps; no rule ids, no "Flows that use ..."; the fallback texts rewritten the same way. A `none` says in one line why no tester is needed | the team reads 10 `qa_dev` comments and accepts the style | 25.2 | Ahmed Tamer, Abdelrahman (pipeline) |
+| 25.4 | **More practice cases, and a fresh sealed set.** By the 19.2 method, from projects used nowhere else: practice cases until `qa_dev` has at least 20 `required`; `qa_holdout3` with about 40 cases, at least 12 `required`. Labelled by a separate session, second labels by a person | `validate_qa.py` clean; kappa reported | step agreed | separate labelling session, Ahmed Ibrahim |
+| 25.5 | **Tune, then decide on `required`.** Default pair, 3 passes on `qa_dev`. The cap is lifted only if `required` is right at least 75% of the time and appears on at most 10% of `none` cases; otherwise it stays | macro F1 and file hit@3 not below today's (0.706-0.719; file hit@3 re-measured on the grown set); any level on `none` not above today's 34%, aim 15% | 25.2, 25.4 (practice half) | Ahmed Tamer; team decides the cap |
+| 25.6 | **People grade the explanations.** 20 `qa_dev` changes, old and new comment side by side in random order without saying which is which, graded by two people: is it true, does it name the real effect, could a tester follow the steps | new one preferred on at least 15 of 20; steps usable on at least 16 of 20; every false statement counted and reported | 25.3 | Ahmed Ibrahim, Abdelrahman |
+| 25.7 | **Score `qa_holdout3` once**, frozen code, 3 passes, today's version alongside | step 19.5's targets, reported whatever they show | 25.4-25.6 | Ahmed Ibrahim |
+
+**Before the final presentation (3-7 Jan):** 25.1-25.3 can be shown as a preview, with `required` still coming from the rules only.
+The client demo stays on its frozen release unless the team decides otherwise. 25.4-25.7 follow; until then no new accuracy
+number is claimed.
+
+Budget: a QA pass on 60 cases cost about $0.06-0.08; with the added context estimated at up to three times that. About 8 runs
+of 3 passes, the sealed set and exploratory passes: at most $3.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
