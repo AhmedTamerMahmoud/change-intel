@@ -460,7 +460,8 @@ class Assessor:
         self.classify = bool(cfg.classify_areas and getattr(provider, "structured", None))
         self.focus = [a for a in (cfg.focus_areas or []) if a in FOCUS_TEXT] \
             if getattr(provider, "structured", None) else []
-        self.think = bool(cfg.security_thinking)
+        think = cfg.security_thinking
+        self.think = think if isinstance(think, bool) else getattr(provider, "model", None) in (think or [])
         self.best_part: str | None = None      # long diffs: the part the notes flagged most
         self.usage = {"input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0}
         self.trace: list[dict] = []

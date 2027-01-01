@@ -492,7 +492,7 @@ def stability(runs: list[dict]) -> float | None:
 def _out_of_credit(runs: list[dict], last: int = 3) -> bool:
     tail = runs[-last:]
     return len(tail) == last and all(
-        any("HTTP 402" in e for e in (r.get("assessment") or {}).get("errors", [])) for r in tail)
+        any("HTTP 402" in e or "HTTP 403" in e for e in (r.get("assessment") or {}).get("errors", [])) for r in tail)
 
 
 def case_label(case: Case) -> dict:
@@ -528,6 +528,8 @@ def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: boo
             "guard_ok": not violations, "guard_violations": violations, "error": err,
             "seconds": seconds, "usage": (meta or {}).get("usage", {}) or {},
             "assessment": a,
+            # with two or more models: each one's own verdict, so a smaller set can be replayed without asking again
+            "member_verdicts": (meta or {}).get("models"),
             # the model was asked and gave no usable verdict, so the rules answered (other errors, such as a
             # Semgrep timeout, are not model fallbacks)
             "model_fallback": bool(meta) and "model_verdict" in meta and meta["model_verdict"] is None
@@ -542,7 +544,7 @@ def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: boo
         for (_rep, case), rec in zip(tasks, pool.map(one, tasks)):
             runs.append(rec)
             if _out_of_credit(runs):
-                print("stopping: the model API reports no credit left (HTTP 402) on the last 3 cases; "
+                print("stopping: the model API refuses calls (HTTP 402 or 403: no credit or a spending limit) on the last 3 cases; "
                       "these cases were scored on rules only", file=sys.stderr, flush=True)
                 return runs
             if not quiet:

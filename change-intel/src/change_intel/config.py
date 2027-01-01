@@ -125,9 +125,11 @@ class AgentSettings:
                                            # "required" from the models was right 39% of the time on qa_dev
     # Plan step 25.1: the code around the change and where the changed names are used, for the QA question only (needs a
     # repository; at most about this many characters; 0 = off). Small (4K) models never get it.
-    # Plan step 26.1: hosted models think before they answer the security question (not the notes on a long diff). Off until
-    # measured on dev.
-    security_thinking: bool = False
+    # Hosted models that think before they answer the security question (not the notes on a long diff): a list of OpenRouter
+    # model ids, or true for every model. Plan step 26.1: thinking on for the whole default pair missed its bar on dev. Plan
+    # step 26.3: the third voice thinks.
+    security_thinking: bool | list = field(default_factory=lambda: ["qwen/qwen4-35b-a3b"])
+    text_models: int = 2              # with three or more models, how many write the QA / pentest text (the first ones)
     qa_thinking: bool = True          # hosted models think before they answer the QA question (plan step 25.2)
     qa_senior: bool = True            # then the first model checks both answers against the code and writes the final one
     qa_context_chars: int = 9000

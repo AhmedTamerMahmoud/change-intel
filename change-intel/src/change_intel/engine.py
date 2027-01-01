@@ -110,6 +110,11 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     return assessment, meta
 
 
+def _writers(provider, cfg) -> int:
+    """How many models of a pair (or more) are asked for QA / pentest text: a third voice only judges the security question."""
+    return min(getattr(provider, "pair_size", 0) or 0, max(1, cfg.text_models) if cfg is not None else 2)
+
+
 def _qa_panel(provider, cfg, openrouter) -> dict:
     """{model: weight} to score with, or {} when this run's models are not the ones the cut-offs were fitted for."""
     members = [m for m in (getattr(provider, "members", None) or [])]
@@ -150,7 +155,7 @@ def _add_usage(meta: dict, usage: dict, cost) -> None:
 def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: list, max_level: str,
               cfg=None, openrouter=None) -> dict:
     """Optional QA question to every model (each in its own thread for a pair); answers only add to `mq`."""
-    n = getattr(provider, "pair_size", 0) or 0
+    n = _writers(provider, cfg)
     small = getattr(provider, "small", False)
     try:
         ctx = qa_context.build(change, 0 if small or cfg is None else cfg.qa_context_chars)
@@ -209,7 +214,7 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
 def _pentest_model(provider, change: Change, signals, mp: dict, meta: dict, errors: list, cfg) -> dict:
     """Plan step 26.7: every model writes what to try at the places the rules chose; the rules' text stays where none of
     the answers is backed by the code."""
-    n = getattr(provider, "pair_size", 0) or 0
+    n = _writers(provider, cfg)
     small = getattr(provider, "small", False)
     try:
         ctx = qa_context.build(change, 0 if small else cfg.qa_context_chars)

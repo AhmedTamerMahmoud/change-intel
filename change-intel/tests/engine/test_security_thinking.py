@@ -1,4 +1,4 @@
-"""Thinking for the security question (plan step 26.1): off by default, and never a reason for a rules-only fallback."""
+"""Thinking for the security question (plan steps 26.1, 26.3): only for the models listed, and never a reason for a rules-only fallback."""
 
 import json
 
@@ -7,7 +7,8 @@ import pytest
 from change_intel.agent import Assessor
 from change_intel.change import Change
 from change_intel.config import POLICY_FILE, AgentSettings
-from change_intel.llm import LLMError, Reply
+from change_intel.engine import _writers
+from change_intel.llm import LLMError, PairProvider, Reply
 from change_intel.policy import load_catalogue
 
 PATCH = """diff --git a/app.py b/app.py
@@ -39,15 +40,38 @@ class P:
         return self._r(self.thinks)
 
 
-def _ask(thinks, step="verdict", on=True):
+def _ask(thinks, step="verdict", on=True, model="other"):
     p = P(thinks)
+    p.model = model
     a = Assessor(p, Change.from_text(PATCH, "x"), [], load_catalogue(POLICY_FILE), AgentSettings(security_thinking=on))
     return p.calls, json.loads(a._structured("s", [{"role": "user", "content": "m"}], {}, step).text), a
 
 
-def test_off_by_default():
-    assert AgentSettings().security_thinking is False
+def test_by_default_only_the_third_voice_thinks():
     assert _ask('{"from": "think"}', on=False)[0] == ["plain"]
+    listed = AgentSettings().security_thinking
+    assert listed == ["qwen/qwen4-35b-a3b"]
+    assert _ask('{"from": "think"}', on=listed)[0] == ["plain"]               # a model that is not on the list
+    assert _ask('{"from": "think"}', on=listed, model=listed[0])[0] == ["think"]
+
+
+def test_in_a_group_each_member_is_looked_up_by_its_own_name():
+    a, b = P('{"from": "think"}'), P('{"from": "think"}')
+    a.model, b.model = "google/gemma-4-31b-it", "qwen/qwen4-35b-a3b"
+    group, seen = PairProvider([a, b]), []
+    for i in (0, 1):
+        PairProvider.member(i)
+        try:
+            seen.append(Assessor(group, Change.from_text(PATCH, "x"), [], load_catalogue(POLICY_FILE), AgentSettings()).think)
+        finally:
+            PairProvider.member(None)
+    assert seen == [False, True]
+
+
+def test_a_third_voice_writes_no_qa_or_pentest_text():
+    three = PairProvider([P(""), P(""), P("")])
+    assert _writers(three, AgentSettings()) == 2 and _writers(PairProvider([P(""), P("")]), AgentSettings()) == 2
+    assert _writers(P(""), AgentSettings()) == 0
 
 
 def test_the_verdict_thinks_and_the_notes_do_not():
