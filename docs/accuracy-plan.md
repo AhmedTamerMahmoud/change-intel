@@ -671,6 +671,30 @@ detection goes from 73.6% to 82.8% with the false alarms unchanged at 18.1%; on 
 | 28.1 | **A hole score of 50 or more raises the risk to `medium`** when the security verdict is lower. It never lowers anything and never raises above `medium`; not used when step 22.3's proof says that nothing differs, or when the security models gave no answer | whole engine or exact replay, 3 passes: practice cases, detection up by 5 points or more and false alarms up by at most 1; dev, detection not lower, false alarms up by at most 1, the other three measures at most 1 point worse | 27.2 | Ahmed Tamer |
 | 28.2 | Scored on `holdout7` with 27.5 | reported whatever it shows | 28.1 | Ahmed Ibrahim |
 
+## Step 29: Fewer false alarms and more real holes caught (agreed 1 Jan 2027, reported by Ahmed Tamer)
+
+Why. On `holdout7` the engine raises 23.1% of the harmless real commits (target 15%) and misses 24.4% of the openings. Free check on the saved
+practice answers (`dev_open` 53 cases, 3 passes; dev 263, 1 pass; no model call, no sealed case):
+- **False alarms are mostly a wrong "security fix" label:** 10 of the 13 on `dev_open`, 5 of the 7 on dev. The attacker question looks only at
+  the new code, so it cannot tell a real fix from a clean-up.
+- **A low hole score alone is not enough to drop them:** under 15 it removes 1.4 points of false alarms on `dev_open` (4.6 on dev) and loses 2.3
+  (1.7) points of detection. Not proposed.
+- **Asking three times helps:** the mean of the hole and need scores over three answers, from 40, gives on `dev_open` detection 82.8 -> 87.4% and the
+  same risk in every run 92 -> 96%, with the false alarms unchanged (18.1%); dev unchanged. The cut-off was picked on these cases, and at 45 the
+  gain is gone (81.6%), so it needs fresh cases.
+
+| Step | What | Kept only if | Depends on | Owner |
+|---|---|---|---|---|
+| 29.1 | **Fresh cases:** about 50 more practice cases (`dev_open2`, half harmless) and a sealed `holdout8` of about 60, by 27.1's written rule, new projects, labelled by separate sessions | validator passes; second labels blind | - | Ahmed Ibrahim |
+| 29.2 | **Ask the attacker question three times** at the same time and use the mean | `dev_open2`, 3 passes, cut-off fixed before: detection up by 3 points or more over step 28, false alarms up by at most 1; dev: no measure more than 1 point worse | 29.1 | Ahmed Tamer |
+| 29.3 | **"Was there a hole before?"** The same answer also scores the old code. When only the models call a change a security fix, and both the old and the new code score low, the models' own claim goes down to `low`. Never below what a fixed rule found, never when the models say that the change weakens a control, never from high or critical | `dev_open` and `dev_open2` together: false alarms down by 5 points or more, detection down by at most 1; dev: detection at 96% or more | 29.1 | Ahmed Tamer |
+| 29.4 | **Score `holdout8` once**, frozen code, the version before next to it, 3 passes | reported whatever it shows | 29.1-29.3 | Ahmed Ibrahim |
+
+**Hard rule:** 29.3 is the one part that can lower a risk a model gave. Like step 22.3 it withdraws only the models' own claim, never the
+rules' floor or a baseline test; the team agreed to it.
+
+Budget: at most $1.70 on the OpenRouter key, whose limit is now $85 (agreed 1 Jan).
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
