@@ -37,14 +37,14 @@ OPENROUTER_API_KEY=...
 ```bash
 uv run change-intel check --model openrouter:google/gemma-4-31b-it
 uv run change-intel assess --diff benchmark/cases/planted-express-cors-reflect/change.patch --text \
-  --model "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"
+  --model "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen4-35b-a3b"
 ```
 
 A change in a local git repository:
 
 ```bash
 uv run change-intel assess --repo ../my-repo --base main --head my-branch \
-  --model "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b" \
+  --model "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen4-35b-a3b" \
   --out assessment.json --summary summary.md
 ```
 
@@ -53,7 +53,7 @@ review. Other commands: `change-intel merge-check` (two branches), `change-intel
 dependencies the code reaches), `change-intel depfix` / `mitigate` (verified upgrade or call-site patch on a new branch),
 `change-intel advisory-pack build / verify` (the offline advisory pack).
 
-**Models:** `none` (rules only), any `openrouter:<vendor/model>`, two joined by `+` (both assess, answers merge, adds
+**Models:** `none` (rules only), any `openrouter:<vendor/model>`, two or three joined by `+` (all assess, answers merge, adds
 only), a local [Ollama](https://ollama.com) model such as `qwen3:8b`, or `claude-*` with an Anthropic key.
 
 **Benchmark and tests:**
@@ -61,7 +61,7 @@ only), a local [Ollama](https://ollama.com) model such as `qwen3:8b`, or `claude
 ```bash
 uv run python benchmark/score.py --model none --split dev                     # rules only, free
 uv run python benchmark/score.py --split dev --repeat 3 \
-  --model "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"      # about $1.20
+  --model "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen4-35b-a3b"      # about $1.60
 uv run pytest                                                                  # engine tests
 uv run --with pytest --with pyyaml --with flask==3.1.2 python -m pytest ci/tests demo/tests
 ```

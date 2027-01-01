@@ -76,7 +76,7 @@ class OpenRouterSettings:
     prices: dict = field(default_factory=lambda: {
         "google/gemma-4-31b-it": (0.20, 0.40),
         "qwen/qwen3.8-27b": (0.04, 1.35),          # the default pair's second model (OpenRouter list price, 12 Dec)
-        "qwen/qwen4-35b-a3b": (0.02, 0.15),        # third voice of the manual QA scores only (31 Dec)
+        "qwen/qwen4-35b-a3b": (0.02, 0.15),        # the third voice: security question and manual QA scores
         "z-ai/glm-4.7": (0.60, 2.20),
         "z-ai/glm-4.6": (0.50, 2.00),
         "qwen/qwen3-235b-a22b-2507": (0.14, 0.80),
