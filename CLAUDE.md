@@ -1100,6 +1100,11 @@ detection 54.2 -> 62.5%, false alarms 1.6% (same)**, guard 100%; pentest `requir
 back a "security fix" nobody can confirm (29.3: false alarms 13.5 -> 7.8% on practice, detection -1.9, limit 1). Do not tune on `holdout8`; no sealed set is
 left. Needs the next release.
 
+**Plan step 30, finding more pentests (1 Jan 2027, $0.75, team agreed):** an agreement rule (`agent.pentest_agree_at`) and a second reader (Gemma, Qwen3.8)
+were tried; both off: the first gained 10 points on practice but 3 on the hidden set (bar 8), the second added more false flags. **Sealed `holdout9` (58)
+once, engine as shipped: pentest `required` recall 73.0%, precision 74.2%, on harmless 7.1%; detection 77.8%, false alarms 10.7%**, guard 100%. Do not
+tune on `holdout9`; no sealed set is left.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -1116,7 +1121,7 @@ left. Needs the next release.
 and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 26.3, three voices, 3 passes): detection 97.2%, false alarms
 6.9%, category F1 0.805, risk within one 97.1%, test recall 96.8%, guard 100%. Manual QA (rules + models): on the sealed `qa_holdout3`
 macro F1 0.78-0.80, file hit@3 85-91%, `required` recall 62.5% (1 Jan, plan step 25.7). Security on `holdout6` (real hole-opening
-commits, 1 Jan): detection 56.7%; on `holdout7` with steps 27-28: 75.6%, false alarms 23.1%; on `holdout8` with step 29: 62.5%, false alarms 1.6%. No sealed set is left.
+commits, 1 Jan): detection 56.7%; on `holdout7` with steps 27-28: 75.6%, false alarms 23.1%; on `holdout8` with step 29: 62.5%, false alarms 1.6%; on `holdout9`: 77.8% and 10.7%. No sealed set is left.
 OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
 use `gh pr merge --auto`; merge only after reading every check green.
 
