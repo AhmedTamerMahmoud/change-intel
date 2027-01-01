@@ -1,0 +1,50 @@
+From ff5064b16ed430e3e6482f460c240f057531d0e7
+Subject: Make model filter for simple backend work
+
+diff --git a/AUTHORS b/AUTHORS
+index 5082c8a..98d1374 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -68,3 +68,4 @@ Thanks to
+     * Martin J. Laubach (mjl) for fixing the logic used when combining querysets
+     * Eric Holscher (ericholscher) for a docs fix.
+     * Erik Rose (erikrose) for a quick pyelasticsearch-compatibility patch
++    * Stefan Wehrmeyer (stefanw) for a simple search filter fix
+diff --git a/haystack/backends/simple_backend.py b/haystack/backends/simple_backend.py
+index 579d2a2..d7bfd30 100644
+--- a/haystack/backends/simple_backend.py
++++ b/haystack/backends/simple_backend.py
+@@ -45,12 +45,16 @@ class SimpleSearchBackend(BaseSearchBackend):
+         hits = 0
+         results = []
+         result_class = SearchResult
++        models = connections[self.connection_alias].get_unified_index().get_indexed_models()
+ 
+         if kwargs.get('result_class'):
+             result_class = kwargs['result_class']
+ 
++        if kwargs.get('models'):
++            models = kwargs['models']
++
+         if query_string:
+-            for model in connections[self.connection_alias].get_unified_index().get_indexed_models():
++            for model in models:
+                 if query_string == '*':
+                     qs = model.objects.all()
+                 else:
+diff --git a/tests/simple_tests/tests/simple_backend.py b/tests/simple_tests/tests/simple_backend.py
+index 4a82f93..9a29169 100644
+--- a/tests/simple_tests/tests/simple_backend.py
++++ b/tests/simple_tests/tests/simple_backend.py
+@@ -71,6 +71,11 @@ class SimpleSearchBackendTestCase(TestCase):
+         # Ensure that swapping the ``result_class`` works.
+         self.assertTrue(isinstance(self.backend.search(u'index document', result_class=MockSearchResult)['results'][0], MockSearchResult))
+ 
++    def test_filter_models(self):
++        self.backend.update(self.index, self.sample_objs)
++        self.assertEqual(self.backend.search(u'*', models=set([]))['hits'], 24)
++        self.assertEqual(self.backend.search(u'*', models=set([MockModel]))['hits'], 23)
++
+     def test_more_like_this(self):
+         self.backend.update(self.index, self.sample_objs)
+         self.assertEqual(self.backend.search(u'*')['hits'], 24)

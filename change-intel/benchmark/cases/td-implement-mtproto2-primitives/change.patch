@@ -1,0 +1,398 @@
+From 176227a6ea40167fbdd9239684a7e7af15fbe84e
+Subject: feat(proto): implement MTProto2 primitives
+
+diff --git a/.golangci.yml b/.golangci.yml
+index 59d72d17..e2190a17 100644
+--- a/.golangci.yml
++++ b/.golangci.yml
+@@ -81,6 +81,9 @@ issues:
+     - linters: [gocyclo, gocognit]
+       text: "Parse"
+ 
++    - path: "intermediate\\.go"
++      linters: [gochecknoglobals]
++
+     # Disable linters that are annoying in tests.
+     - path: _test\.go
+       linters:
+diff --git a/bin/buffer.go b/bin/buffer.go
+index 1b941dc1..68263304 100644
+--- a/bin/buffer.go
++++ b/bin/buffer.go
+@@ -10,6 +10,11 @@ func (b Buffer) Raw() []byte {
+ 	return b.buf
+ }
+ 
++// Len returns length of internal buffer.
++func (b Buffer) Len() int {
++	return len(b.buf)
++}
++
+ // ResetTo sets internal buffer exactly to provided value.
+ //
+ // Buffer will retain buf, so user should not modify or read it
+diff --git a/bin/decode.go b/bin/decode.go
+index 204a8a77..73ce856e 100644
+--- a/bin/decode.go
++++ b/bin/decode.go
+@@ -41,6 +41,24 @@ func (b *Buffer) Int32() (int32, error) {
+ 	return int32(v), nil
+ }
+ 
++func (b *Buffer) ConsumeN(target []byte, n int) error {
++	if len(b.buf) < n {
++		return io.ErrUnexpectedEOF
++	}
++	copy(target, b.buf[:n])
++	b.buf = b.buf[n:]
++	return nil
++}
++
++func (b *Buffer) ConsumePadding(n int) error {
++	if len(b.buf) < n {
++		return io.ErrUnexpectedEOF
++	}
++	// Probably we should check that padding is actually zeroes.
++	b.buf = b.buf[n:]
++	return nil
++}
++
+ // UnexpectedIDErr means that unknown or unexpected type id was decoded.
+ type UnexpectedIDErr struct {
+ 	ID uint32
+diff --git a/bin/encode.go b/bin/encode.go
+index 34c6ef70..95bfea33 100644
+--- a/bin/encode.go
++++ b/bin/encode.go
+@@ -14,6 +14,11 @@ func (b *Buffer) Put(raw []byte) {
+ 	b.buf = append(b.buf, raw...)
+ }
+ 
++// PutPadding appends zeroes to buffer as padding.
++func (b *Buffer) PutPadding(n int) {
++	b.buf = append(b.buf, make([]byte, n)...)
++}
++
+ // PutString serializes bare string.
+ func (b *Buffer) PutString(s string) {
+ 	b.buf = encodeString(b.buf, s)
+diff --git a/internal/proto/doc.go b/internal/proto/doc.go
+new file mode 100644
+index 00000000..c5dced96
+--- /dev/null
++++ b/internal/proto/doc.go
+@@ -0,0 +1,4 @@
++// Proto implements MTProto 2.0 primitives.
++//
++// See https://core.telegram.org/mtproto/description for reference.
++package proto
+diff --git a/internal/proto/encrypted_message.go b/internal/proto/encrypted_message.go
+new file mode 100644
+index 00000000..c1e231d5
+--- /dev/null
++++ b/internal/proto/encrypted_message.go
+@@ -0,0 +1,42 @@
++package proto
++
++import "github.com/ernado/td/bin"
++
++// EncryptedMessage of protocol.
++type EncryptedMessage struct {
++	AuthKeyID int64
++	MsgKey    bin.Int128
++
++	// EncryptedData stores the cipher text of EncryptedMessageData.
++	EncryptedData []byte
++}
++
++func (e *EncryptedMessage) Decode(b *bin.Buffer) error {
++	{
++		v, err := b.Long()
++		if err != nil {
++			return err
++		}
++		e.AuthKeyID = v
++	}
++	{
++		v, err := b.Int128()
++		if err != nil {
++			return err
++		}
++		e.MsgKey = v
++	}
++	// Consuming the rest of the buffer.
++	e.EncryptedData = append(e.EncryptedData[:0], make([]byte, b.Len())...)
++	if err := b.ConsumeN(e.EncryptedData, b.Len()); err != nil {
++		return err
++	}
++	return nil
++}
++
++func (e EncryptedMessage) Encode(b *bin.Buffer) error {
++	b.PutLong(e.AuthKeyID)
++	b.PutInt128(e.MsgKey)
++	b.Put(e.EncryptedData)
++	return nil
++}
+diff --git a/internal/proto/encrypted_message_data.go b/internal/proto/encrypted_message_data.go
+new file mode 100644
+index 00000000..a5fac03a
+--- /dev/null
++++ b/internal/proto/encrypted_message_data.go
+@@ -0,0 +1,79 @@
++package proto
++
++import (
++	"fmt"
++
++	"github.com/ernado/td/internal/crypto"
++
++	"github.com/ernado/td/bin"
++)
++
++// EncryptedMessageData is stored in EncryptedMessage.EncryptedData.
++type EncryptedMessageData struct {
++	Salt        int64
++	SessionID   int64
++	MessageID   crypto.MessageID
++	SeqNo       int32
++	MessageData []byte
++}
++
++// encryptedMessageDataHeader is 3 int64 + 2 int32.
++const encryptedMessageDataHeader = 3*2*bin.Word + 2*bin.Word
++
++// Encode implements bin.Encoder.
++func (e EncryptedMessageData) Encode(b *bin.Buffer) error {
++	b.PutLong(e.Salt)
++	b.PutLong(e.SessionID)
++	b.PutLong(int64(e.MessageID))
++	b.PutInt32(e.SeqNo)
++	b.PutInt32(int32(len(e.MessageData)))
++	b.Put(e.MessageData)
++	b.PutPadding(paddingRequired(len(e.MessageData) + encryptedMessageDataHeader))
++	return nil
++}
++
++// Decode implements bin.Decoder.
++func (e *EncryptedMessageData) Decode(b *bin.Buffer) error {
++	{
++		v, err := b.Long()
++		if err != nil {
++			return err
++		}
++		e.Salt = v
++	}
++	{
++		v, err := b.Long()
++		if err != nil {
++			return err
++		}
++		e.SessionID = v
++	}
++	{
++		v, err := b.Long()
++		if err != nil {
++			return err
++		}
++		e.MessageID = crypto.MessageID(v)
++	}
++	{
++		v, err := b.Int32()
++		if err != nil {
++			return err
++		}
++		e.SeqNo = v
++	}
++
++	// Reading data.
++	dataLen, err := b.Int32()
++	if err != nil {
++		return err
++	}
++	e.MessageData = append(e.MessageData[:0], make([]byte, dataLen)...)
++	if err := b.ConsumeN(e.MessageData, int(dataLen)); err != nil {
++		return fmt.Errorf("failed to consume payload: %w", err)
++	}
++	if err := b.ConsumePadding(paddingRequired(int(dataLen) + encryptedMessageDataHeader)); err != nil {
++		return fmt.Errorf("failed to consume padding: %w", err)
++	}
++	return nil
++}
+diff --git a/internal/proto/intermediate.go b/internal/proto/intermediate.go
+new file mode 100644
+index 00000000..ce8ff54d
+--- /dev/null
++++ b/internal/proto/intermediate.go
+@@ -0,0 +1,18 @@
++package proto
++
++import "github.com/ernado/td/bin"
++
++// The Intermediate version of MTproto.
++//
++// See https://core.telegram.org/mtproto/mtproto-transports#intermediate
++
++// IntermediateClientStart is starting bytes sent by client in Intermediate mode.
++//
++// Note that server does not respond with it.
++var IntermediateClientStart = []byte{0xee, 0xee, 0xee, 0xee}
++
++// EncodeIntermediate encodes payload to b via Intermediate protocol.
++func EncodeIntermediate(b *bin.Buffer, payload []byte) {
++	b.PutInt32(int32(len(payload)))
++	b.Put(payload)
++}
+diff --git a/internal/proto/padding.go b/internal/proto/padding.go
+new file mode 100644
+index 00000000..b55e6392
+--- /dev/null
++++ b/internal/proto/padding.go
+@@ -0,0 +1,15 @@
++package proto
++
++const padding = 1024
++
++func paddedLen(l int) int {
++	n := padding * (l / padding)
++	if n < l {
++		n += padding
++	}
++	return n
++}
++
++func paddingRequired(l int) int {
++	return paddedLen(l) - l
++}
+diff --git a/internal/proto/unencrypted_message.go b/internal/proto/unencrypted_message.go
+new file mode 100644
+index 00000000..be1a6b36
+--- /dev/null
++++ b/internal/proto/unencrypted_message.go
+@@ -0,0 +1,53 @@
++package proto
++
++import (
++	"fmt"
++
++	"github.com/ernado/td/bin"
++	"github.com/ernado/td/internal/crypto"
++)
++
++// UnencryptedMessage is plaintext message.
++type UnencryptedMessage struct {
++	MessageID   crypto.MessageID
++	MessageData []byte
++}
++
++func (u *UnencryptedMessage) Decode(b *bin.Buffer) error {
++	{
++		id, err := b.Long()
++		if err != nil {
++			return err
++		}
++		if id != 0 {
++			return fmt.Errorf("unexpected auth_key_id %d of plaintext message", id)
++		}
++	}
++	{
++		v, err := b.Long()
++		if err != nil {
++			return err
++		}
++		u.MessageID = crypto.MessageID(v)
++	}
++
++	// Reading data.
++	dataLen, err := b.Int32()
++	if err != nil {
++		return err
++	}
++	u.MessageData = append(u.MessageData[:0], make([]byte, dataLen)...)
++	if err := b.ConsumeN(u.MessageData, int(dataLen)); err != nil {
++		return fmt.Errorf("failed to consume payload: %w", err)
++	}
++
++	return nil
++}
++
++func (u UnencryptedMessage) Encode(b *bin.Buffer) error {
++	b.PutLong(0)
++	b.PutLong(int64(u.MessageID))
++	b.PutInt32(int32(len(u.MessageData)))
++	b.Put(u.MessageData)
++	return nil
++}
+diff --git a/telegram/client.go b/telegram/client.go
+new file mode 100644
+index 00000000..ff00a04d
+--- /dev/null
++++ b/telegram/client.go
+@@ -0,0 +1,67 @@
++package telegram
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"time"
++
++	"github.com/ernado/td/internal/proto"
++)
++
++// Client represents a MTProto client to Telegram.
++type Client struct {
++	conn  net.Conn
++	clock func() time.Time
++}
++
++const defaultTimeout = time.Second * 5
++
++func (c Client) startIntermediateMode(deadline time.Time) error {
++	if err := c.conn.SetDeadline(deadline); err != nil {
++		return fmt.Errorf("failed to set deadline: %w", err)
++	}
++	if _, err := c.conn.Write(proto.IntermediateClientStart); err != nil {
++		return fmt.Errorf("failed to write start: %w", err)
++	}
++	if err := c.conn.SetDeadline(time.Time{}); err != nil {
++		return fmt.Errorf("failed to reset connection deadline: %w", err)
++	}
++	return nil
++}
++
++type Options struct {
++	Dialer  *net.Dialer
++	Network string
++	Addr    string
++}
++
++func Dial(ctx context.Context, opt Options) (*Client, error) {
++	if opt.Dialer == nil {
++		opt.Dialer = &net.Dialer{}
++	}
++	if opt.Network == "" {
++		opt.Network = "tcp"
++	}
++	conn, err := opt.Dialer.DialContext(ctx, "tcp", opt.Addr)
++	if err != nil {
++		return nil, fmt.Errorf("failed to dial: %w", err)
++	}
++	client := &Client{
++		conn:  conn,
++		clock: time.Now,
++	}
++	return client, nil
++}
++
++// Connect establishes connection in intermediate mode.
++func (c *Client) Connect(ctx context.Context) error {
++	deadline := c.clock().Add(defaultTimeout)
++	if ctxDeadline, ok := ctx.Deadline(); ok {
++		deadline = ctxDeadline
++	}
++	if err := c.startIntermediateMode(deadline); err != nil {
++		return err
++	}
++	return nil
++}

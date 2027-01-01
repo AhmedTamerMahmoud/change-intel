@@ -1,0 +1,371 @@
+From 362c872b31b85b4bccae961999dd0089c334b579
+Subject: Class-level sandbox allowances
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6cccf7cdc9..13b78542e0 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## Unreleased
+ 
++- `config/twig-sandbox.php` can now include an `allowedClasses` array, with class names whose entire collection of properties and methods should be allowed in sandboxed Twig environments.
++- `craft\base\ElementInterface`, `craft\fields\data\ColorData`, `craft\fields\data\MultiOptionsFieldData`, and `craft\fields\data\OptionData` are now allowed in their entirety within sandboxed Twig environments.
+ - Fixed a bug where Dashboard columns weren’t getting refreshed when the window was resized. ([#18389](https://github.com/craftcms/cms/issues/18389))
+ - Fixed a [low-severity](https://github.com/craftcms/cms/security/policy#severity--remediation) XSS vulnerability. (GHSA-fvwq-45qv-xvhv)
+ - Fixed a [low-severity](https://github.com/craftcms/cms/security/policy#severity--remediation) information disclosure vulnerability. (GHSA-vg3j-hpm9-8v5v)
+diff --git a/src/base/ElementInterface.php b/src/base/ElementInterface.php
+index 653f57ca8f..f622743fe3 100644
+--- a/src/base/ElementInterface.php
++++ b/src/base/ElementInterface.php
+@@ -30,6 +30,7 @@ use yii\web\Response;
+  * @author Pixel & Tonic, Inc. <support@pixelandtonic.com>
+  * @since 3.0.0
+  */
++#[AllowedInSandbox]
+ interface ElementInterface extends ComponentInterface
+ {
+     /**
+@@ -690,7 +691,6 @@ interface ElementInterface extends ComponentInterface
+      *
+      * @return Site
+      */
+-    #[AllowedInSandbox]
+     public function getSite(): Site;
+ 
+     /**
+@@ -699,7 +699,6 @@ interface ElementInterface extends ComponentInterface
+      * @return string
+      * @since 3.5.0
+      */
+-    #[AllowedInSandbox]
+     public function getLanguage(): string;
+ 
+     /**
+@@ -754,7 +753,6 @@ interface ElementInterface extends ComponentInterface
+      * @return bool
+      * @since 3.3.6
+      */
+-    #[AllowedInSandbox]
+     public function getIsHomepage(): bool;
+ 
+     /**
+@@ -762,7 +760,6 @@ interface ElementInterface extends ComponentInterface
+      *
+      * @return string|null
+      */
+-    #[AllowedInSandbox]
+     public function getUrl(): ?string;
+ 
+     /**
+@@ -770,7 +767,6 @@ interface ElementInterface extends ComponentInterface
+      *
+      * @return Markup|null
+      */
+-    #[AllowedInSandbox]
+     public function getLink(): ?Markup;
+ 
+     /**
+@@ -917,7 +913,6 @@ interface ElementInterface extends ComponentInterface
+      *
+      * @return string|null
+      */
+-    #[AllowedInSandbox]
+     public function getCpEditUrl(): ?string;
+ 
+     /**
+@@ -1031,7 +1026,6 @@ interface ElementInterface extends ComponentInterface
+      *
+      * @return string|null
+      */
+-    #[AllowedInSandbox]
+     public function getStatus(): ?string;
+ 
+     /**
+diff --git a/src/config/twig-sandbox.php b/src/config/twig-sandbox.php
+index dd6ece7cdf..b51968fda5 100644
+--- a/src/config/twig-sandbox.php
++++ b/src/config/twig-sandbox.php
+@@ -134,4 +134,5 @@ return [
+     ],
+     'allowedMethods' => [],
+     'allowedProperties' => [],
++    'allowedClasses' => [],
+ ];
+diff --git a/src/fields/data/ColorData.php b/src/fields/data/ColorData.php
+index cc73cb6354..804f5200a5 100644
+--- a/src/fields/data/ColorData.php
++++ b/src/fields/data/ColorData.php
+@@ -9,6 +9,7 @@ namespace craft\fields\data;
+ 
+ use craft\base\Model;
+ use craft\base\Serializable;
++use craft\web\twig\AllowedInSandbox;
+ 
+ /**
+  * Multi-select option field data class.
+@@ -26,6 +27,7 @@ use craft\base\Serializable;
+  * @author Top Shelf Craft <michael@michaelrog.com>
+  * @since 3.0.0
+  */
++#[AllowedInSandbox]
+ class ColorData extends Model implements Serializable
+ {
+     /**
+diff --git a/src/fields/data/MultiOptionsFieldData.php b/src/fields/data/MultiOptionsFieldData.php
+index ae7ddd1ce6..cbe53a5909 100644
+--- a/src/fields/data/MultiOptionsFieldData.php
++++ b/src/fields/data/MultiOptionsFieldData.php
+@@ -8,6 +8,7 @@
+ namespace craft\fields\data;
+ 
+ use ArrayObject;
++use craft\web\twig\AllowedInSandbox;
+ 
+ /**
+  * Multi-select option field data class.
+@@ -15,6 +16,7 @@ use ArrayObject;
+  * @author Pixel & Tonic, Inc. <support@pixelandtonic.com>
+  * @since 3.0.0
+  */
++#[AllowedInSandbox]
+ class MultiOptionsFieldData extends ArrayObject
+ {
+     /**
+diff --git a/src/fields/data/OptionData.php b/src/fields/data/OptionData.php
+index a9ae7ad187..bb6e5223bc 100644
+--- a/src/fields/data/OptionData.php
++++ b/src/fields/data/OptionData.php
+@@ -8,6 +8,7 @@
+ namespace craft\fields\data;
+ 
+ use craft\base\Serializable;
++use craft\web\twig\AllowedInSandbox;
+ 
+ /**
+  * Class OptionData
+@@ -15,6 +16,7 @@ use craft\base\Serializable;
+  * @author Pixel & Tonic, Inc. <support@pixelandtonic.com>
+  * @since 3.0.0
+  */
++#[AllowedInSandbox]
+ class OptionData implements Serializable
+ {
+     /**
+diff --git a/src/web/View.php b/src/web/View.php
+index ebf978575b..f8c7e3d6ab 100644
+--- a/src/web/View.php
++++ b/src/web/View.php
+@@ -432,6 +432,7 @@ class View extends \yii\web\View
+                 $sandboxConfig['allowedFunctions'],
+                 $sandboxConfig['allowedMethods'],
+                 $sandboxConfig['allowedProperties'],
++                $sandboxConfig['allowedClasses'],
+             )));
+         }
+ 
+diff --git a/src/web/twig/SecurityPolicy.php b/src/web/twig/SecurityPolicy.php
+index b66104444f..f643107b7f 100644
+--- a/src/web/twig/SecurityPolicy.php
++++ b/src/web/twig/SecurityPolicy.php
+@@ -7,9 +7,8 @@
+ 
+ namespace craft\web\twig;
+ 
++use ReflectionClass;
+ use ReflectionException;
+-use ReflectionMethod;
+-use ReflectionProperty;
+ use Twig\Markup;
+ use Twig\Sandbox\SecurityNotAllowedFilterError;
+ use Twig\Sandbox\SecurityNotAllowedFunctionError;
+@@ -38,6 +37,8 @@ class SecurityPolicy implements SecurityPolicyInterface
+     private array $allowedMethods = [];
+     /** @var array<class-string,string[]> */
+     private array $allowedProperties = [];
++    /** @var class-string[] */
++    private array $allowedClasses = [];
+ 
+     public function __construct(
+         array $allowedTags = [],
+@@ -45,12 +46,14 @@ class SecurityPolicy implements SecurityPolicyInterface
+         array $allowedFunctions = [],
+         array $allowedMethods = [],
+         array $allowedProperties = [],
++        array $allowedClasses = [],
+     ) {
+         $this->setAllowedTags($allowedTags);
+         $this->setAllowedFilters($allowedFilters);
+         $this->setAllowedFunctions($allowedFunctions);
+         $this->setAllowedMethods($allowedMethods);
+         $this->setAllowedProperties($allowedProperties);
++        $this->setAllowedClasses($allowedClasses);
+     }
+ 
+     /**
+@@ -101,6 +104,22 @@ class SecurityPolicy implements SecurityPolicyInterface
+         $this->allowedFunctions = $functions;
+     }
+ 
++    /**
++     * @return class-string[]
++     */
++    public function getAllowedClasses(): array
++    {
++        return $this->allowedClasses;
++    }
++
++    /**
++     * @param class-string[] $classes
++     */
++    public function setAllowedClasses(array $classes): void
++    {
++        $this->allowedClasses = $classes;
++    }
++
+     /**
+      * @return array<class-string,string[]>
+      */
+@@ -169,13 +188,11 @@ class SecurityPolicy implements SecurityPolicyInterface
+             return;
+         }
+ 
+-        // see if the method has the AllowedInSandbox attribute
+-        try {
+-            $ref = new ReflectionMethod($obj, $method);
+-            if (!empty($ref->getAttributes(AllowedInSandbox::class))) {
+-                return;
+-            }
+-        } catch (ReflectionException) {
++        if (
++            $this->isClassAllowed($obj) ||
++            $this->checkForAllowedAttributeInMethod($obj, $method)
++        ) {
++            return;
+         }
+ 
+         $method = strtolower($method);
+@@ -189,17 +206,43 @@ class SecurityPolicy implements SecurityPolicyInterface
+         throw new SecurityNotAllowedMethodError(sprintf('Calling "%s" method on a "%s" object is not allowed.', $method, $class), $class, $method);
+     }
+ 
+-    public function checkPropertyAllowed($obj, $property): void
++    private function checkForAllowedAttributeInMethod($obj, string $method, bool $checkInterfaces = true): bool
+     {
+-        // see if the property has the AllowedInSandbox attribute
+         try {
+-            $ref = new ReflectionProperty($obj, $property);
+-            if (!empty($ref->getAttributes(AllowedInSandbox::class))) {
+-                return;
++            $classRef = new ReflectionClass($obj);
++            $methodRef = $classRef->getMethod($method);
++
++            if (!empty($methodRef->getAttributes(AllowedInSandbox::class))) {
++                return true;
++            }
++
++            $parentClass = $classRef->getParentClass();
++            if ($parentClass && $this->checkForAllowedAttributeInMethod($parentClass, $method, false)) {
++                return true;
++            }
++
++            if ($checkInterfaces) {
++                foreach ($classRef->getInterfaceNames() as $interfaceName) {
++                    if ($this->checkForAllowedAttributeInMethod($interfaceName, $method, false)) {
++                        return true;
++                    }
++                }
+             }
+         } catch (ReflectionException) {
+         }
+ 
++        return false;
++    }
++
++    public function checkPropertyAllowed($obj, $property): void
++    {
++        if (
++            $this->isClassAllowed($obj) ||
++            $this->checkForAllowedAttributeInProperty($obj, $property)
++        ) {
++            return;
++        }
++
+         foreach ($this->allowedProperties as $class => $properties) {
+             if ($obj instanceof $class && in_array($property, $properties)) {
+                 return;
+@@ -217,4 +260,74 @@ class SecurityPolicy implements SecurityPolicyInterface
+         $class = get_class($obj);
+         throw new SecurityNotAllowedPropertyError(sprintf('Calling "%s" property on a "%s" object is not allowed.', $property, $class), $class, $property);
+     }
++
++    private function checkForAllowedAttributeInProperty($obj, string $property, bool $checkInterfaces = true): bool
++    {
++        try {
++            $classRef = new ReflectionClass($obj);
++            $propertyRef = $classRef->getProperty($property);
++
++            if (!empty($propertyRef->getAttributes(AllowedInSandbox::class))) {
++                return true;
++            }
++
++            $parentClass = $classRef->getParentClass();
++            if ($parentClass && $this->checkForAllowedAttributeInProperty($parentClass, $property, false)) {
++                return true;
++            }
++
++            if ($checkInterfaces) {
++                foreach ($classRef->getInterfaceNames() as $interfaceName) {
++                    if ($this->checkForAllowedAttributeInProperty($interfaceName, $property, false)) {
++                        return true;
++                    }
++                }
++            }
++        } catch (ReflectionException) {
++        }
++
++        return false;
++    }
++
++    private function isClassAllowed($obj): bool
++    {
++        // see if the class has the AllowedInSandbox attribute
++        if ($this->checkForAllowedAttributeInClass($obj)) {
++            return true;
++        }
++
++        foreach ($this->allowedClasses as $class) {
++            if ($obj instanceof $class) {
++                return true;
++            }
++        }
++
++        return false;
++    }
++
++    private function checkForAllowedAttributeInClass($obj, bool $checkInterfaces = true): bool
++    {
++        try {
++            $ref = new ReflectionClass($obj);
++            if (!empty($ref->getAttributes(AllowedInSandbox::class))) {
++                return true;
++            }
++
++            $parentClass = $ref->getParentClass();
++            if ($parentClass && $this->checkForAllowedAttributeInClass($parentClass, false)) {
++                return true;
++            }
++
++            if ($checkInterfaces) {
++                foreach ($ref->getInterfaceNames() as $interfaceName) {
++                    if ($this->checkForAllowedAttributeInClass($interfaceName, false)) {
++                        return true;
++                    }
++                }
++            }
++        } catch (ReflectionException) {
++        }
++
++        return false;
++    }
+ }

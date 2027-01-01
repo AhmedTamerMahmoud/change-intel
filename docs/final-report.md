@@ -69,7 +69,7 @@ Around the assessment, in the same pipeline:
   `consider`, `required`), why, and where (file, line, function, what to try), shown in the PR comment; advice only unless
   a client sets `pentest = "require_signoff"`, which makes a `required` one need the review. Since 1 Jan 2027 a model
   also looks at every change as an attacker would. On `holdout7`, when it says `required` it is right 89% of the time and it
-  flags 4% of the harmless changes; it finds 67% of the changes that need one. On `holdout8`: 83%, 0% and 37%.
+  flags 4% of the harmless changes; it finds 67% of the changes that need one. On `holdout8`: 83%, 0% and 37%; on `holdout9`: 74%, 7% and 73%.
 - **Manual QA hotspots (plan steps 19-20):** for each pull request, whether a human QA tester should look at it (`none`,
   `consider`, `required`), the user journeys it touches and scenarios with expected results, in a "Manual QA" section of
   the PR comment. Rules first; since 1 Jan 2027 three small models score the change and may raise the level, also to `required`, with test steps a person can follow. Advice
@@ -192,6 +192,21 @@ are different samples, so 56.7% and 75.6% must not be read as progress from one 
 False alarms are well inside our 15% target. On this set the pentest advice is right when it speaks but misses most changes that need one. Each
 hidden set is a different sample, so compare only within a table. Files: `benchmark/results/20270101-step29.4_holdout8.json`,
 `20270101-step29_before-and-replays.json`.
+
+**The same engine on a fourth set of real hole-opening commits (`holdout9`, 1 Jan 2027, plan step 30).** 30 openings and 28 harmless commits from 29
+new projects, scored once, 3 passes:
+
+| | `holdout9` |
+|---|---|
+| Openings caught (medium or more) | **77.8%** (68.2-85.1%) |
+| False alarms | **10.7%** (target 15%) |
+| Changes that need a pentest, flagged `required` | **73.0%** |
+| `required` that was right | 74.2% |
+| Files a tester should look at, named | 90.4% |
+
+Two ideas to find more pentests were tested here and on practice cases and did not earn their place (an agreement rule: +3 points, the plan asked
+for 8; a second model: more false flags), so both are off. Files: `benchmark/results/20270101-step30.3_holdout9.json`,
+`20270101-step30_pentest-variants.json`.
 
 **What the earlier hidden sets taught us:** the AI turns the rules' 39% detection into 88-98% on code it has never seen, with few
 false alarms. Its weakest point is naming *which* security area a real CVE fix touches; more model questions and showing

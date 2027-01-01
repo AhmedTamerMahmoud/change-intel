@@ -1,0 +1,44 @@
+From eb2eab4001bdbd054c3c0f19c0e933f6a783741f
+Subject: Fix variable declaration in AsyncSocks5Connection __init__ method (#501)
+
+diff --git a/src/httpcore/CHANGELOG.md b/src/httpcore/CHANGELOG.md
+index 07f710d..4faa9ea 100644
+--- a/src/httpcore/CHANGELOG.md
++++ b/src/httpcore/CHANGELOG.md
+@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
+ 
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
+ 
++## 0.14.7
++
++- Fix AttributeError that happened when Socks5Connection were terminated
++
+ ## 0.14.6 (February 1st, 2022)
+ 
+ - Fix SOCKS support for `http://` URLs. (#492)
+diff --git a/src/httpcore/httpcore/_async/socks_proxy.py b/src/httpcore/httpcore/_async/socks_proxy.py
+index bdeae12..385a0f6 100644
+--- a/src/httpcore/httpcore/_async/socks_proxy.py
++++ b/src/httpcore/httpcore/_async/socks_proxy.py
+@@ -206,7 +206,7 @@ class AsyncSocks5Connection(AsyncConnectionInterface):
+         )
+         self._connect_lock = AsyncLock()
+         self._connection: typing.Optional[AsyncConnectionInterface] = None
+-        self._connection_failed = False
++        self._connect_failed = False
+ 
+     async def handle_async_request(self, request: Request) -> Response:
+         timeouts = request.extensions.get("timeout", {})
+diff --git a/src/httpcore/httpcore/_sync/socks_proxy.py b/src/httpcore/httpcore/_sync/socks_proxy.py
+index 13495ec..7055e4c 100644
+--- a/src/httpcore/httpcore/_sync/socks_proxy.py
++++ b/src/httpcore/httpcore/_sync/socks_proxy.py
+@@ -206,7 +206,7 @@ class Socks5Connection(ConnectionInterface):
+         )
+         self._connect_lock = Lock()
+         self._connection: typing.Optional[ConnectionInterface] = None
+-        self._connection_failed = False
++        self._connect_failed = False
+ 
+     def handle_request(self, request: Request) -> Response:
+         timeouts = request.extensions.get("timeout", {})

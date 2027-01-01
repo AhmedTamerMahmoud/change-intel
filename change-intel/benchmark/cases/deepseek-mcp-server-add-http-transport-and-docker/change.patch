@@ -1,0 +1,370 @@
+From 9e364641ed058d311518ae2261fc5c5d95e34c53
+Subject: feat: add HTTP transport and Docker support (v1.4.2)
+
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000..6c76e10
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,15 @@
++node_modules
++dist
++.git
++.github
++.smithery
++.claude
++coverage
++.env
++.env.local
++*.test.ts
++*.spec.ts
++vitest.config.ts
++PROJECT_CONTEXT.md
++IMPROVEMENT_ROADMAP.md
++NOTES.md
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index b006c6c..166770b 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -62,6 +62,7 @@ jobs:
+           test -f dist/prompts/advanced.js || exit 1
+           test -f dist/prompts/function-calling.js || exit 1
+           test -f dist/prompts/index.js || exit 1
++          test -f dist/transport-http.js || exit 1
+         shell: bash
+ 
+   coverage:
+@@ -103,3 +104,24 @@ jobs:
+ 
+       - name: Run TypeScript compiler check
+         run: npm run lint
++
++  docker-build:
++    name: Docker Build Smoke Test
++    runs-on: ubuntu-latest
++
++    steps:
++      - name: Checkout code
++        uses: actions/checkout@v4
++
++      - name: Build Docker image
++        run: docker build -t deepseek-mcp-server:test .
++
++      - name: Run container and test health endpoint
++        run: |
++          docker run -d --name test-mcp -p 3000:3000 \
++            -e DEEPSEEK_API_KEY=test-key \
++            -e SKIP_CONNECTION_TEST=true \
++            deepseek-mcp-server:test
++          sleep 5
++          curl -f http://localhost:3000/health || exit 1
++          docker stop test-mcp
+diff --git a/Dockerfile b/Dockerfile
+new file mode 100644
+index 0000000..8012cd0
+--- /dev/null
++++ b/Dockerfile
+@@ -0,0 +1,21 @@
++FROM node:20-alpine AS builder
++WORKDIR /app
++COPY package*.json ./
++RUN npm ci
++COPY tsconfig.json ./
++COPY src/ ./src/
++RUN npm run build
++
++FROM node:20-alpine
++WORKDIR /app
++ENV NODE_ENV=production
++ENV TRANSPORT=http
++ENV HTTP_PORT=3000
++COPY package*.json ./
++RUN npm ci --omit=dev
++COPY --from=builder /app/dist ./dist
++EXPOSE 3000
++HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
++  CMD wget --no-verbose --tries=1 --spider http://localhost:3000/health || exit 1
++USER node
++ENTRYPOINT ["node", "dist/index.js"]
+diff --git a/docker-compose.yml b/docker-compose.yml
+new file mode 100644
+index 0000000..8196546
+--- /dev/null
++++ b/docker-compose.yml
+@@ -0,0 +1,10 @@
++services:
++  deepseek-mcp:
++    build: .
++    ports:
++      - "3000:3000"
++    environment:
++      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
++      - TRANSPORT=http
++      - HTTP_PORT=3000
++    restart: unless-stopped
+diff --git a/package.json b/package.json
+index a1b4c9f..0560592 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@arikusi/deepseek-mcp-server",
+-  "version": "1.4.1",
++  "version": "1.4.2",
+   "mcpName": "io.github.arikusi/deepseek",
+   "description": "MCP Server for DeepSeek API integration - enables Claude Code to use DeepSeek Chat and Reasoner models",
+   "main": "dist/index.js",
+@@ -37,7 +37,10 @@
+     "circuit-breaker",
+     "model-fallback",
+     "gemini-cli",
+-    "mcp-server"
++    "mcp-server",
++    "docker",
++    "http-transport",
++    "streamable-http"
+   ],
+   "author": "arikusi",
+   "license": "MIT",
+@@ -64,6 +67,7 @@
+     "zod": "^4.3.6"
+   },
+   "devDependencies": {
++    "@types/express": "^5.0.6",
+     "@types/node": "^22.10.5",
+     "@vitest/coverage-v8": "^4.0.18",
+     "typescript": "^5.7.3",
+diff --git a/server.json b/server.json
+index 0cf221d..1591808 100644
+--- a/server.json
++++ b/server.json
+@@ -6,12 +6,12 @@
+     "url": "https://github.com/arikusi/deepseek-mcp-server",
+     "source": "github"
+   },
+-  "version": "1.4.1",
++  "version": "1.4.2",
+   "packages": [
+     {
+       "registryType": "npm",
+       "identifier": "@arikusi/deepseek-mcp-server",
+-      "version": "1.4.1",
++      "version": "1.4.2",
+       "transport": {
+         "type": "stdio"
+       },
+diff --git a/src/config.ts b/src/config.ts
+index ce0c306..1632aa7 100644
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -22,6 +22,8 @@ const ConfigSchema = z.object({
+   circuitBreakerResetTimeout: z.number().positive().default(30000),
+   maxSessionMessages: z.number().positive().default(200),
+   enableMultimodal: z.boolean().default(false),
++  transport: z.enum(['stdio', 'http']).default('stdio'),
++  httpPort: z.number().positive().default(3000),
+ });
+ 
+ export type Config = z.infer<typeof ConfigSchema>;
+@@ -66,6 +68,8 @@ export function loadConfig(): Config {
+       ? parseInt(process.env.MAX_SESSION_MESSAGES, 10)
+       : 200,
+     enableMultimodal: process.env.ENABLE_MULTIMODAL === 'true',
++    transport: (process.env.TRANSPORT || 'stdio') as 'stdio' | 'http',
++    httpPort: process.env.HTTP_PORT ? parseInt(process.env.HTTP_PORT, 10) : 3000,
+   };
+ 
+   const result = ConfigSchema.safeParse(raw);
+diff --git a/src/index.ts b/src/index.ts
+index bf8c710..b90cb1f 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -13,6 +13,7 @@ import { createServer, version } from './server.js';
+ import { registerAllTools } from './tools/index.js';
+ import { registerAllPrompts } from './prompts/index.js';
+ import { registerAllResources } from './resources/index.js';
++import { startHttpTransport } from './transport-http.js';
+ 
+ async function main() {
+   // Load and validate configuration
+@@ -54,16 +55,28 @@ async function main() {
+     }
+   }
+ 
+-  // Connect to stdio transport
+-  const transport = new StdioServerTransport();
+-  await server.connect(transport);
++  if (config.transport === 'http') {
++    // HTTP transport: per-session McpServer, shared DeepSeekClient
++    const serverFactory = () => {
++      const s = createServer();
++      registerAllTools(s, deepseek);
++      registerAllPrompts(s);
++      registerAllResources(s);
++      return s;
++    };
++    await startHttpTransport(serverFactory, config.httpPort);
++  } else {
++    // Stdio transport (default)
++    const transport = new StdioServerTransport();
++    await server.connect(transport);
+ 
+-  console.error('[DeepSeek MCP] Server running on stdio');
+-  console.error(
+-    '[DeepSeek MCP] Available tools: deepseek_chat (sessions, fallback), deepseek_sessions'
+-  );
+-  console.error('[DeepSeek MCP] Available prompts: 12 reasoning templates');
+-  console.error('[DeepSeek MCP] Available resources: deepseek://models, deepseek://config, deepseek://usage');
++    console.error('[DeepSeek MCP] Server running on stdio');
++    console.error(
++      '[DeepSeek MCP] Available tools: deepseek_chat (sessions, fallback), deepseek_sessions'
++    );
++    console.error('[DeepSeek MCP] Available prompts: 12 reasoning templates');
++    console.error('[DeepSeek MCP] Available resources: deepseek://models, deepseek://config, deepseek://usage');
++  }
+ }
+ 
+ // Error handling
+diff --git a/src/server.ts b/src/server.ts
+index cf39d40..87f4e67 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -8,7 +8,7 @@ import { readFileSync } from 'fs';
+ import { dirname, join } from 'path';
+ import { fileURLToPath } from 'url';
+ 
+-let version = '1.4.1';
++let version = '1.4.2';
+ try {
+   const __dirname = dirname(fileURLToPath(import.meta.url));
+   const pkg = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf-8'));
+diff --git a/src/transport-http.ts b/src/transport-http.ts
+new file mode 100644
+index 0000000..2282ff8
+--- /dev/null
++++ b/src/transport-http.ts
+@@ -0,0 +1,124 @@
++/**
++ * HTTP Transport for DeepSeek MCP Server
++ * Implements Streamable HTTP transport using the MCP SDK's Express middleware.
++ * Each MCP session gets its own McpServer instance; DeepSeekClient is shared.
++ */
++
++import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
++import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
++import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
++import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
++import { randomUUID } from 'node:crypto';
++import { version } from './server.js';
++
++const transports: Record<string, StreamableHTTPServerTransport> = {};
++
++export function createHttpApp(serverFactory: () => McpServer) {
++  const app = createMcpExpressApp({ host: '0.0.0.0' });
++
++  // Health check endpoint
++  app.get('/health', (_req, res) => {
++    res.json({
++      status: 'ok',
++      version,
++      uptime: process.uptime(),
++      transport: 'http',
++      timestamp: new Date().toISOString(),
++    });
++  });
++
++  // POST /mcp — handle JSON-RPC requests
++  app.post('/mcp', async (req, res) => {
++    const sessionId = req.headers['mcp-session-id'] as string | undefined;
++
++    // Existing session — reuse transport
++    if (sessionId && transports[sessionId]) {
++      await transports[sessionId].handleRequest(req, res, req.body);
++      return;
++    }
++
++    // New initialize request — create session
++    if (!sessionId && isInitializeRequest(req.body)) {
++      const transport = new StreamableHTTPServerTransport({
++        sessionIdGenerator: () => randomUUID(),
++        onsessioninitialized: (id) => {
++          transports[id] = transport;
++          console.error(`[DeepSeek MCP] HTTP session initialized: ${id}`);
++        },
++      });
++
++      transport.onclose = () => {
++        if (transport.sessionId) {
++          delete transports[transport.sessionId];
++          console.error(`[DeepSeek MCP] HTTP session closed: ${transport.sessionId}`);
++        }
++      };
++
++      const server = serverFactory();
++      await server.connect(transport);
++      await transport.handleRequest(req, res, req.body);
++      return;
++    }
++
++    // Invalid request
++    res.status(400).json({
++      jsonrpc: '2.0',
++      error: { code: -32000, message: 'Invalid request: no valid session or not an initialize request' },
++      id: null,
++    });
++  });
++
++  // GET /mcp — SSE stream for existing session
++  app.get('/mcp', async (req, res) => {
++    const sessionId = req.headers['mcp-session-id'] as string | undefined;
++    if (sessionId && transports[sessionId]) {
++      await transports[sessionId].handleRequest(req, res);
++    } else {
++      res.status(400).json({
++        jsonrpc: '2.0',
++        error: { code: -32000, message: 'Invalid or missing session ID' },
++        id: null,
++      });
++    }
++  });
++
++  // DELETE /mcp — terminate session
++  app.delete('/mcp', async (req, res) => {
++    const sessionId = req.headers['mcp-session-id'] as string | undefined;
++    if (sessionId && transports[sessionId]) {
++      await transports[sessionId].close();
++      delete transports[sessionId];
++      res.status(200).json({ status: 'session terminated' });
++    } else {
++      res.status(400).json({
++        jsonrpc: '2.0',
++        error: { code: -32000, message: 'Invalid or missing session ID' },
++        id: null,
++      });
++    }
++  });
++
++  return app;
++}
++
++export async function startHttpTransport(serverFactory: () => McpServer, port: number): Promise<void> {
++  const app = createHttpApp(serverFactory);
++
++  const httpServer = app.listen(port, '0.0.0.0', () => {
++    console.error(`[DeepSeek MCP] HTTP transport listening on http://0.0.0.0:${port}`);
++    console.error(`[DeepSeek MCP] Health check: http://localhost:${port}/health`);
++    console.error(`[DeepSeek MCP] MCP endpoint: http://localhost:${port}/mcp`);
++  });
++
++  const shutdown = async () => {
++    console.error('[DeepSeek MCP] Shutting down HTTP transport...');
++    for (const [id, transport] of Object.entries(transports)) {
++      await transport.close();
++      delete transports[id];
++    }
++    httpServer.close();
++  };
++
++  process.on('SIGINT', shutdown);
++  process.on('SIGTERM', shutdown);
++}

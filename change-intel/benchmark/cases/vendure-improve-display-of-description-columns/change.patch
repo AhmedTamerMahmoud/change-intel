@@ -1,0 +1,186 @@
+From ef828f9c2f45c559a820ceadb2503141abcb53c2
+Subject: fix(dashboard): Improve display of description columns
+
+diff --git a/packages/dashboard/src/app/routes/_authenticated/_collections/collections.graphql.ts b/packages/dashboard/src/app/routes/_authenticated/_collections/collections.graphql.ts
+index e5d05e165..301702c9b 100644
+--- a/packages/dashboard/src/app/routes/_authenticated/_collections/collections.graphql.ts
++++ b/packages/dashboard/src/app/routes/_authenticated/_collections/collections.graphql.ts
+@@ -20,6 +20,7 @@ export const collectionListDocument = graphql(
+                     }
+                     name
+                     slug
++                    description
+                     breadcrumbs {
+                         id
+                         name
+diff --git a/packages/dashboard/src/app/routes/_authenticated/_collections/collections.tsx b/packages/dashboard/src/app/routes/_authenticated/_collections/collections.tsx
+index 45f0c438c..3724f4caf 100644
+--- a/packages/dashboard/src/app/routes/_authenticated/_collections/collections.tsx
++++ b/packages/dashboard/src/app/routes/_authenticated/_collections/collections.tsx
+@@ -13,6 +13,7 @@ import { ResultOf } from 'gql.tada';
+ import { Folder, FolderOpen, PlusIcon } from 'lucide-react';
+ import { useState } from 'react';
+ 
++import { RichTextDescriptionCell } from '@/vdb/components/shared/table-cell/order-table-cell-components.js';
+ import { Badge } from '@/vdb/components/ui/badge.js';
+ import { collectionListDocument } from './collections.graphql.js';
+ import {
+@@ -123,6 +124,9 @@ function CollectionListPage() {
+                             );
+                         },
+                     },
++                    description: {
++                        cell: RichTextDescriptionCell,
++                    },
+                     breadcrumbs: {
+                         cell: ({ cell }) => {
+                             const value = cell.getValue();
+@@ -204,6 +208,7 @@ function CollectionListPage() {
+                     position: false,
+                     parentId: false,
+                     children: false,
++                    description: false,
+                 }}
+                 onSearchTermChange={searchTerm => {
+                     return {
+diff --git a/packages/dashboard/src/app/routes/_authenticated/_payment-methods/payment-methods.tsx b/packages/dashboard/src/app/routes/_authenticated/_payment-methods/payment-methods.tsx
+index 05c62a22d..0b31621a3 100644
+--- a/packages/dashboard/src/app/routes/_authenticated/_payment-methods/payment-methods.tsx
++++ b/packages/dashboard/src/app/routes/_authenticated/_payment-methods/payment-methods.tsx
+@@ -1,6 +1,7 @@
+ import { BooleanDisplayBadge } from '@/vdb/components/data-display/boolean.js';
+ import { DetailPageButton } from '@/vdb/components/shared/detail-page-button.js';
+ import { PermissionGuard } from '@/vdb/components/shared/permission-guard.js';
++import { RichTextDescriptionCell } from '@/vdb/components/shared/table-cell/order-table-cell-components.js';
+ import { Button } from '@/vdb/components/ui/button.js';
+ import { PageActionBarRight } from '@/vdb/framework/layout-engine/page-layout.js';
+ import { ListPage } from '@/vdb/framework/page/list-page.js';
+@@ -53,6 +54,9 @@ function PaymentMethodListPage() {
+                 enabled: {
+                     cell: ({ row }) => <BooleanDisplayBadge value={row.original.enabled} />,
+                 },
++                description: {
++                    cell: RichTextDescriptionCell,
++                },
+             }}
+             bulkActions={[
+                 {
+diff --git a/packages/dashboard/src/app/routes/_authenticated/_products/products.tsx b/packages/dashboard/src/app/routes/_authenticated/_products/products.tsx
+index a73893f90..fc8b536f6 100644
+--- a/packages/dashboard/src/app/routes/_authenticated/_products/products.tsx
++++ b/packages/dashboard/src/app/routes/_authenticated/_products/products.tsx
+@@ -1,5 +1,6 @@
+ import { DetailPageButton } from '@/vdb/components/shared/detail-page-button.js';
+ import { PermissionGuard } from '@/vdb/components/shared/permission-guard.js';
++import { RichTextDescriptionCell } from '@/vdb/components/shared/table-cell/order-table-cell-components.js';
+ import { Button } from '@/vdb/components/ui/button.js';
+ import { PageActionBarRight } from '@/vdb/framework/layout-engine/page-layout.js';
+ import { ListPage } from '@/vdb/framework/page/list-page.js';
+@@ -48,6 +49,9 @@ function ProductListPage() {
+                 name: {
+                     cell: ({ row }) => <DetailPageButton id={row.original.id} label={row.original.name} />,
+                 },
++                description: {
++                    cell: RichTextDescriptionCell,
++                },
+             }}
+             onSearchTermChange={searchTerm => {
+                 return {
+diff --git a/packages/dashboard/src/app/routes/_authenticated/_promotions/promotions.tsx b/packages/dashboard/src/app/routes/_authenticated/_promotions/promotions.tsx
+index c26497817..45031caa8 100644
+--- a/packages/dashboard/src/app/routes/_authenticated/_promotions/promotions.tsx
++++ b/packages/dashboard/src/app/routes/_authenticated/_promotions/promotions.tsx
+@@ -1,6 +1,7 @@
+ import { BooleanDisplayBadge } from '@/vdb/components/data-display/boolean.js';
+ import { DetailPageButton } from '@/vdb/components/shared/detail-page-button.js';
+ import { PermissionGuard } from '@/vdb/components/shared/permission-guard.js';
++import { RichTextDescriptionCell } from '@/vdb/components/shared/table-cell/order-table-cell-components.js';
+ import { Button } from '@/vdb/components/ui/button.js';
+ import { PageActionBarRight } from '@/vdb/framework/layout-engine/page-layout.js';
+ import { ListPage } from '@/vdb/framework/page/list-page.js';
+@@ -47,6 +48,9 @@ function PromotionListPage() {
+                 enabled: {
+                     cell: ({ row }) => <BooleanDisplayBadge value={row.original.enabled} />,
+                 },
++                description: {
++                    cell: RichTextDescriptionCell,
++                },
+             }}
+             bulkActions={[
+                 {
+diff --git a/packages/dashboard/src/app/routes/_authenticated/_shipping-methods/shipping-methods.tsx b/packages/dashboard/src/app/routes/_authenticated/_shipping-methods/shipping-methods.tsx
+index 1ae0f1deb..e4a4312e1 100644
+--- a/packages/dashboard/src/app/routes/_authenticated/_shipping-methods/shipping-methods.tsx
++++ b/packages/dashboard/src/app/routes/_authenticated/_shipping-methods/shipping-methods.tsx
+@@ -1,5 +1,6 @@
+ import { DetailPageButton } from '@/vdb/components/shared/detail-page-button.js';
+ import { PermissionGuard } from '@/vdb/components/shared/permission-guard.js';
++import { RichTextDescriptionCell } from '@/vdb/components/shared/table-cell/order-table-cell-components.js';
+ import { Button } from '@/vdb/components/ui/button.js';
+ import { PageActionBarRight } from '@/vdb/framework/layout-engine/page-layout.js';
+ import { ListPage } from '@/vdb/framework/page/list-page.js';
+@@ -35,6 +36,9 @@ function ShippingMethodListPage() {
+                 name: {
+                     cell: ({ row }) => <DetailPageButton id={row.original.id} label={row.original.name} />,
+                 },
++                description: {
++                    cell: RichTextDescriptionCell,
++                },
+             }}
+             onSearchTermChange={searchTerm => {
+                 return {
+diff --git a/packages/dashboard/src/lib/components/shared/table-cell/order-table-cell-components.tsx b/packages/dashboard/src/lib/components/shared/table-cell/order-table-cell-components.tsx
+index 443efd51f..74644b4dc 100644
+--- a/packages/dashboard/src/lib/components/shared/table-cell/order-table-cell-components.tsx
++++ b/packages/dashboard/src/lib/components/shared/table-cell/order-table-cell-components.tsx
+@@ -4,6 +4,8 @@ import { Badge } from '@/vdb/components/ui/badge.js';
+ import { Button } from '@/vdb/components/ui/button.js';
+ import { useDynamicTranslations } from '@/vdb/hooks/use-dynamic-translations.js';
+ import { Link } from '@tanstack/react-router';
++import { ChevronDown, ChevronUp } from 'lucide-react';
++import { useMemo, useState } from 'react';
+ 
+ type CustomerCellData = {
+     customer: {
+@@ -38,3 +40,41 @@ export const OrderMoneyCell: DataTableCellComponent<{ currencyCode: string }> =
+     const currencyCode = row.original.currencyCode;
+     return <Money value={value} currency={currencyCode} />;
+ };
++
++export const RichTextDescriptionCell: DataTableCellComponent<{ description: string }> = ({ cell }) => {
++    const [isExpanded, setIsExpanded] = useState(false);
++    const value = cell.getValue();
++
++    // Strip HTML tags and decode HTML entities
++    const textContent = useMemo(() => {
++        const stripped = value?.replace(/<[^>]*>/g, '') || '';
++        const textArea = document.createElement('textarea');
++        textArea.innerHTML = stripped;
++        return textArea.value;
++    }, [value]);
++
++    const shortLength = 100;
++    const maxLength = 500;
++    const isTooLong = textContent.length > shortLength;
++
++    const displayText = isExpanded ? textContent.slice(0, maxLength) : textContent.slice(0, shortLength);
++
++    return (
++        <div>
++            <div>
++                {displayText}
++                {!isExpanded && isTooLong && '...'}
++            </div>
++            {!isExpanded && isTooLong && (
++                <Button onClick={() => setIsExpanded(true)} variant="ghost" size="xs">
++                    <ChevronDown />
++                </Button>
++            )}
++            {isExpanded && (
++                <Button onClick={() => setIsExpanded(false)} variant="ghost" size="xs">
++                    <ChevronUp />
++                </Button>
++            )}
++        </div>
++    );
++};

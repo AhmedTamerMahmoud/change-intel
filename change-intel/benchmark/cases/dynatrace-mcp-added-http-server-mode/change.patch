@@ -1,0 +1,195 @@
+From 00b7649a78aba78c578af4e128b38f7bae18a059
+Subject: patch: Added HTTP server mode (#107)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 712c580..5838044 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,11 @@
+ # @dynatrace-oss/dynatrace-mcp-server
+ 
++## Unreleased Changes
++
++### Added
++
++- Added Streamable HTTP transport support with `--http`/`--server`, `--port`, and `--host` arguments (default remains stdio for backward compatibility)
++
+ ## 0.5.0 (Release Candidate 3)
+ 
+ - Improved `list_vulnerabilities` tool to use DQL statement instead of classic API, and aligned parameters with `list_problems` tool
+diff --git a/README.md b/README.md
+index 8c3a234..88c2c08 100644
+--- a/README.md
++++ b/README.md
+@@ -207,6 +207,57 @@ The [Amazon Q Developer CLI](https://docs.aws.amazon.com/amazonq/latest/qdevelop
+ 
+ This configuration should be stored in `<your-repo>/.amazonq/mcp.json`.
+ 
++### HTTP Server Mode (Alternative)
++
++For scenarios where you need to run the MCP server as an HTTP service instead of using stdio (e.g., for stateful sessions, load balancing, or integration with web clients), you can use the HTTP server mode:
++
++**Running as HTTP server:**
++
++```bash
++# Get help and see all available options
++npx -y @dynatrace-oss/dynatrace-mcp-server --help
++
++# Run with HTTP server on default port 3000
++npx -y @dynatrace-oss/dynatrace-mcp-server --http
++
++# Run with custom port (using short or long flag)
++npx -y @dynatrace-oss/dynatrace-mcp-server --server -p 8080
++npx -y @dynatrace-oss/dynatrace-mcp-server --http --port 3001
++
++# Run with custom host/IP (using short or long flag)
++npx -y @dynatrace-oss/dynatrace-mcp-server --http --host 127.0.0.1
++npx -y @dynatrace-oss/dynatrace-mcp-server --http -H 192.168.0.1
++
++# Check version
++npx -y @dynatrace-oss/dynatrace-mcp-server --version
++```
++
++**Configuration for MCP clients that support HTTP transport:**
++
++```json
++{
++  "mcpServers": {
++    "dynatrace-http": {
++      "url": "http://localhost:3000",
++      "transport": "http"
++    }
++  }
++}
++```
++
++**Configuration for MCP clients that support HTTP transport:**
++
++```json
++{
++  "mcpServers": {
++    "dynatrace-http": {
++      "url": "http://localhost:3000",
++      "transport": "http"
++    }
++  }
++}
++```
++
+ ### Rule File
+ 
+ For efficient result retrieval from Dynatrace, please consider creating a rule file (e.g., [.github/copilot-instructions.md](https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions), [.amazonq/rules/](https://docs.aws.amazon.com/amazonq/latest/qdeveloper-ug/context-project-rules.html)), instructing coding agents on how to get more details for your component/app/service. Here is an example for [easytrade](https://github.com/Dynatrace/easytrade), please adapt the names and filters to fit your use-cases and components:
+diff --git a/package.json b/package.json
+index 4b43195..249663b 100644
+--- a/package.json
++++ b/package.json
+@@ -52,6 +52,7 @@
+     "@dynatrace-sdk/client-query": "^1.18.1",
+     "@dynatrace-sdk/shared-errors": "^1.0.0",
+     "@modelcontextprotocol/sdk": "^1.8.0",
++    "commander": "^14.0.0",
+     "dotenv": "^16.4.7",
+     "dt-app": "^0.148.1",
+     "zod-to-json-schema": "^3.24.5"
+diff --git a/src/index.ts b/src/index.ts
+index 5e7c222..e999d1d 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -7,6 +7,7 @@ import {
+   isClientRequestError,
+ } from '@dynatrace-sdk/shared-errors';
+ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
++import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+ import {
+   CallToolRequest,
+@@ -17,6 +18,9 @@ import {
+   Tool,
+ } from '@modelcontextprotocol/sdk/types.js';
+ import { config } from 'dotenv';
++import { createServer, IncomingMessage, ServerResponse } from 'node:http';
++import { randomUUID } from 'node:crypto';
++import { Command } from 'commander';
+ import { z, ZodRawShape, ZodTypeAny } from 'zod';
+ 
+ import { version as VERSION } from '../package.json';
+@@ -717,12 +721,75 @@ const main = async () => {
+     },
+   );
+ 
+-  const transport = new StdioServerTransport();
++  // Parse command line arguments using commander
++  const program = new Command();
++
++  program
++    .name('dynatrace-mcp-server')
++    .description('Dynatrace Model Context Protocol (MCP) Server')
++    .version(VERSION)
++    .option('--http', 'enable HTTP server mode instead of stdio')
++    .option('--server', 'enable HTTP server mode (alias for --http)')
++    .option('-p, --port <number>', 'port for HTTP server', '3000')
++    .option('-H, --host <host>', 'host for HTTP server', '0.0.0.0')
++    .parse();
++
++  const options = program.opts();
++  const httpMode = options.http || options.server;
++  const httpPort = parseInt(options.port, 10);
++  const host = options.host || '0.0.0.0';
++
++  if (httpMode) {
++    // HTTP server mode
++    const httpTransport = new StreamableHTTPServerTransport({
++      sessionIdGenerator: () => randomUUID(),
++    });
++
++    const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
++      // Parse request body for POST requests
++      let body: unknown;
++      if (req.method === 'POST') {
++        const chunks: Buffer[] = [];
++        for await (const chunk of req) {
++          chunks.push(chunk);
++        }
++        const rawBody = Buffer.concat(chunks).toString();
++        try {
++          body = JSON.parse(rawBody);
++        } catch (error) {
++          res.writeHead(400, { 'Content-Type': 'application/json' });
++          res.end(JSON.stringify({ error: 'Invalid JSON' }));
++          return;
++        }
++      }
++
++      await httpTransport.handleRequest(req, res, body);
++    });
++
++    console.error('Connecting server to HTTP transport...');
++    await server.connect(httpTransport);
+ 
+-  console.error('Connecting server to transport...');
+-  await server.connect(transport);
++    // Start HTTP Server on the specified host and port
++    httpServer.listen(httpPort, host, () => {
++      console.error(`Dynatrace MCP Server running on HTTP at http://${host}:${httpPort}`);
++    });
+ 
+-  console.error('Dynatrace MCP Server running on stdio');
++    // Handle graceful shutdown
++    process.on('SIGINT', () => {
++      console.error('Shutting down HTTP server...');
++      httpServer.close(() => {
++        process.exit(0);
++      });
++    });
++  } else {
++    // Default stdio mode
++    const transport = new StdioServerTransport();
++
++    console.error('Connecting server to transport...');
++    await server.connect(transport);
++
++    console.error('Dynatrace MCP Server running on stdio');
++  }
+ };
+ 
+ main().catch((error) => {

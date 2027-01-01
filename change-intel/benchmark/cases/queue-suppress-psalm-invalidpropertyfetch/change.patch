@@ -1,0 +1,45 @@
+From 2506c68e9b07bcc9533df3ce2fa299c8b2ba138a
+Subject: Suppress psalm InvalidPropertyFetch
+
+diff --git a/src/Consumption/RemoveUniqueJobIdFromCacheExtension.php b/src/Consumption/RemoveUniqueJobIdFromCacheExtension.php
+index 4f4fd1b..185db55 100644
+--- a/src/Consumption/RemoveUniqueJobIdFromCacheExtension.php
++++ b/src/Consumption/RemoveUniqueJobIdFromCacheExtension.php
+@@ -37,9 +37,9 @@ class RemoveUniqueJobIdFromCacheExtension implements MessageResultExtensionInter
+ 
+         $jobMessage = new Message($message, $context->getContext());
+ 
+-        /** @psalm-var class-string $class */
+         [$class, $method] = $jobMessage->getTarget();
+ 
++        /** @psalm-suppress InvalidPropertyFetch */
+         if (empty($class::$shouldBeUnique)) {
+             return;
+         }
+diff --git a/src/Job/Message.php b/src/Job/Message.php
+index 7984e28..a7f821c 100644
+--- a/src/Job/Message.php
++++ b/src/Job/Message.php
+@@ -151,9 +151,9 @@ class Message implements JsonSerializable
+     {
+         $target = $this->getTarget();
+ 
+-        /** @psalm-var class-string $class */
+         $class = $target[0];
+ 
++        /** @psalm-suppress InvalidPropertyFetch */
+         return $class::$maxAttempts ?? null;
+     }
+ 
+diff --git a/src/QueueManager.php b/src/QueueManager.php
+index edd0660..4c63b6e 100644
+--- a/src/QueueManager.php
++++ b/src/QueueManager.php
+@@ -275,6 +275,7 @@ class QueueManager
+         $client = static::engine($name);
+         $client->sendEvent($queue, $message);
+ 
++        /** @psalm-suppress InvalidPropertyFetch */
+         if (!empty($class::$shouldBeUnique)) {
+             $uniqueId = static::getUniqueId($class, $method, $data);
+ 

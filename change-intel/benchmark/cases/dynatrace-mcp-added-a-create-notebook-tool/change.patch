@@ -1,0 +1,187 @@
+From d0de980094b8b3997b241f184c619d49127d9df5
+Subject: feat: Added a create_notebook tool
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 484a360..9aaa280 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,8 @@
+ 
+ - Added `timeframe` parameter to `list_vulnerabilities` tool, enabling flexible time ranges (e.g., "12h", "24h", "7d", "30d", "90d"). Default: "30d".
+ - Added `timeframe` parameter to `get_kubernetes_events` tool, enabling flexible time ranges (e.g., "12h", "24h", "7d", "30d"). Default: "24h".
++- Added `create_notebook` tool to share findings with colleagues
++- Added document management scopes: `document:documents:read` and `document:documents:write` to support document operations
+ 
+ ## 1.1.0
+ 
+diff --git a/README.md b/README.md
+index 6d712af..8ca204b 100644
+--- a/README.md
++++ b/README.md
+@@ -68,6 +68,7 @@ Once you are done, we recommend looking into [example prompts](#-example-prompts
+ - Set up notification Workflow (via Dynatrace [AutomationEngine](https://docs.dynatrace.com/docs/discover-dynatrace/platform/automationengine))
+ - Get more information about a monitored entity
+ - Get Ownership of an entity
++- Create, list, and read documents (Notebooks, Dashboards, Launchpads, and other Dynatrace documents)
+ 
+ ### Costs
+ 
+@@ -375,6 +376,8 @@ Depending on the features you are using, the following scopes are needed:
+ - `davis:analyzers:read` - needed for listing and getting Davis analyzer definitions
+ - `davis:analyzers:execute` - needed for executing Davis analyzers
+ - `email:emails:send` - needed for `send_email` tool to send emails
++- `document:documents:read` - needed for `list_documents` and `read_document` tools to list and read Dynatrace documents (Notebooks, Dashboards, Launchpads, etc.)
++- `document:documents:write` - needed for `create_document` tool to create new documents
+ 
+ **Notes**:
+ 
+diff --git a/package.json b/package.json
+index 90b622a..34f01f8 100644
+--- a/package.json
++++ b/package.json
+@@ -50,6 +50,7 @@
+     "@dynatrace-sdk/client-automation": "^5.3.0",
+     "@dynatrace-sdk/client-davis-analyzers": "^1.9.8",
+     "@dynatrace-sdk/client-davis-copilot": "^1.0.0",
++    "@dynatrace-sdk/client-document": "^1.29.0",
+     "@dynatrace-sdk/client-platform-management-service": "^1.6.3",
+     "@dynatrace-sdk/client-query": "^1.18.1",
+     "@dynatrace-sdk/shared-errors": "^1.0.0",
+diff --git a/src/capabilities/notebooks.ts b/src/capabilities/notebooks.ts
+new file mode 100644
+index 0000000..7470ec2
+--- /dev/null
++++ b/src/capabilities/notebooks.ts
+@@ -0,0 +1,60 @@
++import { HttpClient } from '@dynatrace-sdk/http-client';
++import { DocumentsClient } from '@dynatrace-sdk/client-document';
++
++function generateUUID() {
++  // Generate a simple UUID (version 4) for section IDs, e.g., d73d7c64-6a86-4bef-84d7-011ab65d5f89
++  return '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) =>
++    (+c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (+c / 4)))).toString(16),
++  );
++}
++
++export const createDynatraceNotebook = async (
++  dtClient: HttpClient,
++  name: string,
++  content: Array<{ type: 'dql' | 'markdown'; text: string }>,
++  description?: string,
++) => {
++  const documentsClient = new DocumentsClient(dtClient);
++
++  /** Notebooks Body - unfortunately not very well structured and not very well defined in TypeScript */
++  const notebooksBody = {
++    version: '7',
++    sections: [] as any[],
++  };
++
++  for (const item of content) {
++    // check every line whether it starts with a DQL statement, or it's a normal markdown like text
++    if (item.type === 'dql') {
++      // DQL Query
++      notebooksBody.sections.push({
++        id: generateUUID(),
++        type: 'dql',
++        showTitle: false,
++        state: {
++          input: {
++            // the DQL statement
++            value: item.text,
++          },
++        },
++      });
++    } else {
++      // Markdown Statement
++      notebooksBody.sections.push({
++        id: generateUUID(),
++        type: 'markdown',
++        markdown: item.text, // multi-line markdown
++      });
++    }
++  }
++
++  return await documentsClient.createDocument({
++    body: {
++      name: name,
++      description: description || '',
++      type: 'notebook',
++      content: new Blob([JSON.stringify(notebooksBody)], {
++        type: 'application/json',
++      }),
++    },
++  });
++};
+diff --git a/src/index.ts b/src/index.ts
+index a03ce53..62c1ed1 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -38,6 +38,7 @@ import { resetGrailBudgetTracker, getGrailBudgetTracker } from './utils/grail-bu
+ import { handleClientRequestError } from './utils/dynatrace-connection-utils';
+ import { configureProxyFromEnvironment } from './utils/proxy-config';
+ import { listExceptions } from './capabilities/list-exceptions';
++import { createDynatraceNotebook } from './capabilities/notebooks';
+ 
+ const DT_MCP_AUTH_CODE_FLOW_OAUTH_CLIENT_ID = 'dt0s12.local-dt-mcp-server';
+ 
+@@ -84,6 +85,10 @@ const allRequiredScopes = scopesBase.concat([
+ 
+   // Communication scopes
+   'email:emails:send', // Send emails
++
++  // Document Management scopes
++  'document:documents:read', // Read documents (Notebooks, Dashboards, Launchpads, etc.)
++  'document:documents:write', // Create and update documents
+ ]);
+ 
+ const main = async () => {
+@@ -1348,6 +1353,48 @@ You can now execute new Grail queries (DQL, etc.) again. If this happens more of
+     },
+   );
+ 
++  // Document Management Tools
++
++  tool(
++    'create_dynatrace_notebook',
++    'Create Dynatrace Notebook',
++    'Create a new notebook in the Dynatrace platform (NOT a Jupyter notebook) to share your analysis and findings with colleagues.',
++    {
++      name: z
++        .string()
++        .describe(
++          'The name of the notebook (e.g., "Performance Analysis for <entity-name>" or "Error Investigation Dashboard for <problem-name>")',
++        ),
++      description: z
++        .string()
++        .optional()
++        .describe(
++          'Optional description of the Dynatrace notebook (could include the purpose, scope, the original prompt, or just a summary based on the initial prompt)',
++        ),
++      content: z
++        .array(
++          z.object({
++            type: z.enum(['dql', 'markdown']),
++            text: z.string(),
++          }),
++        )
++        .describe(
++          'The Dynatrace notebook content, containing DQL statements and text (multi-line markdown is possible) relevant for the analysis. Do NOT use Jupyter notebook format.',
++        ),
++    },
++    {
++      readOnlyHint: false,
++    },
++    async ({ name, content, description }) => {
++      const dtClient = await createAuthenticatedHttpClient(allRequiredScopes);
++      const data = await createDynatraceNotebook(dtClient, name, content, description);
++
++      return data
++        ? `Document created successfully: ${dtEnvironment}/ui/apps/dynatrace.notebooks/notebook/${data.id}`
++        : 'document creation failed';
++    },
++  );
++
+   // Parse command line arguments using commander
+   const program = new Command();
+ 

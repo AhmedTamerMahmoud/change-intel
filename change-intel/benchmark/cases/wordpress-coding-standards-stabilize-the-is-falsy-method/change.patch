@@ -1,0 +1,238 @@
+From b77c62f94095e187a22c761a5e4cee771b955693
+Subject: EnqueuedResourceParameters: stabilize the `is_falsy()` method
+
+diff --git a/WordPress/Sniffs/WP/EnqueuedResourceParametersSniff.php b/WordPress/Sniffs/WP/EnqueuedResourceParametersSniff.php
+index a4501ef4..a2bbe39b 100644
+--- a/WordPress/Sniffs/WP/EnqueuedResourceParametersSniff.php
++++ b/WordPress/Sniffs/WP/EnqueuedResourceParametersSniff.php
+@@ -52,6 +52,59 @@ class EnqueuedResourceParametersSniff extends AbstractFunctionParameterSniff {
+ 		'wp_enqueue_style'   => true,
+ 	);
+ 
++	/**
++	 * False + the empty tokens array.
++	 *
++	 * This array is enriched with the $emptyTokens array in the register() method.
++	 *
++	 * @var array
++	 */
++	private $false_tokens = array(
++		\T_FALSE => \T_FALSE,
++	);
++
++	/**
++	 * Token codes which are "safe" to accept to determine whether a version would evaluate to `false`.
++	 *
++	 * This array is enriched with the several of the PHPCS token arrays in the register() method.
++	 *
++	 * @var array
++	 */
++	private $safe_tokens = array(
++		\T_NULL                     => \T_NULL,
++		\T_FALSE                    => \T_FALSE,
++		\T_TRUE                     => \T_TRUE,
++		\T_LNUMBER                  => \T_LNUMBER,
++		\T_DNUMBER                  => \T_DNUMBER,
++		\T_CONSTANT_ENCAPSED_STRING => \T_CONSTANT_ENCAPSED_STRING,
++		\T_START_NOWDOC             => \T_START_NOWDOC,
++		\T_NOWDOC                   => \T_NOWDOC,
++		\T_END_NOWDOC               => \T_END_NOWDOC,
++		\T_OPEN_PARENTHESIS         => \T_OPEN_PARENTHESIS,
++		\T_CLOSE_PARENTHESIS        => \T_CLOSE_PARENTHESIS,
++		\T_STRING_CONCAT            => \T_STRING_CONCAT,
++	);
++
++	/**
++	 * Returns an array of tokens this test wants to listen for.
++	 *
++	 * Overloads and calls the parent method to allow for adding additional tokens to the $safe_tokens property.
++	 *
++	 * @return array
++	 */
++	public function register() {
++		$this->false_tokens += Tokens::$emptyTokens;
++
++		$this->safe_tokens += Tokens::$emptyTokens;
++		$this->safe_tokens += Tokens::$assignmentTokens;
++		$this->safe_tokens += Tokens::$comparisonTokens;
++		$this->safe_tokens += Tokens::$operators;
++		$this->safe_tokens += Tokens::$booleanOperators;
++		$this->safe_tokens += Tokens::$castTokens;
++
++		return parent::register();
++	}
++
+ 	/**
+ 	 * Process the parameters of a matched function.
+ 	 *
+@@ -132,30 +185,39 @@ class EnqueuedResourceParametersSniff extends AbstractFunctionParameterSniff {
+ 	 * @param int $end   The position to stop looking (inclusive).
+ 	 *
+ 	 * @return bool True if the parameter is falsy.
++	 *              False if the parameter is not falsy or when it
++	 *              couldn't be reliably determined.
+ 	 */
+ 	protected function is_falsy( $start, $end ) {
+-		$falseTokens   = Tokens::$emptyTokens;
+-		$falseTokens[] = T_FALSE;
+ 
+ 		// Find anything excluding the false tokens.
+-		$hasNonFalse = $this->phpcsFile->findNext( $falseTokens, $start, $end + 1, true );
++		$has_non_false = $this->phpcsFile->findNext( $this->false_tokens, $start, ( $end + 1 ), true );
+ 		// If no non-false tokens are found, we are good.
+-		if ( false === $hasNonFalse ) {
++		if ( false === $has_non_false ) {
+ 			return true;
+ 		}
+ 
+-		// If there is a number, it can be a falsy-value.
+-		$numberToken = $this->phpcsFile->findNext( array( T_DNUMBER, T_LNUMBER ), $start, $end + 1 );
+-		if ( $numberToken ) {
+-			$value = trim( $this->phpcsFile->getTokensAsString( $start, ( $end - $start ) + 1 ) );
++		$code_string = '';
++		for ( $i = $start; $i <= $end; $i++ ) {
++			if ( isset( $this->safe_tokens[ $this->tokens[ $i ]['code'] ] ) === false ) {
++				// Function call/variable or other token which makes it neigh impossible
++				// to determine whether the actual value would evaluate to false.
++				return false;
++			}
+ 
+-			// Only parse values that have a format we can safely evaulate.
+-			if ( preg_match( '#^[\s(?:\d+(?:\.\d+|x\d+)?)*/-]+$#', $value ) > 0 ) {
+-				// Evaluate the argument to figure out the outcome is false or not.
+-				return false === eval( "return (bool) $value;" ); // @codingStandardsIgnoreLine - No harm here.
++			if ( isset( Tokens::$emptyTokens[ $this->tokens[ $i ]['code'] ] ) === true ) {
++				continue;
+ 			}
++
++			$code_string .= $this->tokens[ $i ]['content'];
++		}
++
++		if ( '' === $code_string ) {
++			return false;
+ 		}
+ 
+-		return false;
++		// Evaluate the argument to figure out the outcome is false or not.
++		// phpcs:ignore Squiz.PHP.Eval -- No harm here.
++		return ( false === eval( "return (bool) $code_string;" ) );
+ 	}
+ }
+diff --git a/WordPress/Tests/WP/EnqueuedResourceParametersUnitTest.inc b/WordPress/Tests/WP/EnqueuedResourceParametersUnitTest.inc
+index cec40bb0..382837b4 100644
+--- a/WordPress/Tests/WP/EnqueuedResourceParametersUnitTest.inc
++++ b/WordPress/Tests/WP/EnqueuedResourceParametersUnitTest.inc
+@@ -2,43 +2,50 @@
+ 
+ wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ) ); // Error - missing $ver, Warning - In Footer is set to a falsy (default) value.
+ 
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), /* comment */ '1.1.1', true ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.1', $in_footer ); // Ok, the value is set.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), /* comment */ '1.1.1', true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), /* comment */ '0' /* another comment */, true ); // Error - 0, false or NULL are not allowed.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.1', $in_footer ); // OK, the value is set.
+ 
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0, true ); // Error - 0, false or NULL are not allowed
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0, true ); // Error - 0, false or NULL are not allowed.
+ wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), false, true ); // Error - 0, false or NULL are not allowed.
+ wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), null, true ); // Error - 0, false or NULL are not allowed.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0.0, true ); // Error - 0, false or NULL are not allowed
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 00.00, true ); // Error - 0, false or NULL are not allowed
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0x0, true ); // Error - 0, false or NULL are not allowed
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 100.001, true ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0x1, true ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 1, true ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0.1, true ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 1.0, true ); // Ok.
+-
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), WP_VERSION, true ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), true, true ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), function() { }, true ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), $version, true ); // Ok.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0.0, true ); // Error - 0, false or NULL are not allowed.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 00.00, true ); // Error - 0, false or NULL are not allowed.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0x0, true ); // Error - 0, false or NULL are not allowed.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 100.001, true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0x1, true ); // Hex number, OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 052, true ); // Octal number, OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 1, true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 0.1, true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 1.0, true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), 2 * 8, true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '0', true ); // Error - 0, false or NULL are not allowed.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '0.0.0', true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '0.1.0', true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '0' . '0', true ); // OK.
++
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), WP_VERSION, true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), true, true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), function() { }, true ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), $version, true ); // OK.
+ 
+ wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0' ); // Warning - In Footer is set to a falsy (default) value.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0', false ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0', null ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0', 0 ); // Ok.
+-wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0', $in_footer ); // Ok.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0', false ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0', null ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0', 0 ); // OK.
++wp_register_script( 'someScript-js', 'https://example.com/someScript.js' , array( 'jquery' ), '1.1.0', $in_footer ); // OK.
+ 
+-wp_enqueue_script( 'script-name', 'https://example.com/someScript.js', false, '1.0.0', true ); // Ok.
++wp_enqueue_script( 'script-name', 'https://example.com/someScript.js', false, '1.0.0', true ); // OK.
+ wp_enqueue_script( 'script-name', 'https://example.com/someScript.js' ); // Error - missing $ver, Warning - missing $in_footer.
+ 
+-wp_register_style( 'script-name', 'https://example.com/someScript.js', false, '1.0.0' ); // Ok.
++wp_register_style( 'script-name', 'https://example.com/someScript.js', false, '1.0.0' ); // OK.
+ wp_register_style( 'script-name', 'https://example.com/someScript.js' ); // Error - missing $ver.
+ 
+-wp_enqueue_style( 'script-name', 'https://example.com/someScript.js', false, '1.0.0'); // Ok.
++wp_enqueue_style( 'script-name', 'https://example.com/someScript.js', false, '1.0.0'); // OK.
+ wp_enqueue_style( 'script-name', 'https://example.com/someScript.js' ); // Error - missing $ver.
+ 
+-wp_register_script( 'someScript-js' ); // Ok.
+-wp_enqueue_script( 'someScript-js' ); // Ok.
++wp_register_script( 'someScript-js' ); // OK.
++wp_enqueue_script( 'someScript-js' ); // OK.
+ 
+-wp_register_style( 'someScript-js' ); // Ok.
+-wp_enqueue_style( 'someScript-js' ); // Ok.
++wp_register_style( 'someScript-js' ); // OK.
++wp_enqueue_style( 'someScript-js' ); // OK.
+diff --git a/WordPress/Tests/WP/EnqueuedResourceParametersUnitTest.php b/WordPress/Tests/WP/EnqueuedResourceParametersUnitTest.php
+index 65e0ba18..ea44e059 100644
+--- a/WordPress/Tests/WP/EnqueuedResourceParametersUnitTest.php
++++ b/WordPress/Tests/WP/EnqueuedResourceParametersUnitTest.php
+@@ -28,15 +28,17 @@ class EnqueuedResourceParametersUnitTest extends AbstractSniffUnitTest {
+ 	public function getErrorList() {
+ 		return array(
+ 			3  => 1,
+-			8  => 1,
++			6  => 1,
+ 			9  => 1,
+ 			10 => 1,
+ 			11 => 1,
+ 			12 => 1,
+ 			13 => 1,
+-			32 => 1,
+-			35 => 1,
+-			38 => 1,
++			14 => 1,
++			22 => 1,
++			39 => 1,
++			42 => 1,
++			45 => 1,
+ 		);
+ 	}
+ 
+@@ -48,8 +50,8 @@ class EnqueuedResourceParametersUnitTest extends AbstractSniffUnitTest {
+ 	public function getWarningList() {
+ 		return array(
+ 			3  => 1,
+-			25 => 1,
+ 			32 => 1,
++			39 => 1,
+ 		);
+ 	}
+ 

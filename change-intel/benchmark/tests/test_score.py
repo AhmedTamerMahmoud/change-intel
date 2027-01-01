@@ -377,6 +377,7 @@ def test_holdout2_is_sealed_and_never_in_all(capsys):
     assert "sealed" in capsys.readouterr().err
     assert score.main(["--split", "holdout7", "--no-save", "--quiet"]) == 2      # plan step 27.1
     assert score.main(["--split", "holdout8", "--no-save", "--quiet"]) == 2      # plan step 29.1
+    assert score.main(["--split", "holdout9", "--no-save", "--quiet"]) == 2      # plan step 30.3
     assert "sealed" in capsys.readouterr().err
 
 
