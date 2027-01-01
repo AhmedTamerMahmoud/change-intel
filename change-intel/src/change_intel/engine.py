@@ -9,7 +9,7 @@ from pathlib import Path
 from . import effect, ensemble
 from .agent import ask_borderline, assess_with_model, is_borderline
 from .change import Change
-from .config import Settings, load_settings
+from .config import Settings, load_settings, risk_rank
 from .facts import extract as extract_facts
 from .guard import finalize
 from .llm import LLMError, OpenRouterProvider, PairProvider, Provider, provider_for
@@ -18,6 +18,7 @@ from .manual_qa import triage as qa_triage
 from . import pentest_model, qa_context, qa_model
 from .pentest import triage as pentest_triage
 from .signals import ast_rules_state, collect
+from .signals import floor as signal_floor
 
 
 def assess_change(change: Change, model: str = "none", settings: Settings | None = None,
@@ -101,6 +102,9 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     if verdict is not None and verdict["risk_level"] != "none" and effect.nothing_differs(change):       # plan step 22.3: proven in code, no model asked
         withdrawn, verdict = verdict, effect.withdraw(verdict)
     elif verdict is not None and asked:
+        confirmed = _confirm_fix(verdict, asked, signals, s.agent.fix_confirm_at)
+        if confirmed is not verdict:
+            withdrawn, verdict = verdict, confirmed
         verdict = _hole_warning(verdict, asked, s.agent.hole_raises_at)
     assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
                                        files_changed=len(change.files), facts=facts,
@@ -233,7 +237,7 @@ def _pentest_question(provider, change: Change, s: Settings) -> dict:
     models = [m for m in s.agent.pentest_scorers if any(x.model == m for x in members)]
     if not models or not pentest_model.has_code(change):
         return {}
-    out = {"answers": [], "asked": len(models), "errors": [], "usage": [], "ctx": qa_context.QaContext()}
+    out = {"answers": [], "asked": len(models) * max(1, s.agent.pentest_asks), "errors": [], "usage": [], "ctx": qa_context.QaContext()}
     try:
         out["ctx"] = qa_context.build(change, s.agent.qa_context_chars)
     except Exception as exc:  # a help, never a reason to fail the assessment
@@ -243,7 +247,7 @@ def _pentest_question(provider, change: Change, s: Settings) -> dict:
         p = OpenRouterProvider(model, s.openrouter)
         raw, usage, err = pentest_model.score(p, change, [], 12000, out["ctx"])
         return model, raw, usage, p.cost(usage) if usage else 0.0, err
-    for model, raw, usage, cost, err in ensemble.run_parallel([lambda m=m: one(m) for m in models]):
+    for model, raw, usage, cost, err in ensemble.run_parallel([lambda m=m: one(m) for m in models for _ in range(max(1, s.agent.pentest_asks))]):
         out["usage"].append((usage, cost))
         if raw is None:
             out["errors"].append(f"manual pentest scores ({model}): {err}")
@@ -252,10 +256,24 @@ def _pentest_question(provider, change: Change, s: Settings) -> dict:
     return out
 
 
+def _confirm_fix(verdict: dict, asked: dict, signals: list[dict], at: float) -> dict:
+    """Plan step 29.3: a "security fix" that only the models see, where the scorers find no hole in the old code and none in the
+    new, is the models' own claim taken back: risk low. Never below the rules' floor, never from high, never for a weakened
+    control; the areas and tests the models named still select tests."""
+    got = asked.get("answers") or []
+    if not at or len(got) * 2 <= asked.get("asked", 0) or verdict.get("change_type") != "security_fix" \
+            or risk_rank(verdict["risk_level"]) > risk_rank("medium") or risk_rank(signal_floor(signals)) >= risk_rank("medium") \
+            or any(sum(a[k] for a in got) / len(got) >= at for k in ("hole", "closed")):
+        return verdict
+    risk = "none" if verdict["risk_level"] == "none" else "low"
+    return {**verdict, "risk_level": risk, "change_type": "security_neutral", "explanation":
+            f"It looks like a security fix, but no attack was found on the code before or after it. {verdict.get('explanation', '')}".strip()}
+
+
 def _hole_warning(verdict: dict, asked: dict, at: float) -> dict:
     """Plan step 28.1: when the scorers find it likely that the change opens a hole, the risk is at least medium. Raises only."""
     got = asked.get("answers") or []
-    hole = sum(a["hole"] for a in got) / len(got) if got else 0.0
+    hole = sum(a["hole"] + a["need"] for a in got) / (2 * len(got)) if got else 0.0
     if not at or hole < at or verdict["risk_level"] not in ("none", "low"):
         return verdict
     why = pentest_model.attack_of(max(got, key=lambda a: a["hole"]))
@@ -270,7 +288,7 @@ def _pentest_level(mp: dict, asked: dict, change: Change, assessment: dict, cfg)
     if not got:
         return mp
     mp = pentest_triage(assessment, change, scored=True) or mp
-    may_lower = len(got) == asked["asked"] and assessment.get("risk_level") not in ("high", "critical")
+    may_lower = len(got) * 2 > asked["asked"] and assessment.get("risk_level") not in ("high", "critical")
     return pentest_model.raise_level(mp, got, change, asked["ctx"], cfg.pentest_consider_at, cfg.pentest_require_at,
                                      cfg.pentest_lower_under if may_lower else 0.0)
 
