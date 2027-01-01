@@ -636,10 +636,9 @@ change at most 30 s. Otherwise it stays off and is recorded.
 untouched for the live demo, which stays on its frozen release. **Step 23.2's labels** may be made first by separate Claude sessions, two of them blind to
 each other; that is said wherever the number is shown, and a person's review (23.5) stays open.
 
-## Step 27: Pentest advice that does not depend on the security verdict (proposed 1 Jan 2027; at most $1)
+## Step 27: Pentest advice that does not depend on the security verdict (agreed 1 Jan 2027; at most $1)
 
-**Status:** proposed. Ahmed Tamer reported on 1 Jan that the team wants the pentest feature improved; these steps, the money and the
-separate labelling sessions still need the team's yes. Only the free check below has been run.
+**Status:** agreed on 1 Jan, reported by Ahmed Tamer, with the money and the separate labelling sessions. Only the free check below has been run.
 
 Why. Free check on the saved dev verdicts (263 cases, 3 passes, three voices joined as in 26.3; the triage replayed, no model call):
 - **On dev little is left to find:** `required` recall 94.3%, precision 74.1%, required on harmless 3.4%.
