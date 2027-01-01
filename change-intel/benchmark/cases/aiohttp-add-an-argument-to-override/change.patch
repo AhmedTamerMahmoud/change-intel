@@ -1,0 +1,120 @@
+From a718aa6fef86b18b548c44516b394b1f55a54198
+Subject: [PR #6340/f6334e2 backport][3.9] Add an argument to override request body size (#6340) (#6344)
+
+diff --git a/CHANGES/5704.feature b/CHANGES/5704.feature
+new file mode 100644
+index 00000000..6f9951bc
+--- /dev/null
++++ b/CHANGES/5704.feature
+@@ -0,0 +1 @@
++A new argument ``client_max_size`` was added to ``BaseRequest.clone`` method to allow overriding the request body size -- :user:`anesabml`.
+diff --git a/aiohttp/web_request.py b/aiohttp/web_request.py
+index 1aef4eff..5506e4a4 100644
+--- a/aiohttp/web_request.py
++++ b/aiohttp/web_request.py
+@@ -204,6 +204,7 @@ class BaseRequest(MutableMapping[str, Any], HeadersMixin):
+         scheme: Union[str, _SENTINEL] = sentinel,
+         host: Union[str, _SENTINEL] = sentinel,
+         remote: Union[str, _SENTINEL] = sentinel,
++        client_max_size: Union[int, _SENTINEL] = sentinel,
+     ) -> "BaseRequest":
+         """Clone itself with replacement some attributes.
+ 
+@@ -237,6 +238,8 @@ class BaseRequest(MutableMapping[str, Any], HeadersMixin):
+             kwargs["host"] = host
+         if remote is not sentinel:
+             kwargs["remote"] = remote
++        if client_max_size is sentinel:
++            client_max_size = self._client_max_size
+ 
+         return self.__class__(
+             message,
+@@ -245,7 +248,7 @@ class BaseRequest(MutableMapping[str, Any], HeadersMixin):
+             self._payload_writer,
+             self._task,
+             self._loop,
+-            client_max_size=self._client_max_size,
++            client_max_size=client_max_size,
+             state=self._state.copy(),
+             **kwargs,
+         )
+@@ -268,6 +271,10 @@ class BaseRequest(MutableMapping[str, Any], HeadersMixin):
+     def writer(self) -> AbstractStreamWriter:
+         return self._payload_writer
+ 
++    @property
++    def client_max_size(self) -> int:
++        return self._client_max_size
++
+     @reify
+     def message(self) -> RawRequestMessage:
+         warnings.warn("Request.message is deprecated", DeprecationWarning, stacklevel=3)
+@@ -836,6 +843,7 @@ class Request(BaseRequest):
+         scheme: Union[str, _SENTINEL] = sentinel,
+         host: Union[str, _SENTINEL] = sentinel,
+         remote: Union[str, _SENTINEL] = sentinel,
++        client_max_size: Union[int, _SENTINEL] = sentinel,
+     ) -> "Request":
+         ret = super().clone(
+             method=method,
+@@ -844,6 +852,7 @@ class Request(BaseRequest):
+             scheme=scheme,
+             host=host,
+             remote=remote,
++            client_max_size=client_max_size,
+         )
+         new_ret = cast(Request, ret)
+         new_ret._match_info = self._match_info
+diff --git a/docs/web_advanced.rst b/docs/web_advanced.rst
+index 50f9d2a4..56cf07d4 100644
+--- a/docs/web_advanced.rst
++++ b/docs/web_advanced.rst
+@@ -985,9 +985,9 @@ headers too, pushing non-trusted data values.
+ That's why *aiohttp server* should setup *forwarded* headers in custom
+ middleware in tight conjunction with *reverse proxy configuration*.
+ 
+-For changing :attr:`BaseRequest.scheme` :attr:`BaseRequest.host` and
+-:attr:`BaseRequest.remote` the middleware might use
+-:meth:`BaseRequest.clone`.
++For changing :attr:`BaseRequest.scheme` :attr:`BaseRequest.host`
++:attr:`BaseRequest.remote` and :attr:`BaseRequest.client_max_size`
++the middleware might use :meth:`BaseRequest.clone`.
+ 
+ .. seealso::
+ 
+diff --git a/docs/web_reference.rst b/docs/web_reference.rst
+index a156f47d..adb23d8c 100644
+--- a/docs/web_reference.rst
++++ b/docs/web_reference.rst
+@@ -149,6 +149,14 @@ and :ref:`aiohttp-web-signals` handlers.
+ 
+       .. seealso:: :ref:`aiohttp-web-forwarded-support`
+ 
++   .. attribute:: client_max_size
++
++      The maximum size of the request body.
++
++      The value could be overridden by :meth:`~BaseRequest.clone`.
++
++      Read-only :class:`int` property.
++
+    .. attribute:: path_qs
+ 
+       The URL including PATH_INFO and the query string. e.g.,
+diff --git a/tests/test_web_request.py b/tests/test_web_request.py
+index ab17da6c..4e3fa700 100644
+--- a/tests/test_web_request.py
++++ b/tests/test_web_request.py
+@@ -512,6 +512,12 @@ def test_clone_client_max_size() -> None:
+     assert req2._client_max_size == 1024
+ 
+ 
++def test_clone_override_client_max_size() -> None:
++    req = make_mocked_request("GET", "/path", client_max_size=1024)
++    req2 = req.clone(client_max_size=2048)
++    assert req2.client_max_size == 2048
++
++
+ def test_clone_method() -> None:
+     req = make_mocked_request("GET", "/path")
+     req2 = req.clone(method="POST")

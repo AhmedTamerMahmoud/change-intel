@@ -1,0 +1,81 @@
+From 9b1e022044b512a6ca03515ef653469c114963fa
+Subject: Added requested changes.
+
+diff --git a/ts/Dashboard/EditMode/Fullscreen.ts b/ts/Dashboard/EditMode/Fullscreen.ts
+index 5610041bb6..a88c2d37fc 100644
+--- a/ts/Dashboard/EditMode/Fullscreen.ts
++++ b/ts/Dashboard/EditMode/Fullscreen.ts
+@@ -59,13 +59,10 @@ class Fullscreen {
+      * Toggles displaying the dashboard in fullscreen mode.
+      */
+     public toggle(): void {
+-        const fullscreen = this;
++        const fullscreen = this,
++            isOpen = this.isOpen;
+ 
+-        if (!fullscreen.isOpen) {
+-            fullscreen.open();
+-        } else {
+-            fullscreen.close();
+-        }
++        fullscreen[isOpen ? 'close' : 'open']();
+     }
+ 
+     /**
+@@ -93,8 +90,10 @@ class Fullscreen {
+             unbindChange();
+         };
+ 
+-        // eslint-disable-next-line @typescript-eslint/no-floating-promises
+-        dashboard.container.requestFullscreen()['catch']((): void => {
++        const promise = dashboard.container.requestFullscreen();
++
++        // eslint-disable-next-line highcharts/quote-members
++        promise.catch((): void => {
+             throw new Error('Full screen is not supported.');
+         });
+     }
+diff --git a/ts/Dashboard/EditMode/Menu/Menu.ts b/ts/Dashboard/EditMode/Menu/Menu.ts
+index 902e9244f9..593001566a 100644
+--- a/ts/Dashboard/EditMode/Menu/Menu.ts
++++ b/ts/Dashboard/EditMode/Menu/Menu.ts
+@@ -78,7 +78,7 @@ class Menu {
+ 
+     // itemsSchemas - default items definitions.
+     public initItems(
+-        itemsSchemas: any,
++        itemsSchemas: Record<string, MenuItem.Options>,
+         activeItems?: boolean
+     ): void {
+         const menu = this,
+diff --git a/ts/Dashboard/EditMode/Menu/MenuItemBindings.ts b/ts/Dashboard/EditMode/Menu/MenuItemBindings.ts
+index eb1b3cd034..28df3357de 100644
+--- a/ts/Dashboard/EditMode/Menu/MenuItemBindings.ts
++++ b/ts/Dashboard/EditMode/Menu/MenuItemBindings.ts
+@@ -1,9 +1,12 @@
+-import type Dashboard from '../../Dashboard';
+-
+ import EditGlobals from '../EditGlobals.js';
+ import MenuItem from './MenuItem.js';
+ 
+-const MenuItemBindings: MenuItemBindings = {
++const MenuItemBindings: Record<string, MenuItem.Options> = {
++    /* *
++    *
++    *  Context menu
++    *
++    * */
+     horizontalSeparator: {
+         id: 'horizontalSeparator',
+         type: 'horizontalSeparator',
+@@ -29,10 +32,4 @@ const MenuItemBindings: MenuItemBindings = {
+     }
+ };
+ 
+-export interface MenuItemBindings {
+-    horizontalSeparator: MenuItem.Options;
+-    verticalSeparator: MenuItem.Options;
+-    viewFullscreen: MenuItem.Options;
+-}
+-
+ export default MenuItemBindings;
