@@ -530,6 +530,7 @@ def run(cases: list[Case], engine, catalogue: Catalogue, repeat: int, quiet: boo
             "assessment": a,
             # with two or more models: each one's own verdict, so a smaller set can be replayed without asking again
             "member_verdicts": (meta or {}).get("models"),
+            "pentest_scores": (meta or {}).get("pentest_scores"),
             # the model was asked and gave no usable verdict, so the rules answered (other errors, such as a
             # Semgrep timeout, are not model fallbacks)
             "model_fallback": bool(meta) and "model_verdict" in meta and meta["model_verdict"] is None
