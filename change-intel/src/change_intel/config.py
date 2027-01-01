@@ -126,7 +126,11 @@ class AgentSettings:
     pentest_consider_at: float = 40.0
     pentest_require_at: float = 60.0
     pentest_lower_under: float = 25.0
-    hole_raises_at: float = 50.0      # step 28.1: a mean `hole` score from here raises a lower risk to medium (0 = never)
+    pentest_asks: int = 3             # step 29.2: how often each of them is asked, at the same time; the mean counts
+    hole_raises_at: float = 40.0      # steps 28.1 / 29.2: a mean of `hole` and `need` from here raises a lower risk to medium (0 = never)
+    # Step 29.3, off: a "security fix" only the models see, with `hole` and `closed` under this, would go to low. Measured at
+    # 20: false alarms 13.5 -> 7.8% on new practice changes, but detection lost 1.9 points (limit 1).
+    fix_confirm_at: float = 0.0
     # One extra model question that may only ADD to the rules' manual QA triage (plan step 20). On since the team's
     # 20.4 decision (14 Dec 2026); asked only when a model runs (rules only: no question).
     qa_model: bool = True

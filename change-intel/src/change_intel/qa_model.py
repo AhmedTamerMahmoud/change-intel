@@ -109,7 +109,7 @@ def qa_schema() -> dict:
 def _plain(x):
     """The answer with the order letters taken off its field names."""
     if isinstance(x, dict):
-        return {re.sub(r"^[a-h]_", "", str(k)): _plain(v) for k, v in x.items()}
+        return {re.sub(r"^[a-j]_", "", str(k)): _plain(v) for k, v in x.items()}
     return [_plain(v) for v in x] if isinstance(x, list) else x
 
 

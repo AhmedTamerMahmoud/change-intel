@@ -1,0 +1,707 @@
+From f1f2ad4b392b2c4ce832ddc3732a338985999555
+Subject: Show contract health in dashboard
+
+diff --git a/README.md b/README.md
+index 0595ae62d..59bd73294 100644
+--- a/README.md
++++ b/README.md
+@@ -198,6 +198,11 @@ For large repos with many docs, TODOs, run reports, branches, and validation
+ surfaces, start with a read-only adapter map before allowing edits. See
+ [docs/complex-project-readonly-adapter.md](docs/complex-project-readonly-adapter.md).
+ 
++For long-running experiment controllers, connect the target only when Goal
++Harness can improve on bare Codex goal mode through durable experiment context,
++explicit gates, human reward capture, and cross-project queueing. See
++[docs/experiment-controller-milestone.md](docs/experiment-controller-milestone.md).
++
+ For multi-project control, `goal-harness status` derives a sanitized attention
+ queue from registry, run history, and contract health. It answers which goals
+ need user/controller action, which are ready for Codex work, and which are only
+diff --git a/apps/dashboard/src/components/ui/button.tsx b/apps/dashboard/src/components/ui/button.tsx
+index 23a71cf4e..b51552a9a 100644
+--- a/apps/dashboard/src/components/ui/button.tsx
++++ b/apps/dashboard/src/components/ui/button.tsx
+@@ -3,7 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority";
+ import { cn } from "../../lib/utils";
+ 
+ const buttonVariants = cva(
+-  "inline-flex h-9 items-center justify-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:pointer-events-none disabled:opacity-50 dark:focus-visible:ring-zinc-500",
++  "inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 disabled:pointer-events-none disabled:opacity-50 dark:focus-visible:ring-zinc-500",
+   {
+     variants: {
+       variant: {
+diff --git a/apps/dashboard/src/components/ui/card.tsx b/apps/dashboard/src/components/ui/card.tsx
+index 806f2bb6e..ecfc1b04d 100644
+--- a/apps/dashboard/src/components/ui/card.tsx
++++ b/apps/dashboard/src/components/ui/card.tsx
+@@ -4,7 +4,7 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
+   return (
+     <section
+       className={cn(
+-        "rounded-lg border border-slate-200 bg-white text-slate-950 shadow-sm dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50",
++        "rounded-lg border border-slate-200/80 bg-white/95 text-slate-950 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50",
+         className,
+       )}
+       {...props}
+diff --git a/apps/dashboard/src/data/status.ts b/apps/dashboard/src/data/status.ts
+index 506acd1ae..9af8d06e5 100644
+--- a/apps/dashboard/src/data/status.ts
++++ b/apps/dashboard/src/data/status.ts
+@@ -59,6 +59,7 @@ export const statusPayloadSchema = z.object({
+     }),
+     errors: z.array(z.string()),
+     warnings: z.array(z.string()),
++    checks: z.array(z.string()).optional().default([]),
+   }),
+   attention_queue: z.object({
+     available: z.boolean(),
+diff --git a/apps/dashboard/src/styles.css b/apps/dashboard/src/styles.css
+index 302b8c8ec..a5f04e4f2 100644
+--- a/apps/dashboard/src/styles.css
++++ b/apps/dashboard/src/styles.css
+@@ -15,6 +15,8 @@
+ 
+ body {
+   margin: 0;
++  -webkit-font-smoothing: antialiased;
++  text-rendering: geometricPrecision;
+ }
+ 
+ button,
+diff --git a/apps/dashboard/src/views/dashboard-page.tsx b/apps/dashboard/src/views/dashboard-page.tsx
+index 9f81567a5..a4d21308c 100644
+--- a/apps/dashboard/src/views/dashboard-page.tsx
++++ b/apps/dashboard/src/views/dashboard-page.tsx
+@@ -14,6 +14,7 @@ import {
+   Upload,
+   Radar,
+   RefreshCw,
++  ShieldCheck,
+   Sun,
+   Users,
+ } from "lucide-react";
+@@ -329,6 +330,74 @@ function RunHistoryPanel({
+   );
+ }
+ 
++function HealthFindingList({
++  title,
++  items,
++  emptyLabel,
++  variant,
++}: {
++  title: string;
++  items: string[];
++  emptyLabel: string;
++  variant: "success" | "warning" | "danger" | "info";
++}) {
++  return (
++    <div className="min-w-0 p-4">
++      <div className="flex items-center justify-between gap-2">
++        <h3 className="text-xs font-semibold uppercase text-slate-500 dark:text-zinc-500">{title}</h3>
++        <Badge variant={items.length > 0 ? variant : "neutral"}>{items.length}</Badge>
++      </div>
++      <div className="mt-3 space-y-2">
++        {items.length === 0 ? (
++          <p className="text-sm text-slate-500 dark:text-zinc-400">{emptyLabel}</p>
++        ) : (
++          items.map((item) => (
++            <div className="text-sm leading-6 text-slate-700 dark:text-zinc-300" key={item}>
++              {item}
++            </div>
++          ))
++        )}
++      </div>
++    </div>
++  );
++}
++
++function ContractHealthPanel({ contract }: { contract: StatusPayload["contract"] }) {
++  const checks = contract.checks ?? [];
++  return (
++    <Card className={cn(!contract.ok && "border-rose-200 dark:border-rose-900")}>
++      <CardHeader className="flex-wrap">
++        <div>
++          <CardTitle className="flex items-center gap-2">
++            <ShieldCheck className="h-4 w-4" />
++            Contract Health
++          </CardTitle>
++          <p className="mt-2 text-sm text-slate-500 dark:text-zinc-400">
++            {contract.ok ? "Public boundary clear" : "Blocking contract issue"}
++          </p>
++        </div>
++        <div className="flex flex-wrap gap-2">
++          <Badge variant={contract.ok ? "success" : "danger"}>{contract.ok ? "Healthy" : "Blocked"}</Badge>
++          <Badge variant={contract.errors.length > 0 ? "danger" : "neutral"}>
++            {contract.summary.errors} errors
++          </Badge>
++          <Badge variant={contract.warnings.length > 0 ? "warning" : "neutral"}>
++            {contract.summary.warnings} warnings
++          </Badge>
++          <Badge variant="info">{contract.summary.checks} checks</Badge>
++        </div>
++      </CardHeader>
++      <CardContent className="p-0">
++        <div className="divide-y divide-slate-200 dark:divide-zinc-800 lg:grid lg:grid-cols-3 lg:divide-x lg:divide-y-0">
++          <HealthFindingList emptyLabel="No blocking errors" items={contract.errors} title="Errors" variant="danger" />
++          <HealthFindingList emptyLabel="No warnings" items={contract.warnings} title="Warnings" variant="warning" />
++          <HealthFindingList emptyLabel="No recent checks" items={checks} title="Checks" variant="info" />
++        </div>
++      </CardContent>
++    </Card>
++  );
++}
++
+ export function DashboardPage() {
+   const search = dashboardRoute.useSearch();
+   const navigate = dashboardRoute.useNavigate();
+@@ -438,20 +507,20 @@ export function DashboardPage() {
+ 
+   return (
+     <div className={theme === "dark" ? "dark" : ""}>
+-      <div className="min-h-screen bg-slate-100 text-slate-950 dark:bg-zinc-950 dark:text-zinc-50">
++      <div className="min-h-screen bg-[#f6f7f9] text-slate-950 dark:bg-[#09090b] dark:text-zinc-50">
+         <div className="grid min-h-screen lg:grid-cols-[240px_1fr]">
+-          <aside className="border-b border-slate-200 bg-white lg:border-b-0 lg:border-r dark:border-zinc-800 dark:bg-zinc-950">
++          <aside className="border-b border-black/10 bg-[#0b0d12] text-white lg:border-b-0 lg:border-r dark:border-zinc-800">
+             <div className="flex h-16 items-center gap-3 px-5">
+-              <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-950 text-white dark:border-zinc-800 dark:bg-zinc-50 dark:text-zinc-950">
++              <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 bg-white text-slate-950">
+                 <GitBranch className="h-4 w-4" />
+               </div>
+               <div>
+                 <div className="text-sm font-semibold">Goal Harness</div>
+-                <div className="text-xs text-slate-500 dark:text-zinc-500">Local control plane</div>
++                <div className="text-xs text-zinc-400">Local control plane</div>
+               </div>
+             </div>
+             <nav className="flex gap-1 px-3 pb-3 lg:block lg:space-y-1 lg:pb-0">
+-              <a className="flex items-center gap-2 rounded-md bg-slate-100 px-3 py-2 text-sm font-medium dark:bg-zinc-900" href="/">
++              <a className="flex items-center gap-2 rounded-md bg-white/10 px-3 py-2 text-sm font-medium text-white" href="/">
+                 <LayoutDashboard className="h-4 w-4" />
+                 Dashboard
+               </a>
+@@ -459,7 +528,7 @@ export function DashboardPage() {
+           </aside>
+ 
+           <main className="min-w-0">
+-            <header className="flex min-h-16 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950 sm:px-6">
++            <header className="sticky top-0 z-10 flex min-h-16 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90 sm:px-6">
+               <div>
+                 <h1 className="text-2xl font-semibold">Goal Operations</h1>
+                 <p className="mt-1 text-sm text-slate-500 dark:text-zinc-400">
+@@ -490,10 +559,10 @@ export function DashboardPage() {
+                       <span className="break-all text-sm font-medium">{source.label}</span>
+                       {loadError ? <Badge variant="danger">{loadError.slice(0, 120)}</Badge> : null}
+                     </div>
+-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
++                    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+                       <input
+                         aria-label="Status URL"
+-                        className="h-9 min-w-0 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:ring-2 focus:ring-slate-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:ring-zinc-500 sm:w-80"
++                        className="h-9 min-w-0 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:ring-2 focus:ring-slate-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:ring-zinc-500 sm:min-w-72 sm:flex-1 lg:w-80 lg:flex-none"
+                         onChange={(event) => setStatusUrl(event.target.value)}
+                         placeholder={defaultLiveStatusUrl}
+                         value={statusUrl}
+@@ -536,6 +605,8 @@ export function DashboardPage() {
+                 <MetricCard icon={FileJson2} label="Queue" value={String(queue.item_count)} tone="warning" />
+               </section>
+ 
++              <ContractHealthPanel contract={payload.contract} />
++
+               <section className="grid gap-4 xl:grid-cols-[1.3fr_0.7fr]">
+                 <Card>
+                   <CardHeader>
+diff --git a/docs/dashboard-frontend-selection.md b/docs/dashboard-frontend-selection.md
+index 54b539b28..bd25012be 100644
+--- a/docs/dashboard-frontend-selection.md
++++ b/docs/dashboard-frontend-selection.md
+@@ -10,7 +10,7 @@ report.
+ 
+ ## Product Benchmarks
+ 
+-The useful reference products cluster around five capabilities:
++The useful reference products cluster around three product surfaces:
+ 
+ - AI observability tools such as Langfuse, LangSmith, and Braintrust emphasize
+   trace/session inspection, eval comparison, filters, score summaries, prompt
+@@ -19,6 +19,12 @@ The useful reference products cluster around five capabilities:
+   detail pages, event histories, lineage, dependency graphs, and replayability.
+ - Monitoring tools such as Grafana emphasize composable panels, dashboard
+   variables, transformations, links, and shareable views.
++- Modern developer products such as Vercel and Linear set the visual bar:
++  restrained typography, sharp command surfaces, compact rows, calm contrast,
++  strong empty states, and status accents rather than decorative color.
++- Observability products such as Datadog and Grafana set the density bar:
++  reusable widgets, health panels, filters, dashboard links, and drill-downs
++  that turn a first screen into an operator cockpit.
+ 
+ For Goal Harness, the common lesson is not "more charts." The first screen
+ needs an action-oriented queue and trustworthy drill-downs:
+@@ -32,10 +38,11 @@ needs an action-oriented queue and trustworthy drill-downs:
+ 
+ ## Decision
+ 
+-Build the official dashboard as `apps/dashboard` with:
++Build the official dashboard as `apps/dashboard` with a static-build-first
++frontend:
+ 
+ - **Vite + React + TypeScript** for a local-first single-page app that can read
+-  exported JSON and later call a small local API.
++  exported JSON, build to static HTML/assets, and later call a small local API.
+ - **shadcn/ui + Tailwind CSS + Radix primitives + lucide-react** for a polished,
+   accessible, owned component system with good defaults.
+ - **TanStack Router** for typed routes and URL-backed filters such as selected
+@@ -50,9 +57,10 @@ Build the official dashboard as `apps/dashboard` with:
+   boundary.
+ - **Vitest + Playwright** for component and browser-level checks.
+ 
+-The first implementation should load `examples/status.example.json`, render the
+-same data contract as the current static renderer, and prove the stack with a
+-real build. A later CLI command can serve or export the built dashboard.
++This means "static HTML dashboard" should not mean hand-written HTML forever.
++The Python renderer remains the no-dependency diagnostic fallback. The product
++dashboard should be a Vite static build with owned shadcn-style components and
++typed data boundaries.
+ 
+ ## Why This Stack
+ 
+@@ -66,6 +74,11 @@ dashboard needs strong defaults but should still own the code. Goal Harness can
+ adapt cards, sidebars, tables, command menus, charts, and badges without
+ fighting a closed design system.
+ 
++The visual baseline should borrow from Vercel/Linear rather than generic admin
++templates: a dark utility rail, quiet white or near-black work surfaces, 8px
++cards, monospaced or tabular status values where useful, dense tables, and only
++small status color accents.
++
+ TanStack Router and Table fit the shape of the data. The core UI states are
+ filters, search params, sort order, selected rows, and stable drill-down URLs,
+ not marketing pages.
+@@ -89,6 +102,9 @@ added only when controller/sub-agent relationships need a dedicated graph view.
+   make feel owned.
+ - **Build with Tailwind alone**: visually flexible, but slower to reach
+   accessible menus, dialogs, tabs, tables, tooltips, and charts.
++- **Adopt a prebuilt admin template as the primary product**: fast initially,
++  but the generic CRM/SaaS look would fight the Goal Harness model of queue,
++  run history, contract health, and controller handoff.
+ 
+ ## UX Direction
+ 
+@@ -109,6 +125,7 @@ The first dashboard scaffold lives in `apps/dashboard`. It uses the selected
+ stack and renders a real screen from `examples/status.example.json`:
+ 
+ - contract health summary,
++- contract health detail for errors, warnings, and successful checks,
+ - attention queue lanes,
+ - sortable queue table,
+ - goal/run counters,
+@@ -135,3 +152,6 @@ React dashboard can be built and opened in one command.
+ - TanStack Router docs: <https://tanstack.com/router/latest/docs/framework/react/guide/type-safety>
+ - TanStack Table docs: <https://tanstack.com/table/v7/docs/overview>
+ - Recharts docs: <https://recharts.github.io/>
++- Vercel Geist design system: <https://vercel.com/geist/introduction>
++- Linear changelog and interface direction: <https://linear.app/changelog>
++- Datadog dashboard widgets docs: <https://docs.datadoghq.com/dashboards/widgets/>
+diff --git a/docs/experiment-controller-milestone.md b/docs/experiment-controller-milestone.md
+new file mode 100644
+index 000000000..33ddc8c5f
+--- /dev/null
++++ b/docs/experiment-controller-milestone.md
+@@ -0,0 +1,103 @@
++# Experiment Controller Milestone
++
++Goal Harness should connect a long-running experiment controller only when the
++connection improves the work beyond bare Codex App goal mode. The milestone is
++not "start watching another repo." It is a product gate for better experiment
++context, better human reward capture, and easier multi-project operation.
++
++This document is intentionally generic and public-safe. Project-specific run
++ids, local paths, production metrics, and private conclusions belong in a
++private adapter or run payload.
++
++## When To Connect
++
++Connect an experiment controller when all three gates are true:
++
++- The project has a stable objective, current experiment hypothesis, latest
++  comparable result, and next gating condition that can be represented without
++  exposing private details.
++- Goal Harness can preserve context across runs better than a normal goal-mode
++  thread: objective, active branch, experiment route, metric target, known
++  failure modes, blocked state, and latest recommended action survive reloads.
++- The dashboard or status export gives the operator a clearer multi-project
++  view than the Codex App thread list: what needs human judgment, what is ready
++  for Codex work, what is waiting on external evidence, and what is unsafe to
++  advance.
++
++Do not connect if the adapter can only mirror a chat summary, if the current
++experiment result is not comparable, or if the next action depends on private
++production evidence that cannot be safely summarized.
++
++## Better Than Bare Goal Mode
++
++The comparison target is the default Codex App goal loop with one thread and
++local chat context.
++
++Goal Harness must add:
++
++- **Durable context**: every run writes a compact public-safe index plus a
++  private payload when needed. The next controller tick should know the latest
++  experiment state without rereading the whole thread.
++- **Explicit gates**: the run record says whether the next action is run,
++  inspect, wait, ask user, or block. A stale or incomparable result should not
++  look like progress.
++- **Reward capture**: human feedback is structured as reward events, not lost
++  in chat. The operator can say which result, judgment, or route choice was
++  good, bad, surprising, or worth repeating.
++- **Cross-project queueing**: one screen can compare several goals by waiting
++  party, severity, latest run health, and handoff state.
++- **Safety boundary**: public examples and status exports stay sanitized while
++  private adapters can keep richer local evidence.
++
++If these fields are not available, the experiment should remain in normal
++Codex App goal mode until the adapter catches up.
++
++## Reward Signal Model
++
++Human reward is most useful when it is close to the decision being judged. An
++experiment-controller adapter should support small reward records with this
++shape:
++
++```json
++{
++  "recorded_at": "2026-06-01T00:00:00+00:00",
++  "goal_id": "example-experiment-goal",
++  "run_id": "2026-06-01T00-00-00Z",
++  "decision": "continue_route",
++  "reward": "positive",
++  "reason": "latest comparable metric beat the previous route and validation was aligned",
++  "follow_up": "promote the route to the next longer-window check"
++}
++```
++
++The public index should keep only compact, non-sensitive fields. Private
++payloads may keep richer evidence, but the dashboard should still show that a
++human reward signal exists and what class of decision it judged.
++
++## Readiness Checklist
++
++Before connecting a real experiment controller, validate:
++
++- `goal-harness status` exposes the goal, latest run, contract health, and
++  attention queue without local path leaks.
++- The adapter writes compact run history with `classification`,
++  `recommended_action`, `health_check`, and artifact availability.
++- The next action separates "run another experiment" from "wait for comparable
++  evidence" and "ask a human to judge a tradeoff."
++- The dashboard can show the goal next to unrelated goals without collapsing
++  into a single-thread view.
++- A reward event can be written and later summarized without copying private
++  production evidence into public files.
++
++## First Implementation Slice
++
++The next useful public slice is a read-only experiment-controller contract:
++
++- adapter classification vocabulary for `await_eval`, `inspect_result`,
++  `design_next_experiment`, `needs_human_reward`, and `blocked_by_safety`;
++- compact reward-event schema;
++- dashboard badge or panel showing whether the latest run has human reward;
++- example sanitized run and reward files.
++
++After that slice exists, private projects can opt into the adapter by writing a
++project-local state file and one compact run record.
+diff --git a/docs/status-data-contract.md b/docs/status-data-contract.md
+index 060563121..3d1f06fae 100644
+--- a/docs/status-data-contract.md
++++ b/docs/status-data-contract.md
+@@ -49,7 +49,13 @@ goal-harness --format json status \
+       "checks": 4
+     },
+     "errors": [],
+-    "warnings": []
++    "warnings": [],
++    "checks": [
++      "registry goals checked: 3",
++      "runtime indexes checked: 3",
++      "run-history goals=3 runs=2",
++      "public boundary scan clean: 12 files"
++    ]
+   },
+   "attention_queue": {
+     "available": true,
+@@ -84,8 +90,10 @@ The summary counters are intentionally small:
+ - `warnings`: non-blocking issues worth showing in a secondary health panel.
+ - `checks`: successful observations, useful for audit trails.
+ 
+-`errors` and `warnings` are short strings. They must be public-safe before a
+-project exposes this export outside the local machine.
++`errors`, `warnings`, and `checks` are short strings. Checks should be concrete
++enough to support an operator decision without exposing local paths or private
++evidence. They must be public-safe before a project exposes this export outside
++the local machine.
+ 
+ ## Attention Queue
+ 
+@@ -176,7 +184,7 @@ A first useful UI can be built from the export alone:
+ - User lane: items with `waiting_on=user_or_controller` or `controller`.
+ - Codex lane: items with `waiting_on=codex`.
+ - Watch lane: items with `waiting_on=external_evidence`.
+-- Health panel: contract `errors`, `warnings`, and recent check count.
++- Health panel: contract `errors`, `warnings`, and `checks`.
+ - Run detail panel: selected goal from the attention queue, compact
+   classifications, health checks, and artifact availability.
+ 
+diff --git a/examples/render-status-dashboard.py b/examples/render-status-dashboard.py
+index 305f64a73..105d6c459 100644
+--- a/examples/render-status-dashboard.py
++++ b/examples/render-status-dashboard.py
+@@ -94,13 +94,29 @@ def render_dashboard(payload: dict[str, Any]) -> str:
+     lanes = "\n".join(render_lane(title, values, items) for _, title, values in LANES)
+     errors = contract.get("errors") if isinstance(contract.get("errors"), list) else []
+     warnings = contract.get("warnings") if isinstance(contract.get("warnings"), list) else []
++    checks = contract.get("checks") if isinstance(contract.get("checks"), list) else []
++
++    def render_health_column(title: str, entries: list[Any], empty: str) -> str:
++        rows = "\n".join(f"<li>{esc(entry)}</li>" for entry in entries)
++        if not rows:
++            rows = f"<li class=\"empty-row\">{esc(empty)}</li>"
++        return f"""
++          <div class="health-column">
++            <div class="health-column-top">
++              <h3>{esc(title)}</h3>
++              <strong>{len(entries)}</strong>
++            </div>
++            <ul>{rows}</ul>
++          </div>
++        """
++
+     health_details = "\n".join(
+-        f"<li>{esc(kind)}: {esc(entry)}</li>"
+-        for kind, entries in (("error", errors), ("warning", warnings))
+-        for entry in entries
++        [
++            render_health_column("Errors", errors, "No blocking errors"),
++            render_health_column("Warnings", warnings, "No warnings"),
++            render_health_column("Checks", checks, "No recent checks"),
++        ]
+     )
+-    if not health_details:
+-        health_details = "<li>No contract errors or warnings.</li>"
+ 
+     return f"""<!doctype html>
+ <html lang="en">
+@@ -111,15 +127,15 @@ def render_dashboard(payload: dict[str, Any]) -> str:
+   <style>
+     :root {{
+       color-scheme: light;
+-      --bg: #f7f7f4;
+-      --ink: #1f2520;
+-      --muted: #657068;
+-      --line: #d9ded8;
++      --bg: #f6f7f9;
++      --ink: #101014;
++      --muted: #667085;
++      --line: #d9dee7;
+       --panel: #ffffff;
+-      --green: #3d7c54;
+-      --blue: #386b8f;
+-      --amber: #9a6a22;
+-      --red: #aa3f3f;
++      --green: #047857;
++      --blue: #0369a1;
++      --amber: #b45309;
++      --red: #be123c;
+     }}
+     * {{ box-sizing: border-box; }}
+     body {{
+@@ -128,6 +144,7 @@ def render_dashboard(payload: dict[str, Any]) -> str:
+       background: var(--bg);
+       color: var(--ink);
+       line-height: 1.45;
++      -webkit-font-smoothing: antialiased;
+     }}
+     main {{
+       width: min(1180px, calc(100vw - 32px));
+@@ -156,6 +173,7 @@ def render_dashboard(payload: dict[str, Any]) -> str:
+       border: 1px solid var(--line);
+       border-radius: 8px;
+       padding: 12px;
++      box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+     }}
+     .metric span {{ color: var(--muted); font-size: 12px; display: block; }}
+     .metric strong {{ font-size: 22px; }}
+@@ -166,7 +184,7 @@ def render_dashboard(payload: dict[str, Any]) -> str:
+       align-items: start;
+     }}
+     .lane {{
+-      background: rgba(255, 255, 255, 0.55);
++      background: rgba(255, 255, 255, 0.78);
+       border: 1px solid var(--line);
+       border-radius: 8px;
+       padding: 12px;
+@@ -197,6 +215,7 @@ def render_dashboard(payload: dict[str, Any]) -> str:
+       border-radius: 8px;
+       padding: 12px;
+       margin-bottom: 10px;
++      box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+     }}
+     .item.high {{ border-left-color: var(--red); }}
+     .item.action {{ border-left-color: var(--amber); }}
+@@ -228,14 +247,48 @@ def render_dashboard(payload: dict[str, Any]) -> str:
+       background: var(--panel);
+       border: 1px solid var(--line);
+       border-radius: 8px;
++      box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
++    }}
++    .health-head {{
++      display: flex;
++      justify-content: space-between;
++      gap: 16px;
+       padding: 14px;
++      border-bottom: 1px solid var(--line);
++    }}
++    .health h2, .health h3 {{ font-size: 16px; margin: 0; }}
++    .health-grid {{
++      display: grid;
++      grid-template-columns: repeat(3, minmax(0, 1fr));
++    }}
++    .health-column {{ padding: 14px; border-right: 1px solid var(--line); }}
++    .health-column:last-child {{ border-right: 0; }}
++    .health-column-top {{
++      display: flex;
++      justify-content: space-between;
++      align-items: center;
++      gap: 10px;
++      margin-bottom: 10px;
++    }}
++    .health-column-top h3 {{
++      color: var(--muted);
++      font-size: 12px;
++      text-transform: uppercase;
++    }}
++    .health-column-top strong {{
++      color: var(--muted);
++      font-size: 13px;
+     }}
+-    .health h2 {{ font-size: 16px; margin-bottom: 8px; }}
+     .health ul {{ margin: 0; padding-left: 18px; color: var(--muted); }}
++    .health li {{ margin: 6px 0; overflow-wrap: anywhere; }}
++    .empty-row {{ list-style: none; margin-left: -18px; }}
+     @media (max-width: 860px) {{
+       .topbar {{ display: block; }}
+       .summary {{ margin-top: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+       .lanes {{ grid-template-columns: 1fr; }}
++      .health-grid {{ grid-template-columns: 1fr; }}
++      .health-column {{ border-right: 0; border-bottom: 1px solid var(--line); }}
++      .health-column:last-child {{ border-bottom: 0; }}
+     }}
+   </style>
+ </head>
+@@ -258,9 +311,11 @@ def render_dashboard(payload: dict[str, Any]) -> str:
+       {lanes}
+     </section>
+     <section class="health">
+-      <h2>Contract Health</h2>
+-      <p class="meta">ok={esc(contract.get("ok"))}, errors={esc(summary.get("errors"))}, warnings={esc(summary.get("warnings"))}, checks={esc(summary.get("checks"))}</p>
+-      <ul>{health_details}</ul>
++      <div class="health-head">
++        <h2>Contract Health</h2>
++        <p class="meta">ok={esc(contract.get("ok"))}, errors={esc(summary.get("errors"))}, warnings={esc(summary.get("warnings"))}, checks={esc(summary.get("checks"))}</p>
++      </div>
++      <div class="health-grid">{health_details}</div>
+     </section>
+   </main>
+ </body>
+diff --git a/examples/status.example.json b/examples/status.example.json
+index aeca680b3..3dfbe786d 100644
+--- a/examples/status.example.json
++++ b/examples/status.example.json
+@@ -12,7 +12,13 @@
+       "checks": 4
+     },
+     "errors": [],
+-    "warnings": []
++    "warnings": [],
++    "checks": [
++      "registry goals checked: 3",
++      "runtime indexes checked: 3",
++      "run-history goals=3 runs=2",
++      "public boundary scan clean: 12 files"
++    ]
+   },
+   "attention_queue": {
+     "available": true,
+diff --git a/goal_harness/status.py b/goal_harness/status.py
+index ba9b68f13..a944331c5 100644
+--- a/goal_harness/status.py
++++ b/goal_harness/status.py
+@@ -254,6 +254,7 @@ def collect_status(
+             "summary": contract.get("summary"),
+             "errors": contract.get("errors") or [],
+             "warnings": contract.get("warnings") or [],
++            "checks": contract.get("checks") or [],
+         },
+         "attention_queue": queue,
+         "run_history": run_history,
+@@ -347,7 +348,7 @@ def render_status_markdown(payload: dict[str, Any]) -> str:
+                     f"artifacts={latest.get('json_exists')}/{latest.get('markdown_exists')}"
+                 )
+ 
+-    for title, key in (("Errors", "errors"), ("Warnings", "warnings")):
++    for title, key in (("Errors", "errors"), ("Warnings", "warnings"), ("Checks", "checks")):
+         entries = contract.get(key) if isinstance(contract.get(key), list) else []
+         if entries:
+             lines.extend(["", f"## {title}"])
+diff --git a/goals/goal-harness-meta/ACTIVE_GOAL_STATE.md b/goals/goal-harness-meta/ACTIVE_GOAL_STATE.md
+index f1bf42e66..bd346cdc0 100644
+--- a/goals/goal-harness-meta/ACTIVE_GOAL_STATE.md
++++ b/goals/goal-harness-meta/ACTIVE_GOAL_STATE.md
+@@ -2,7 +2,7 @@
+ status: active-read-only
+ owner_mode: goal
+ objective: "Keep the public Goal Harness repo runnable, understandable, and safe to reuse"
+-updated_at: 2026-06-01T12:47:47+08:00
++updated_at: 2026-06-01T13:00:03+08:00
+ ---
+ 
+ # Goal Harness Meta Goal
+@@ -26,9 +26,10 @@ private project context.
+ 
+ ## Next Action
+ 
+-- Add a contract-health detail surface to the dashboard so an operator can see
+-  blocking errors, non-blocking warnings, and recent check evidence before
+-  choosing the next goal action.
++- Implement the experiment-controller milestone slice: define the read-only
++  adapter vocabulary, compact reward-event schema, and dashboard signal needed
++  to decide when a real long-running experiment controller should be connected
++  instead of left in bare Codex goal mode.
+ 
+ ## Recent Progress
+ 
+@@ -71,6 +72,11 @@ private project context.
+   recent classifications, health check summaries, and JSON/Markdown artifact
+   availability. The React dashboard now lets an operator select an attention
+   queue row and inspect the corresponding run-history detail panel.
++- 2026-06-01T13:00:03+08:00: Added `contract.checks` to the public status data
++  contract, rendered contract health detail in the React dashboard and the
++  static HTML fallback, refreshed the dashboard visual baseline toward a
++  product control-plane UI, and recorded the next experiment-controller
++  milestone in `docs/experiment-controller-milestone.md`.
+ 
+ ## Validation
+ 
+@@ -91,6 +97,11 @@ private project context.
+   without local path keys
+ - Browser smoke: click `docs-maintenance-goal` in the attention queue and
+   verify the run-history panel switches to the no-run state
++- `python3 -m goal_harness.cli --format json status` includes
++  `contract.checks`
++- `python3 examples/render-status-dashboard.py examples/status.example.json /tmp/goal-status-dashboard.html`
++- Browser smoke: verify Contract Health, Checks, and non-wrapping source
++  controls in the React dashboard
+ 
+ ## Guards
+ 

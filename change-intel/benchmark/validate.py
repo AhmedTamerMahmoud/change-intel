@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from benchlib import (  # noqa: E402
     CASES_DIR, CATEGORIES, DIRECTIONS, HOLDOUT_RANGE, ID_RE, KINDS, MAX_CHANGED_LINES, RISK_LEVELS, SPLITS,
-    PENTEST_LEVELS, PENTEST_RULES, PENTEST_SPLITS, SEALED, CaseError, PatchError, case_dirs, changed_lines, known_test_ids, load_case, load_catalogue, parse_patch,
+    PENTEST_LEVELS, PENTEST_RULES, PENTEST_SPLITS, PRACTICE, SEALED, CaseError, PatchError, case_dirs, changed_lines, known_test_ids, load_case, load_catalogue, parse_patch,
     risk_rank,
 )
 
@@ -186,9 +186,9 @@ def check_split(infos: list[dict], low: float = HOLDOUT_RANGE[0], high: float = 
     # plan step 7.1's cases (live suite commits, `added_by = "7.1"`) are split by project into dev / holdout2 on their own
     # plan step 12.1's sealed holdout3 is all new projects, held out as a whole
     # plan step 17.5's sealed holdout5 is all new projects, held out as a whole; so are step 23.2's holdout6
-    # and step 27.1's holdout7; its dev_open is practice only
+    # and steps 27.1 and 29.1's holdout7 and holdout8; their dev_open and dev_open2 are practice only
     # plan step 13.2's cases are split by project into dev / sealed holdout4 on their own
-    infos = [i for i in infos if i.get("split") not in (*SEALED, "dev_open")
+    infos = [i for i in infos if i.get("split") not in (*SEALED, *PRACTICE)
              and i.get("added_by") not in ("7.1", "13.2")]
     total = len(infos)
     if not total:

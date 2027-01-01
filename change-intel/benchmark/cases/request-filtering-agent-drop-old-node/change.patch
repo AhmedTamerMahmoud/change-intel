@@ -1,0 +1,134 @@
+From 4f9a3770c3a23cc694ba00a2bfb40d104066cb21
+Subject: Drop Node.js 12, 14, 16 support (#17)
+
+diff --git a/package.json b/package.json
+index 61eac86..8e4ae5b 100644
+--- a/package.json
++++ b/package.json
+@@ -32,7 +32,7 @@
+     "test": "test"
+   },
+   "scripts": {
+-    "build": "cross-env NODE_ENV=production tsc -p .",
++    "build": "tsc -p .",
+     "clean": "rimraf lib/",
+     "prepublish": "npm run --if-present build",
+     "test": "mocha \"test/**/*.ts\"",
+@@ -40,11 +40,6 @@
+     "format": "prettier --write \"**/*.{js,jsx,ts,tsx,css}\"",
+     "prepare": "git config --local core.hooksPath .githooks"
+   },
+-  "husky": {
+-    "hooks": {
+-      "precommit": "lint-staged"
+-    }
+-  },
+   "lint-staged": {
+     "*.{js,jsx,ts,tsx,css}": [
+       "prettier --write"
+@@ -57,21 +52,20 @@
+     "trailingComma": "none"
+   },
+   "devDependencies": {
+-    "@types/ip": "^1.1.0",
+-    "@types/mocha": "^8.2.2",
+-    "@types/node": "^15.12.0",
+-    "@types/node-fetch": "^2.5.10",
+-    "cross-env": "^7.0.3",
+-    "lint-staged": "^11.0.0",
+-    "mocha": "^8.4.0",
+-    "node-fetch": "^2.6.1",
+-    "prettier": "^2.3.0",
+-    "rimraf": "^3.0.0",
+-    "ts-node": "^10.0.0",
++    "@types/ip": "^1.1.2",
++    "@types/mocha": "^10.0.3",
++    "@types/node": "^20.8.7",
++    "@types/node-fetch": "^2.6.7",
++    "lint-staged": "^15.0.2",
++    "mocha": "^10.2.0",
++    "node-fetch": "^2.7.0",
++    "prettier": "^3.0.3",
++    "rimraf": "^5.0.5",
++    "ts-node": "^10.9.1",
+     "ts-node-test-register": "^10.0.0",
+-    "typescript": "^4.3.2"
++    "typescript": "^5.2.2"
+   },
+   "dependencies": {
+-    "ipaddr.js": "^2.0.0"
++    "ipaddr.js": "^2.1.0"
+   }
+ }
+diff --git a/test/request-filtering-agent.test.ts b/test/request-filtering-agent.test.ts
+index 3673b17..aabf9f4 100644
+--- a/test/request-filtering-agent.test.ts
++++ b/test/request-filtering-agent.test.ts
+@@ -114,11 +114,11 @@ describe("request-filtering-agent", function () {
+                     timeout: 2000
+                 });
+                 throw new ReferenceError("SHOULD NOT BE CALLED");
+-            } catch (error) {
++            } catch (error: any) {
+                 if (error instanceof ReferenceError) {
+                     assert.fail(error);
+                 }
+-                // shoud be validation error
++                // should be validation error
+                 assert.match(error.message, /It is private IP address/);
+             }
+         }
+@@ -134,11 +134,11 @@ describe("request-filtering-agent", function () {
+                     timeout: 2000
+                 });
+                 throw new ReferenceError("SHOULD NOT BE CALLED");
+-            } catch (error) {
++            } catch (error: any) {
+                 if (error instanceof ReferenceError) {
+                     assert.fail(error);
+                 }
+-                // shoud be validation error
++                // should be validation error
+                 assert.match(error.message, /It is meta IP address/);
+             }
+         }
+@@ -161,7 +161,7 @@ describe("request-filtering-agent", function () {
+                     timeout: 2000
+                 });
+                 throw new ReferenceError("SHOULD NOT BE CALLED");
+-            } catch (error) {
++            } catch (error: any) {
+                 if (error instanceof ReferenceError) {
+                     assert.fail(error);
+                 }
+@@ -196,7 +196,7 @@ describe("request-filtering-agent", function () {
+                     timeout: 10000
+                 });
+                 throw new ReferenceError("SHOULD NOT BE CALLED");
+-            } catch (error) {
++            } catch (error: any) {
+                 if (error instanceof ReferenceError) {
+                     assert.fail(error);
+                 }
+@@ -225,7 +225,7 @@ describe("request-filtering-agent", function () {
+                     timeout: 2000
+                 });
+                 throw new ReferenceError("SHOULD NOT BE CALLED");
+-            } catch (error) {
++            } catch (error: any) {
+                 if (error instanceof ReferenceError) {
+                     assert.fail(error);
+                 }
+diff --git a/tsconfig.json b/tsconfig.json
+index 046336d..49637d3 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -6,7 +6,7 @@
+     "esModuleInterop": true,
+     "newLine": "LF",
+     "outDir": "./lib/",
+-    "target": "es5",
++    "target": "ES2022",
+     "sourceMap": true,
+     "declaration": true,
+     "jsx": "preserve",

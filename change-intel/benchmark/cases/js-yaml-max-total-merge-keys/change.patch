@@ -1,0 +1,303 @@
+From 3105455b81dee69e0fd36e09ac0b2ccfdb54adc1
+Subject: Replace `maxMergeSeqLength`option with `maxTotalMergeKeys` (more robust)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4120b2b..f924cae 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
+ 
++## [Unreleased]
++### Added
++- Added `maxTotalMergeKeys` (10000) loader option to limit the total number of
++  keys processed by YAML merge (`<<`) across one `load()` / `loadAll()` call.
++
++### Changed
++- `maxMergeSeqLength` replaced with `maxTotalMergeKeys` for limiting YAML merge
++  processing.
++
++
+ ## [5.1.0] - 2026-06-23
+ ### Added
+ - Collection tags can finalize an incrementally populated carrier into a
+@@ -75,8 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ - Added `docs/safety.md` with notes about processing untrusted YAML.
+ - Added `maxDepth` (100) loader option. Not a problem, but gives a better
+   exception instead of RangeError on stack overflow.
+-- Added `maxMergeSeqLength` (20) loader option. Not a problem after `merge` fix,
+-  but an additional restriction for safety.
++- Added a loader option limiting merge sequence length. Not a problem after
++  `merge` fix, but an additional restriction for safety.
+ - Added sourcemaps to `dist/` builds.
+ 
+ ### Changed
+diff --git a/README.md b/README.md
+index 14c93f5..6048657 100644
+--- a/README.md
++++ b/README.md
+@@ -69,8 +69,9 @@ options:
+   error.
+ - `maxDepth` _(default: 100)_ - limits the nesting depth for collections (does
+   not take aliases into account).
+-- `maxMergeSeqLength` _(default: 20)_ - limits the number of items in merge
+-  (`<<`) sequences.
++- `maxTotalMergeKeys` _(default: 10000)_ - limits the total number of keys
++  processed by merge (`<<`) across one `load()` / `loadAll()` call. Set to `-1`
++  to disable.
+ 
+ > [!NOTE]
+ >
+diff --git a/src/parser/constructor.ts b/src/parser/constructor.ts
+index 5056bec..fa2da40 100644
+--- a/src/parser/constructor.ts
++++ b/src/parser/constructor.ts
+@@ -80,7 +80,7 @@ interface ConstructorOptions {
+   filename?: string
+   schema?: Schema
+   json?: boolean
+-  maxMergeSeqLength?: number
++  maxTotalMergeKeys?: number
+ }
+ 
+ // `source` is input data, not config — so it has no default here.
+@@ -88,7 +88,7 @@ const DEFAULT_CONSTRUCTOR_OPTIONS: Required<Omit<ConstructorOptions, 'source'>>
+   filename: '',
+   schema: CORE_SCHEMA,
+   json: false,
+-  maxMergeSeqLength: 20
++  maxTotalMergeKeys: 10000
+ }
+ 
+ interface ConstructorState extends Required<ConstructorOptions> {
+@@ -99,6 +99,7 @@ interface ConstructorState extends Required<ConstructorOptions> {
+   frames: Frame[]
+   anchors: Map<string, Anchor>
+   tagHandlers: TagHandlers
++  totalMergeKeys: number
+ }
+ 
+ function eventPosition (event: Event) {
+@@ -252,6 +253,10 @@ function isMappingTag (tag: AnyTag): tag is MappingTagDefinition<any, any> {
+ // precedence: an already-present key (explicit or from an earlier source) wins.
+ function mergeKeys (state: ConstructorState, frame: MappingFrame, source: unknown, sourceTag: MappingTagDefinition<any, any>) {
+   for (const sourceKey of sourceTag.keys(source)) {
++    if (state.maxTotalMergeKeys !== -1 && ++state.totalMergeKeys > state.maxTotalMergeKeys) {
++      throwError(state, `merge keys exceeded maxTotalMergeKeys (${state.maxTotalMergeKeys})`)
++    }
++
+     if (frame.tag.has(frame.value, sourceKey)) continue
+ 
+     const err = frame.tag.addPair(frame.value, sourceKey, sourceTag.get(source, sourceKey))
+@@ -270,11 +275,7 @@ function mergeSource (state: ConstructorState, frame: MappingFrame, source: unkn
+   if (isMappingTag(sourceTag)) {
+     mergeKeys(state, frame, source, sourceTag)
+   } else if (sourceTag.nodeKind === 'sequence' && Array.isArray(source)) {
+-    const seen = new Set<unknown>()
+     for (const element of source) {
+-      // Dedup identical sources (`<<: [*a, *a]`); the first one wins anyway.
+-      if (seen.has(element)) continue
+-      seen.add(element)
+       mergeKeys(state, frame, element, frame.tag)
+     }
+   } else {
+@@ -308,14 +309,11 @@ function addValue (state: ConstructorState, value: unknown, tag: AnyTag) {
+     frame.hasValue = true
+   } else if (frame.kind === 'sequence') {
+     if (frame.merge) {
+-      // Element of a `<<: [...]` list: validate it is a mapping and cap the
+-      // length, then collect it like any other item for the target to fold in.
++      // Element of a `<<: [...]` list: validate it is a mapping, then collect
++      // it like any other item for the target to fold in.
+       if (!isMappingTag(tag)) {
+         throwError(state, 'cannot merge mappings; the provided source object is unacceptable')
+       }
+-      if (frame.index >= state.maxMergeSeqLength) {
+-        throwError(state, `merge sequence length exceeded maxMergeSeqLength (${state.maxMergeSeqLength})`)
+-      }
+     }
+     const err = frame.tag.addItem(frame.value, value, frame.index++)
+     if (err) throwError(state, err)
+@@ -361,7 +359,8 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
+     position: 0,
+     frames: [],
+     anchors: new Map(),
+-    tagHandlers: Object.create(null)
++    tagHandlers: Object.create(null),
++    totalMergeKeys: 0
+   }
+ 
+   while (state.eventIndex < state.events.length) {
+diff --git a/test/core/pathological.test.mjs b/test/core/pathological.test.mjs
+index 8d2f4ac..b697fd0 100644
+--- a/test/core/pathological.test.mjs
++++ b/test/core/pathological.test.mjs
+@@ -1,39 +1,31 @@
+ import { describe, it } from 'node:test'
+-import assert from 'node:assert'
+ import { load, YAMLException, YAML11_SCHEMA } from 'js-yaml'
+-import workerpool from 'workerpool'
+-
+-// Resolved in the main thread; passed into the worker since the worker's
+-// eval scope has no `require`. `import()` is syntax, so it survives eval.
+-const yamlUrl = import.meta.resolve('js-yaml')
+-
+-async function loadYamlInWorker (doc, url, options) {
+-  const mod = await import(url)
+-  mod.load(doc, options)
+-}
+ 
+ function assertYamlException (fn, pattern) {
+   try {
+     fn()
+   } catch (error) {
+-    assert(
+-      error instanceof YAMLException,
+-      `expected YAMLException, got ${error.name}`
+-    )
+-    if (pattern) assert.match(error.message, pattern)
++    if (!(error instanceof YAMLException)) {
++      throw new Error(`expected YAMLException, got ${error.name}`)
++    }
++    if (pattern && !pattern.test(error.message)) {
++      throw new Error(`expected ${error.message} to match ${pattern}`)
++    }
+     return
+   }
+ 
+-  assert.fail('expected YAMLException')
++  throw new Error('expected YAMLException')
+ }
+ 
+-function createRepeatedMergeAliasPattern (repetitions, keys) {
+-  const src = Array.from({ length: keys }, (_, i) => `k${i}: 0`).join(', ')
++function createMergeChain (count) {
++  const lines = ['a0: &a0 { k0: 0 }']
+ 
+-  return `
+-a: &a {${src}}
+-b: { <<: [ ${'*a, '.repeat(repetitions - 1)}*a ] }
+-`
++  for (let i = 1; i < count; i++) {
++    lines.push(`a${i}: &a${i} { <<: *a${i - 1}, k${i}: ${i} }`)
++  }
++
++  lines.push(`b: *a${count - 1}`)
++  return `${lines.join('\n')}\n`
+ }
+ 
+ describe('Pathological tests', () => {
+@@ -50,24 +42,10 @@ describe('Pathological tests', () => {
+   })
+ 
+   describe('Merge aliases', () => {
+-    it('loads repeated merge aliases with many keys', async () => {
+-      const doc = createRepeatedMergeAliasPattern(100000, 100000)
+-      const pool = workerpool.pool()
+-      try {
+-        await pool.exec(loadYamlInWorker, [doc, yamlUrl, { maxMergeSeqLength: 1000000 }])
+-          .timeout(10 * 1000)
+-      } finally {
+-        await pool.terminate()
+-      }
+-    })
+-
+-    it('throws YAMLException on long merge sequence (over maxMergeSeqLength)', () => {
++    it('throws YAMLException when merge chain exceeds maxTotalMergeKeys', () => {
+       assertYamlException(() => {
+-        load(`
+-a: &a { k: 0 }
+-b: { <<: [ ${'*a, '.repeat(20)}*a ] }
+-`, { schema: YAML11_SCHEMA })
+-      }, /merge sequence length exceeded maxMergeSeqLength/)
++        load(createMergeChain(100000), { schema: YAML11_SCHEMA })
++      }, /merge keys exceeded maxTotalMergeKeys/)
+     })
+   })
+ })
+diff --git a/test/core/tags/merge.test.mjs b/test/core/tags/merge.test.mjs
+index 8beb69f..6316b72 100644
+--- a/test/core/tags/merge.test.mjs
++++ b/test/core/tags/merge.test.mjs
+@@ -58,23 +58,6 @@ foo: bar
+     )
+   })
+ 
+-  it('deduplicates repeated merge sequence sources', () => {
+-    // This test is coverage only, to toggle optional deduplication branch
+-    const src = `
+-base: &b { x: 1 }
+-merged: { <<: [*b, *b], y: 2 }
+-`
+-    const expected = {
+-      base: { x: 1 },
+-      merged: { x: 1, y: 2 }
+-    }
+-
+-    assert.deepStrictEqual(
+-      load(src, { schema: CORE_SCHEMA.withTags(mergeTag) }),
+-      expected
+-    )
+-  })
+-
+   it('throws when the target mapping tag rejects a merged pair', () => {
+     const src = `
+ --- !!set
+diff --git a/test/core/units/load-options.test.mjs b/test/core/units/load-options.test.mjs
+index 8f30f56..3c00039 100644
+--- a/test/core/units/load-options.test.mjs
++++ b/test/core/units/load-options.test.mjs
+@@ -2,6 +2,17 @@ import { describe, it } from 'node:test'
+ import assert from 'node:assert/strict'
+ import { load, loadAll, FAILSAFE_SCHEMA, YAML11_SCHEMA, YAMLException } from 'js-yaml'
+ 
++function createMergeChain (count) {
++  const lines = ['a0: &a0 { k0: 0 }']
++
++  for (let i = 1; i < count; i++) {
++    lines.push(`a${i}: &a${i} { <<: *a${i - 1}, k${i}: ${i} }`)
++  }
++
++  lines.push(`b: *a${count - 1}`)
++  return `${lines.join('\n')}\n`
++}
++
+ describe('load options', () => {
+   it('filename — included in error messages', () => {
+     assert.throws(() => load('@', { filename: 'my.yml' }), /my\.yml/)
+@@ -25,13 +36,31 @@ describe('load options', () => {
+     assert.throws(() => load(nested, { maxDepth: 5 }), /maxDepth/)
+   })
+ 
+-  it('maxMergeSeqLength — caps merge sequence length', () => {
++  it('maxTotalMergeKeys — caps total merge keys', () => {
+     const merge = (n) =>
+       Array.from({ length: n }, (_, i) => `- &x${i} {a${i}: ${i}}`).join('\n') +
+       '\n- <<: [' + Array.from({ length: n }, (_, i) => `*x${i}`).join(', ') + ']\n'
+ 
+-    assert.doesNotThrow(() => load(merge(3), { schema: YAML11_SCHEMA, maxMergeSeqLength: 5 }))
+-    assert.throws(() => load(merge(3), { schema: YAML11_SCHEMA, maxMergeSeqLength: 2 }), /maxMergeSeqLength/)
++    assert.doesNotThrow(() => load(merge(3), { schema: YAML11_SCHEMA, maxTotalMergeKeys: 5 }))
++    assert.throws(() => load(merge(3), { schema: YAML11_SCHEMA, maxTotalMergeKeys: 2 }), /maxTotalMergeKeys/)
++    assert.doesNotThrow(() => load(merge(3), { schema: YAML11_SCHEMA, maxTotalMergeKeys: -1 }))
++
++    const result = load(createMergeChain(150), { schema: YAML11_SCHEMA, maxTotalMergeKeys: -1 })
++    assert.equal(Object.keys(result.b).length, 150)
++  })
++
++  it('loadAll — maxTotalMergeKeys is shared across all documents', () => {
++    const src = `
++---
++a: &a { k1: 1, k2: 2 }
++b: { <<: *a }
++---
++a: &a { k1: 1, k2: 2 }
++b: { <<: *a }
++`
++
++    assert.doesNotThrow(() => loadAll(src, { schema: YAML11_SCHEMA, maxTotalMergeKeys: 4 }))
++    assert.throws(() => loadAll(src, { schema: YAML11_SCHEMA, maxTotalMergeKeys: 3 }), /maxTotalMergeKeys/)
+   })
+ 
+   it('loadAll — options reach every argument form', () => {

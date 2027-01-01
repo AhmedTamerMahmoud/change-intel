@@ -1,0 +1,750 @@
+From 74bc7d411fae7672ef40351dd6e2e480418a31f2
+Subject: Additional `.theme-*` utilities to replace color background helpers and more (#41978)
+
+diff --git a/README.md b/README.md
+index 32e088f9e..15258e442 100644
+--- a/README.md
++++ b/README.md
+@@ -52,7 +52,7 @@ Several quick start options are available:
+ - Install with [Composer](https://getcomposer.org/): `composer require twbs/bootstrap:5.3.8`
+ - Install with [NuGet](https://www.nuget.org/): CSS: `Install-Package bootstrap` Sass: `Install-Package bootstrap.sass`
+ 
+-Read the [Getting started page](https://getbootstrap.com/docs/5.3/getting-started/introduction/) for information on the framework contents, templates, examples, and more.
++Read the [Getting started page](https://getbootstrap.com/docs/5.3/getting-started/) for information on the framework contents, templates, examples, and more.
+ 
+ 
+ ## Status
+diff --git a/scss/_colors.scss b/scss/_colors.scss
+index 8e08a9f01..af7f03ce4 100644
+--- a/scss/_colors.scss
++++ b/scss/_colors.scss
+@@ -3,7 +3,7 @@
+ // stylelint-disable hue-degree-notation, @stylistic/number-leading-zero
+ 
+ // Easily convert colors to oklch() with https://oklch.com/
+-$new-blue: oklch(60% 0.24 258) !default;
++$new-blue: oklch(60% 0.24 240) !default;
+ $new-indigo: oklch(56% 0.26 288) !default;
+ $new-violet: oklch(56% 0.24 300) !default;
+ $new-purple: oklch(56% 0.24 320) !default;
+diff --git a/scss/_progress.scss b/scss/_progress.scss
+index 3edbd911c..20fe987ae 100644
+--- a/scss/_progress.scss
++++ b/scss/_progress.scss
+@@ -57,10 +57,10 @@ $progress-bar-transition:           width .6s ease !default;
+     flex-direction: column;
+     justify-content: center;
+     overflow: hidden;
+-    color: var(--progress-bar-color);
++    color: var(--theme-contrast, var(--progress-bar-color));
+     text-align: center;
+     white-space: nowrap;
+-    background-color: var(--progress-bar-bg);
++    background-color: var(--theme-bg, var(--progress-bar-bg));
+     @include transition(var(--progress-bar-transition));
+   }
+ 
+diff --git a/scss/_utilities.scss b/scss/_utilities.scss
+index a7f1919c9..a1c1aad78 100644
+--- a/scss/_utilities.scss
++++ b/scss/_utilities.scss
+@@ -735,11 +735,6 @@ $utilities: map.merge(
+       class: fg-emphasis,
+       values: theme-color-values("text-emphasis"),
+     ),
+-    "fg-opacity": (
+-      class: fg,
+-      property: color,
+-      values: theme-opacity-values(--fg)
+-    ),
+     "fg-contrast": (
+       property: (
+         "--fg": null,
+@@ -748,6 +743,11 @@ $utilities: map.merge(
+       class: fg-contrast,
+       values: theme-color-values("contrast"),
+     ),
++    "fg-opacity": (
++      class: fg,
++      property: color,
++      values: theme-opacity-values(--fg)
++    ),
+     // scss-docs-end utils-color
+     // scss-docs-start utils-links
+     "link-opacity": (
+@@ -824,6 +824,38 @@ $utilities: map.merge(
+       values: theme-opacity-values(--bg)
+     ),
+     // scss-docs-end utils-bg-color
++    // scss-docs-start utils-theme
++    // Theme style utilities - pair with .theme-{color} to apply coordinated bg + text colors
++    "theme-contrast": (
++      property: (
++        "background-color": var(--theme-bg),
++        "color": var(--theme-contrast)
++      ),
++      class: theme-contrast,
++      values: (null: null)
++    ),
++    "theme-subtle": (
++      property: (
++        "background-color": var(--theme-bg-subtle),
++        "color": var(--theme-text)
++      ),
++      class: theme-subtle,
++      values: (null: null)
++    ),
++    "theme-muted": (
++      property: (
++        "background-color": var(--theme-bg-muted),
++        "color": var(--theme-text-emphasis)
++      ),
++      class: theme-muted,
++      values: (null: null)
++    ),
++    "theme-border": (
++      property: border,
++      class: theme-border,
++      values: (null: var(--border-width) solid var(--theme-border))
++    ),
++    // scss-docs-end utils-theme
+     "gradient": (
+       property: background-image,
+       class: bg,
+diff --git a/scss/helpers/_color-bg.scss b/scss/helpers/_color-bg.scss
+deleted file mode 100644
+index 410e25806..000000000
+--- a/scss/helpers/_color-bg.scss
++++ /dev/null
+@@ -1,16 +0,0 @@
+-@use "../config" as *;
+-@use "../variables" as *;
+-@use "../colors" as *;
+-@use "../theme" as *;
+-
+-@layer helpers {
+-  // All-caps `RGBA()` function used because of this Sass bug: https://github.com/sass/node-sass/issues/2251
+-  @each $color, $value in $new-theme-colors {
+-    .text-bg-#{$color} {
+-      color: var(--#{$color}-text);
+-      --bg: var(--#{$color}-bg-subtle);
+-      // color: color-contrast($value);
+-      // background-color: RGBA(var(--#{$color}-rgb), var(--bg-opacity, 1));
+-    }
+-  }
+-}
+diff --git a/scss/helpers/index.scss b/scss/helpers/index.scss
+index 450afce02..90e88eaa7 100644
+--- a/scss/helpers/index.scss
++++ b/scss/helpers/index.scss
+@@ -1,4 +1,3 @@
+-@forward "color-bg";
+ @forward "focus-ring";
+ @forward "icon-link";
+ @forward "position";
+diff --git a/site/data/sidebar.yml b/site/data/sidebar.yml
+index b22b80f6a..ec230f92e 100644
+--- a/site/data/sidebar.yml
++++ b/site/data/sidebar.yml
+@@ -109,7 +109,6 @@
+   icon: magic
+   icon_color: orange
+   pages:
+-    - title: Color & background
+     - title: Focus ring
+     - title: Icon link
+     - title: Position
+@@ -128,6 +127,7 @@
+       pages:
+         - title: Colors
+         - title: Background
++        - title: Theme
+     - group: Layout
+       pages:
+         - title: Aspect ratio
+diff --git a/site/src/assets/examples/album-rtl/index.astro b/site/src/assets/examples/album-rtl/index.astro
+index d02e9f404..a5e224a00 100644
+--- a/site/src/assets/examples/album-rtl/index.astro
++++ b/site/src/assets/examples/album-rtl/index.astro
+@@ -206,6 +206,6 @@ export const direction = 'rtl'
+       <a href="#">عد إلى الأعلى</a>
+     </p>
+     <p class="mb-1">مثال الألبوم هو © Bootstrap ، ولكن يرجى تنزيله وتخصيصه لنفسك!</p>
+-    <p class="mb-0">جديد على Bootstrap؟ <a href="/"> تفضل بزيارة الصفحة الرئيسية </a> أو اقرأ <a href={getVersionedDocsPath('/getting-started/introduction')}> دليل البدء </a>.</p>
++    <p class="mb-0">جديد على Bootstrap؟ <a href="/"> تفضل بزيارة الصفحة الرئيسية </a> أو اقرأ <a href={getVersionedDocsPath('/getting-started')}> دليل البدء </a>.</p>
+   </div>
+ </footer>
+diff --git a/site/src/assets/examples/album/index.astro b/site/src/assets/examples/album/index.astro
+index 9b5279302..204062c52 100644
+--- a/site/src/assets/examples/album/index.astro
++++ b/site/src/assets/examples/album/index.astro
+@@ -205,6 +205,6 @@ import Placeholder from "@shortcodes/Placeholder.astro"
+       <a href="#">Back to top</a>
+     </p>
+     <p class="mb-1">Album example is &copy; Bootstrap, but please download and customize it for yourself!</p>
+-    <p class="mb-0">New to Bootstrap? <a href="/">Visit the homepage</a> or read our <a href={getVersionedDocsPath('/getting-started/introduction')}>getting started guide</a>.</p>
++    <p class="mb-0">New to Bootstrap? <a href="/">Visit the homepage</a> or read our <a href={getVersionedDocsPath('/getting-started/')}>getting started guide</a>.</p>
+   </div>
+ </footer>
+diff --git a/site/src/assets/examples/starter-template/index.astro b/site/src/assets/examples/starter-template/index.astro
+index 8b2ef1045..7241922e7 100644
+--- a/site/src/assets/examples/starter-template/index.astro
++++ b/site/src/assets/examples/starter-template/index.astro
+@@ -69,9 +69,9 @@ export const title = 'Starter Template'
+         <p>Read more detailed instructions and documentation on using or contributing to Bootstrap.</p>
+         <ul class="list-unstyled ps-0">
+           <li>
+-            <a class="icon-link mb-1" href={getVersionedDocsPath('/getting-started/introduction')}>
++            <a class="icon-link mb-1" href={getVersionedDocsPath('/guides/quickstart')}>
+               <svg class="bi" width="16" height="16" aria-hidden="true"><use href="#arrow-right-circle"/></svg>
+-              Bootstrap quick start guide
++              Bootstrap quickstart guide
+             </a>
+           </li>
+           <li>
+diff --git a/site/src/components/header/Navigation.astro b/site/src/components/header/Navigation.astro
+index cec0a744e..b7dda6307 100644
+--- a/site/src/components/header/Navigation.astro
++++ b/site/src/components/header/Navigation.astro
+@@ -80,7 +80,7 @@ const { addedIn, layout, title } = Astro.props
+       <div class="offcanvas-body p-4 pt-0 p-lg-0">
+         <hr class="d-lg-none text-white-50" />
+         <ul class="navbar-nav flex-row flex-wrap bd-navbar-nav">
+-          <LinkItem active={layout === 'docs'} href={getVersionedDocsPath('getting-started/introduction/')} track>
++          <LinkItem active={layout === 'docs'} href={getVersionedDocsPath('getting-started/install/')} track>
+             Docs
+           </LinkItem>
+           <LinkItem active={title === 'Examples'} href={getVersionedDocsPath('examples/')} track>Examples</LinkItem>
+diff --git a/site/src/components/home/GetStarted.astro b/site/src/components/home/GetStarted.astro
+index 00eb1d077..9e9354ac1 100644
+--- a/site/src/components/home/GetStarted.astro
++++ b/site/src/components/home/GetStarted.astro
+@@ -43,12 +43,9 @@ import Code from '@shortcodes/Code.astro'
+     <p class="pe-lg-5">
+       When you only need to include Bootstrap’s compiled CSS or JS, you can use <a
+         href="https://www.jsdelivr.com/package/npm/bootstrap">jsDelivr</a
+-      >. See it in action with our simple <a href={getVersionedDocsPath('getting-started/introduction/#quick-start')}
++      >. See it in action with our simple <a href={getVersionedDocsPath('guides/quickstart/')}
+         >quick start</a
+-      >, or <a href={getVersionedDocsPath('examples')}>browse the examples</a> to jumpstart your next project. You can also
+-      choose to include Popper and our JS <a href={getVersionedDocsPath('getting-started/introduction/#separate')}
+-        >separately</a
+-      >.
++      >, or <a href={getVersionedDocsPath('examples')}>browse the examples</a> to jumpstart your next project.
+     </p>
+     <Code
+       code={`<link href="${getConfig().cdn.css}" rel="stylesheet" integrity="${
+diff --git a/site/src/content/docs/components/list-group.mdx b/site/src/content/docs/components/list-group.mdx
+index 3b08bd0b2..cfdf9fd97 100644
+--- a/site/src/content/docs/components/list-group.mdx
++++ b/site/src/content/docs/components/list-group.mdx
+@@ -92,21 +92,21 @@ These work great with custom content as well.
+         <div class="fw-bold">Subheading</div>
+         Content for list item
+       </div>
+-      <span class="badge text-bg-primary rounded-pill">14</span>
++      <span class="badge theme-primary">14</span>
+     </li>
+     <li class="list-group-item d-flex justify-content-between align-items-start">
+       <div class="ms-2 me-auto">
+         <div class="fw-bold">Subheading</div>
+         Content for list item
+       </div>
+-      <span class="badge text-bg-primary rounded-pill">14</span>
++      <span class="badge theme-primary">14</span>
+     </li>
+     <li class="list-group-item d-flex justify-content-between align-items-start">
+       <div class="ms-2 me-auto">
+         <div class="fw-bold">Subheading</div>
+         Content for list item
+       </div>
+-      <span class="badge text-bg-primary rounded-pill">14</span>
++      <span class="badge theme-primary">14</span>
+     </li>
+   </ol>`} />
+ 
+@@ -155,15 +155,15 @@ Add badges to any list group item to show unread counts, activity, and more with
+ <Example code={`<ul class="list-group">
+     <li class="list-group-item d-flex justify-content-between align-items-center">
+       A list item
+-      <span class="badge text-bg-primary rounded-pill">14</span>
++      <span class="badge theme-primary">14</span>
+     </li>
+     <li class="list-group-item d-flex justify-content-between align-items-center">
+       A second list item
+-      <span class="badge text-bg-primary rounded-pill">2</span>
++      <span class="badge theme-primary">2</span>
+     </li>
+     <li class="list-group-item d-flex justify-content-between align-items-center">
+       A third list item
+-      <span class="badge text-bg-primary rounded-pill">1</span>
++      <span class="badge theme-primary">1</span>
+     </li>
+   </ul>`} />
+ 
+diff --git a/site/src/content/docs/components/progress.mdx b/site/src/content/docs/components/progress.mdx
+index 264c06b60..5f52ede00 100644
+--- a/site/src/content/docs/components/progress.mdx
++++ b/site/src/content/docs/components/progress.mdx
+@@ -90,19 +90,19 @@ Use background utility classes to change the appearance of individual progress b
+ 
+ <Details name="warning-color-assistive-technologies" />
+ 
+-If you’re adding labels to progress bars with a custom background color, make sure to also set an appropriate [text color]([[docsref:/utilities/colors#colors]]), so the labels remain readable and have sufficient contrast. We recommend using the [color and background]([[docsref:/helpers/color-background]]) helper classes.
++If you’re adding labels to progress bars with a custom background color, make sure to also set an appropriate [text color]([[docsref:/utilities/colors#colors]]), so the labels remain readable and have sufficient contrast. We recommend using the [theme contrast]([[docsref:/utilities/theme#contrast]]) helper classes.
+ 
+ <Example code={`<div class="progress" role="progressbar" aria-label="Success example" aria-valuenow="25" aria-valuemin="0" aria-valuemax="100">
+-    <div class="progress-bar text-bg-success" style="width: 25%">25%</div>
++    <div class="progress-bar theme-success" style="width: 25%">25%</div>
+   </div>
+   <div class="progress" role="progressbar" aria-label="Info example" aria-valuenow="50" aria-valuemin="0" aria-valuemax="100">
+-    <div class="progress-bar text-bg-info" style="width: 50%">50%</div>
++    <div class="progress-bar theme-info" style="width: 50%">50%</div>
+   </div>
+   <div class="progress" role="progressbar" aria-label="Warning example" aria-valuenow="75" aria-valuemin="0" aria-valuemax="100">
+-    <div class="progress-bar text-bg-warning" style="width: 75%">75%</div>
++    <div class="progress-bar theme-warning" style="width: 75%">75%</div>
+   </div>
+   <div class="progress" role="progressbar" aria-label="Danger example" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100">
+-    <div class="progress-bar text-bg-danger" style="width: 100%">100%</div>
++    <div class="progress-bar theme-danger" style="width: 100%">100%</div>
+   </div>`} />
+ 
+ ## Multiple bars
+diff --git a/site/src/content/docs/customize/color-modes.mdx b/site/src/content/docs/customize/color-modes.mdx
+index 74cb60f35..77b4a60d0 100644
+--- a/site/src/content/docs/customize/color-modes.mdx
++++ b/site/src/content/docs/customize/color-modes.mdx
+@@ -67,7 +67,7 @@ For example, to change the color mode of a dropdown menu, add `data-bs-theme="li
+ 
+ ### Enable dark mode
+ 
+-Enable the built in dark color mode across your entire project by adding the `data-bs-theme="dark"` attribute to the `<html>` element. This will apply the dark color mode to all components and elements, other than those with a specific `data-bs-theme` attribute applied. Building on the [quick start template]([[docsref:/getting-started/introduction#quick-start]]):
++Enable the built in dark color mode across your entire project by adding the `data-bs-theme="dark"` attribute to the `<html>` element. This will apply the dark color mode to all components and elements, other than those with a specific `data-bs-theme` attribute applied. Building on the [quick start template]([[docsref:/guides/quickstart/]]):
+ 
+ ```html
+ <!doctype html>
+diff --git a/site/src/content/docs/customize/overview.mdx b/site/src/content/docs/customize/overview.mdx
+index cf4289dbe..b6566e813 100644
+--- a/site/src/content/docs/customize/overview.mdx
++++ b/site/src/content/docs/customize/overview.mdx
+@@ -33,7 +33,7 @@ Our two preferred methods are:
+ 
+ While we cannot go into details here on how to use every package manager, we can give some guidance on [using Bootstrap with your own Sass compiler]([[docsref:/customize/sass]]).
+ 
+-For those who want to use the distribution files, review the [getting started page]([[docsref:/getting-started/introduction]]) for how to include those files and an example HTML page. From there, consult the docs for the layout, components, and behaviors you’d like to use.
++For those who want to use the distribution files, review the [getting started page]([[docsref:/guides/quickstart]]) for how to include those files and an example HTML page. From there, consult the docs for the layout, components, and behaviors you’d like to use.
+ 
+ As you familiarize yourself with Bootstrap, continue exploring this section for more details on how to utilize our global options, making use of and changing our color system, how we build our components, how to use our growing list of CSS custom properties, and how to optimize your code when building with Bootstrap.
+ 
+diff --git a/site/src/content/docs/getting-started/approach.mdx b/site/src/content/docs/getting-started/approach.mdx
+index 9ceea05f3..9215bc635 100644
+--- a/site/src/content/docs/getting-started/approach.mdx
++++ b/site/src/content/docs/getting-started/approach.mdx
+@@ -41,7 +41,7 @@ Bootstrap is developed *mobile first*, a strategy in which we optimize code for
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ ```
+ 
+-You can see an example of this in action in [the quick start]([[docsref:/getting-started/introduction#quick-start]]).
++You can see an example of this in action in [the quick start]([[docsref:/guides/quickstart/]]).
+ 
+ ### Box-sizing
+ 
+diff --git a/site/src/content/docs/getting-started/install.mdx b/site/src/content/docs/getting-started/install.mdx
+index ace55374e..9d326a768 100644
+--- a/site/src/content/docs/getting-started/install.mdx
++++ b/site/src/content/docs/getting-started/install.mdx
+@@ -2,6 +2,10 @@
+ title: Install Bootstrap
+ description: Add Bootstrap to your project with CDN, package manager, or source files.
+ toc: true
++aliases:
++ - "/docs/[[config:docs_version]]/getting-started/"
++ - "/docs/getting-started/"
++ - "/getting-started/"
+ ---
+ 
+ ## Install
+diff --git a/site/src/content/docs/getting-started/introduction.mdx b/site/src/content/docs/getting-started/introduction.mdx
+deleted file mode 100644
+index 99a67985e..000000000
+--- a/site/src/content/docs/getting-started/introduction.mdx
++++ /dev/null
+@@ -1,9 +0,0 @@
+----
+-title: Basics of Bootstrap
+-description: Bootstrap is a powerful, feature-packed frontend toolkit. Build anything—from prototype to production—in minutes.
+-aliases:
+- - "/docs/[[config:docs_version]]/getting-started/"
+- - "/docs/getting-started/"
+- - "/getting-started/"
+-toc: true
+----
+diff --git a/site/src/content/docs/getting-started/rtl.mdx b/site/src/content/docs/getting-started/rtl.mdx
+index 4714fe4ec..7822a6be4 100644
+--- a/site/src/content/docs/getting-started/rtl.mdx
++++ b/site/src/content/docs/getting-started/rtl.mdx
+@@ -5,7 +5,7 @@ toc: true
+ ---
+ 
+ <Callout type="info">
+-  **ProTip:** Get familiar with Bootstrap first with our [getting started guide]([[docsref:/getting-started/introduction]]) before working with RTL.
++  **ProTip:** Get familiar with Bootstrap first with our [getting started guide]([[docsref:/getting-started/]]) before working with RTL.
+ </Callout>
+ 
+ ## How it works
+diff --git a/site/src/content/docs/guides/npm.mdx b/site/src/content/docs/guides/npm.mdx
+index 9639e9ed2..4fe2a720d 100644
+--- a/site/src/content/docs/guides/npm.mdx
++++ b/site/src/content/docs/guides/npm.mdx
+@@ -5,7 +5,7 @@ toc: true
+ thumbnail: guides/bootstrap-npm@2x.png
+ ---
+ 
+-<img class="d-block mx-auto mb-4 img-fluid rounded-3" srcset="/docs/[[config:docs_version]]/assets/img/guides/bootstrap-npm.png, /docs/[[config:docs_version]]/assets/img/guides/bootstrap-npm@2x.png 2x" src="/docs/[[config:docs_version]]/assets/img/guides/bootstrap-npm.png" width="1000" height="500" alt=""/>
++<img class="d-block mx-auto img-fluid rounded-3" srcset="/docs/[[config:docs_version]]/assets/img/guides/bootstrap-npm.png, /docs/[[config:docs_version]]/assets/img/guides/bootstrap-npm@2x.png 2x" src="/docs/[[config:docs_version]]/assets/img/guides/bootstrap-npm.png" width="1000" height="500" alt=""/>
+ 
+ <Callout>
+ **Want to skip to the end?** Download the source code and working demo for this guide from the [twbs/examples repository](https://github.com/twbs/examples/tree/sass-js/). You can also [open the example in StackBlitz](https://stackblitz.com/github/twbs/examples/tree/main/sass-js?file=index.html).
+diff --git a/site/src/content/docs/guides/quickstart.mdx b/site/src/content/docs/guides/quickstart.mdx
+index f9e86ba7e..f029999db 100644
+--- a/site/src/content/docs/guides/quickstart.mdx
++++ b/site/src/content/docs/guides/quickstart.mdx
+@@ -9,8 +9,6 @@ Get started using Bootstrap in seconds by including our production-ready CSS and
+ **Got the gist already?** See the end result in this [Bootstrap CodePen demo](https://codepen.io/team/bootstrap/pen/qBamdLj).
+ </Callout>
+ 
+-<br/>
+-
+ 1. **Create a new `index.html` file in your project root.** Include the `<meta name="viewport">` tag as well for [proper responsive behavior](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/meta/name/viewport) in mobile devices.
+ 
+    ```html
+diff --git a/site/src/content/docs/helpers/color-background.mdx b/site/src/content/docs/helpers/color-background.mdx
+deleted file mode 100644
+index fa62d3fca..000000000
+--- a/site/src/content/docs/helpers/color-background.mdx
++++ /dev/null
+@@ -1,41 +0,0 @@
+----
+-title: Color and background
+-description: Set a background color with contrasting foreground color.
+-toc: true
+----
+-
+-import { getData } from '@libs/data'
+-
+-## Overview
+-
+-Color and background helpers combine the power of our [`.text-*` utilities]([[docsref:/utilities/colors]]) and [`.bg-*` utilities]([[docsref:/utilities/background]]) in one class. Using our Sass `color-contrast()` function, we automatically determine a contrasting `color` for a particular `background-color`.
+-
+-<Callout type="warning">
+-**Heads up!** There’s currently no support for a CSS-native `color-contrast` function, so we use our own via Sass. This means that customizing our theme colors via CSS variables may cause color contrast issues with these utilities.
+-</Callout>
+-
+-<Example code={getData('theme-colors').map((themeColor) => `<div class="text-bg-${themeColor.name} p-3">${themeColor.title} with contrasting color</div>`)} />
+-
+-<Details name="warning-color-assistive-technologies" />
+-
+-## With components
+-
+-Use them in place of combined `.text-*` and `.bg-*` classes, like on [badges]([[docsref:/components/badge#background-colors]]):
+-
+-<Example code={`<span class="badge text-bg-primary">Primary</span>
+-<span class="badge text-bg-info">Info</span>`} />
+-
+-Or on [cards]([[docsref:/components/card#background-and-color]]):
+-
+-<Example code={`<div class="card text-bg-primary mb-3" style="max-width: 18rem;">
+-    <div class="card-header">Header</div>
+-    <div class="card-body">
+-      <p class="card-text">Some quick example text to build on the card title and make up the bulk of the card’s content.</p>
+-    </div>
+-  </div>
+-  <div class="card text-bg-info mb-3" style="max-width: 18rem;">
+-    <div class="card-header">Header</div>
+-    <div class="card-body">
+-      <p class="card-text">Some quick example text to build on the card title and make up the bulk of the card’s content.</p>
+-    </div>
+-  </div>`} />
+diff --git a/site/src/content/docs/utilities/background.mdx b/site/src/content/docs/utilities/background.mdx
+index 556a38b8d..1da4f8666 100644
+--- a/site/src/content/docs/utilities/background.mdx
++++ b/site/src/content/docs/utilities/background.mdx
+@@ -50,12 +50,10 @@ By adding a `.bg-gradient` class, a linear gradient is added as background image
+ 
+ Do you need a gradient in your custom CSS? Just add `background-image: var(--bs-gradient);`.
+ 
+-{getData('theme-colors').map((themeColor) => {
+-  return (
+-    <div class={`p-3 mb-2 bg-${themeColor.name} bg-gradient text-white`}>.bg-{themeColor.name}.bg-gradient</div>
+-  )
+-})}
+-<div class="p-3 mb-2 bg-black bg-gradient text-white">.bg-black.bg-gradient</div>
++<Example class="d-flex flex-column gap-2" code={[
++  ...getData('theme-colors').map((themeColor) => `<div class="p-3 bg-${themeColor.name} bg-gradient fg-contrast-${themeColor.name}">.bg-${themeColor.name}.bg-gradient</div>`),
++  `<div class="p-3 bg-black bg-gradient fg-contrast">.bg-black.bg-gradient</div>`
++]} />
+ 
+ ## Opacity
+ 
+diff --git a/site/src/content/docs/utilities/colors.mdx b/site/src/content/docs/utilities/colors.mdx
+index 9a50bbab5..b2165d196 100644
+--- a/site/src/content/docs/utilities/colors.mdx
++++ b/site/src/content/docs/utilities/colors.mdx
+@@ -59,6 +59,38 @@ Change the opacity of a text color by using any of the `.fg-<percentage>` utilit
+ <div class="fg-primary fg-20">This is 20% opacity primary text</div>
+ <div class="fg-primary fg-10">This is 10% opacity primary text</div>`} />
+ 
++## Contrast colors
++
++Change the contrast color of a text or link with `.fg-contrast-{color}`. This will set the `--bs-fg` variable to the theme’s `contrast` key color.
++```css
++.fg-contrast-primary {
++  --bs-fg: var(--bs-white);
++  color: var(--bs-fg);
++}
++```
++
++<Example class="d-flex flex-column gap-2" code={`<p class="bg-primary fg-contrast-primary">.fg-contrast-primary</p>
++<p class="bg-accent fg-contrast-accent">.fg-contrast-accent</p>
++<p class="bg-success fg-contrast-success">.fg-contrast-success</p>
++<p class="bg-danger fg-contrast-danger">.fg-contrast-danger</p>
++<p class="bg-warning fg-contrast-warning">.fg-contrast-warning</p>
++<p class="bg-info fg-contrast-info">.fg-contrast-info</p>
++<p class="bg-inverse fg-contrast-inverse">.fg-contrast-inverse</p>
++<p class="bg-secondary fg-contrast-secondary">.fg-contrast-secondary</p>`} />
++
++These even mix with the opacity utilities.
++
++<Example class="d-flex flex-column gap-2" code={`<p class="bg-primary fg-contrast-primary fg-100">.fg-contrast-primary fg-100</p>
++<p class="bg-primary fg-contrast-primary fg-90">.fg-contrast-primary fg-90</p>
++<p class="bg-primary fg-contrast-primary fg-80">.fg-contrast-primary fg-80</p>
++<p class="bg-primary fg-contrast-primary fg-70">.fg-contrast-primary fg-70</p>
++<p class="bg-primary fg-contrast-primary fg-60">.fg-contrast-primary fg-60</p>
++<p class="bg-primary fg-contrast-primary fg-50">.fg-contrast-primary fg-50</p>
++<p class="bg-primary fg-contrast-primary fg-40">.fg-contrast-primary fg-40</p>
++<p class="bg-primary fg-contrast-primary fg-30">.fg-contrast-primary fg-30</p>
++<p class="bg-primary fg-contrast-primary fg-20">.fg-contrast-primary fg-20</p>
++<p class="bg-primary fg-contrast-primary fg-10">.fg-contrast-primary fg-10</p>`} />
++
+ ## Reset color
+ 
+ Reset a text or link's color with `.text-reset`, so that it inherits the color from its parent.
+diff --git a/site/src/content/docs/utilities/position.mdx b/site/src/content/docs/utilities/position.mdx
+index 742603025..1b6f90449 100644
+--- a/site/src/content/docs/utilities/position.mdx
++++ b/site/src/content/docs/utilities/position.mdx
+@@ -88,15 +88,15 @@ By adding `.translate-middle-x` or `.translate-middle-y` classes, elements can b
+ Here are some real life examples of these classes:
+ 
+ <Example class="bd-example-position-examples d-flex justify-content-around align-items-center" code={`<button type="button" class="btn btn-primary position-relative">
+-    Mails <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill text-bg-secondary">+99 <span class="visually-hidden">unread messages</span></span>
++    Mails <span class="position-absolute top-0 start-100 translate-middle badge rounded-pill theme-secondary theme-contrast">+99 <span class="visually-hidden">unread messages</span></span>
+   </button>
+ 
+-  <div class="position-relative py-2 px-4 text-bg-secondary border border-secondary rounded-pill">
+-    Marker <svg width="1em" height="1em" viewBox="0 0 16 16" class="position-absolute top-100 start-50 translate-middle mt-1" fill="var(--bs-secondary)" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M7.247 11.14L2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"/></svg>
++  <div class="position-relative py-2 px-4 theme-secondary theme-contrast border border-secondary rounded-pill">
++    Marker <svg width="1em" height="1em" viewBox="0 0 16 16" class="position-absolute top-100 start-50 translate-middle mt-1" fill="var(--bs-theme-bg)" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M7.247 11.14L2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"/></svg>
+   </div>
+ 
+   <button type="button" class="btn btn-primary position-relative">
+-    Alerts <span class="position-absolute top-0 start-100 translate-middle badge border border-light rounded-circle bg-danger p-2"><span class="visually-hidden">unread messages</span></span>
++    Alerts <span class="position-absolute top-0 start-100 translate-middle w-1 h-1 border border-bg rounded-circle bg-danger p-2"><span class="visually-hidden">unread messages</span></span>
+   </button>`} />
+ 
+ You can use these classes with existing components to create new ones. Remember that you can extend its functionality by adding entries to the `$position-values` variable.
+@@ -105,9 +105,9 @@ You can use these classes with existing components to create new ones. Remember
+     <div class="progress" role="progressbar" aria-label="Progress" aria-valuenow="50" aria-valuemin="0" aria-valuemax="100" style="height: 1px;">
+       <div class="progress-bar" style="width: 50%"></div>
+     </div>
+-    <button type="button" class="position-absolute top-0 start-0 translate-middle btn btn-sm btn-primary rounded-pill" style="width: 2rem; height:2rem;">1</button>
+-    <button type="button" class="position-absolute top-0 start-50 translate-middle btn btn-sm btn-primary rounded-pill" style="width: 2rem; height:2rem;">2</button>
+-    <button type="button" class="position-absolute top-0 start-100 translate-middle btn btn-sm btn-secondary rounded-pill" style="width: 2rem; height:2rem;">3</button>
++    <button type="button" class="position-absolute top-0 start-0 translate-middle btn-solid btn-sm theme-primary rounded-pill" style="width: 2rem; height:2rem;">1</button>
++    <button type="button" class="position-absolute top-0 start-50 translate-middle btn-solid btn-sm theme-primary rounded-pill" style="width: 2rem; height:2rem;">2</button>
++    <button type="button" class="position-absolute top-0 start-100 translate-middle btn-solid btn-sm theme-secondary rounded-pill" style="width: 2rem; height:2rem;">3</button>
+   </div>`} />
+ 
+ ## CSS
+diff --git a/site/src/content/docs/utilities/theme.mdx b/site/src/content/docs/utilities/theme.mdx
+new file mode 100644
+index 000000000..59c42b394
+--- /dev/null
++++ b/site/src/content/docs/utilities/theme.mdx
+@@ -0,0 +1,108 @@
++---
++title: Theme
++description: Combine one of three theme utilities with our theme color classes to set `color` and `background-color` pairings on any element, just like component variants.
++toc: true
++utility:
++  - theme-contrast
++  - theme-subtle
++  - theme-muted
++  - theme-border
++---
++
++import { getData } from '@libs/data'
++
++## Overview
++
++Take any of our theme color classes and add `.theme-contrast`, `.theme-subtle`, or `.theme-muted` to set a predefined `color and `background-color` pairing. Then optionally add `.theme-border` to set a predefined border color. For more information on how theme colors work, see the [Theme documentation]([[docsref:/customize/theme]]) in our Customize section.
++
++### Contrast
++
++Contrast pairs the `bg` theme token with the `contrast` text color for maximum readability. This is ideal for high-emphasis elements with solid backgrounds.
++
++<Example class="d-grid gap-2" code={getData('theme-colors').map((themeColor) => `<div class="p-2 theme-${themeColor.name} theme-contrast">.theme-${themeColor.name} .theme-contrast</div>`)} />
++
++### Subtle
++
++Subtle pairs the `bg-subtle` theme token with the `text` text color for a lower-contrast, more subtle appearance. This combination will automatically adjust to the current color mode.
++
++<Example class="d-grid gap-2" code={getData('theme-colors').map((themeColor) => `<div class="p-2 theme-${themeColor.name} theme-subtle">.theme-${themeColor.name} .theme-subtle</div>`)} />
++
++And with borders:
++
++<Example class="d-grid gap-2" code={getData('theme-colors').map((themeColor) => `<div class="p-2 theme-${themeColor.name} theme-subtle theme-border">.theme-${themeColor.name} .theme-subtle</div>`)} />
++
++### Muted
++
++Muted pairs the `bg-muted` theme token with the `text-emphasis` text color for a lower-contrast, more muted appearance. Like subtle, this combination will automatically adjust to the current color mode.
++
++<Example class="d-grid gap-2" code={getData('theme-colors').map((themeColor) => `<div class="p-2 theme-${themeColor.name} theme-muted">.theme-${themeColor.name} .theme-muted</div>`)} />
++
++And with borders:
++
++<Example class="d-grid gap-2" code={getData('theme-colors').map((themeColor) => `<div class="p-2 theme-${themeColor.name} theme-muted theme-border">.theme-${themeColor.name} .theme-muted</div>`)} />
++
++## Comparison
++
++Here's a side-by-side comparison of all three styles for each theme color:
++
++<Example code={getData('theme-colors').map((themeColor) => `<div class="d-flex gap-2 mb-2">
++    <div class="theme-${themeColor.name} theme-contrast p-3 flex-fill text-center rounded">${themeColor.title} contrast</div>
++    <div class="theme-${themeColor.name} theme-subtle p-3 flex-fill text-center rounded">${themeColor.title} subtle</div>
++    <div class="theme-${themeColor.name} theme-muted p-3 flex-fill text-center rounded">${themeColor.title} muted</div>
++  </div>`)} />
++
++## With components
++
++Theme utilities work great with components that support theming. Apply the theme color to a container and use theme style classes on individual elements.
++
++<Example code={`<div class="theme-primary">
++    <div class="d-flex gap-2 mb-3">
++      <span class="badge theme-contrast">Contrast badge</span>
++      <span class="badge theme-subtle">Subtle badge</span>
++      <span class="badge theme-muted">Muted badge</span>
++    </div>
++  </div>
++  <div class="theme-danger">
++    <div class="d-flex gap-2 mb-3">
++      <span class="badge theme-contrast">Contrast badge</span>
++      <span class="badge theme-subtle">Subtle badge</span>
++      <span class="badge theme-muted">Muted badge</span>
++    </div>
++  </div>`} />
++
++You can also mix theme colors within the same container by applying different `.theme-{color}` classes to child elements:
++
++<Example code={`<div class="d-flex gap-2">
++    <div class="theme-success theme-contrast p-3 rounded">Success</div>
++    <div class="theme-warning theme-contrast p-3 rounded">Warning</div>
++    <div class="theme-danger theme-contrast p-3 rounded">Danger</div>
++  </div>`} />
++
++## CSS
++
++### Generated CSS
++
++The theme style classes generate the following CSS:
++
++```css
++.theme-contrast {
++  background-color: var(--theme-bg);
++  color: var(--theme-contrast);
++}
++
++.theme-subtle {
++  background-color: var(--theme-bg-subtle);
++  color: var(--theme-text);
++}
++
++.theme-muted {
++  background-color: var(--theme-bg-muted);
++  color: var(--theme-text-emphasis);
++}
++```
++
++### Sass utilities API
++
++Theme utilities are declared in our utilities API in `scss/_utilities.scss`. [Learn how to use the utilities API.]([[docsref:/utilities/api#using-the-api]])
++
++<ScssDocs name="utils-theme" file="scss/_utilities.scss" />
+diff --git a/site/src/pages/docs/[version]/index.astro b/site/src/pages/docs/[version]/index.astro
+index 461760fb2..30b057a7b 100644
+--- a/site/src/pages/docs/[version]/index.astro
++++ b/site/src/pages/docs/[version]/index.astro
+@@ -12,4 +12,4 @@ export function getStaticPaths() {
+ }
+ ---
+ 
+-<RedirectLayout path={getVersionedDocsPath('/getting-started/introduction/')} />
++<RedirectLayout path={getVersionedDocsPath('/getting-started/install/')} />
+diff --git a/site/src/pages/docs/index.astro b/site/src/pages/docs/index.astro
+index e1796424d..3a924b6da 100644
+--- a/site/src/pages/docs/index.astro
++++ b/site/src/pages/docs/index.astro
+@@ -3,4 +3,4 @@ import RedirectLayout from '@layouts/RedirectLayout.astro'
+ import { getVersionedDocsPath } from '@libs/path'
+ ---
+ 
+-<RedirectLayout path={getVersionedDocsPath('/getting-started/introduction/')} />
++<RedirectLayout path={getVersionedDocsPath('/getting-started/install/')} />
+diff --git a/site/src/scss/_callouts.scss b/site/src/scss/_callouts.scss
+index b2da95f38..63cdcea18 100644
+--- a/site/src/scss/_callouts.scss
++++ b/site/src/scss/_callouts.scss
+@@ -14,8 +14,6 @@
+     --code-color: var(--bd-callout-code-color);
+ 
+     padding: 1.25rem;
+-    margin-top: 1.25rem;
+-    margin-bottom: 1.25rem;
+     font-size: .875rem;
+     line-height: 1.5;
+     // color: var(--bd-callout-color, inherit);
+diff --git a/site/src/scss/_component-examples.scss b/site/src/scss/_component-examples.scss
+index f5ba91d5f..36931f00b 100644
+--- a/site/src/scss/_component-examples.scss
++++ b/site/src/scss/_component-examples.scss
+@@ -45,6 +45,13 @@
+     }
+   }
+ 
++  li > .bd-code-snippet {
++    margin-block: 1.25rem;
++  }
++  li:last-child > .bd-code-snippet:last-child {
++    margin-bottom: 0;
++  }
++
+   .highlight-toolbar {
+     padding-block: .375rem;
+     padding-inline-start: var(--bd-example-padding);
+@@ -310,13 +317,13 @@
+ 
+     .position-relative {
+       height: 200px;
+-      background-color: var(--bs-tertiary-bg);
++      background-color: var(--bs-bg-2);
+     }
+ 
+     .position-absolute {
+       width: 2rem;
+       height: 2rem;
+-      background-color: var(--bs-body-color);
++      background-color: var(--bs-fg-2);
+       @include border-radius();
+     }
+   }

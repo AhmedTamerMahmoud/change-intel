@@ -1,0 +1,169 @@
+From 74725d6e91aa91d7283642b7ed3316d12f271212
+Subject: feat: add various read file functions (#2595)
+
+diff --git a/internal/config/template/parser.go b/internal/config/template/parser.go
+index ef929299..d4bc2134 100644
+--- a/internal/config/template/parser.go
++++ b/internal/config/template/parser.go
+@@ -12,6 +12,7 @@ import (
+ 	jsoniter "github.com/json-iterator/go"
+ 	"github.com/pkg/errors"
+ 	pathToRegexp "github.com/soongo/path-to-regexp"
++	"gopkg.in/yaml.v2"
+ )
+ 
+ var (
+@@ -51,6 +52,9 @@ func NewParser(repoDir string, variables Variables) *Parser {
+ 		"list":       p.list,
+ 		"relPath":    p.relPath,
+ 		"isDir":      p.isDir,
++		"readFile":   p.readFile,
++		"parseJson":  p.parseJson,
++		"parseYaml":  p.parseYaml,
+ 	})
+ 	p.template = t
+ 
+@@ -259,3 +263,67 @@ func (p *Parser) isDir(path string) bool {
+ 
+ 	return info.IsDir()
+ }
++
++// readFile reads the named file and returns the contents.
++func (p *Parser) readFile(path string) string {
++	if !isSubdirectory(p.repoDir, path) {
++		panic(fmt.Sprintf("%q must be within the repository root %q", path, filepath.Base(p.repoDir)))
++	}
++
++	fullPath := filepath.Join(p.repoDir, path)
++	b, err := os.ReadFile(fullPath)
++	if err != nil {
++		panic(err)
++	}
++
++	return string(b)
++}
++
++// parseYaml decodes provided yaml contents and assigns decoded values into a
++// generic out value. This can be used as a simple object in the templates.
++func (p *Parser) parseYaml(contents string) map[string]interface{} {
++	var out map[string]interface{}
++	err := yaml.Unmarshal([]byte(contents), &out)
++	if err != nil {
++		panic(err)
++	}
++
++	return out
++}
++
++// parseJson decodes the provided json contents and assigns decoded values into a
++// generic out value. This can be used as a simple object in the templates.
++func (p *Parser) parseJson(contents string) map[string]interface{} {
++	var out map[string]interface{}
++	err := jsoniter.Unmarshal([]byte(contents), &out)
++	if err != nil {
++		panic(err)
++	}
++
++	return out
++}
++
++func isSubdirectory(base, target string) bool {
++	full := filepath.Join(base, target)
++	fileInfo, err := os.Lstat(full)
++	if err != nil {
++		return false
++	}
++
++	absBasePath, err := filepath.Abs(base)
++	if err != nil {
++		return false
++	}
++
++	absTargetPath, err := filepath.Abs(full)
++	if err != nil {
++		return false
++	}
++
++	relPath, err := filepath.Rel(absBasePath, absTargetPath)
++	if err != nil {
++		return false
++	}
++
++	return !strings.HasPrefix(relPath, "..") && fileInfo.Mode()&os.ModeSymlink == 0
++}
+diff --git a/internal/config/template/parser_test.go b/internal/config/template/parser_test.go
+index a4290e59..3db78c04 100644
+--- a/internal/config/template/parser_test.go
++++ b/internal/config/template/parser_test.go
+@@ -51,6 +51,9 @@ func TestParser_Compile(t *testing.T) {
+ 		{
+ 			name: "with is dir",
+ 		},
++		{
++			name: "with parse functions",
++		},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+diff --git a/internal/config/template/testdata/with_parse_functions/config/test.json b/internal/config/template/testdata/with_parse_functions/config/test.json
+new file mode 100644
+index 00000000..7bd5dcd0
+--- /dev/null
++++ b/internal/config/template/testdata/with_parse_functions/config/test.json
+@@ -0,0 +1,8 @@
++{
++  "foo": "bar",
++  "some_json_key": {
++    "values": {
++      "baz": 4
++    }
++  }
++}
+diff --git a/internal/config/template/testdata/with_parse_functions/config/test.yaml b/internal/config/template/testdata/with_parse_functions/config/test.yaml
+new file mode 100644
+index 00000000..a23b8ab6
+--- /dev/null
++++ b/internal/config/template/testdata/with_parse_functions/config/test.yaml
+@@ -0,0 +1,5 @@
++foo: bar
++
++some_key:
++  values:
++    fip: three
+diff --git a/internal/config/template/testdata/with_parse_functions/infracost.golden.yml b/internal/config/template/testdata/with_parse_functions/infracost.golden.yml
+new file mode 100644
+index 00000000..eff89941
+--- /dev/null
++++ b/internal/config/template/testdata/with_parse_functions/infracost.golden.yml
+@@ -0,0 +1,8 @@
++version: 0.1
++
++projects:
++  - path: .
++    name: "test"
++    env:
++      baz: 4
++      fip: three
+diff --git a/internal/config/template/testdata/with_parse_functions/infracost.yml.tmpl b/internal/config/template/testdata/with_parse_functions/infracost.yml.tmpl
+new file mode 100644
+index 00000000..c8989e23
+--- /dev/null
++++ b/internal/config/template/testdata/with_parse_functions/infracost.yml.tmpl
+@@ -0,0 +1,14 @@
++version: 0.1
++
++{{ $json := parseJson (readFile "config/test.json") }}
++{{ $yaml := parseYaml (readFile "config/test.yaml") }}
++projects:
++  - path: .
++    name: "test"
++    env:
++    {{- range $key, $value := $json.some_json_key.values }}
++      {{ $key }}: {{ $value }}
++    {{- end }}
++    {{- range $key, $value := $yaml.some_key.values }}
++      {{ $key }}: {{ $value }}
++    {{- end }}
+diff --git a/internal/config/template/testdata/with_parse_functions/main.tf b/internal/config/template/testdata/with_parse_functions/main.tf
+new file mode 100644
+index 00000000..e69de29b

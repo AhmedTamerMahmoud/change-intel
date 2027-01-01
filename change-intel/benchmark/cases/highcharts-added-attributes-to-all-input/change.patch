@@ -1,0 +1,177 @@
+From cb481e79498763ba073f75a77b06ea84bd91a6eb
+Subject: Added attributes to all input types.
+
+diff --git a/samples/grid-pro/basic/cell-renderers/demo.js b/samples/grid-pro/basic/cell-renderers/demo.js
+index 83747be829..ea8f8fe07f 100644
+--- a/samples/grid-pro/basic/cell-renderers/demo.js
++++ b/samples/grid-pro/basic/cell-renderers/demo.js
+@@ -61,7 +61,10 @@ Grid.grid('container', {
+         id: 'textInput_textInput',
+         cells: {
+             renderer: {
+-                type: 'text'
++                type: 'text',
++                attributes: {
++                    placeholder: 'Enter text'
++                }
+             }
+         }
+     }, {
+diff --git a/ts/Grid/Pro/CellRendering/ContentTypes/CheckboxContent.ts b/ts/Grid/Pro/CellRendering/ContentTypes/CheckboxContent.ts
+index e639d7f156..e9eb7b9d6a 100644
+--- a/ts/Grid/Pro/CellRendering/ContentTypes/CheckboxContent.ts
++++ b/ts/Grid/Pro/CellRendering/ContentTypes/CheckboxContent.ts
+@@ -81,12 +81,19 @@ class CheckboxContent extends CellContentPro implements EditModeContent {
+         parentElement: HTMLElement = this.cell.htmlElement
+     ): HTMLInputElement {
+         const cell = this.cell;
++        const { options } = this.renderer as CheckboxRenderer;
++        const input = this.input = document.createElement('input');
+ 
+-        this.input = document.createElement('input');
+         this.input.tabIndex = -1;
+         this.input.type = 'checkbox';
+         this.input.name = cell.column.id + '-' + cell.row.id;
+ 
++        if (options.attributes) {
++            Object.entries(options.attributes).forEach(([key, value]):void => {
++                input.setAttribute(key, value);
++            });
++        }
++
+         this.update();
+ 
+         parentElement.appendChild(this.input);
+diff --git a/ts/Grid/Pro/CellRendering/ContentTypes/DateInputContent.ts b/ts/Grid/Pro/CellRendering/ContentTypes/DateInputContent.ts
+index 249750bca1..235d63c67d 100644
+--- a/ts/Grid/Pro/CellRendering/ContentTypes/DateInputContent.ts
++++ b/ts/Grid/Pro/CellRendering/ContentTypes/DateInputContent.ts
+@@ -80,11 +80,18 @@ class DateInputContent extends CellContentPro implements EditModeContent {
+     ): HTMLInputElement {
+         const cell = this.cell;
+         const input = this.input = document.createElement('input');
++        const { options } = this.renderer as DateInputRenderer;
+ 
+         input.tabIndex = -1;
+         input.type = 'date';
+         input.name = cell.column.id + '-' + cell.row.id;
+ 
++        if (options.attributes) {
++            Object.entries(options.attributes).forEach(([key, value]):void => {
++                input.setAttribute(key, value);
++            });
++        }
++
+         this.update();
+ 
+         parentElement.appendChild(input);
+diff --git a/ts/Grid/Pro/CellRendering/ContentTypes/SelectContent.ts b/ts/Grid/Pro/CellRendering/ContentTypes/SelectContent.ts
+index 11f25392d8..5f051c3dde 100644
+--- a/ts/Grid/Pro/CellRendering/ContentTypes/SelectContent.ts
++++ b/ts/Grid/Pro/CellRendering/ContentTypes/SelectContent.ts
+@@ -86,11 +86,18 @@ class SelectContent extends CellContentPro implements EditModeContent {
+         parentElement: HTMLElement = this.cell.htmlElement
+     ): HTMLSelectElement {
+         const cell = this.cell;
+-
++        const { options } = this.renderer as SelectRenderer;
+         const select = this.select = document.createElement('select');
++
+         select.tabIndex = -1;
+         select.name = cell.column.id + '-' + cell.row.id;
+ 
++        if (options.attributes) {
++            Object.entries(options.attributes).forEach(([key, value]):void => {
++                select.setAttribute(key, value);
++            });
++        }
++
+         this.update();
+ 
+         parentElement.appendChild(this.select);
+diff --git a/ts/Grid/Pro/CellRendering/ContentTypes/TextInputContent.ts b/ts/Grid/Pro/CellRendering/ContentTypes/TextInputContent.ts
+index be54252fce..1b31f646fc 100644
+--- a/ts/Grid/Pro/CellRendering/ContentTypes/TextInputContent.ts
++++ b/ts/Grid/Pro/CellRendering/ContentTypes/TextInputContent.ts
+@@ -86,10 +86,17 @@ class TextInputContent extends CellContentPro implements EditModeContent {
+     ): HTMLInputElement {
+         const cell = this.cell;
+         const input = this.input = document.createElement('input');
++        const { options } = this.renderer as TextInputRenderer;
+ 
+         input.tabIndex = -1;
+         input.name = cell.column.id + '-' + cell.row.id;
+ 
++        if (options.attributes) {
++            Object.entries(options.attributes).forEach(([key, value]):void => {
++                input.setAttribute(key, value);
++            });
++        }
++
+         this.update();
+ 
+         parentElement.appendChild(this.input);
+diff --git a/ts/Grid/Pro/CellRendering/Renderers/CheckboxRenderer.ts b/ts/Grid/Pro/CellRendering/Renderers/CheckboxRenderer.ts
+index 72a23eba21..83df03ca77 100644
+--- a/ts/Grid/Pro/CellRendering/Renderers/CheckboxRenderer.ts
++++ b/ts/Grid/Pro/CellRendering/Renderers/CheckboxRenderer.ts
+@@ -110,6 +110,11 @@ namespace CheckboxRenderer {
+          * Whether the checkbox is disabled.
+          */
+         disabled?: boolean;
++
++        /**
++         * Attributes to control the checkbox.
++         */
++        attributes?: Record<string, string>;
+     }
+ }
+ 
+diff --git a/ts/Grid/Pro/CellRendering/Renderers/DateInputRenderer.ts b/ts/Grid/Pro/CellRendering/Renderers/DateInputRenderer.ts
+index d4eafa573f..52eddee51a 100644
+--- a/ts/Grid/Pro/CellRendering/Renderers/DateInputRenderer.ts
++++ b/ts/Grid/Pro/CellRendering/Renderers/DateInputRenderer.ts
+@@ -112,6 +112,11 @@ namespace DateInputRenderer {
+          * Whether the date input is disabled.
+          */
+         disabled?: boolean;
++
++        /**
++         * Attributes to control the date input.
++         */
++        attributes?: Record<string, string>;
+     }
+ }
+ 
+diff --git a/ts/Grid/Pro/CellRendering/Renderers/SelectRenderer.ts b/ts/Grid/Pro/CellRendering/Renderers/SelectRenderer.ts
+index 6d708a3e56..e16d4f791c 100644
+--- a/ts/Grid/Pro/CellRendering/Renderers/SelectRenderer.ts
++++ b/ts/Grid/Pro/CellRendering/Renderers/SelectRenderer.ts
+@@ -138,6 +138,11 @@ namespace SelectRenderer {
+          * Whether the select input is disabled.
+          */
+         disabled?: boolean;
++
++        /**
++         * Attributes to control the number input.
++         */
++        attributes?: Record<string, string>;
+     }
+ }
+ 
+diff --git a/ts/Grid/Pro/CellRendering/Renderers/TextInputRenderer.ts b/ts/Grid/Pro/CellRendering/Renderers/TextInputRenderer.ts
+index a283ee50c1..9c1729b859 100644
+--- a/ts/Grid/Pro/CellRendering/Renderers/TextInputRenderer.ts
++++ b/ts/Grid/Pro/CellRendering/Renderers/TextInputRenderer.ts
+@@ -112,6 +112,11 @@ namespace TextInputRenderer {
+          * Whether the text input is disabled.
+          */
+         disabled?: boolean;
++
++        /**
++         * Attributes to control the text input.
++         */
++        attributes?: Record<string, string>;
+     }
+ }
+ 

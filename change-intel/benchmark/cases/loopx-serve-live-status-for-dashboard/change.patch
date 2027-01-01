@@ -1,0 +1,407 @@
+From e1845ce6dc07bd12b9c4681c0a0b6b23f460fcff
+Subject: Serve live status for dashboard
+
+diff --git a/README.md b/README.md
+index 9ba4834fb..c97dbc701 100644
+--- a/README.md
++++ b/README.md
+@@ -135,8 +135,21 @@ npm run build
+ npm run dev
+ ```
+ 
+-From the repo root, export current local state into the dashboard public folder
+-and load `/status.local.json` from the dashboard source control:
++Serve live status JSON from the project you want to inspect, then use the
++dashboard `Live` source button:
++
++```bash
++goal-harness serve-status --port 8765
++```
++
++The endpoint is local by default:
++
++```text
++http://127.0.0.1:8765/status.json
++```
++
++For a fully static fallback, export current local state into the dashboard
++public folder and load `/status.local.json` from the dashboard source control:
+ 
+ ```bash
+ goal-harness --format json status > apps/dashboard/public/status.local.json
+diff --git a/apps/dashboard/README.md b/apps/dashboard/README.md
+index 792a910d2..4f9f552e7 100644
+--- a/apps/dashboard/README.md
++++ b/apps/dashboard/README.md
+@@ -14,7 +14,25 @@ npm run dev
+ The default screen uses the sanitized repository example at
+ `examples/status.example.json`.
+ 
+-## Load Real Status
++## Load Live Status
++
++Start a local status server from the project you want to inspect:
++
++```bash
++goal-harness serve-status --port 8765
++```
++
++Then run the dashboard and use the `Live` source button, or load this URL from
++the source control:
++
++```text
++http://127.0.0.1:8765/status.json
++```
++
++The status server binds to `127.0.0.1` by default and sends no-store JSON with
++local CORS headers for the Vite dashboard.
++
++## Load Static Status
+ 
+ Use a local static export:
+ 
+diff --git a/apps/dashboard/src/views/dashboard-page.tsx b/apps/dashboard/src/views/dashboard-page.tsx
+index 68a2265ac..30bfa4e48 100644
+--- a/apps/dashboard/src/views/dashboard-page.tsx
++++ b/apps/dashboard/src/views/dashboard-page.tsx
+@@ -106,6 +106,8 @@ type DataSource =
+   | { kind: "url"; label: string }
+   | { kind: "file"; label: string };
+ 
++const defaultLiveStatusUrl = "http://127.0.0.1:8765/status.json";
++
+ function laneFor(item: QueueItem) {
+   return laneConfig.find((lane) => lane.waitingOn.includes(item.waiting_on));
+ }
+@@ -346,7 +348,7 @@ export function DashboardPage() {
+                         aria-label="Status URL"
+                         className="h-9 min-w-0 rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-sm outline-none focus:ring-2 focus:ring-slate-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:ring-zinc-500 sm:w-80"
+                         onChange={(event) => setStatusUrl(event.target.value)}
+-                        placeholder="/status.local.json"
++                        placeholder={defaultLiveStatusUrl}
+                         value={statusUrl}
+                       />
+                       <Button disabled={isLoading} onClick={() => void loadFromUrl(statusUrl)}>
+@@ -372,6 +374,9 @@ export function DashboardPage() {
+                       <Button disabled={isLoading} onClick={resetToExample} variant="ghost">
+                         Example
+                       </Button>
++                      <Button disabled={isLoading} onClick={() => void loadFromUrl(defaultLiveStatusUrl)} variant="ghost">
++                        Live
++                      </Button>
+                     </div>
+                   </div>
+                 </CardContent>
+diff --git a/docs/integration.md b/docs/integration.md
+index 9f482a536..58267d28f 100644
+--- a/docs/integration.md
++++ b/docs/integration.md
+@@ -136,6 +136,16 @@ goal-harness status --scan-path README.md --scan-path docs/
+ goal-harness --format json status
+ ```
+ 
++For the React dashboard, serve that same status contract over loopback HTTP:
++
++```bash
++goal-harness serve-status --port 8765
++```
++
++Then load `http://127.0.0.1:8765/status.json` from the dashboard source
++control. The command binds to `127.0.0.1` by default and is meant for local
++operator dashboards, not public hosting.
++
+ The status command combines contract health and run history into an attention
+ queue. Each queue item says which goal needs attention, who it is waiting on,
+ how severe the item is, and exactly one recommended action.
+diff --git a/docs/status-data-contract.md b/docs/status-data-contract.md
+index 7171625a5..138145c81 100644
+--- a/docs/status-data-contract.md
++++ b/docs/status-data-contract.md
+@@ -7,6 +7,16 @@ The command is an export: it reads the registry, compact run indexes, and the
+ public/private contract check, then emits one JSON object. It does not inspect
+ private run payloads beyond compact index fields and does not mutate files.
+ 
++For local dashboards, the same JSON shape can be served over loopback HTTP:
++
++```bash
++goal-harness serve-status --port 8765
++```
++
++The default endpoint is `http://127.0.0.1:8765/status.json`. It is intended for
++local dashboard development and includes CORS headers so a Vite app on another
++localhost port can fetch it.
++
+ ## Command
+ 
+ ```bash
+diff --git a/goal_harness/cli.py b/goal_harness/cli.py
+index acafc2f37..dffed89c7 100644
+--- a/goal_harness/cli.py
++++ b/goal_harness/cli.py
+@@ -15,6 +15,12 @@ from .history import collect_history, load_registry, render_history_markdown
+ from .paths import default_registry_path, resolve_runtime_root
+ from .registry import inspect_registry, render_registry_markdown
+ from .status import collect_status, render_status_markdown
++from .status_server import (
++    DEFAULT_STATUS_HOST,
++    DEFAULT_STATUS_PATH,
++    DEFAULT_STATUS_PORT,
++    serve_status,
++)
+ 
+ 
+ def print_payload(payload: dict[str, object], fmt: str, markdown_renderer) -> None:
+@@ -80,6 +86,20 @@ def main(argv: list[str] | None = None) -> int:
+     )
+     status_parser.add_argument("--limit", type=int, default=5)
+ 
++    serve_status_parser = sub.add_parser("serve-status", help="Serve live status JSON for the local dashboard.")
++    serve_status_parser.add_argument("--host", default=DEFAULT_STATUS_HOST, help="Bind host. Defaults to localhost only.")
++    serve_status_parser.add_argument("--port", type=int, default=DEFAULT_STATUS_PORT)
++    serve_status_parser.add_argument("--path", default=DEFAULT_STATUS_PATH, help="Status JSON route.")
++    serve_status_parser.add_argument("--scan-root", default=".", help="Public files to scan for obvious private material.")
++    serve_status_parser.add_argument(
++        "--scan-path",
++        action="append",
++        default=[],
++        help="Specific public file or directory to scan. Repeatable. Overrides --scan-root when set.",
++    )
++    serve_status_parser.add_argument("--limit", type=int, default=5)
++    serve_status_parser.add_argument("--verbose", action="store_true", help="Print HTTP request logs.")
++
+     args = parser.parse_args(argv)
+     registry_path = Path(args.registry).expanduser()
+ 
+@@ -205,6 +225,32 @@ def main(argv: list[str] | None = None) -> int:
+         print_payload(payload, args.format, render_status_markdown)
+         return 0 if payload.get("ok") else 1
+ 
++    if args.command == "serve-status":
++        try:
++            scan_roots = [Path(item).expanduser() for item in args.scan_path]
++            if not scan_roots:
++                scan_roots = [Path(args.scan_root).expanduser()]
++            serve_status(
++                registry_path=registry_path,
++                runtime_root_override=args.runtime_root,
++                scan_roots=scan_roots,
++                limit=max(0, args.limit),
++                host=args.host,
++                port=args.port,
++                status_path=args.path,
++                verbose=bool(args.verbose),
++            )
++        except Exception as exc:
++            payload = {
++                "ok": False,
++                "registry": str(registry_path),
++                "runtime_root": args.runtime_root,
++                "error": str(exc),
++            }
++            print_payload(payload, args.format, render_status_markdown)
++            return 1
++        return 0
++
+     return 2
+ 
+ 
+diff --git a/goal_harness/status_server.py b/goal_harness/status_server.py
+new file mode 100644
+index 000000000..10fe1acd0
+--- /dev/null
++++ b/goal_harness/status_server.py
+@@ -0,0 +1,134 @@
++from __future__ import annotations
++
++import json
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from pathlib import Path
++from typing import Any
++from urllib.parse import urlparse
++
++from .status import collect_status
++
++
++DEFAULT_STATUS_HOST = "127.0.0.1"
++DEFAULT_STATUS_PORT = 8765
++DEFAULT_STATUS_PATH = "/status.json"
++
++
++class StatusHTTPServer(ThreadingHTTPServer):
++    allow_reuse_address = True
++
++    registry_path: Path
++    runtime_root_override: str | None
++    scan_roots: list[Path]
++    limit: int
++    status_path: str
++    verbose: bool
++
++
++class StatusRequestHandler(BaseHTTPRequestHandler):
++    server: StatusHTTPServer
++
++    def _send_json(self, payload: dict[str, Any], *, status: int = 200) -> None:
++        body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
++        self.send_response(status)
++        self.send_header("Content-Type", "application/json; charset=utf-8")
++        self.send_header("Content-Length", str(len(body)))
++        self.send_header("Cache-Control", "no-store")
++        self.send_header("Access-Control-Allow-Origin", "*")
++        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
++        self.send_header("Access-Control-Allow-Headers", "Content-Type")
++        self.end_headers()
++        self.wfile.write(body)
++
++    def do_OPTIONS(self) -> None:
++        self.send_response(204)
++        self.send_header("Access-Control-Allow-Origin", "*")
++        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
++        self.send_header("Access-Control-Allow-Headers", "Content-Type")
++        self.end_headers()
++
++    def do_GET(self) -> None:
++        path = urlparse(self.path).path
++        if path == "/healthz":
++            self._send_json({"ok": True})
++            return
++        if path in {"", "/"}:
++            self._send_json(
++                {
++                    "ok": True,
++                    "status_url": self.server.status_path,
++                    "health_url": "/healthz",
++                }
++            )
++            return
++        if path != self.server.status_path:
++            self._send_json(
++                {
++                    "ok": False,
++                    "error": f"unknown path: {path}",
++                    "status_url": self.server.status_path,
++                },
++                status=404,
++            )
++            return
++
++        try:
++            payload = collect_status(
++                registry_path=self.server.registry_path,
++                runtime_root_override=self.server.runtime_root_override,
++                scan_roots=self.server.scan_roots,
++                limit=self.server.limit,
++            )
++        except Exception as exc:  # noqa: BLE001 - the HTTP layer should preserve diagnostics.
++            self._send_json(
++                {
++                    "ok": False,
++                    "registry": str(self.server.registry_path),
++                    "runtime_root": self.server.runtime_root_override,
++                    "error": str(exc),
++                },
++                status=500,
++            )
++            return
++
++        self._send_json(payload)
++
++    def log_message(self, format: str, *args: object) -> None:
++        if self.server.verbose:
++            super().log_message(format, *args)
++
++
++def normalize_status_path(path: str) -> str:
++    trimmed = path.strip() or DEFAULT_STATUS_PATH
++    if not trimmed.startswith("/"):
++        trimmed = f"/{trimmed}"
++    return trimmed
++
++
++def serve_status(
++    *,
++    registry_path: Path,
++    runtime_root_override: str | None,
++    scan_roots: list[Path],
++    limit: int,
++    host: str,
++    port: int,
++    status_path: str,
++    verbose: bool,
++) -> None:
++    normalized_path = normalize_status_path(status_path)
++    server = StatusHTTPServer((host, port), StatusRequestHandler)
++    server.registry_path = registry_path
++    server.runtime_root_override = runtime_root_override
++    server.scan_roots = scan_roots
++    server.limit = limit
++    server.status_path = normalized_path
++    server.verbose = verbose
++    print(f"Serving Goal Harness status at http://{host}:{port}{normalized_path}", flush=True)
++    print(f"Health check: http://{host}:{port}/healthz", flush=True)
++    try:
++        server.serve_forever()
++    except KeyboardInterrupt:
++        print("Stopping Goal Harness status server")
++    finally:
++        server.server_close()
+diff --git a/goals/goal-harness-meta/ACTIVE_GOAL_STATE.md b/goals/goal-harness-meta/ACTIVE_GOAL_STATE.md
+index e0f5da13e..759362967 100644
+--- a/goals/goal-harness-meta/ACTIVE_GOAL_STATE.md
++++ b/goals/goal-harness-meta/ACTIVE_GOAL_STATE.md
+@@ -2,7 +2,7 @@
+ status: active-read-only
+ owner_mode: goal
+ objective: "Keep the public Goal Harness repo runnable, understandable, and safe to reuse"
+-updated_at: 2026-06-01T12:28:37+08:00
++updated_at: 2026-06-01T12:37:47+08:00
+ ---
+ 
+ # Goal Harness Meta Goal
+@@ -16,8 +16,8 @@ private project context.
+ 
+ ## Current Scope
+ 
+-- Keep `goal-harness bootstrap`, `goal-harness check`, and `goal-harness status`
+-  runnable from a fresh clone.
++- Keep `goal-harness bootstrap`, `goal-harness check`, `goal-harness status`,
++  and `goal-harness serve-status` runnable from a fresh clone.
+ - Keep docs and examples aligned with the current CLI surface.
+ - Keep public examples sanitized: no local user paths, private documents,
+   credentials, raw logs, or internal task identifiers.
+@@ -26,9 +26,9 @@ private project context.
+ 
+ ## Next Action
+ 
+-- Add a tiny local dashboard/status serving command so `apps/dashboard` can
+-  fetch live `goal-harness --format json status` output without manually
+-  copying a `status.local.json` file into the Vite public folder.
++- Add a compact run-history surface for the dashboard so an operator can drill
++  from an attention queue row into recent run classifications, validation
++  health, and saved artifact availability without leaving the UI.
+ 
+ ## Recent Progress
+ 
+@@ -62,6 +62,10 @@ private project context.
+   `apps/dashboard/public/status.local.json` export and a browser smoke check at
+   `?statusUrl=/status.local.json`. Added dashboard docs plus a `.gitignore`
+   guard so local status exports stay untracked.
++- 2026-06-01T12:37:47+08:00: Added `goal-harness serve-status`, a loopback HTTP
++  server for live dashboard status JSON with `/status.json`, `/healthz`,
++  no-store responses, and local CORS headers. The React dashboard now has a
++  default `Live` source path for `http://127.0.0.1:8765/status.json`.
+ 
+ ## Validation
+ 
+@@ -73,6 +77,11 @@ private project context.
+ - `cd apps/dashboard && npm run build`
+ - `python3 -m goal_harness.cli --format json status > apps/dashboard/public/status.local.json`
+ - Browser smoke: load `http://127.0.0.1:5173/?statusUrl=/status.local.json`
++- `python3 -m goal_harness.cli serve-status --help`
++- `curl http://127.0.0.1:8765/healthz`
++- `curl http://127.0.0.1:8765/status.json`
++- Browser smoke: click `Live` in `apps/dashboard` and verify it loads
++  `http://127.0.0.1:8765/status.json`
+ 
+ ## Guards
+ 

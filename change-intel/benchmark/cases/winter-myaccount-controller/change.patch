@@ -1,0 +1,281 @@
+From 7f450741125f8e4d1661c81e9b2219424cf22ece
+Subject: Move MyAccount to dedicated controller
+
+diff --git a/modules/backend/ServiceProvider.php b/modules/backend/ServiceProvider.php
+index 9086f3f6..04dbe515 100644
+--- a/modules/backend/ServiceProvider.php
++++ b/modules/backend/ServiceProvider.php
+@@ -303,7 +303,7 @@ protected function registerBackendSettings()
+                     'description' => 'backend::lang.myaccount.menu_description',
+                     'category'    => SettingsManager::CATEGORY_MYSETTINGS,
+                     'icon'        => 'icon-user',
+-                    'url'         => Backend::url('backend/users/myaccount'),
++                    'url'         => Backend::url('backend/myaccount'),
+                     'order'       => 500,
+                     'context'     => 'mysettings',
+                     'keywords'    => 'backend::lang.myaccount.menu_keywords'
+diff --git a/modules/backend/controllers/MyAccount.php b/modules/backend/controllers/MyAccount.php
+new file mode 100644
+index 00000000..75a7cd4a
+--- /dev/null
++++ b/modules/backend/controllers/MyAccount.php
+@@ -0,0 +1,81 @@
++<?php
++
++namespace Backend\Controllers;
++
++use Backend\Behaviors\FormController;
++use Backend\Classes\Controller;
++use Backend\Facades\BackendAuth;
++use Backend\Facades\BackendMenu;
++use System\Classes\SettingsManager;
++
++/**
++ * My Account controller
++ *
++ * Allows any authenticated backend user to manage their own account settings.
++ * Isolated from the Users controller to prevent privilege escalation via
++ * handler dispatch on a controller with degraded permissions.
++ *
++ * @package winter\wn-backend-module
++ * @author Winter CMS
++ */
++class MyAccount extends Controller
++{
++    /**
++     * @var array Extensions implemented by this controller.
++     */
++    public $implement = [
++        FormController::class,
++    ];
++
++    /**
++     * @var array Permissions required to view this page.
++     *      Empty array — any logged-in user can access their own account.
++     */
++    public $requiredPermissions = [];
++
++    /**
++     * @var string HTML body tag class
++     */
++    public $bodyClass = 'compact-container';
++
++    public $formLayout = 'sidebar';
++
++    /**
++     * Constructor.
++     */
++    public function __construct()
++    {
++        parent::__construct();
++
++        BackendMenu::setContext('Winter.System', 'system', 'users');
++        SettingsManager::setContext('Winter.Backend', 'myaccount');
++    }
++
++    /**
++     * My Account page
++     */
++    public function index()
++    {
++        $this->pageTitle = 'backend::lang.myaccount.menu_label';
++        return $this->asExtension('FormController')->update($this->user->id, 'myaccount');
++    }
++
++    /**
++     * Save handler for the My Account form
++     */
++    public function index_onSave()
++    {
++        $result = $this->asExtension('FormController')->update_onSave($this->user->id, 'myaccount');
++
++        /*
++         * If the password or login name has been updated, reauthenticate the user
++         */
++        $loginChanged = $this->user->login != post('User[login]');
++        $passwordChanged = strlen(post('User[password]'));
++        if ($loginChanged || $passwordChanged) {
++            BackendAuth::login($this->user->reload(), true);
++        }
++
++        return $result;
++    }
++}
+diff --git a/modules/backend/controllers/Users.php b/modules/backend/controllers/Users.php
+index 2042afc7..7cd1f15e 100644
+--- a/modules/backend/controllers/Users.php
++++ b/modules/backend/controllers/Users.php
+@@ -55,10 +55,6 @@ public function __construct()
+     {
+         parent::__construct();
+ 
+-        if ($this->action == 'myaccount') {
+-            $this->requiredPermissions = null;
+-        }
+-
+         BackendMenu::setContext('Winter.System', 'system', 'users');
+         SettingsManager::setContext('Winter.System', 'administrators');
+     }
+@@ -123,9 +119,9 @@ public function formBeforeCreate($model)
+      */
+     public function update($recordId, $context = null)
+     {
+-        // Users cannot edit themselves, only use My Settings
++        // Users cannot edit themselves, only use My Account
+         if ($context != 'myaccount' && $recordId == $this->user->id) {
+-            return Backend::redirect('backend/users/myaccount');
++            return Backend::redirect('backend/myaccount');
+         }
+ 
+         return $this->asExtension('FormController')->update($recordId, $context);
+@@ -176,33 +172,11 @@ public function update_onUnsuspendUser($recordId)
+     }
+ 
+     /**
+-     * My Settings controller
++     * Backward compatibility redirect to the new MyAccount controller.
+      */
+     public function myaccount()
+     {
+-        SettingsManager::setContext('Winter.Backend', 'myaccount');
+-
+-        $this->pageTitle = 'backend::lang.myaccount.menu_label';
+-        return $this->update($this->user->id, 'myaccount');
+-    }
+-
+-    /**
+-     * Proxy update onSave event
+-     */
+-    public function myaccount_onSave()
+-    {
+-        $result = $this->asExtension('FormController')->update_onSave($this->user->id, 'myaccount');
+-
+-        /*
+-         * If the password or login name has been updated, reauthenticate the user
+-         */
+-        $loginChanged = $this->user->login != post('User[login]');
+-        $passwordChanged = strlen(post('User[password]'));
+-        if ($loginChanged || $passwordChanged) {
+-            BackendAuth::login($this->user->reload(), true);
+-        }
+-
+-        return $result;
++        return Backend::redirect('backend/myaccount');
+     }
+ 
+     /**
+diff --git a/modules/backend/controllers/myaccount/config_form.yaml b/modules/backend/controllers/myaccount/config_form.yaml
+new file mode 100644
+index 00000000..060251d0
+--- /dev/null
++++ b/modules/backend/controllers/myaccount/config_form.yaml
+@@ -0,0 +1,12 @@
++# ===================================
++#  Form Behavior Config
++# ===================================
++
++name: backend::lang.user.name
++form: ~/modules/backend/models/user/fields.yaml
++modelClass: Backend\Models\User
++defaultRedirect: backend/myaccount
++
++update:
++    redirect: backend/myaccount
++    redirectClose: backend/myaccount
+diff --git a/modules/backend/controllers/myaccount/index.php b/modules/backend/controllers/myaccount/index.php
+new file mode 100644
+index 00000000..a9e49f53
+--- /dev/null
++++ b/modules/backend/controllers/myaccount/index.php
+@@ -0,0 +1,56 @@
++<?php if ($this->user->hasAccess('backend.manage_users')): ?>
++    <?php Block::put('breadcrumb') ?>
++        <ul>
++            <li><a href="<?= Backend::url('backend/users') ?>"><?= e(trans('backend::lang.user.menu_label')) ?></a></li>
++            <li><?= e(trans($this->pageTitle)) ?></li>
++        </ul>
++    <?php Block::endPut() ?>
++<?php endif ?>
++
++<?php if (!$this->fatalError): ?>
++
++    <?php Block::put('form-contents') ?>
++        <div class="layout">
++
++            <div class="layout-row">
++                <?= $this->formRenderOutsideFields() ?>
++                <?= $this->formRenderPrimaryTabs() ?>
++            </div>
++
++            <div class="form-buttons">
++                <div class="loading-indicator-container">
++                    <button
++                        type="submit"
++                        data-request="onSave"
++                        data-browser-validate
++                        data-request-data="redirect:0"
++                        data-hotkey="ctrl+s, cmd+s"
++                        data-load-indicator="<?= e(trans('backend::lang.form.saving')) ?>"
++                        class="btn btn-primary">
++                        <?= e(trans('backend::lang.form.save')) ?>
++                    </button>
++                </div>
++            </div>
++
++        </div>
++    <?php Block::endPut() ?>
++
++    <?php Block::put('form-sidebar') ?>
++        <div class="hide-tabs"><?= $this->formRenderSecondaryTabs() ?></div>
++    <?php Block::endPut() ?>
++
++    <?php Block::put('body') ?>
++        <?= Form::open(['class'=>'layout stretch']) ?>
++            <?= $this->makeLayout('form-with-sidebar') ?>
++        <?= Form::close() ?>
++    <?php Block::endPut() ?>
++
++<?php else: ?>
++    <div class="control-breadcrumb">
++        <?= Block::placeholder('breadcrumb') ?>
++    </div>
++    <div class="padded-container">
++        <p class="flash-message static error"><?= e(trans($this->fatalError)) ?></p>
++        <p><a href="<?= Backend::url('backend') ?>" class="btn btn-default"><?= e(trans('backend::lang.form.return_to_list')) ?></a></p>
++    </div>
++<?php endif ?>
+diff --git a/modules/backend/tests/controllers/MyAccountTest.php b/modules/backend/tests/controllers/MyAccountTest.php
+new file mode 100644
+index 00000000..cba45fc6
+--- /dev/null
++++ b/modules/backend/tests/controllers/MyAccountTest.php
+@@ -0,0 +1,29 @@
++<?php
++
++namespace Backend\Tests\Controllers;
++
++use Backend\Controllers\MyAccount;
++use Backend\Controllers\Users;
++use Backend\Tests\Fixtures\Models\UserFixture;
++use System\Tests\Bootstrap\PluginTestCase;
++
++class MyAccountTest extends PluginTestCase
++{
++    public function testMyAccountRequiresNoSpecificPermission(): void
++    {
++        $user = new UserFixture;
++        $this->actingAs($user);
++
++        $controller = new MyAccount;
++        $this->assertEmpty($controller->requiredPermissions);
++    }
++
++    public function testUsersControllerNoLongerNullifiesPermissionsForMyaccount(): void
++    {
++        $user = (new UserFixture)->withPermission('backend.manage_users', true);
++        $this->actingAs($user);
++
++        $controller = new Users;
++        $this->assertEquals(['backend.manage_users'], $controller->requiredPermissions);
++    }
++}

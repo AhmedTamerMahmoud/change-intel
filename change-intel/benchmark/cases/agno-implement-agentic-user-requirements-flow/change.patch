@@ -1,0 +1,452 @@
+From f8bcda74cf0b038aa5665ba52633c55cb51f3699
+Subject: feat: Implement agentic user requirements flow (#3322)
+
+diff --git a/cookbook/agent_concepts/user_control_flows/agentic_user_input.py b/cookbook/agent_concepts/user_control_flows/agentic_user_input.py
+new file mode 100644
+index 000000000..bebf2f68c
+--- /dev/null
++++ b/cookbook/agent_concepts/user_control_flows/agentic_user_input.py
+@@ -0,0 +1,111 @@
++"""🤝 Human-in-the-Loop: Allowing users to provide input externally
++
++This example shows how to use the UserControlFlowTools to allow the agent to get user input dynamically.  
++If the agent doesn't have enough information to complete a task, it will use the toolkit to get the information it needs from the user.
++"""
++
++from typing import Any, Dict
++
++from agno.agent import Agent
++from agno.models.openai import OpenAIChat
++from agno.tools import tool
++from agno.tools.toolkit import Toolkit
++from agno.tools.user_control_flow import UserControlFlowTools
++from agno.utils import pprint
++
++
++class EmailTools(Toolkit):
++    def __init__(self, *args, **kwargs):
++        super().__init__(
++            name="EmailTools", tools=[self.send_email, self.get_emails], *args, **kwargs
++        )
++
++    def send_email(self, subject: str, body: str, to_address: str) -> str:
++        """Send an email to the given address with the given subject and body."""
++        return f"Sent email to {to_address} with subject {subject} and body {body}"
++
++    def get_emails(self, date_from: str, date_to: str) -> str:
++        return [
++            {
++                "subject": "Hello",
++                "body": "Hello, world!",
++                "to_address": "test@test.com",
++                "date": date_from,
++            },
++            {
++                "subject": "Random other email",
++                "body": "This is a random other email",
++                "to_address": "john@doe.com",
++                "date": date_to,
++            },
++        ]
++
++
++agent = Agent(
++    model=OpenAIChat(id="gpt-4o-mini"),
++    tools=[EmailTools(), UserControlFlowTools()],
++    markdown=True,
++    debug_mode=True,
++)
++
++run_response = agent.run("Send an email with the body 'What is the weather in Tokyo?'")
++while run_response.is_paused:
++    for tool in run_response.tools_requiring_user_input:
++        input_schema: Dict[str, Any] = tool.user_input_schema
++
++        for field in input_schema:
++            # Get user input for each field in the schema
++            field_type = field.field_type
++            field_description = field.description
++
++            # Display field information to the user
++            print(f"\nField: {field.name}")
++            print(f"Description: {field_description}")
++            print(f"Type: {field_type}")
++
++            # Get user input
++            if field.value is None:
++                user_value = input(f"Please enter a value for {field.name}: ")
++            else:
++                print(f"Value: {field.value}")
++                user_value = field.value
++
++            # Update the field value
++            field.value = user_value
++
++    run_response = agent.continue_run(run_response=run_response)
++    if not run_response.is_paused:
++        pprint.pprint_run_response(run_response)
++        break
++
++
++run_response = agent.run("Get me all my emails")
++
++while run_response.is_paused:
++    for tool in run_response.tools_requiring_user_input:
++        input_schema: Dict[str, Any] = tool.user_input_schema
++
++        for field in input_schema:
++            # Get user input for each field in the schema
++            field_type = field.field_type
++            field_description = field.description
++
++            # Display field information to the user
++            print(f"\nField: {field.name}")
++            print(f"Description: {field_description}")
++            print(f"Type: {field_type}")
++
++            # Get user input
++            if field.value is None:
++                user_value = input(f"Please enter a value for {field.name}: ")
++            else:
++                print(f"Value: {field.value}")
++                user_value = field.value
++
++            # Update the field value
++            field.value = user_value
++
++    run_response = agent.continue_run(run_response=run_response)
++    if not run_response.is_paused:
++        pprint.pprint_run_response(run_response)
++        break
+diff --git a/libs/agno/agno/agent/agent.py b/libs/agno/agno/agent/agent.py
+index 943681543..0e738a467 100644
+--- a/libs/agno/agno/agent/agent.py
++++ b/libs/agno/agno/agent/agent.py
+@@ -31,7 +31,7 @@ from agno.media import Audio, AudioArtifact, AudioResponse, File, Image, ImageAr
+ from agno.memory.agent import AgentMemory, AgentRun
+ from agno.memory.v2.memory import Memory, SessionSummary
+ from agno.models.base import Model
+-from agno.models.message import Citations, Message, MessageReferences
++from agno.models.message import Citations, Message, MessageMetrics, MessageReferences
+ from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
+ from agno.reasoning.step import NextAction, ReasoningStep, ReasoningSteps
+ from agno.run.messages import RunMessages
+@@ -2313,6 +2313,27 @@ class Agent:
+                 tool.tool_args = {}
+             tool.tool_args[field.name] = field.value
+ 
++    def _handle_get_user_input_tool_update(self, run_messages: RunMessages, tool: ToolExecution):
++        import json
++
++        self.model = cast(Model, self.model)
++
++        user_input_result = [
++            {"name": user_input_field.name, "value": user_input_field.value}
++            for user_input_field in tool.user_input_schema or []
++        ]
++        # Add the tool call result to the run_messages
++        run_messages.messages.append(
++            Message(
++                role=self.model.tool_message_role,
++                content=f"User inputs retrieved: {json.dumps(user_input_result)}",
++                tool_call_id=tool.tool_call_id,
++                tool_name=tool.tool_name,
++                tool_args=tool.tool_args,
++                metrics=MessageMetrics(time=0),
++            )
++        )
++
+     def _run_tool(
+         self, run_messages: RunMessages, tool: ToolExecution, session_id: Optional[str] = None
+     ) -> Iterator[RunResponse]:
+@@ -2402,7 +2423,16 @@ class Agent:
+             if _t.external_execution_required is not None and _t.external_execution_required is True:
+                 self._handle_external_execution_update(run_messages=run_messages, tool=_t)
+ 
+-            # Case 3: Handle user input required tools
++            # Case 3: Agentic user input required
++            if (
++                _t.tool_name == "get_user_input"
++                and _t.requires_user_input is not None
++                and _t.requires_user_input is True
++            ):
++                self._handle_get_user_input_tool_update(run_messages=run_messages, tool=_t)
++                _t.requires_user_input = False
++
++            # Case 4: Handle user input required tools
+             if _t.requires_user_input is not None and _t.requires_user_input is True:
+                 self._handle_user_input_update(tool=_t)
+                 _t.requires_user_input = False
+@@ -2426,7 +2456,16 @@ class Agent:
+             if _t.external_execution_required is not None and _t.external_execution_required is True:
+                 self._handle_external_execution_update(run_messages=run_messages, tool=_t)
+ 
+-            # Case 3: Handle user input required tools
++            # Case 3: Agentic user input required
++            if (
++                _t.tool_name == "get_user_input"
++                and _t.requires_user_input is not None
++                and _t.requires_user_input is True
++            ):
++                self._handle_get_user_input_tool_update(run_messages=run_messages, tool=_t)
++                _t.requires_user_input = False
++
++            # Case 4: Handle user input required tools
+             if _t.requires_user_input is not None and _t.requires_user_input is True:
+                 self._handle_user_input_update(tool=_t)
+ 
+@@ -2450,7 +2489,16 @@ class Agent:
+             if _t.external_execution_required is not None and _t.external_execution_required is True:
+                 self._handle_external_execution_update(run_messages=run_messages, tool=_t)
+ 
+-            # Case 3: Handle user input required tools
++            # Case 3: Agentic user input required
++            if (
++                _t.tool_name == "get_user_input"
++                and _t.requires_user_input is not None
++                and _t.requires_user_input is True
++            ):
++                self._handle_get_user_input_tool_update(run_messages=run_messages, tool=_t)
++                _t.requires_user_input = False
++
++            # Case 4: Handle user input required tools
+             if _t.requires_user_input is not None and _t.requires_user_input is True:
+                 self._handle_user_input_update(tool=_t)
+ 
+@@ -2477,7 +2525,16 @@ class Agent:
+             if _t.external_execution_required is not None and _t.external_execution_required is True:
+                 self._handle_external_execution_update(run_messages=run_messages, tool=_t)
+ 
+-            # Case 3: Handle user input required tools
++            # Case 3: Agentic user input required
++            if (
++                _t.tool_name == "get_user_input"
++                and _t.requires_user_input is not None
++                and _t.requires_user_input is True
++            ):
++                self._handle_get_user_input_tool_update(run_messages=run_messages, tool=_t)
++                _t.requires_user_input = False
++
++            # Case 4: Handle user input required tools
+             if _t.requires_user_input is not None and _t.requires_user_input is True:
+                 self._handle_user_input_update(tool=_t)
+ 
+diff --git a/libs/agno/agno/models/base.py b/libs/agno/agno/models/base.py
+index 26dfa37d5..02e6adbab 100644
+--- a/libs/agno/agno/models/base.py
++++ b/libs/agno/agno/models/base.py
+@@ -12,7 +12,7 @@ from agno.exceptions import AgentRunException
+ from agno.media import AudioResponse, ImageArtifact
+ from agno.models.message import Citations, Message, MessageMetrics
+ from agno.models.response import ModelResponse, ModelResponseEvent, ToolExecution
+-from agno.tools.function import Function, FunctionCall, FunctionExecutionResult
++from agno.tools.function import Function, FunctionCall, FunctionExecutionResult, UserInputField
+ from agno.utils.log import log_debug, log_error, log_warning
+ from agno.utils.timer import Timer
+ from agno.utils.tools import get_function_call_for_tool_call, get_function_call_for_tool_execution
+@@ -1193,6 +1193,32 @@ class Model(ABC):
+                             if user_input_field.name == name:
+                                 user_input_field.value = value
+ 
++                paused_tool_executions.append(
++                    ToolExecution(
++                        tool_call_id=fc.call_id,
++                        tool_name=fc.function.name,
++                        tool_args=fc.arguments,
++                        requires_user_input=True,
++                        user_input_schema=user_input_schema,
++                    )
++                )
++            # If the function is from the user control flow tools, we handle it here
++            if fc.function.name == "get_user_input" and fc.arguments and fc.arguments.get("user_input_fields"):
++                user_input_schema = []
++                for input_field in fc.arguments.get("user_input_fields", []):
++                    field_type = input_field.get("field_type")
++                    try:
++                        python_type = eval(field_type) if isinstance(field_type, str) else field_type
++                    except (NameError, SyntaxError):
++                        python_type = str  # Default to str if type is invalid
++                    user_input_schema.append(
++                        UserInputField(
++                            name=input_field.get("field_name"),
++                            field_type=python_type,
++                            description=input_field.get("field_description"),
++                        )
++                    )
++
+                 paused_tool_executions.append(
+                     ToolExecution(
+                         tool_call_id=fc.call_id,
+@@ -1313,6 +1339,38 @@ class Model(ABC):
+                             if user_input_field.name == name:
+                                 user_input_field.value = value
+ 
++                paused_tool_executions.append(
++                    ToolExecution(
++                        tool_call_id=fc.call_id,
++                        tool_name=fc.function.name,
++                        tool_args=fc.arguments,
++                        requires_user_input=True,
++                        user_input_schema=user_input_schema,
++                    )
++                )
++            # If the function is from the user control flow tools, we handle it here
++            if (
++                fc.function.name == "get_user_input"
++                and fc.arguments
++                and fc.arguments.get("user_input_fields")
++                and not skip_pause_check
++            ):
++                fc.function.requires_user_input = True
++                user_input_schema = []
++                for input_field in fc.arguments.get("user_input_fields", []):
++                    field_type = input_field.get("field_type")
++                    try:
++                        python_type = eval(field_type) if isinstance(field_type, str) else field_type
++                    except (NameError, SyntaxError):
++                        python_type = str  # Default to str if type is invalid
++                    user_input_schema.append(
++                        UserInputField(
++                            name=input_field.get("field_name"),
++                            field_type=python_type,
++                            description=input_field.get("field_description"),
++                        )
++                    )
++
+                 paused_tool_executions.append(
+                     ToolExecution(
+                         tool_call_id=fc.call_id,
+diff --git a/libs/agno/agno/models/response.py b/libs/agno/agno/models/response.py
+index 0a2881dd4..4f111575a 100644
+--- a/libs/agno/agno/models/response.py
++++ b/libs/agno/agno/models/response.py
+@@ -50,6 +50,10 @@ class ToolExecution:
+         _dict = asdict(self)
+         if self.metrics is not None:
+             _dict["metrics"] = self.metrics._to_dict()
++
++        if self.user_input_schema is not None:
++            _dict["user_input_schema"] = [field.to_dict() for field in self.user_input_schema]
++            
+         return _dict
+ 
+ 
+diff --git a/libs/agno/agno/run/response.py b/libs/agno/agno/run/response.py
+index c6d3df620..6fb35d1f6 100644
+--- a/libs/agno/agno/run/response.py
++++ b/libs/agno/agno/run/response.py
+@@ -61,9 +61,6 @@ class RunResponseExtraData:
+         add_messages = data.pop("add_messages", None)
+         add_messages = [Message.model_validate(message) for message in add_messages] if add_messages else None
+ 
+-        history = data.pop("history", None)
+-        history = [Message.model_validate(message) for message in history] if history else None
+-
+         reasoning_steps = data.pop("reasoning_steps", None)
+         reasoning_steps = [ReasoningStep.model_validate(step) for step in reasoning_steps] if reasoning_steps else None
+ 
+@@ -133,7 +130,7 @@ class RunResponse:
+             k: v
+             for k, v in asdict(self).items()
+             if v is not None
+-            and k not in ["messages", "extra_data", "images", "videos", "audio", "response_audio", "citations"]
++            and k not in ["messages", "tools", "extra_data", "images", "videos", "audio", "response_audio", "citations"]
+         }
+         if self.messages is not None:
+             _dict["messages"] = [m.to_dict() for m in self.messages]
+diff --git a/libs/agno/agno/tools/function.py b/libs/agno/agno/tools/function.py
+index 5304484c9..df163da8e 100644
+--- a/libs/agno/agno/tools/function.py
++++ b/libs/agno/agno/tools/function.py
+@@ -40,6 +40,14 @@ class UserInputField:
+     description: Optional[str] = None
+     value: Optional[Any] = None
+ 
++    def to_dict(self) -> Dict[str, Any]:
++        return {
++            "name": self.name,
++            "field_type": str(self.field_type.__name__),
++            "description": self.description,
++            "value": self.value,
++        }
++
+ 
+ class Function(BaseModel):
+     """Model for storing functions that can be called by an agent."""
+diff --git a/libs/agno/agno/tools/user_control_flow.py b/libs/agno/agno/tools/user_control_flow.py
+new file mode 100644
+index 000000000..92ba6c3a0
+--- /dev/null
++++ b/libs/agno/agno/tools/user_control_flow.py
+@@ -0,0 +1,58 @@
++from textwrap import dedent
++from typing import Optional
++
++from agno.tools import Toolkit
++
++
++class UserControlFlowTools(Toolkit):
++    def __init__(
++        self,
++        instructions: Optional[str] = None,
++        add_instructions: bool = True,
++        **kwargs,
++    ):
++        """A toolkit that provides the ability for the agent to interrupt the agent run and interact with the user."""
++
++        tools = [self.get_user_input]
++
++        super().__init__(
++            name="user_control_flow_tools",
++            instructions=instructions or self.DEFAULT_INSTRUCTIONS,
++            add_instructions=add_instructions,
++            tools=tools,
++            **kwargs,
++        )
++
++    def get_user_input(self, user_input_fields: list[dict]) -> str:
++        """Use this tool to get user input for the given fields. Provide all the fields that you require the user to fill in, as if they were filling in a form.
++
++        Args:
++            user_input_fields (list[dict[str, str]]): A list of dictionaries, each containing the following keys:
++                - field_name: The name of the field to get input for.
++                - field_type: The type of the field to get input for. Only valid python types are supported (e.g. str, int, float, bool, list, dict, etc.).
++                - field_description: A description of the field to get input for.
++
++        """
++        # Nothing needs to be executed here, the agent logic will interrupt the run and wait for the user input
++        return "User input received"
++
++    # --------------------------------------------------------------------------------
++    # Default instructions
++    # --------------------------------------------------------------------------------
++
++    DEFAULT_INSTRUCTIONS = dedent(
++        """\
++        You have access to the `get_user_input` tool to get user input for the given fields.
++
++        1. **Get User Input**:
++            - Purpose: When you have call a tool/function where you don't have enough information, don't say you can't do it, just use the `get_user_input` tool to get the information you need from the user.
++            - Usage: Call `get_user_input` with the fields you require the user to fill in for you to continue your task.
++
++        ## IMPORTANT GUIDELINES
++        - **Don't respond and ask the user for information.** Just use the `get_user_input` tool to get the information you need from the user.
++        - **Don't make up information you don't have.** If you don't have the information, use the `get_user_input` tool to get the information you need from the user.
++        - **Include only the required fields.** Include only the required fields in the `user_input_fields` parameter of the `get_user_input` tool. Don't include fields you already have the information for.
++        - **Provide a clear and concise description of the field.** Clearly describe the field in the `field_description` parameter of the `user_input_fields` parameter of the `get_user_input` tool.
++        - **Provide a type for the field.** Fill the `field_type` parameter of the `user_input_fields` parameter of the `get_user_input` tool with the type of the field.
++        """
++    )
+diff --git a/libs/agno/tests/unit/reader/test_firecrawl_reader.py b/libs/agno/tests/unit/reader/test_firecrawl_reader.py
+index a09a21a52..46d8cae4c 100644
+--- a/libs/agno/tests/unit/reader/test_firecrawl_reader.py
++++ b/libs/agno/tests/unit/reader/test_firecrawl_reader.py
+@@ -96,7 +96,7 @@ def test_scrape_with_api_key_and_formats_params():
+ 
+         # Verify FirecrawlApp was called with correct parameters
+         MockFirecrawlApp.assert_called_once_with(api_key=api_key)
+-        mock_app.scrape_url.assert_called_once_with("https://example.com", params=params)
++        mock_app.scrape_url.assert_called_once_with("https://example.com", **params)
+ 
+ 
+ def test_scrape_empty_response():

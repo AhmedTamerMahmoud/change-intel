@@ -1,0 +1,81 @@
+From 4378a6e613db5948168684864e49b42b83134d2d
+Subject: [Fix] `quote`: validate object-token shapes
+
+diff --git a/README.md b/README.md
+index a7ef733..f8db0c8 100644
+--- a/README.md
++++ b/README.md
+@@ -107,6 +107,13 @@ var parse = require('shell-quote/parse');
+ Return a quoted string for the array `args` suitable for using in shell
+ commands.
+ 
++Each entry of `args` may be a string, or one of the object shapes that
++`parse` emits: `{ op }` (where `op` is one of the control operators
++`||`, `&&`, `;;`, `|&`, `<(`, `<<<`, `>>`, `>&`, `<&`, `&`, `;`, `(`,
++`)`, `|`, `<`, `>`), `{ op: 'glob', pattern }`, or `{ comment }`. Any
++other object shape, an unrecognized `op`, or a `pattern`/`comment`
++containing line terminators throws a `TypeError`.
++
+ ## parse(cmd, env={})
+ 
+ Return an array of arguments from the quoted string `cmd`.
+diff --git a/quote.js b/quote.js
+index 5152aed..1262eb2 100644
+--- a/quote.js
++++ b/quote.js
+@@ -1,12 +1,54 @@
+ 'use strict';
+ 
++var OPS = [
++	'||',
++	'&&',
++	';;',
++	'|&',
++	'<(',
++	'<<<',
++	'>>',
++	'>&',
++	'<&',
++	'&',
++	';',
++	'(',
++	')',
++	'|',
++	'<',
++	'>'
++];
++var LINE_TERMINATORS = /[\n\r\u2028\u2029]/;
++var GLOB_SHELL_SPECIAL = /[\s#!"$&'():;<=>@\\^`|]/g;
++
+ module.exports = function quote(xs) {
+ 	return xs.map(function (s) {
+ 		if (s === '') {
+ 			return '\'\'';
+ 		}
+ 		if (s && typeof s === 'object') {
+-			return s.op.replace(/(.)/g, '\\$1');
++			if (s.op === 'glob') {
++				if (typeof s.pattern !== 'string') {
++					throw new TypeError('glob token requires a string `pattern`');
++				}
++				if (LINE_TERMINATORS.test(s.pattern)) {
++					throw new TypeError('glob `pattern` must not contain line terminators');
++				}
++				return s.pattern.replace(GLOB_SHELL_SPECIAL, '\\$&');
++			}
++			if (typeof s.op === 'string') {
++				if (OPS.indexOf(s.op) < 0) {
++					throw new TypeError('invalid `op` value: ' + JSON.stringify(s.op));
++				}
++				return s.op.replace(/[\s\S]/g, '\\$&');
++			}
++			if (typeof s.comment === 'string') {
++				if (LINE_TERMINATORS.test(s.comment)) {
++					throw new TypeError('`comment` must not contain line terminators');
++				}
++				return '#' + s.comment;
++			}
++			throw new TypeError('unrecognized object token shape');
+ 		}
+ 		if ((/["\s\\]/).test(s) && !(/'/).test(s)) {
+ 			return "'" + s.replace(/(['])/g, '\\$1') + "'";

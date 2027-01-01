@@ -1,0 +1,910 @@
+From 614ec7d4b9db3bda309e118536e6f0533977ab69
+Subject: Refactoring
+
+diff --git a/.travis.yml b/.travis.yml
+index e40cd1ee..900b7b65 100644
+--- a/.travis.yml
++++ b/.travis.yml
+@@ -23,6 +23,11 @@ gemfile:
+ 
+ matrix:
+   fast_finish: true
++  # Run Danger only once
++  include:
++    - rvm: 2.5
++      gemfile: gemfiles/rails_5_2.gemfile
++      script: bundle exec danger
+   exclude:
+     - gemfile: gemfiles/rails_5_0.gemfile
+       rvm: 2.1
+diff --git a/Dangerfile b/Dangerfile
+new file mode 100644
+index 00000000..d10260cb
+--- /dev/null
++++ b/Dangerfile
+@@ -0,0 +1,57 @@
++CHANGELOG_FILE = 'NEWS.md'
++GITHUB_REPO = 'https://github.com/doorkeeper-gem/doorkeeper'
++
++def changelog_changed?
++  git.modified_files.include?(CHANGELOG_FILE) || git.added_files.include?(CHANGELOG_FILE)
++end
++
++def changelog_entry_example
++  pr_number = github.pr_json['number']
++  pr_url = github.pr_json['html_url']
++  pr_title = github.pr_title
++                   .sub(/[?.!,;]?$/, '')
++                   .capitalize
++
++  "- [##{pr_number}](#{pr_url}): #{pr_title}."
++end
++
++# --------------------------------------------------------------------------------------------------------------------
++# Has any changes happened inside the actual library code?
++# --------------------------------------------------------------------------------------------------------------------
++has_app_changes = !git.modified_files.grep(/lib/).empty?
++has_spec_changes = !git.modified_files.grep(/spec/).empty?
++
++# --------------------------------------------------------------------------------------------------------------------
++# You've made changes to lib, but didn't write any tests?
++# --------------------------------------------------------------------------------------------------------------------
++if has_app_changes && !has_spec_changes
++  warn("There're library changes, but not tests. That's OK as long as you're refactoring existing code.", sticky: false)
++end
++
++# --------------------------------------------------------------------------------------------------------------------
++# You've made changes to specs, but no library code has changed?
++# --------------------------------------------------------------------------------------------------------------------
++if !has_app_changes && has_spec_changes
++  message('We really appreciate pull requests that demonstrate issues, even without a fix. That said, the next step is to try and fix the failing tests!', sticky: false)
++end
++
++# Mainly to encourage writing up some reasoning about the PR, rather than
++# just leaving a title
++if github.pr_body.length < 10
++  fail "Please provide a summary in the Pull Request description"
++end
++
++# --------------------------------------------------------------------------------------------------------------------
++# Have you updated CHANGELOG.md?
++# --------------------------------------------------------------------------------------------------------------------
++# Add a CHANGELOG entry for app changes
++if has_app_changes && !changelog_changed?
++  markdown <<-MARKDOWN
++Here's an example of a #{CHANGELOG_FILE} entry:
++```markdown
++#{changelog_entry_example}
++```
++  MARKDOWN
++
++  fail("Please include a changelog entry. \nYou can find it at [#{CHANGELOG_FILE}](#{GITHUB_REPO}/blob/master/#{CHANGELOG_FILE}).")
++end
+diff --git a/app/controllers/doorkeeper/application_controller.rb b/app/controllers/doorkeeper/application_controller.rb
+index e9b4d960..5d0a10c7 100644
+--- a/app/controllers/doorkeeper/application_controller.rb
++++ b/app/controllers/doorkeeper/application_controller.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class ApplicationController <
+     Doorkeeper.configuration.base_controller.constantize
+diff --git a/app/controllers/doorkeeper/application_metal_controller.rb b/app/controllers/doorkeeper/application_metal_controller.rb
+index dac3e0d0..167cd210 100644
+--- a/app/controllers/doorkeeper/application_metal_controller.rb
++++ b/app/controllers/doorkeeper/application_metal_controller.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class ApplicationMetalController < ActionController::Metal
+     MODULES = [
+diff --git a/app/controllers/doorkeeper/applications_controller.rb b/app/controllers/doorkeeper/applications_controller.rb
+index 55036827..e4a2bf91 100644
+--- a/app/controllers/doorkeeper/applications_controller.rb
++++ b/app/controllers/doorkeeper/applications_controller.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class ApplicationsController < Doorkeeper::ApplicationController
+     layout 'doorkeeper/admin' unless Doorkeeper.configuration.api_only
+diff --git a/app/controllers/doorkeeper/authorizations_controller.rb b/app/controllers/doorkeeper/authorizations_controller.rb
+index ddd27677..21473849 100644
+--- a/app/controllers/doorkeeper/authorizations_controller.rb
++++ b/app/controllers/doorkeeper/authorizations_controller.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class AuthorizationsController < Doorkeeper::ApplicationController
+     before_action :authenticate_resource_owner!
+diff --git a/app/controllers/doorkeeper/authorized_applications_controller.rb b/app/controllers/doorkeeper/authorized_applications_controller.rb
+index 75510602..d56bd4a9 100644
+--- a/app/controllers/doorkeeper/authorized_applications_controller.rb
++++ b/app/controllers/doorkeeper/authorized_applications_controller.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class AuthorizedApplicationsController < Doorkeeper::ApplicationController
+     before_action :authenticate_resource_owner!
+diff --git a/app/controllers/doorkeeper/token_info_controller.rb b/app/controllers/doorkeeper/token_info_controller.rb
+index 79249d5b..bdf4ccc7 100644
+--- a/app/controllers/doorkeeper/token_info_controller.rb
++++ b/app/controllers/doorkeeper/token_info_controller.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class TokenInfoController < Doorkeeper::ApplicationMetalController
+     def show
+diff --git a/app/controllers/doorkeeper/tokens_controller.rb b/app/controllers/doorkeeper/tokens_controller.rb
+index af5134c5..07033d7e 100644
+--- a/app/controllers/doorkeeper/tokens_controller.rb
++++ b/app/controllers/doorkeeper/tokens_controller.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class TokensController < Doorkeeper::ApplicationMetalController
+     def create
+diff --git a/app/helpers/doorkeeper/dashboard_helper.rb b/app/helpers/doorkeeper/dashboard_helper.rb
+index 5925a2e8..23cedab3 100644
+--- a/app/helpers/doorkeeper/dashboard_helper.rb
++++ b/app/helpers/doorkeeper/dashboard_helper.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module DashboardHelper
+     def doorkeeper_errors_for(object, method)
+diff --git a/app/validators/redirect_uri_validator.rb b/app/validators/redirect_uri_validator.rb
+index 3e56c553..8e7f0d6d 100644
+--- a/app/validators/redirect_uri_validator.rb
++++ b/app/validators/redirect_uri_validator.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ require 'uri'
+ 
+ class RedirectUriValidator < ActiveModel::EachValidator
+diff --git a/doorkeeper.gemspec b/doorkeeper.gemspec
+index e426cb62..27d46bce 100644
+--- a/doorkeeper.gemspec
++++ b/doorkeeper.gemspec
+@@ -2,29 +2,30 @@ $LOAD_PATH.push File.expand_path('../lib', __FILE__)
+ 
+ require 'doorkeeper/version'
+ 
+-Gem::Specification.new do |s|
+-  s.name        = 'doorkeeper'
+-  s.version     = Doorkeeper.gem_version
+-  s.authors     = ['Felipe Elias Philipp', 'Tute Costa', 'Jon Moss', 'Nikita Bulai']
+-  s.email       = %w(bulaj.nikita@gmail.com)
+-  s.homepage    = 'https://github.com/doorkeeper-gem/doorkeeper'
+-  s.summary     = 'OAuth 2 provider for Rails and Grape'
+-  s.description = 'Doorkeeper is an OAuth 2 provider for Rails and Grape.'
+-  s.license     = 'MIT'
++Gem::Specification.new do |gem|
++  gem.name        = 'doorkeeper'
++  gem.version     = Doorkeeper.gem_version
++  gem.authors     = ['Felipe Elias Philipp', 'Tute Costa', 'Jon Moss', 'Nikita Bulai']
++  gem.email       = %w(bulaj.nikita@gmail.com)
++  gem.homepage    = 'https://github.com/doorkeeper-gem/doorkeeper'
++  gem.summary     = 'OAuth 2 provider for Rails and Grape'
++  gem.description = 'Doorkeeper is an OAuth 2 provider for Rails and Grape.'
++  gem.license     = 'MIT'
+ 
+-  s.files         = `git ls-files`.split("\n")
+-  s.test_files    = `git ls-files -- spec/*`.split("\n")
+-  s.require_paths = ['lib']
++  gem.files         = `git ls-files`.split("\n")
++  gem.test_files    = `git ls-files -- spec/*`.split("\n")
++  gem.require_paths = ['lib']
+ 
+-  s.add_dependency 'railties', '>= 4.2'
+-  s.required_ruby_version = '>= 2.1'
++  gem.add_dependency 'railties', '>= 4.2'
++  gem.required_ruby_version = '>= 2.1'
+ 
+-  s.add_development_dependency 'capybara', '~> 2.18'
+-  s.add_development_dependency 'coveralls'
+-  s.add_development_dependency 'grape'
+-  s.add_development_dependency 'database_cleaner', '~> 1.6'
+-  s.add_development_dependency 'factory_bot', '~> 4.8'
+-  s.add_development_dependency 'generator_spec', '~> 0.9.3'
+-  s.add_development_dependency 'rake', '>= 11.3.0'
+-  s.add_development_dependency 'rspec-rails'
++  gem.add_development_dependency 'capybara', '~> 2.18'
++  gem.add_development_dependency 'coveralls'
++  gem.add_development_dependency 'danger', '~> 5.0'
++  gem.add_development_dependency 'grape'
++  gem.add_development_dependency 'database_cleaner', '~> 1.6'
++  gem.add_development_dependency 'factory_bot', '~> 4.8'
++  gem.add_development_dependency 'generator_spec', '~> 0.9.3'
++  gem.add_development_dependency 'rake', '>= 11.3.0'
++  gem.add_development_dependency 'rspec-rails'
+ end
+diff --git a/lib/doorkeeper.rb b/lib/doorkeeper.rb
+index d2096661..348c67ec 100644
+--- a/lib/doorkeeper.rb
++++ b/lib/doorkeeper.rb
+@@ -67,6 +67,7 @@ require 'doorkeeper/rails/routes'
+ require 'doorkeeper/rails/helpers'
+ 
+ require 'doorkeeper/rake'
++require 'doorkeeper/stale_records_cleaner'
+ 
+ require 'doorkeeper/orm/active_record'
+ 
+diff --git a/lib/doorkeeper/engine.rb b/lib/doorkeeper/engine.rb
+index 4834d2b4..6da4ab71 100644
+--- a/lib/doorkeeper/engine.rb
++++ b/lib/doorkeeper/engine.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class Engine < Rails::Engine
+     initializer "doorkeeper.params.filter" do |app|
+diff --git a/lib/doorkeeper/errors.rb b/lib/doorkeeper/errors.rb
+index ca28dac9..0a73f3a8 100644
+--- a/lib/doorkeeper/errors.rb
++++ b/lib/doorkeeper/errors.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Errors
+     class DoorkeeperError < StandardError
+@@ -46,6 +48,7 @@ module Doorkeeper
+ 
+     UnableToGenerateToken = Class.new(DoorkeeperError)
+     TokenGeneratorNotFound = Class.new(DoorkeeperError)
++    NoOrmCleaner = Class.new(DoorkeeperError)
+ 
+     InvalidToken = Class.new BaseResponseError
+     TokenExpired = Class.new InvalidToken
+diff --git a/lib/doorkeeper/grape/authorization_decorator.rb b/lib/doorkeeper/grape/authorization_decorator.rb
+index f5b71a39..414fc415 100644
+--- a/lib/doorkeeper/grape/authorization_decorator.rb
++++ b/lib/doorkeeper/grape/authorization_decorator.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Grape
+     class AuthorizationDecorator < SimpleDelegator
+diff --git a/lib/doorkeeper/grape/helpers.rb b/lib/doorkeeper/grape/helpers.rb
+index 0ed73e8b..31da6b1f 100644
+--- a/lib/doorkeeper/grape/helpers.rb
++++ b/lib/doorkeeper/grape/helpers.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ require 'doorkeeper/grape/authorization_decorator'
+ 
+ module Doorkeeper
+diff --git a/lib/doorkeeper/helpers/controller.rb b/lib/doorkeeper/helpers/controller.rb
+index ea344952..e71a4f31 100644
+--- a/lib/doorkeeper/helpers/controller.rb
++++ b/lib/doorkeeper/helpers/controller.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ # Define methods that can be called in any controller that inherits from
+ # Doorkeeper::ApplicationMetalController or Doorkeeper::ApplicationController
+ module Doorkeeper
+diff --git a/lib/doorkeeper/models/access_grant_mixin.rb b/lib/doorkeeper/models/access_grant_mixin.rb
+index 2665db1b..e016b28e 100644
+--- a/lib/doorkeeper/models/access_grant_mixin.rb
++++ b/lib/doorkeeper/models/access_grant_mixin.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module AccessGrantMixin
+     extend ActiveSupport::Concern
+diff --git a/lib/doorkeeper/models/access_token_mixin.rb b/lib/doorkeeper/models/access_token_mixin.rb
+index 71dcb611..098d6ed9 100644
+--- a/lib/doorkeeper/models/access_token_mixin.rb
++++ b/lib/doorkeeper/models/access_token_mixin.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module AccessTokenMixin
+     extend ActiveSupport::Concern
+diff --git a/lib/doorkeeper/models/application_mixin.rb b/lib/doorkeeper/models/application_mixin.rb
+index 10c87161..a8bfdd99 100644
+--- a/lib/doorkeeper/models/application_mixin.rb
++++ b/lib/doorkeeper/models/application_mixin.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module ApplicationMixin
+     extend ActiveSupport::Concern
+diff --git a/lib/doorkeeper/models/concerns/accessible.rb b/lib/doorkeeper/models/concerns/accessible.rb
+index f2f0044f..a0bc125f 100644
+--- a/lib/doorkeeper/models/concerns/accessible.rb
++++ b/lib/doorkeeper/models/concerns/accessible.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Models
+     module Accessible
+diff --git a/lib/doorkeeper/models/concerns/expirable.rb b/lib/doorkeeper/models/concerns/expirable.rb
+index 541a0993..2b772129 100644
+--- a/lib/doorkeeper/models/concerns/expirable.rb
++++ b/lib/doorkeeper/models/concerns/expirable.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Models
+     module Expirable
+diff --git a/lib/doorkeeper/models/concerns/orderable.rb b/lib/doorkeeper/models/concerns/orderable.rb
+index 072c8c42..6d593883 100644
+--- a/lib/doorkeeper/models/concerns/orderable.rb
++++ b/lib/doorkeeper/models/concerns/orderable.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Models
+     module Orderable
+diff --git a/lib/doorkeeper/models/concerns/ownership.rb b/lib/doorkeeper/models/concerns/ownership.rb
+index 535e4622..22ab8849 100644
+--- a/lib/doorkeeper/models/concerns/ownership.rb
++++ b/lib/doorkeeper/models/concerns/ownership.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Models
+     module Ownership
+diff --git a/lib/doorkeeper/models/concerns/revocable.rb b/lib/doorkeeper/models/concerns/revocable.rb
+index fac80c21..24159c9f 100644
+--- a/lib/doorkeeper/models/concerns/revocable.rb
++++ b/lib/doorkeeper/models/concerns/revocable.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Models
+     module Revocable
+diff --git a/lib/doorkeeper/models/concerns/scopes.rb b/lib/doorkeeper/models/concerns/scopes.rb
+index 8d0788c1..4f475dcb 100644
+--- a/lib/doorkeeper/models/concerns/scopes.rb
++++ b/lib/doorkeeper/models/concerns/scopes.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Models
+     module Scopes
+diff --git a/lib/doorkeeper/oauth/authorization/code.rb b/lib/doorkeeper/oauth/authorization/code.rb
+index 960662e5..73e631f5 100644
+--- a/lib/doorkeeper/oauth/authorization/code.rb
++++ b/lib/doorkeeper/oauth/authorization/code.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     module Authorization
+diff --git a/lib/doorkeeper/oauth/authorization/context.rb b/lib/doorkeeper/oauth/authorization/context.rb
+index 1281d576..b0524214 100644
+--- a/lib/doorkeeper/oauth/authorization/context.rb
++++ b/lib/doorkeeper/oauth/authorization/context.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     module Authorization
+diff --git a/lib/doorkeeper/oauth/authorization/token.rb b/lib/doorkeeper/oauth/authorization/token.rb
+index e881df4c..a022b926 100644
+--- a/lib/doorkeeper/oauth/authorization/token.rb
++++ b/lib/doorkeeper/oauth/authorization/token.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     module Authorization
+diff --git a/lib/doorkeeper/oauth/authorization/uri_builder.rb b/lib/doorkeeper/oauth/authorization/uri_builder.rb
+index d8546aa4..bb6ce20f 100644
+--- a/lib/doorkeeper/oauth/authorization/uri_builder.rb
++++ b/lib/doorkeeper/oauth/authorization/uri_builder.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ require 'rack/utils'
+ 
+ module Doorkeeper
+diff --git a/lib/doorkeeper/oauth/authorization_code_request.rb b/lib/doorkeeper/oauth/authorization_code_request.rb
+index f4c3eed4..b93fac8c 100644
+--- a/lib/doorkeeper/oauth/authorization_code_request.rb
++++ b/lib/doorkeeper/oauth/authorization_code_request.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class AuthorizationCodeRequest < BaseRequest
+diff --git a/lib/doorkeeper/oauth/base_request.rb b/lib/doorkeeper/oauth/base_request.rb
+index 636e4234..573b128e 100644
+--- a/lib/doorkeeper/oauth/base_request.rb
++++ b/lib/doorkeeper/oauth/base_request.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class BaseRequest
+diff --git a/lib/doorkeeper/oauth/base_response.rb b/lib/doorkeeper/oauth/base_response.rb
+index dd7c1beb..84c29f64 100644
+--- a/lib/doorkeeper/oauth/base_response.rb
++++ b/lib/doorkeeper/oauth/base_response.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class BaseResponse
+diff --git a/lib/doorkeeper/oauth/client.rb b/lib/doorkeeper/oauth/client.rb
+index d8ce77e1..3a31b053 100644
+--- a/lib/doorkeeper/oauth/client.rb
++++ b/lib/doorkeeper/oauth/client.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class Client
+diff --git a/lib/doorkeeper/oauth/client/credentials.rb b/lib/doorkeeper/oauth/client/credentials.rb
+index 62cc8dac..d9b69e4c 100644
+--- a/lib/doorkeeper/oauth/client/credentials.rb
++++ b/lib/doorkeeper/oauth/client/credentials.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class Client
+diff --git a/lib/doorkeeper/oauth/client_credentials/creator.rb b/lib/doorkeeper/oauth/client_credentials/creator.rb
+index 09ad284d..287c979b 100644
+--- a/lib/doorkeeper/oauth/client_credentials/creator.rb
++++ b/lib/doorkeeper/oauth/client_credentials/creator.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class ClientCredentialsRequest < BaseRequest
+diff --git a/lib/doorkeeper/oauth/client_credentials/issuer.rb b/lib/doorkeeper/oauth/client_credentials/issuer.rb
+index 7c8edaf5..f9bb67b1 100644
+--- a/lib/doorkeeper/oauth/client_credentials/issuer.rb
++++ b/lib/doorkeeper/oauth/client_credentials/issuer.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class ClientCredentialsRequest < BaseRequest
+diff --git a/lib/doorkeeper/oauth/client_credentials/validation.rb b/lib/doorkeeper/oauth/client_credentials/validation.rb
+index 964f97b8..fadd6293 100644
+--- a/lib/doorkeeper/oauth/client_credentials/validation.rb
++++ b/lib/doorkeeper/oauth/client_credentials/validation.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class ClientCredentialsRequest < BaseRequest
+diff --git a/lib/doorkeeper/oauth/client_credentials_request.rb b/lib/doorkeeper/oauth/client_credentials_request.rb
+index f9df39d6..05422b07 100644
+--- a/lib/doorkeeper/oauth/client_credentials_request.rb
++++ b/lib/doorkeeper/oauth/client_credentials_request.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class ClientCredentialsRequest < BaseRequest
+diff --git a/lib/doorkeeper/oauth/code_request.rb b/lib/doorkeeper/oauth/code_request.rb
+index a81f4b8c..b7583dca 100644
+--- a/lib/doorkeeper/oauth/code_request.rb
++++ b/lib/doorkeeper/oauth/code_request.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class CodeRequest
+diff --git a/lib/doorkeeper/oauth/code_response.rb b/lib/doorkeeper/oauth/code_response.rb
+index 83cc32f1..cf193c93 100644
+--- a/lib/doorkeeper/oauth/code_response.rb
++++ b/lib/doorkeeper/oauth/code_response.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class CodeResponse < BaseResponse
+diff --git a/lib/doorkeeper/oauth/error.rb b/lib/doorkeeper/oauth/error.rb
+index 93505ccf..a6c99fb0 100644
+--- a/lib/doorkeeper/oauth/error.rb
++++ b/lib/doorkeeper/oauth/error.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     Error = Struct.new(:name, :state) do
+diff --git a/lib/doorkeeper/oauth/error_response.rb b/lib/doorkeeper/oauth/error_response.rb
+index 1fb7549f..afcc561a 100644
+--- a/lib/doorkeeper/oauth/error_response.rb
++++ b/lib/doorkeeper/oauth/error_response.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class ErrorResponse < BaseResponse
+diff --git a/lib/doorkeeper/oauth/forbidden_token_response.rb b/lib/doorkeeper/oauth/forbidden_token_response.rb
+index d87ce0aa..ed004d4c 100644
+--- a/lib/doorkeeper/oauth/forbidden_token_response.rb
++++ b/lib/doorkeeper/oauth/forbidden_token_response.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class ForbiddenTokenResponse < ErrorResponse
+diff --git a/lib/doorkeeper/oauth/helpers/scope_checker.rb b/lib/doorkeeper/oauth/helpers/scope_checker.rb
+index 3cf853e0..c1754ece 100644
+--- a/lib/doorkeeper/oauth/helpers/scope_checker.rb
++++ b/lib/doorkeeper/oauth/helpers/scope_checker.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     module Helpers
+diff --git a/lib/doorkeeper/oauth/helpers/unique_token.rb b/lib/doorkeeper/oauth/helpers/unique_token.rb
+index f506a85d..13f01259 100644
+--- a/lib/doorkeeper/oauth/helpers/unique_token.rb
++++ b/lib/doorkeeper/oauth/helpers/unique_token.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     module Helpers
+diff --git a/lib/doorkeeper/oauth/helpers/uri_checker.rb b/lib/doorkeeper/oauth/helpers/uri_checker.rb
+index eda3d385..7cb7f1db 100644
+--- a/lib/doorkeeper/oauth/helpers/uri_checker.rb
++++ b/lib/doorkeeper/oauth/helpers/uri_checker.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     module Helpers
+diff --git a/lib/doorkeeper/oauth/invalid_token_response.rb b/lib/doorkeeper/oauth/invalid_token_response.rb
+index 8e507f95..8034d169 100644
+--- a/lib/doorkeeper/oauth/invalid_token_response.rb
++++ b/lib/doorkeeper/oauth/invalid_token_response.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class InvalidTokenResponse < ErrorResponse
+diff --git a/lib/doorkeeper/oauth/password_access_token_request.rb b/lib/doorkeeper/oauth/password_access_token_request.rb
+index 5f6aac60..9d2b088f 100644
+--- a/lib/doorkeeper/oauth/password_access_token_request.rb
++++ b/lib/doorkeeper/oauth/password_access_token_request.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class PasswordAccessTokenRequest < BaseRequest
+diff --git a/lib/doorkeeper/oauth/pre_authorization.rb b/lib/doorkeeper/oauth/pre_authorization.rb
+index 9ec0a1a6..64a22bb3 100644
+--- a/lib/doorkeeper/oauth/pre_authorization.rb
++++ b/lib/doorkeeper/oauth/pre_authorization.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class PreAuthorization
+diff --git a/lib/doorkeeper/oauth/refresh_token_request.rb b/lib/doorkeeper/oauth/refresh_token_request.rb
+index af80850d..b033131d 100644
+--- a/lib/doorkeeper/oauth/refresh_token_request.rb
++++ b/lib/doorkeeper/oauth/refresh_token_request.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class RefreshTokenRequest < BaseRequest
+diff --git a/lib/doorkeeper/oauth/scopes.rb b/lib/doorkeeper/oauth/scopes.rb
+index 5da0a534..1865c621 100644
+--- a/lib/doorkeeper/oauth/scopes.rb
++++ b/lib/doorkeeper/oauth/scopes.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class Scopes
+diff --git a/lib/doorkeeper/oauth/token.rb b/lib/doorkeeper/oauth/token.rb
+index 36fb581b..c3a9d672 100644
+--- a/lib/doorkeeper/oauth/token.rb
++++ b/lib/doorkeeper/oauth/token.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class Token
+diff --git a/lib/doorkeeper/oauth/token_introspection.rb b/lib/doorkeeper/oauth/token_introspection.rb
+index 26a63de4..a87371cc 100644
+--- a/lib/doorkeeper/oauth/token_introspection.rb
++++ b/lib/doorkeeper/oauth/token_introspection.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     # RFC7662 OAuth 2.0 Token Introspection
+diff --git a/lib/doorkeeper/oauth/token_request.rb b/lib/doorkeeper/oauth/token_request.rb
+index 9908c23e..b8aa3842 100644
+--- a/lib/doorkeeper/oauth/token_request.rb
++++ b/lib/doorkeeper/oauth/token_request.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class TokenRequest
+diff --git a/lib/doorkeeper/oauth/token_response.rb b/lib/doorkeeper/oauth/token_response.rb
+index 93f6bbe7..aa3c3111 100644
+--- a/lib/doorkeeper/oauth/token_response.rb
++++ b/lib/doorkeeper/oauth/token_response.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module OAuth
+     class TokenResponse
+diff --git a/lib/doorkeeper/orm/active_record.rb b/lib/doorkeeper/orm/active_record.rb
+index 5cda5f1a..0cbb4f94 100644
+--- a/lib/doorkeeper/orm/active_record.rb
++++ b/lib/doorkeeper/orm/active_record.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ require 'active_support/lazy_load_hooks'
+ 
+ require 'doorkeeper/orm/active_record/stale_records_cleaner'
+diff --git a/lib/doorkeeper/rails/helpers.rb b/lib/doorkeeper/rails/helpers.rb
+index 780bcf5c..70c9b014 100644
+--- a/lib/doorkeeper/rails/helpers.rb
++++ b/lib/doorkeeper/rails/helpers.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Rails
+     module Helpers
+diff --git a/lib/doorkeeper/rails/routes.rb b/lib/doorkeeper/rails/routes.rb
+index a44b2df9..cd88e413 100644
+--- a/lib/doorkeeper/rails/routes.rb
++++ b/lib/doorkeeper/rails/routes.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ require 'doorkeeper/rails/routes/mapping'
+ require 'doorkeeper/rails/routes/mapper'
+ 
+diff --git a/lib/doorkeeper/rails/routes/mapper.rb b/lib/doorkeeper/rails/routes/mapper.rb
+index bfee19b5..7ec5fd75 100644
+--- a/lib/doorkeeper/rails/routes/mapper.rb
++++ b/lib/doorkeeper/rails/routes/mapper.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Rails
+     class Routes # :nodoc:
+diff --git a/lib/doorkeeper/rails/routes/mapping.rb b/lib/doorkeeper/rails/routes/mapping.rb
+index d2f129ce..71b54397 100644
+--- a/lib/doorkeeper/rails/routes/mapping.rb
++++ b/lib/doorkeeper/rails/routes/mapping.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Rails
+     class Routes # :nodoc:
+diff --git a/lib/doorkeeper/rake/db.rake b/lib/doorkeeper/rake/db.rake
+index f3dd5f0a..caaa7bb2 100644
+--- a/lib/doorkeeper/rake/db.rake
++++ b/lib/doorkeeper/rake/db.rake
+@@ -13,26 +13,26 @@ namespace :doorkeeper do
+     namespace :cleanup do
+       desc 'Removes stale access tokens'
+       task revoked_tokens: 'doorkeeper:setup' do
+-        cleaner = Doorkeeper::Orm::ActiveRecord::StaleRecordsCleaner.new(Doorkeeper::AccessToken)
++        cleaner = Doorkeeper::StaleRecordsCleaner.new(Doorkeeper::AccessToken)
+         cleaner.clean_revoked
+       end
+ 
+       desc 'Removes expired (TTL passed) access tokens'
+       task expired_tokens: 'doorkeeper:setup' do
+         expirable_tokens = Doorkeeper::AccessToken.where(refresh_token: nil)
+-        cleaner = Doorkeeper::Orm::ActiveRecord::StaleRecordsCleaner.new(expirable_tokens)
++        cleaner = Doorkeeper::StaleRecordsCleaner.new(expirable_tokens)
+         cleaner.clean_expired(Doorkeeper.configuration.access_token_expires_in)
+       end
+ 
+       desc 'Removes stale access grants'
+       task revoked_grants: 'doorkeeper:setup' do
+-        cleaner = Doorkeeper::Orm::ActiveRecord::StaleRecordsCleaner.new(Doorkeeper::AccessGrant)
++        cleaner = Doorkeeper::StaleRecordsCleaner.new(Doorkeeper::AccessGrant)
+         cleaner.clean_revoked
+       end
+ 
+       desc 'Removes expired (TTL passed) access grants'
+       task expired_grants: 'doorkeeper:setup' do
+-        cleaner = Doorkeeper::Orm::ActiveRecord::StaleRecordsCleaner.new(Doorkeeper::AccessGrant)
++        cleaner = Doorkeeper::StaleRecordsCleaner.new(Doorkeeper::AccessGrant)
+         cleaner.clean_expired(Doorkeeper.configuration.authorization_code_expires_in)
+       end
+     end
+diff --git a/lib/doorkeeper/request.rb b/lib/doorkeeper/request.rb
+index f1b23176..e8366b65 100644
+--- a/lib/doorkeeper/request.rb
++++ b/lib/doorkeeper/request.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Request
+     class << self
+diff --git a/lib/doorkeeper/request/authorization_code.rb b/lib/doorkeeper/request/authorization_code.rb
+index 51cf3abe..d4a46a3e 100644
+--- a/lib/doorkeeper/request/authorization_code.rb
++++ b/lib/doorkeeper/request/authorization_code.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Request
+     class AuthorizationCode < Strategy
+diff --git a/lib/doorkeeper/request/client_credentials.rb b/lib/doorkeeper/request/client_credentials.rb
+index d05f3991..00d89ff3 100644
+--- a/lib/doorkeeper/request/client_credentials.rb
++++ b/lib/doorkeeper/request/client_credentials.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Request
+     class ClientCredentials < Strategy
+diff --git a/lib/doorkeeper/request/code.rb b/lib/doorkeeper/request/code.rb
+index 39782b0f..d4cadb5d 100644
+--- a/lib/doorkeeper/request/code.rb
++++ b/lib/doorkeeper/request/code.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Request
+     class Code < Strategy
+diff --git a/lib/doorkeeper/request/password.rb b/lib/doorkeeper/request/password.rb
+index 9ee96642..4f1379d2 100644
+--- a/lib/doorkeeper/request/password.rb
++++ b/lib/doorkeeper/request/password.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Request
+     class Password < Strategy
+diff --git a/lib/doorkeeper/request/refresh_token.rb b/lib/doorkeeper/request/refresh_token.rb
+index cfc5ace5..c47ce6b1 100644
+--- a/lib/doorkeeper/request/refresh_token.rb
++++ b/lib/doorkeeper/request/refresh_token.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Request
+     class RefreshToken < Strategy
+diff --git a/lib/doorkeeper/request/strategy.rb b/lib/doorkeeper/request/strategy.rb
+index ecf6f415..a4f379ba 100644
+--- a/lib/doorkeeper/request/strategy.rb
++++ b/lib/doorkeeper/request/strategy.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Request
+     class Strategy
+diff --git a/lib/doorkeeper/request/token.rb b/lib/doorkeeper/request/token.rb
+index 93528d99..4e609835 100644
+--- a/lib/doorkeeper/request/token.rb
++++ b/lib/doorkeeper/request/token.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Request
+     class Token < Strategy
+diff --git a/lib/doorkeeper/server.rb b/lib/doorkeeper/server.rb
+index 697c2d90..2fa8fade 100644
+--- a/lib/doorkeeper/server.rb
++++ b/lib/doorkeeper/server.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   class Server
+     attr_accessor :context
+diff --git a/lib/doorkeeper/stale_records_cleaner.rb b/lib/doorkeeper/stale_records_cleaner.rb
+new file mode 100644
+index 00000000..45c2b566
+--- /dev/null
++++ b/lib/doorkeeper/stale_records_cleaner.rb
+@@ -0,0 +1,20 @@
++# frozen_string_literal: true
++
++module Doorkeeper
++  class StaleRecordsCleaner
++    CLEANER_CLASS = 'StaleRecordsCleaner'.freeze
++
++    def self.for(base_scope)
++      orm_adapter = "doorkeeper/orm/#{Doorkeeper.configuration.orm}".classify
++
++      orm_cleaner = "#{orm_adapter}::#{CLEANER_CLASS}".constantize
++      orm_cleaner.new(base_scope)
++    rescue NameError
++      raise NoOrmCleaner, "'#{Doorkeeper.configuration.orm}' ORM has no cleaner!"
++    end
++
++    def self.new(base_scope)
++      self.for(base_scope)
++    end
++  end
++end
+diff --git a/lib/doorkeeper/validations.rb b/lib/doorkeeper/validations.rb
+index 1fe8e5ba..d82ced79 100644
+--- a/lib/doorkeeper/validations.rb
++++ b/lib/doorkeeper/validations.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   module Validations
+     extend ActiveSupport::Concern
+diff --git a/lib/doorkeeper/version.rb b/lib/doorkeeper/version.rb
+index af5e4cec..5f2da8da 100644
+--- a/lib/doorkeeper/version.rb
++++ b/lib/doorkeeper/version.rb
+@@ -1,3 +1,5 @@
++# frozen_string_literal: true
++
+ module Doorkeeper
+   def self.gem_version
+     Gem::Version.new VERSION::STRING
