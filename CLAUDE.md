@@ -1074,7 +1074,10 @@ Labelled by three separate Claude sessions (the second blind, from the diff alon
 **Plan steps 25.5 / 25.8, manual QA scores first (1 Jan 2027, $4.3):** three small models score the change (0-100), fixed cut-offs give
 the level, the text is written only when a test is needed; the model may now say `required`. 119 new practice cases with cut-offs fixed
 before: macro F1 0.70-0.80 (`main` 0.60-0.61), any level on `none` 4-8% (27%), `required` right 74 of 79. Whole engine, 60 cases, 1 pass:
-0.819 (`main` 0.61-0.63), file hit@3 92%. Used only with the default pair. Next: `qa_holdout3` once (25.7). Needs the next release.
+0.819 (`main` 0.61-0.63), file hit@3 92%. Used only with the default pair. Needs the next release.
+**25.7, sealed `qa_holdout3` (50 cases) once, 3 passes: macro F1 0.783 / 0.802 / 0.780 (version before 0.537)**, `required` right 30 of 33, `required`
+recall 62.5% (12.5%), any level on `none` 17.6% (29.4%), file hit@3 85-91%. Two targets missed: `required` recall and, by one case, any
+level on `none`. Do not tune on it; no sealed QA set is left.
 
 ## 7. Milestones
 
@@ -1090,8 +1093,8 @@ before: macro F1 0.70-0.80 (`main` 0.60-0.61), any level on `none` 4-8% (27%), `
 
 **Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 and 22 are done; release **v0.3.5** is pinned in the examples
 and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%,
-category F1 0.800, risk within one 95.7%, test recall 95.0%, guard 100%. Manual QA (rules + model): on `qa_holdout2` file hit@3
-92-96%, macro F1 0.57-0.63, `required` recall 28.6% (advice; treat `required` as weak). No sealed set of any kind is left.
+category F1 0.800, risk within one 95.7%, test recall 95.0%, guard 100%. Manual QA (rules + models): on the sealed `qa_holdout3`
+macro F1 0.78-0.80, file hit@3 85-91%, `required` recall 62.5% (1 Jan, plan step 25.7). Only the security set `holdout6` is still sealed.
 OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
 use `gh pr merge --auto`; merge only after reading every check green.
 
@@ -1103,9 +1106,8 @@ use `gh pr merge --auto`; merge only after reading every check green.
    24 Nov guides `docs/management-demo.md` and `change-intel/demo/REHEARSAL.md` show the earlier set-up). The 14 Dec simulation's 8
    pull requests are a replayable suite (`live_suite/client_sim/`) and a good script for the demo.
 2. **Team decisions waiting:** step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key; whether the
-   manual QA model's extra `consider` alerts on harmless changes (any level on `none` 29-41% on `qa_holdout2`) are acceptable.
-3. **Known limits to say out loud:** manual QA's `required` is weak (rules find 2 of 7 on unseen data; the model may not add
-   it); the merge check's present-state rules cover Python (names, write-route controls) and JS / TS imports only; the GitLab
+   manual QA model's extra `consider` alerts on harmless changes (3 of 17 on `qa_holdout3`) are acceptable.
+3. **Known limits to say out loud:** manual QA finds 10 of 16 `required` changes on unseen data (the other 6 are `consider`); the merge check's present-state rules cover Python (names, write-route controls) and JS / TS imports only; the GitLab
    adapter ran on a self-hosted GitLab only, never on GitLab.com; the dependency check needs the network (or the offline pack).
 4. **Team reviews** of work one session did for its owner: Abdelrahman (2.2, 3.1-3.4, 4.1, 5.1, the image changes of 12-13
    Dec, 14.4 enforcement, step 21), Ahmed Ibrahim (5.2, the holdout `not_needed_tests` labels, the 13.2 and holdout3 / holdout4
