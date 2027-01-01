@@ -636,6 +636,31 @@ change at most 30 s. Otherwise it stays off and is recorded.
 untouched for the live demo, which stays on its frozen release. **Step 23.2's labels** may be made first by separate Claude sessions, two of them blind to
 each other; that is said wherever the number is shown, and a person's review (23.5) stays open.
 
+## Step 27: Pentest advice that does not depend on the security verdict (agreed 1 Jan 2027; at most $1)
+
+**Status:** agreed on 1 Jan, reported by Ahmed Tamer, with the money and the separate labelling sessions. Only the free check below has been run.
+
+Why. Free check on the saved dev verdicts (263 cases, 3 passes, three voices joined as in 26.3; the triage replayed, no model call):
+- **On dev little is left to find:** `required` recall 94.3%, precision 74.1%, required on harmless 3.4%.
+- **On unseen hole-opening commits much is missing:** 57.9% on `holdout6`, against 90.5% on `holdout5`. Most rules need a risk of medium or more,
+  so a change that the security question rates too low gets no pentest advice either. Dev cannot show this gap, so tuning on dev cannot close it.
+- **Cleaning up the rules gains little:** changing or switching off one rule at a time moved precision by at most about 2 points.
+- **Letting the voices vote:** `required` only when the pair and the third voice both lead to it, else `consider`: precision 79.4%, recall 88.7% (under
+  26.7's 90%). Keeping it also at high risk: 76.9% / 93.3%, harmless 2.3%. Neither meets 26.7's bar, so nothing changes; 27.3 tries again with the score.
+
+| Step | What | Kept only if | Depends on | Owner |
+|---|---|---|---|---|
+| 27.1 | **Practice cases that show the gap:** about 30 real commits that opened a hole and 30 harmless ones, and a second sealed set of the same size (`holdout7`). `holdout6`'s written selection rule, projects used nowhere else, fixed before any candidate is listed. Security and `pentest` labels by separate Claude sessions, the second one blind; said wherever the number is shown | validator clean; agreement reported; the sealed set never opened by the tuning session | - | Ahmed Ibrahim (or separate sessions) |
+| 27.2 | **One question of its own, asked for every code change whatever the risk:** could someone attack what changed here, and could only a person judge it? With the code around the change, a quoted real line and a score from 0 to 100. First asked of Qwen4-35B with thinking, the cheapest of the three; a second model only if it helps. Fixed cut-offs give `consider` and `required`; it can only raise the level and add places | on 27.1's practice cases, cut-offs from other projects, 3 passes: `required` recall up by 15 points or more over today's engine, any level on harmless at most 20%. On dev: recall not lower, required on harmless at most 5% | 27.1 | Ahmed Tamer |
+| 27.3 | **Fewer wrong `required`:** the vote above together with 27.2's score moves a `required` to `consider`, never to `none`, never where a fixed text or AST signal stands behind it (the lowering agreed in 26.7) | dev: precision up by 5 points or more, recall at 90% or more; on the practice cases recall not lower than after 27.2 | 27.2 | Ahmed Tamer |
+| 27.4 | **The attacker's text of 26.7** goes on | 26.7's bar: a person prefers it on 15 of 20 changes | a person's comparison | Ahmed Tamer |
+| 27.5 | **Score `holdout7` once**, frozen code, today's version next to it, 3 passes | reported whatever it shows | 27.1-27.3 | Ahmed Ibrahim |
+
+**Rules kept:** advice only: risk, tests, review and the gate never read it. Nothing is tuned on `holdout5`, `holdout6` or `holdout7`.
+
+Budget: at most $1, within the key's $70 limit. About $3.2 is left on the key, so at least $2.2 stays for the live demo; this replaces step 26's
+rule that keeps $3 for it.
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
