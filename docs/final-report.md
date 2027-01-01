@@ -32,10 +32,11 @@ catalogue: 98.0%); one needed test, the two-user access test, has no client job 
 have skipped **384 of 450 optional job runs**. The team switched selection on (plan step 14.4, 13 Dec; release v0.3.1), so
 from v0.3.1 these savings are real for GitHub clients; on GitLab the choice works from v0.3.5 (section 3.5).
 
-At management's request the agent also says whether a change needs a **human QA tester**, and where to start (steps
-19-20, advice only). On 42 unseen ordinary pull requests, the right file was among its first three hotspots in
-**92-96%** of the changes that need QA testing; deciding when QA is truly *required* is still weak (2 of 7 found), so
-treat that level as a hint (section 3.6).
+At management's request the agent also says whether a change needs a **human QA tester**, where to start and how to test
+it, step by step (steps 19-25). On 50 unseen changes (`qa_holdout3`, 1 Jan 2027) it agreed with the labels at macro F1
+**0.78-0.80** (0.54 before this work), named the right file among its first three in 85-91% of those that need QA, and when it said
+*required* it was right 30 of 33 times. It finds 10 of the 16 changes that truly require a tester; the other 6 still get
+`consider`. This part is advice.
 
 ## 2. How it works
 
@@ -68,7 +69,7 @@ Around the assessment, in the same pipeline:
   changes labelled `required` flagged, none of the harmless ones.
 - **Manual QA hotspots (plan steps 19-20):** for each pull request, whether a human QA tester should look at it (`none`,
   `consider`, `required`), the user journeys it touches and scenarios with expected results, in a "Manual QA" section of
-  the PR comment. Rules first; the model may add hotspots and raise the level to `consider`, never to `required`. Advice
+  the PR comment. Rules first; since 1 Jan 2027 three small models score the change and may raise the level, also to `required`, with test steps a person can follow. Advice
   only: no risk, test or gate changes.
 - **Prompt-injection defence:** diff, file and PR text are wrapped as untrusted data; private files (`.git/config`, `.env`)
   are withheld from the model, and a planted canary secret never reached a model in any feature-pack run.
@@ -252,6 +253,22 @@ rules find 2 of the 7 changes that truly require one, and the model may not add 
 no QA still get at least `consider` (29-41% on `qa_holdout2`, of which 29% comes from the rules alone). Files: `benchmark/results/20261213-step19.5_*`, `20261214-step19.6_*`,
 `20261214-step20.5_*` (hidden sets), `20261214-step21.2_*` (current practice-set reference).
 
+**Update, 1 Jan 2027 (plan step 25).** The table above is the version of 15 Dec. Now three small models score each change from
+0 to 100, fixed cut-offs give the level, and the explanation and test steps are written only when a test is needed. Scored once
+on a fresh hidden set, `qa_holdout3` (50 changes from projects used nowhere else, 16 `required`), 3 passes:
+
+| | Target | Version before (1 pass) | **Now (3 passes)** |
+|---|---|---|---|
+| Three-level macro F1 | ≥ 0.70 | 0.537 | **0.783 / 0.802 / 0.780** |
+| Right file among the first three hotspots | ≥ 85% | 84.8% | **90.9 / 90.9 / 84.8%** |
+| `required` found | ≥ 85% | 12.5% (2/16) | **62.5% (10/16)** |
+| `required` right when named | ≥ 75% | 2 of 2 | **30 of 33** |
+| `required` on changes that need no QA | ≤ 10% | 0.0% | **0.0 / 0.0 / 5.9%** |
+| Any level on changes that need no QA | ≤ 15% | 29.4% (5/17) | **17.6% (3/17)** |
+
+Two targets are still missed: `required` recall (the 6 missed ones get `consider`, none is lost) and, by one change, any level on
+changes that need no QA. File: `benchmark/results/20270101-step25.7_qa-holdout3.json`. In pipelines from the next release.
+
 Read with care: the QA labels were made by Claude sessions, not by QA practitioners. On `qa_holdout2` both labels came from
 the same session, which had seen its first labels, so the agreement (kappa 0.846) is likely higher than two independent
 labellers would reach; the 3 disagreements on `qa_holdout` were settled by a separate session, not by a person. The
@@ -284,8 +301,8 @@ where hotspots point; the dev reference above includes them.
   GitLab.com; Azure DevOps and Jenkins are not built.
 - **The nightly dependency fixes still install and test the project inside our container** (Python and Node only).
   Plan step 15, proposed, moves that into the client's own CI.
-- **Manual QA** points at the right code but is weak at deciding when testing is *required* (2 of 7 on `qa_holdout2`)
-  and flags about a third of changes that need no QA as `consider`; both QA hidden sets are now used.
+- **Manual QA** finds 10 of 16 changes that require a tester (the other 6 get `consider`) and flags 3 of 17 that need none
+  (`qa_holdout3`); its labels come from Claude sessions, and all three QA hidden sets are now used.
 - **The offline pack's age is shown, not enforced**, and the merge check reads Python and JS / TS only.
 
 ## 5. Rules we kept
