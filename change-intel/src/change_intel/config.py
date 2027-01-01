@@ -122,10 +122,11 @@ class AgentSettings:
     # Plan step 27.2: one question of its own for every code change, whatever its risk, to these models (only when the run uses
     # them, and only hosted ones); the mean `need` score can raise the pentest level and add a place. Empty = off. `pentest_lower_under` (step 27.3, 0 = never):
     # under it a `required` becomes `consider`, except at high risk or with a fixed text / AST signal behind it.
-    pentest_scorers: list = field(default_factory=list)
+    pentest_scorers: list = field(default_factory=lambda: ["qwen/qwen4-35b-a3b"])
     pentest_consider_at: float = 40.0
     pentest_require_at: float = 60.0
-    pentest_lower_under: float = 0.0
+    pentest_lower_under: float = 25.0
+    hole_raises_at: float = 50.0      # step 28.1: a mean `hole` score from here raises a lower risk to medium (0 = never)
     # One extra model question that may only ADD to the rules' manual QA triage (plan step 20). On since the team's
     # 20.4 decision (14 Dec 2026); asked only when a model runs (rules only: no question).
     qa_model: bool = True
