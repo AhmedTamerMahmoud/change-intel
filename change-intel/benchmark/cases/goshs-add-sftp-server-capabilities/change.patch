@@ -1,0 +1,494 @@
+From c032f462f85e08b2c7986e41c54632731c94d021
+Subject: Add SFTP server capabilities
+
+diff --git a/README.md b/README.md
+index 893a01f..6e03ebb 100644
+--- a/README.md
++++ b/README.md
+@@ -40,6 +40,10 @@ For a detailed documentation go to [goshs.de](https://goshs.de)
+   * Download clipboard entries as .json file
+ * WebDAV support
+ * Read-Only and Upload-Only mode
++* SFTP support
++  * Read-Only
++  * Key Auth
++  * Password Auth
+ * Silent mode (no webserver output)
+ * Retrieve json on cli
+ * Drop user privileges before execution (Unix only)
+diff --git a/config/config.go b/config/config.go
+index b0bdbb9..c76a1d2 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -44,6 +44,10 @@ type Config struct {
+ 	WebhookURL          string   `json:"webhook_url"`
+ 	WebhookProvider     string   `json:"webhook_provider"`
+ 	WebhookEvents       []string `json:"webhook_events"`
++	SFTP                bool     `json:"sftp"`
++	SFTPPort            int      `json:"sftp_port"`
++	SFTPKeyFile         string   `json:"sftp_keyfile"`
++	SFTPHostKeyFile     string   `json:"sftp_host_keyfile"`
+ }
+ 
+ func Load(configpath string) (Config, error) {
+@@ -96,6 +100,10 @@ func PrintExample() (string, error) {
+ 		WebhookURL:          "",
+ 		WebhookProvider:     "discord",
+ 		WebhookEvents:       []string{"all"},
++		SFTP:                false,
++		SFTPPort:            2022,
++		SFTPKeyFile:         "",
++		SFTPHostKeyFile:     "",
+ 	}
+ 
+ 	b, err := json.MarshalIndent(defaultConfig, "", "  ")
+diff --git a/go.mod b/go.mod
+index b10b4ac..756adfb 100644
+--- a/go.mod
++++ b/go.mod
+@@ -6,11 +6,13 @@ require (
+ 	github.com/coder/websocket v1.8.13
+ 	github.com/docker/docker v28.0.1+incompatible
+ 	github.com/docker/go-connections v0.5.0
++	github.com/gliderlabs/ssh v0.3.8
+ 	github.com/go-acme/lego/v4 v4.20.4
+ 	github.com/google/go-github/v42 v42.0.0
+ 	github.com/grandcat/zeroconf v1.0.0
+ 	github.com/howeyc/gopass v0.0.0-20210920133722-c8aef6fb66ef
+ 	github.com/inconshreveable/go-update v0.0.0-20160112193335-8152e7eb6ccf
++	github.com/pkg/sftp v1.13.9
+ 	github.com/sirupsen/logrus v1.9.3
+ 	github.com/stretchr/testify v1.10.0
+ 	github.com/studio-b12/gowebdav v0.10.0
+@@ -24,6 +26,7 @@ require (
+ 	dario.cat/mergo v1.0.1 // indirect
+ 	github.com/Azure/go-ansiterm v0.0.0-20210617225240-d185dfc1b5a1 // indirect
+ 	github.com/Microsoft/go-winio v0.6.2 // indirect
++	github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be // indirect
+ 	github.com/cenkalti/backoff v2.2.1+incompatible // indirect
+ 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
+ 	github.com/containerd/log v0.1.0 // indirect
+@@ -42,6 +45,7 @@ require (
+ 	github.com/google/go-querystring v1.1.0 // indirect
+ 	github.com/google/uuid v1.6.0 // indirect
+ 	github.com/klauspost/compress v1.17.4 // indirect
++	github.com/kr/fs v0.1.0 // indirect
+ 	github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 // indirect
+ 	github.com/magiconair/properties v1.8.10 // indirect
+ 	github.com/miekg/dns v1.1.66 // indirect
+diff --git a/main.go b/main.go
+index 2b30b17..75f1cde 100644
+--- a/main.go
++++ b/main.go
+@@ -16,6 +16,7 @@ import (
+ 	"github.com/patrickhener/goshs/goshsversion"
+ 	"github.com/patrickhener/goshs/httpserver"
+ 	"github.com/patrickhener/goshs/logger"
++	"github.com/patrickhener/goshs/sftpserver"
+ 	"github.com/patrickhener/goshs/update"
+ 	"github.com/patrickhener/goshs/utils"
+ )
+@@ -36,6 +37,10 @@ var (
+ 	certAuth            = ""
+ 	webdav              = false
+ 	webdavPort          = 8001
++	sftp                = false
++	sftpPort            = 2022
++	sftpKeyfile         = ""
++	sftpHostKeyfile     = ""
+ 	uploadOnly          = false
+ 	readOnly            = false
+ 	noClipboard         = false
+@@ -50,7 +55,6 @@ var (
+ 	embedded            = false
+ 	output              = ""
+ 	configFile          = ""
+-	printConfig         = false
+ 	webhookEnable       = false
+ 	webhookURL          = ""
+ 	webhookEvents       = "all"
+@@ -93,6 +97,12 @@ TLS options:
+   -slh,   --le-http       Port to use for Let's Encrypt HTTP Challenge	(default: 80)
+   -slt,   --le-tls        Port to use for Let's Encrypt TLS ALPN Challenge (default: 443)
+ 
++SFTP server options:
++  -sftp                        Activate SFTP server capabilities (default: false)
++  -sp,    --sftp-port          The port SFTP listens on          (default: 2022)
++  -skf,   --sftp-keyfile       Authorized_keys file for pubkey auth
++  -shk,   --sftp-host-keyfile  SSH Host key file for identification
++
+ Authentication options:
+   -b,  --basic-auth    Use basic authentication (user:pass - user can be empty)
+   -ca, --cert-auth     Use certificate based authentication - provide ca certificate
+@@ -200,6 +210,14 @@ func flags() (*bool, *bool, *bool, *bool, *bool, *bool) {
+ 	flag.StringVar(&webhookEvents, "webhook-events", webhookEvents, "")
+ 	flag.StringVar(&webhookProvider, "Wp", webhookProvider, "")
+ 	flag.StringVar(&webhookProvider, "webhook-provider", webhookProvider, "")
++	flag.BoolVar(&sftp, "sftp", sftp, "sftp")
++	flag.IntVar(&sftpPort, "sp", sftpPort, "sftp port")
++	flag.IntVar(&sftpPort, "sftp-port", sftpPort, "sftp port")
++	flag.StringVar(&sftpKeyfile, "skf", sftpKeyfile, "")
++	flag.StringVar(&sftpKeyfile, "sftp-keyfile", sftpKeyfile, "")
++	flag.StringVar(&sftpHostKeyfile, "shk", sftpHostKeyfile, "")
++	flag.StringVar(&sftpHostKeyfile, "sftp-host-keyfile", sftpHostKeyfile, "")
++
+ 	updateGoshs := flag.Bool("update", false, "update")
+ 	hash := flag.Bool("H", false, "hash")
+ 	hashLong := flag.Bool("hash", false, "hash")
+@@ -251,6 +269,11 @@ func sanityChecks() {
+ 		logger.Fatal("To use certificate based authentication with a CA cert you will need tls in any mode (-ss, -sk/-sc, -p12, -sl)")
+ 	}
+ 
++	// Sanity check either user:pass or keyfile when using sftp
++	if sftp && (basicAuth == "" && sftpKeyfile == "") {
++		logger.Fatal("When using SFTP you need to either specify an authorized keyfile using -sfk or username and password using -b")
++	}
++
+ }
+ 
+ // Flag handling
+@@ -343,6 +366,10 @@ func init() {
+ 		webhookURL = cfg.WebhookURL
+ 		webhookProvider = cfg.WebhookProvider
+ 		webhookEventsParsed = cfg.WebhookEvents
++		sftp = cfg.SFTP
++		sftpPort = cfg.SFTPPort
++		sftpKeyfile = cfg.SFTPKeyFile
++		sftpHostKeyfile = cfg.SFTPHostKeyFile
+ 
+ 		// Abspath for webroot
+ 		// Trim trailing / for linux/mac and \ for windows
+@@ -482,14 +509,23 @@ func main() {
+ 		logger.Warnf("error registering zeroconf mDNS: %+v", err)
+ 	}
+ 
++	// Start web server
+ 	go server.Start("web")
+ 
++	// Start WebDAV server
+ 	if webdav {
+ 		server.WebdavPort = webdavPort
+ 
+ 		go server.Start("webdav")
+ 	}
+ 
++	// Start SFTP server
++	if sftp {
++		s := sftpserver.NewSFTPServer(ip, sftpPort, sftpKeyfile, user, pass, webroot, readOnly, sftpHostKeyfile)
++
++		go s.Start()
++	}
++
+ 	<-done
+ 
+ 	logger.Infof("Received CTRL+C, exiting...")
+diff --git a/sftpserver/authorized_keys b/sftpserver/authorized_keys
+new file mode 100644
+index 0000000..2c492b8
+--- /dev/null
++++ b/sftpserver/authorized_keys
+@@ -0,0 +1,2 @@
++foo-key
++ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDEnl0rWVNdj6X3kRCjLi1hr9+PwtYCWifDnx6d3LlZH6Gb3s9ztOBJAsbpuA5OK0uAzr6uGAxEi6exyBLw0y2xhOLmODKQPXBv0GMcfQksgLdWKkosCcSK38hBxZcmOS+vT+iGayNR0qbfablA9G7mWx4rqQui5tzNAlD7ZFhSo9GBeshqW45RhtXP6kSUVJZyH3x9zbMN8Cpid4pF0HQeXx+77Mh73h4FSidPkxHwwN4lHNt2dObXS9cQcPx8B1wjGA6JW4IaLluZue+IkKBeS803mlAlT6YLzMlVpBb9ALf02lxYNxVUn0pOmxn6XEzk2c3vkkrUQk1yp+9aviaQNxJ9oMylDjZ4bjW5zxkpZXQ1cY6W7QUpIVXa6/WEmQWh60LQymuJ86HTkmGmWpb3p0av9bIuWkZgX6cVsGhQgNFIuKfnCOvZ0v/OdFMaSfUyli5/vkZ+CA5wcsafUebu9uswuHL74erHLEAQJSoe6Ny664zveU0i+t23vHz/7pU= user@ph-pers
+\ No newline at end of file
+diff --git a/sftpserver/goshs_client_key b/sftpserver/goshs_client_key
+new file mode 100644
+index 0000000..9dda2e3
+--- /dev/null
++++ b/sftpserver/goshs_client_key
+@@ -0,0 +1,38 @@
++-----BEGIN OPENSSH PRIVATE KEY-----
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++-----END OPENSSH PRIVATE KEY-----
+diff --git a/sftpserver/goshs_client_key.pub b/sftpserver/goshs_client_key.pub
+new file mode 100644
+index 0000000..b4995e0
+--- /dev/null
++++ b/sftpserver/goshs_client_key.pub
+@@ -0,0 +1 @@
++ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDEnl0rWVNdj6X3kRCjLi1hr9+PwtYCWifDnx6d3LlZH6Gb3s9ztOBJAsbpuA5OK0uAzr6uGAxEi6exyBLw0y2xhOLmODKQPXBv0GMcfQksgLdWKkosCcSK38hBxZcmOS+vT+iGayNR0qbfablA9G7mWx4rqQui5tzNAlD7ZFhSo9GBeshqW45RhtXP6kSUVJZyH3x9zbMN8Cpid4pF0HQeXx+77Mh73h4FSidPkxHwwN4lHNt2dObXS9cQcPx8B1wjGA6JW4IaLluZue+IkKBeS803mlAlT6YLzMlVpBb9ALf02lxYNxVUn0pOmxn6XEzk2c3vkkrUQk1yp+9aviaQNxJ9oMylDjZ4bjW5zxkpZXQ1cY6W7QUpIVXa6/WEmQWh60LQymuJ86HTkmGmWpb3p0av9bIuWkZgX6cVsGhQgNFIuKfnCOvZ0v/OdFMaSfUyli5/vkZ+CA5wcsafUebu9uswuHL74erHLEAQJSoe6Ny664zveU0i+t23vHz/7pU= user@ph-pers
+diff --git a/sftpserver/goshs_host_key_rsa b/sftpserver/goshs_host_key_rsa
+new file mode 100644
+index 0000000..efcf700
+--- /dev/null
++++ b/sftpserver/goshs_host_key_rsa
+@@ -0,0 +1,38 @@
++-----BEGIN OPENSSH PRIVATE KEY-----
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++REDACTED
++-----END OPENSSH PRIVATE KEY-----
+diff --git a/sftpserver/goshs_host_key_rsa.pub b/sftpserver/goshs_host_key_rsa.pub
+new file mode 100644
+index 0000000..0d6bdfa
+--- /dev/null
++++ b/sftpserver/goshs_host_key_rsa.pub
+@@ -0,0 +1 @@
++ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCjGYb8si8k2ajUfn8U6riUXMkmCO+N4EwogTucdZSPC7j35lObvfLmZwDaXVD7h0XTsMA/oc5mDsKVQ3U/MasYs5wxogS4Z7mZAWs5flQ/6x77fzwpl3Je0WMI9s/OvdhrH1o3i0gwxvqvSKUX8QajY3s/pmb4O03NlAyxupP3tXPnMRycXTJiJPUKPkoOJDKCcQXTdZ1Whw0i2fJLauMxVk+53Sc/qe32ziJECBsrFJqHajqtVCuYjlxzwq/+A42e0EeBJObZDPQFha38C/bqDiOY8xO3SffYrN8MDEfOVN/0oYEJO/pOs4lwEG6s6cOyKwiiJUDw871/+9gL9e3a85htDr6Rs0X/Us84P7cui89C05iPiGRWzh9UX15Oe3PweNsNn5SMXYS1JwsSCCh21Yli50KbjLpWlAVh6oneP9d1gjpJacdzgyATgzn10R9EPY7d/GjtnmXuPrZOLv+UucbBuX/afsnYlDFSCeOEbwv4zo8blafDunA6Cch4tHU= user@ph-pers
+diff --git a/sftpserver/sftpserver.go b/sftpserver/sftpserver.go
+new file mode 100644
+index 0000000..694ff45
+--- /dev/null
++++ b/sftpserver/sftpserver.go
+@@ -0,0 +1,135 @@
++package sftpserver
++
++import (
++	"bufio"
++	"fmt"
++	"io"
++	"log"
++	"os"
++
++	"github.com/gliderlabs/ssh"
++	"github.com/patrickhener/goshs/logger"
++	"github.com/pkg/sftp"
++	gossh "golang.org/x/crypto/ssh"
++)
++
++var authorizedKeysMap map[string]bool
++
++type SFTPServer struct {
++	IP          string
++	Port        int
++	KeyFile     string
++	Username    string
++	Password    string
++	Root        string
++	ReadOnly    bool
++	HostKeyFile string
++}
++
++func NewSFTPServer(ip string, port int, keyfile string, username string, password string, root string, readonly bool, hostkey string) *SFTPServer {
++	return &SFTPServer{
++		IP:          ip,
++		Port:        port,
++		KeyFile:     keyfile,
++		Username:    username,
++		Password:    password,
++		Root:        root,
++		ReadOnly:    readonly,
++		HostKeyFile: hostkey,
++	}
++}
++
++func (s *SFTPServer) Start() error {
++	var err error
++
++	// Define a simple password auth handler
++	sshServer := ssh.Server{
++		Addr: fmt.Sprintf("%s:%d", s.IP, s.Port),
++		Handler: func(s ssh.Session) {
++			// Deny default ssh connections
++			io.WriteString(s, "This server only supports SFTP.\n")
++			s.Exit(1)
++		},
++	}
++
++	if s.HostKeyFile != "" {
++		privateBytes, err := os.ReadFile(s.HostKeyFile)
++		if err != nil {
++			return err
++		}
++
++		private, err := gossh.ParsePrivateKey(privateBytes)
++		if err != nil {
++			return err
++		}
++
++		sshServer.HostSigners = []ssh.Signer{private}
++	}
++
++	if s.Username != "" && s.Password != "" {
++		sshServer.PasswordHandler = func(ctx ssh.Context, password string) bool {
++			return ctx.User() == s.Username && password == s.Password
++		}
++	}
++
++	// User authorized_keys if provided
++	if s.KeyFile != "" {
++		authorizedKeysMap, err = loadAuthorizedKeys(s.KeyFile)
++		if err != nil {
++			return err
++		}
++		sshServer.PublicKeyHandler = func(ctx ssh.Context, key ssh.PublicKey) bool {
++			return authorizedKeysMap[string(key.Marshal())]
++		}
++	}
++
++	// Add SFTP Handler
++	sshServer.SubsystemHandlers = map[string]ssh.SubsystemHandler{
++		"sftp": func(sess ssh.Session) {
++			var server *sftp.Server
++			var err error
++
++			if s.ReadOnly {
++				server, err = sftp.NewServer(sess, sftp.WithServerWorkingDirectory(s.Root), sftp.ReadOnly())
++			} else {
++				server, err = sftp.NewServer(sess, sftp.WithServerWorkingDirectory(s.Root))
++			}
++			if err != nil {
++				logger.Errorf("SFTP server init error: %+v", err)
++				return
++			}
++			if err := server.Serve(); err == io.EOF {
++				server.Close()
++				logger.Warn("SFTP client disconnected")
++			} else if err != nil {
++				logger.Errorf("SFTP server error: %+v", err)
++			}
++		},
++	}
++
++	logger.Infof("Starting SFTP server on port %s:%d", s.IP, s.Port)
++	logger.Fatal(sshServer.ListenAndServe())
++
++	return nil
++}
++
++func loadAuthorizedKeys(path string) (map[string]bool, error) {
++	file, err := os.Open(path)
++	if err != nil {
++		return nil, err
++	}
++	defer file.Close()
++
++	keys := make(map[string]bool)
++	scanner := bufio.NewScanner(file)
++	for scanner.Scan() {
++		line := scanner.Bytes()
++		key, _, _, _, err := gossh.ParseAuthorizedKey(line)
++		if err != nil {
++			log.Printf("Skipping invalid key: %v", err)
++			continue
++		}
++		keys[string(key.Marshal())] = true
++	}
++	return keys, scanner.Err()
++}
+diff --git a/sftpserver/sftpserver_test.go b/sftpserver/sftpserver_test.go
+new file mode 100644
+index 0000000..aa4f07d
+--- /dev/null
++++ b/sftpserver/sftpserver_test.go
+@@ -0,0 +1,52 @@
++package sftpserver
++
++import (
++	"context"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestNewSFTPServer(t *testing.T) {
++	server := NewSFTPServer("0.0.0.0", 2022, "", "test", "test", os.Getenv("PWD"), false, "")
++
++	require.Equal(t, server.IP, "0.0.0.0")
++	require.Equal(t, server.Port, 2022)
++	require.Equal(t, server.KeyFile, "")
++	require.Equal(t, server.Username, "test")
++	require.Equal(t, server.Password, "test")
++	require.Equal(t, server.Root, os.Getenv("PWD"))
++	require.Equal(t, server.ReadOnly, false)
++	require.Equal(t, server.HostKeyFile, "")
++}
++
++func TestStart(t *testing.T) {
++	server := NewSFTPServer("0.0.0.0", 2022, "authorized_keys", "test", "test", os.Getenv("PWD"), true, "goshs_host_key_rsa")
++
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++
++	done := make(chan struct{})
++
++	go func() {
++		err := server.Start()
++		require.NoError(t, err)
++	}()
++	// Wait for context timeout or server error
++	<-ctx.Done()
++	// Timeout reached, stop the server gracefully
++	close(done)
++}
++
++func TestErrors(t *testing.T) {
++	server := NewSFTPServer("0.0.0.0", 2022, "authorized_keys.foo", "", "", os.Getenv("PWD"), false, "")
++	err := server.Start()
++	require.Error(t, err)
++
++	server = NewSFTPServer("0.0.0.0", 2022, "", "", "", os.Getenv("PWD"), false, "foo")
++	err = server.Start()
++	require.Error(t, err)
++
++}

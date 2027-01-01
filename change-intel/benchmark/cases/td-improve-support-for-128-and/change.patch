@@ -1,0 +1,299 @@
+From 89839ac9cb583e11c8d3bba3b34f642a6728663a
+Subject: feat: improve support for 128 and 256 bit integers
+
+diff --git a/bin/decode.go b/bin/decode.go
+index 8f2f8acc..204a8a77 100644
+--- a/bin/decode.go
++++ b/bin/decode.go
+@@ -157,29 +157,29 @@ func (b *Buffer) Long() (int64, error) {
+ 	return int64(v), nil
+ }
+ 
+-// Uint128 decodes 128-bit unsigned integer from Buffer.
+-func (b *Buffer) Uint128() (Uint128, error) {
++// Int128 decodes 128-bit signed integer from Buffer.
++func (b *Buffer) Int128() (Int128, error) {
+ 	if len(b.buf) < Word*4 {
+-		return Uint128{}, io.ErrUnexpectedEOF
++		return Int128{}, io.ErrUnexpectedEOF
+ 	}
+-	v := Uint128{
+-		binary.LittleEndian.Uint64(b.buf[:Word*2]),
+-		binary.LittleEndian.Uint64(b.buf[Word*2 : Word*4]),
++	v := Int128{
++		int64(binary.LittleEndian.Uint64(b.buf[:Word*2])),
++		int64(binary.LittleEndian.Uint64(b.buf[Word*2 : Word*4])),
+ 	}
+ 	b.buf = b.buf[Word*4:]
+ 	return v, nil
+ }
+ 
+-// Uint128 decodes 128-bit unsigned integer from Buffer.
+-func (b *Buffer) Uint256() (Uint256, error) {
++// Int128 decodes 128-bit unsigned integer from Buffer.
++func (b *Buffer) Int256() (Int256, error) {
+ 	if len(b.buf) < Word*8 {
+-		return Uint256{}, io.ErrUnexpectedEOF
++		return Int256{}, io.ErrUnexpectedEOF
+ 	}
+-	v := Uint256{
+-		binary.LittleEndian.Uint64(b.buf[0 : Word*4]),
+-		binary.LittleEndian.Uint64(b.buf[Word*2 : Word*4]),
+-		binary.LittleEndian.Uint64(b.buf[Word*4 : Word*6]),
+-		binary.LittleEndian.Uint64(b.buf[Word*6 : Word*8]),
++	v := Int256{
++		int64(binary.LittleEndian.Uint64(b.buf[0 : Word*4])),
++		int64(binary.LittleEndian.Uint64(b.buf[Word*2 : Word*4])),
++		int64(binary.LittleEndian.Uint64(b.buf[Word*4 : Word*6])),
++		int64(binary.LittleEndian.Uint64(b.buf[Word*6 : Word*8])),
+ 	}
+ 	b.buf = b.buf[Word*8:]
+ 	return v, nil
+diff --git a/bin/encode.go b/bin/encode.go
+index 49405d42..34c6ef70 100644
+--- a/bin/encode.go
++++ b/bin/encode.go
+@@ -93,8 +93,8 @@ func (b *Buffer) PutDouble(v float64) {
+ 	b.PutUint64(math.Float64bits(v))
+ }
+ 
+-// PutUint128 serializes v as 128-bit unsigned integer.
+-func (b *Buffer) PutUint128(v Uint128) {
++// PutInt128 serializes v as 128-bit signed integer.
++func (b *Buffer) PutInt128(v Int128) {
+ 	b.buf = append(b.buf,
+ 		byte(v[0]),
+ 		byte(v[0]>>8),
+@@ -116,10 +116,10 @@ func (b *Buffer) PutUint128(v Uint128) {
+ 	)
+ }
+ 
+-// PutUint128 serializes v as 256-bit unsigned integer.
+-func (b *Buffer) PutUint256(v Uint256) {
+-	b.PutUint128([2]uint64{v[0], v[1]})
+-	b.PutUint128([2]uint64{v[2], v[3]})
++// PutInt256 serializes v as 256-bit signed integer.
++func (b *Buffer) PutInt256(v Int256) {
++	b.PutInt128([2]int64{v[0], v[1]})
++	b.PutInt128([2]int64{v[2], v[3]})
+ }
+ 
+ // Reset buffer to zero length.
+diff --git a/bin/int128.go b/bin/int128.go
+new file mode 100644
+index 00000000..894bdc66
+--- /dev/null
++++ b/bin/int128.go
+@@ -0,0 +1,92 @@
++package bin
++
++import (
++	"errors"
++	"math/big"
++	"math/bits"
++)
++
++// Int128 represents signed 128-bit integer.
++type Int128 [2]int64
++
++func (i *Int128) Decode(buf *Buffer) error {
++	v, err := buf.Int128()
++	if err != nil {
++		return err
++	}
++	*i = v
++	return nil
++}
++
++func (i Int128) Encode(b *Buffer) error {
++	b.PutInt128(i)
++	return nil
++}
++
++// BigInt returns corresponding big.Int value.
++func (i Int128) BigInt() *big.Int {
++	v := new(big.Int)
++	i.FillBigInt(v)
++	return v
++}
++
++// FillBigInt sets v to i value.
++func (i Int128) FillBigInt(v *big.Int) {
++	switch bits.UintSize {
++	case 64:
++		v.SetBits([]big.Word{
++			big.Word(i[0]), // [0; 64)
++			big.Word(i[1]), // [64; 128)
++		})
++	case 32:
++		v.SetBits([]big.Word{
++			big.Word(i[0]),       // [0; 32)
++			big.Word(i[0] >> 32), // [32; 64)
++			big.Word(i[1]),       // [64; 96)
++			big.Word(i[1] >> 32), // [96; 128)
++		})
++	default:
++		panic("unknown bit size")
++	}
++}
++
++// ErrIntegerTooBig means that integer provided to SetToBigInt were too big
++// to be represented.
++var ErrIntegerTooBig = errors.New("td/bin: integer is too big")
++
++func (i *Int128) setToBigInt32(b []big.Word) error {
++	if len(b) > 4 {
++		return ErrIntegerTooBig
++	}
++	buf := make([]int32, 4)
++	for j := 0; j < len(b); j++ {
++		buf[4-len(b)+j] = int32(b[j])
++	}
++
++	i[0] = int64(buf[0])
++	i[0] |= int64(buf[1]) << 32
++	i[1] = int64(buf[2])
++	i[1] |= int64(buf[3]) << 32
++
++	return nil
++}
++
++func (i *Int128) SetToBigInt(v *big.Int) error {
++	b := v.Bits()
++	v.Bytes()
++	// The big.Word size is platform-dependant.
++	switch bits.UintSize {
++	case 64:
++		if len(b) > 2 {
++			return ErrIntegerTooBig
++		}
++		for j := 0; j < len(b); j++ {
++			i[j] = int64(b[0])
++		}
++		return nil
++	case 32:
++		return i.setToBigInt32(b)
++	default:
++		panic("unknown bit size")
++	}
++}
+diff --git a/bin/int256.go b/bin/int256.go
+new file mode 100644
+index 00000000..c91f706d
+--- /dev/null
++++ b/bin/int256.go
+@@ -0,0 +1,49 @@
++package bin
++
++import (
++	"math/big"
++	"math/bits"
++)
++
++// Int256 represents signed 256-bit integer.
++type Int256 [4]int64
++
++func (i *Int256) Decode(buf *Buffer) error {
++	v, err := buf.Int256()
++	if err != nil {
++		return err
++	}
++	*i = v
++	return nil
++}
++
++func (i Int256) Encode(b *Buffer) error {
++	b.PutInt256(i)
++	return nil
++}
++
++// FillBigInt sets v to i value.
++func (i Int256) FillBigInt(v *big.Int) {
++	switch bits.UintSize {
++	case 64:
++		v.SetBits([]big.Word{
++			big.Word(i[0]), // [0; 64)
++			big.Word(i[1]), // [64; 128)
++			big.Word(i[2]), // [64; 128)
++			big.Word(i[3]), // [64; 128)
++		})
++	case 32:
++		v.SetBits([]big.Word{
++			big.Word(i[0]),       // [0; 32)
++			big.Word(i[0] >> 32), // [32; 64)
++			big.Word(i[1]),       // [64; 96)
++			big.Word(i[1] >> 32), // [96; 128)
++			big.Word(i[2]),       // [128; 160)
++			big.Word(i[2] >> 32), // [160; 194)
++			big.Word(i[3]),       // [194; 224)
++			big.Word(i[3] >> 32), // [224; 256)
++		})
++	default:
++		panic("unknown bit size")
++	}
++}
+diff --git a/bin/uint128.go b/bin/uint128.go
+deleted file mode 100644
+index 8bd7e799..00000000
+--- a/bin/uint128.go
++++ /dev/null
+@@ -1,18 +0,0 @@
+-package bin
+-
+-// Uint128 represents unsigned 128-bit integer.
+-type Uint128 [2]uint64
+-
+-func (i *Uint128) Decode(buf *Buffer) error {
+-	v, err := buf.Uint128()
+-	if err != nil {
+-		return err
+-	}
+-	*i = v
+-	return nil
+-}
+-
+-func (i Uint128) Encode(b *Buffer) error {
+-	b.PutUint128(i)
+-	return nil
+-}
+diff --git a/bin/uint256.go b/bin/uint256.go
+deleted file mode 100644
+index 300f5087..00000000
+--- a/bin/uint256.go
++++ /dev/null
+@@ -1,18 +0,0 @@
+-package bin
+-
+-// Uint128 represents unsigned 256-bit integer.
+-type Uint256 [4]uint64
+-
+-func (i *Uint256) Decode(buf *Buffer) error {
+-	v, err := buf.Uint256()
+-	if err != nil {
+-		return err
+-	}
+-	*i = v
+-	return nil
+-}
+-
+-func (i Uint256) Encode(b *Buffer) error {
+-	b.PutUint256(i)
+-	return nil
+-}
+diff --git a/gen/gen.go b/gen/gen.go
+index 4fe74c43..b5b354d5 100644
+--- a/gen/gen.go
++++ b/gen/gen.go
+@@ -199,6 +199,12 @@ func Generate(fs FS, t *template.Template, s *tl.Schema) error {
+ 					f.Func = "Int"
+ 				case "int32":
+ 					f.Func = "Int32"
++				case "int128":
++					f.Func = "Int128"
++					f.Type = "bin.Int128"
++				case "int256":
++					f.Func = "Int256"
++					f.Type = "bin.Int256"
+ 				case "double":
+ 					f.Func = "Double"
+ 					f.Type = "float64"

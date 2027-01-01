@@ -1,0 +1,156 @@
+From 27f6c3b3e6e5407cbb6fb23dc5423858403136ca
+Subject: Support more types of archive in download utils  (#99)
+
+diff --git a/cornac/utils/download.py b/cornac/utils/download.py
+index a1b749e..db83d9e 100644
+--- a/cornac/utils/download.py
++++ b/cornac/utils/download.py
+@@ -5,11 +5,14 @@
+ """
+ 
+ import os
++import shutil
+ import zipfile
++import tarfile
+ from urllib import request
+ from tqdm import tqdm
+ 
+-def urlretrieve(url, fpath):
++
++def _urlretrieve(url, fpath):
+     """Retrieve data from given url
+ 
+     Parameters
+@@ -28,10 +31,35 @@ def urlretrieve(url, fpath):
+         def report(chunk, chunksize, total):
+             progress.total = total
+             progress.update(chunksize)
++
+         request.install_opener(opener)
+         request.urlretrieve(url, fpath, reporthook=report)
+ 
+ 
++def _extract_archive(file_path, extract_path='.'):
++    """Extracts an archive.
++    """
++    for archive_type in ['zip', 'tar']:
++        if archive_type == 'zip':
++            open_fn = zipfile.ZipFile
++            is_match_fn = zipfile.is_zipfile
++        elif archive_type == 'tar':
++            open_fn = tarfile.open
++            is_match_fn = tarfile.is_tarfile
++
++        if is_match_fn(file_path):
++            with open_fn(file_path) as archive:
++                try:
++                    archive.extractall(extract_path)
++                except (tarfile.TarError, RuntimeError, KeyboardInterrupt):
++                    if os.path.exists(extract_path):
++                        if os.path.isfile(extract_path):
++                            os.remove(extract_path)
++                        else:
++                            shutil.rmtree(extract_path)
++                    raise
++
++
+ def get_cache_path(relative_path, cache_dir=None):
+     """Return the absolute path to the cached data file
+     """
+@@ -62,7 +90,7 @@ def cache(url, unzip=False, relative_path=None, cache_dir=None):
+         Relative path to the data file after finishing the download.
+         If unzip=True, relative_path is the path to unzipped file.
+ 
+-    cache_dir: bool, optional, default: None
++    cache_dir: str, optional, default: None
+         The path to cache folder. If `None`, either ~/.cornac or /tmp/.cornac will be used.
+ 
+     """
+@@ -76,14 +104,13 @@ def cache(url, unzip=False, relative_path=None, cache_dir=None):
+     print('will be cached into', cache_path)
+ 
+     if unzip:
+-        tmp_path = os.path.join(cache_dir, 'tmp.zip')
+-        urlretrieve(url, tmp_path)
+-        print('Unzipping...')
+-        with zipfile.ZipFile(tmp_path, 'r') as tmp_zip:
+-            tmp_zip.extractall(cache_dir)
++        tmp_path = os.path.join(cache_dir, 'file.tmp')
++        _urlretrieve(url, tmp_path)
++        print('Unzipping ...')
++        _extract_archive(tmp_path, cache_dir)
+         os.remove(tmp_path)
+     else:
+-        urlretrieve(url, cache_path)
++        _urlretrieve(url, cache_path)
+ 
+     print('File cached!')
+     return cache_path
+diff --git a/tests/cornac/data/test_reader.py b/tests/cornac/data/test_reader.py
+index a1fa644..c4f086f 100644
+--- a/tests/cornac/data/test_reader.py
++++ b/tests/cornac/data/test_reader.py
+@@ -15,12 +15,21 @@ class TestReader(unittest.TestCase):
+         self.data_file = './tests/data.txt'
+         self.reader = Reader()
+ 
++    def test_raise(self):
++        try:
++            self.reader.read(self.data_file, fmt='bla bla')
++        except ValueError:
++            assert True
++
+     def test_read_ui(self):
+         triplets = self.reader.read(self.data_file, fmt='UI')
+         self.assertEqual(len(triplets), 30)
+         self.assertEqual(triplets[0][1], '93')
+         self.assertEqual(triplets[1][2], 1.0)
+ 
++        triplets = self.reader.read(self.data_file, fmt='UI', id_inline=True)
++        self.assertEqual(len(triplets), 40)
++
+     def test_read_uir(self):
+         triplet_data = self.reader.read(self.data_file)
+ 
+diff --git a/tests/cornac/utils/test_download.py b/tests/cornac/utils/test_download.py
+index b993863..efb27aa 100644
+--- a/tests/cornac/utils/test_download.py
++++ b/tests/cornac/utils/test_download.py
+@@ -12,20 +12,34 @@ from cornac.utils.download import cache
+ class TestDownload(unittest.TestCase):
+ 
+     def test_download_normal_file(self):
+-        fpath = cache(url='https://static.preferred.ai/cornac/hello_world.txt')
++        fpath = cache(url='https://static.preferred.ai/cornac/tests/hello_world.txt')
+         self.assertTrue(os.path.exists(fpath))
+         with open(fpath, 'r') as f:
+             self.assertEqual("I'm Cornac!", f.read().strip())
+ 
+-        cache(url='https://static.preferred.ai/cornac/hello_world.txt')
++        cache(url='https://static.preferred.ai/cornac/tests/hello_world.txt')
+ 
+     def test_download_zip_file(self):
+-        fpath = cache(url='https://static.preferred.ai/cornac/dummy.zip',
++        fpath = cache(url='https://static.preferred.ai/cornac/tests/dummy.zip',
+                       unzip=True, relative_path='dummy/hello_world.txt')
+         self.assertTrue(os.path.exists(fpath))
+         with open(fpath, 'r') as f:
+             self.assertEqual("I'm Cornac!", f.read().strip())
+ 
++    def test_download_gzip_file(self):
++        fpath = cache(url='https://static.preferred.ai/cornac/tests/dummy.tar.gz',
++                      unzip=True, relative_path='dummy/gz.txt')
++        self.assertTrue(os.path.exists(fpath))
++        with open(fpath, 'r') as f:
++            self.assertEqual('gz', f.read().strip())
++
++    def test_downloa_bzip2_file(self):
++        fpath = cache(url='https://static.preferred.ai/cornac/tests/dummy.tar.bz2',
++                      unzip=True, relative_path='dummy/bz2.txt')
++        self.assertTrue(os.path.exists(fpath))
++        with open(fpath, 'r') as f:
++            self.assertEqual('bz2', f.read().strip())
++
+ 
+ if __name__ == '__main__':
+     unittest.main()

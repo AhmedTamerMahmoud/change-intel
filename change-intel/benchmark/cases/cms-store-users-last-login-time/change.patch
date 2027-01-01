@@ -1,0 +1,154 @@
+From fd588010b7617a12588b2c0615e090390df8967e
+Subject: Store users last login time in their new user meta file and show it in the user listing
+
+diff --git a/app/Auth/File/User.php b/app/Auth/File/User.php
+index 78463698d..85694192d 100644
+--- a/app/Auth/File/User.php
++++ b/app/Auth/File/User.php
+@@ -95,7 +95,7 @@ class User extends BaseUser
+     }
+ 
+     /**
+-     * The timestamp of the last modification date.
++     * The timestamp of the last modification date and time.
+      *
+      * @return \Carbon\Carbon
+      */
+@@ -139,6 +139,7 @@ class User extends BaseUser
+ 
+     /**
+      * Get the column name for the "remember me" token.
++     * It's a required Laravel thing.
+      *
+      * @return string
+      */
+@@ -292,6 +293,63 @@ class User extends BaseUser
+         ];
+     }
+ 
++    public function lastLogin()
++    {
++        $last_login = $this->getMeta('last_login');
++
++        return $last_login ? carbon($last_login) : $last_login;
++    }
++
++    public function setLastLogin($carbon)
++    {
++        $this->setMeta('last_login', $carbon->timestamp);
++    }
++
++    public function sendActivationNotification()
++    {
++
++    }
++
++    /**
++     * Get a value from the user's meta YAML file
++     *
++     * @param  string $key
++     * @param  mixed $default
++     * @return mixed
++     */
++    public function getMeta($key, $default = null)
++    {
++        $yaml = YAML::parse(File::get($this->metaPath(), ''));
++
++        return array_get($yaml, $key, $default);
++    }
++
++     /**
++     * Write to the user's meta YAML file
++     *
++     * @param  string $key
++     * @param  mixed $value
++     * @return void
++     */
++    public function setMeta($key, $value)
++    {
++        $yaml = YAML::parse(File::get($this->metaPath(), ''));
++
++        $yaml[$key] = $value;
++
++        File::put($this->metaPath(), YAML::dump($yaml));
++    }
++
++    /**
++     * Path to the user's meta YAML file
++     *
++     * @return string
++     */
++    protected function metaPath()
++    {
++        return storage_path("statamic/users/{$this->id}.yaml");
++    }
++
+     protected function fileData()
+     {
+         return array_merge($this->data(), [
+diff --git a/app/Auth/SetLastLoginTimestamp.php b/app/Auth/SetLastLoginTimestamp.php
+new file mode 100644
+index 000000000..dc999f1e0
+--- /dev/null
++++ b/app/Auth/SetLastLoginTimestamp.php
+@@ -0,0 +1,11 @@
++<?php
++
++namespace Statamic\Auth;
++
++class SetLastLoginTimestamp
++{
++    public function handle(\Illuminate\Auth\Events\Login $event)
++    {
++        $event->user->setLastLogin(now());
++    }
++}
+\ No newline at end of file
+diff --git a/app/Auth/User.php b/app/Auth/User.php
+index ed838353f..2e1ee612f 100644
+--- a/app/Auth/User.php
++++ b/app/Auth/User.php
+@@ -124,6 +124,7 @@ abstract class User implements UserContract, Authenticatable, CanResetPasswordCo
+             'preferences' => $this->preferences(),
+             'edit_url' => $this->editUrl(),
+             'is_user' => true,
++            'last_login' => $this->lastLogin(),
+         ], $roles, $groups, $this->supplements);
+     }
+ 
+diff --git a/app/Http/Controllers/CP/Users/UsersController.php b/app/Http/Controllers/CP/Users/UsersController.php
+index 4e1dbc41f..d71a37213 100644
+--- a/app/Http/Controllers/CP/Users/UsersController.php
++++ b/app/Http/Controllers/CP/Users/UsersController.php
+@@ -59,7 +59,8 @@ class UsersController extends CpController
+             ->supplement(function ($user) use ($request) {
+                 return [
+                     'edit_url' => $user->editUrl(),
+-                    'deleteable' => $request->user()->can('delete', $user)
++                    'deleteable' => $request->user()->can('delete', $user),
++                    'last_login' => optional($user->lastLogin())->diffForHumans() ?? __("Never")
+                 ];
+             });
+ 
+@@ -70,6 +71,7 @@ class UsersController extends CpController
+                 ['label' => __('Email'), 'field' => 'email'],
+                 ['label' => __('Name'), 'field' => 'name'],
+                 ['label' => __('Roles'), 'field' => 'roles'],
++                ['label' => __('Last Login'), 'field' => 'last_login'],
+             ],
+         ]]);
+     }
+diff --git a/app/Providers/EventServiceProvider.php b/app/Providers/EventServiceProvider.php
+index 862c3ae50..6dc1ac8a9 100755
+--- a/app/Providers/EventServiceProvider.php
++++ b/app/Providers/EventServiceProvider.php
+@@ -16,6 +16,9 @@ class EventServiceProvider extends ServiceProvider
+         \Statamic\View\Events\ViewRendered::class => [
+             \Statamic\View\Debugbar\AddVariables::class,
+         ],
++        \Illuminate\Auth\Events\Login::class => [
++            \Statamic\Auth\SetLastLoginTimestamp::class
++        ]
+     ];
+ 
+     protected $subscribe = [

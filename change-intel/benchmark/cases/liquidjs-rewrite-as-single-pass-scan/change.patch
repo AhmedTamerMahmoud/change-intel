@@ -1,0 +1,83 @@
+From 3616a744b9abeb425c217b340a2397d46176afb8
+Subject: fix(strip_html): rewrite as single-pass scan (#896)
+
+diff --git a/src/filters/html.ts b/src/filters/html.ts
+index 0dd5f77..21cb8c4 100644
+--- a/src/filters/html.ts
++++ b/src/filters/html.ts
+@@ -42,8 +42,25 @@ export function newline_to_br (this: FilterImpl, v: string) {
+   return str.replace(/\r?\n/gm, '<br />\n')
+ }
+ 
++// Raw-text blocks (HTML5) plus '<...>' as the catch-all kind; a regex
++// equivalent is O(n^2) in V8 on unclosed openers.
+ export function strip_html (this: FilterImpl, v: string) {
+   const str = stringify(v)
+   this.context.memoryLimit.use(str.length)
+-  return str.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<[\s\S]*?>|<!--[\s\S]*?-->/g, '')
++  const blocks = new Map([['<script', '</script>'], ['<style', '</style>'], ['<!--', '-->'], ['<', '>']])
++  let out = ''
++  let i = 0
++  while (i < str.length) {
++    const lt = str.indexOf('<', i)
++    if (lt < 0) return out + str.slice(i)
++    out += str.slice(i, lt)
++    for (const [opener, closer] of blocks) {
++      if (!str.startsWith(opener, lt)) continue
++      const e = str.indexOf(closer, lt + opener.length)
++      if (e >= 0) { i = e + closer.length; break }
++      blocks.delete(opener)
++    }
++    if (i === lt) return out + str.slice(lt)
++  }
++  return out
+ }
+diff --git a/test/integration/filters/html.spec.ts b/test/integration/filters/html.spec.ts
+index c4551da..e858420 100644
+--- a/test/integration/filters/html.spec.ts
++++ b/test/integration/filters/html.spec.ts
+@@ -57,6 +57,9 @@ describe('filters/html', function () {
+     it('should strip multiline comments', function () {
+       expect(liquid.parseAndRenderSync('{{"<!--foo\r\nbar \ncoo\t  \r\n  -->"|strip_html}}')).toBe('')
+     })
++    it('should treat > inside comments as comment content (not a tag end)', function () {
++      expect(liquid.parseAndRenderSync('{{ "<!-- a > b -->after" | strip_html }}')).toBe('after')
++    })
+     it('should strip all style tags and their contents', function () {
+       return test('{{ "<style>cite { font-style: italic; }</style><cite>Ulysses<cite>?" | strip_html }}',
+         'Ulysses?')
+diff --git a/test/integration/liquid/dos.spec.ts b/test/integration/liquid/dos.spec.ts
+index 796f2db..8578356 100644
+--- a/test/integration/liquid/dos.spec.ts
++++ b/test/integration/liquid/dos.spec.ts
+@@ -79,5 +79,30 @@ describe('DoS related', function () {
+       await expect(liquid.parseAndRender(src, { array, count: 3 })).resolves.toBe('a a a a a a a a')
+       await expect(liquid.parseAndRender(src, { array, count: 100 })).rejects.toThrow('memory alloc limit exceeded, line:1, col:26')
+     })
++    it('should charge strip_html input length to memoryLimit', () => {
++      const liquid = new Liquid({ memoryLimit: 100 })
++      expect(() => liquid.parseAndRenderSync('{{ s | strip_html }}', { s: 'a'.repeat(200) }))
++        .toThrow('memory alloc limit exceeded')
++    })
++  })
++  describe('strip_html ReDoS', () => {
++    // Regression for O(n^2) backtracking on unclosed `<script` / `<style` openers.
++    // The previous regex stalled the event loop for ~10s on 350KB of `'<script'.repeat`.
++    // The per-test timeout below caps total time; an O(n^2) regression would blow it.
++    it('should handle many unclosed <script openers in linear time', () => {
++      const liquid = new Liquid()
++      const payload = '<script'.repeat(50000)
++      expect(liquid.parseAndRenderSync('{{ x | strip_html }}', { x: payload })).toBe(payload)
++    }, 1000)
++    it('should handle many unclosed <style openers in linear time', () => {
++      const liquid = new Liquid()
++      const payload = '<style'.repeat(50000)
++      expect(liquid.parseAndRenderSync('{{ x | strip_html }}', { x: payload })).toBe(payload)
++    }, 1000)
++    it('should handle <script openers that have > but no </script> in linear time', () => {
++      const liquid = new Liquid()
++      const payload = '<script>foo'.repeat(50000)
++      expect(liquid.parseAndRenderSync('{{ x | strip_html }}', { x: payload })).toBe('foo'.repeat(50000))
++    }, 1000)
+   })
+ })
