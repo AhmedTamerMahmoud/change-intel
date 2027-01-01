@@ -699,7 +699,7 @@ Budget: at most $1.70 on the OpenRouter key, whose limit is now $85 (agreed 1 Ja
 
 Asked for by Ahmed Tamer after step 29. Why: on `holdout8` a `required` pentest is right 83% of the time, but only 37% of the changes that need one
 get it. Free check on the saved practice answers (`dev_open` and `dev_open2`, 101 cases, 3 passes; dev 263; no model call, no sealed case):
-- **Most misses are dangerous-input cases (R3): 9 of 13.** About half of the missed cases have a mean need score of 40-59, just under the cut-off of 60.
+- **Most misses are dangerous-input cases (R3): 10 of 13.** 7 of the 13 missed cases have a mean need score of 40-59, just under the cut-off of 60.
   That cut-off was chosen when the question was asked once; the mean of three answers has fewer high values.
 - **Only lowering the cut-off is a poor trade:** at 45, recall on the practice cases goes 67 -> 80%, but precision 86 -> 78% and `required` on
   changes that need none 4.7 -> 10.9%.
