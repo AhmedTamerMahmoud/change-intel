@@ -671,7 +671,7 @@ detection goes from 73.6% to 82.8% with the false alarms unchanged at 18.1%; on 
 | 28.1 | **A hole score of 50 or more raises the risk to `medium`** when the security verdict is lower. It never lowers anything and never raises above `medium`; not used when step 22.3's proof says that nothing differs, or when the security models gave no answer | whole engine or exact replay, 3 passes: practice cases, detection up by 5 points or more and false alarms up by at most 1; dev, detection not lower, false alarms up by at most 1, the other three measures at most 1 point worse | 27.2 | Ahmed Tamer |
 | 28.2 | Scored on `holdout7` with 27.5 | reported whatever it shows | 28.1 | Ahmed Ibrahim |
 
-## Step 29: Fewer false alarms and more real holes caught (PROPOSED 1 Jan 2027, not agreed yet)
+## Step 29: Fewer false alarms and more real holes caught (agreed 1 Jan 2027, reported by Ahmed Tamer)
 
 Why. On `holdout7` the engine raises 23.1% of the harmless real commits (target 15%) and misses 24.4% of the openings. Free check on the saved
 practice answers (`dev_open` 53 cases, 3 passes; dev 263, 1 pass; no model call, no sealed case):
@@ -691,9 +691,9 @@ practice answers (`dev_open` 53 cases, 3 passes; dev 263, 1 pass; no model call,
 | 29.4 | **Score `holdout8` once**, frozen code, the version before next to it, 3 passes | reported whatever it shows | 29.1-29.3 | Ahmed Ibrahim |
 
 **Hard rule:** 29.3 is the one part that can lower a risk a model gave. Like step 22.3 it withdraws only the models' own claim, never the
-rules' floor or a baseline test; it still needs the whole team's agreement. Without it, 29.1, 29.2 and 29.4 go on alone.
+rules' floor or a baseline test; the team agreed to it.
 
-Budget: at most $1.70 on the OpenRouter key.
+Budget: at most $1.70 on the OpenRouter key, whose limit is now $85 (agreed 1 Jan).
 
 ## Milestone scoring (the only times the holdout is used)
 
