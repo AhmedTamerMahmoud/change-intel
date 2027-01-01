@@ -108,6 +108,7 @@ def run(cases: list[dict], model: str = "none", repos: Path | None = None, jobs:
                      "gold_rules": c["label"].get("rules", []), "pred_rules": [x.get("label") for x in mq.get("reasons", [])],
                      "gold_files": c["label"].get("files", []),
                      "hotspot_files": [h.get("file") for h in mq.get("hotspots", [])],
+                     "scores": meta.get("qa_scores"), "cost_usd": meta.get("usage", {}).get("cost_usd"),
                      "model_levels": [(x or {}).get("level") for x in meta.get("qa_model") or []],
                      "manual_qa": mq})
     return rows, total
