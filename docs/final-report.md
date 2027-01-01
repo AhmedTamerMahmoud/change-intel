@@ -15,11 +15,13 @@ risk with evidence (file and line), and sends risky changes to a human reviewer.
 
 **The AI only adds:** it can raise risk and add tests, never drop a mandatory scan or lower the rules' risk (enforced in
 code, 100% on every run). On our latest 263-change practice set, measured as a real pull request is seen (no benchmark case
-names, plan step 18), the current 58B model pair catches **94.1% of risky changes** with **6.9% false alarms**, names the
-right security areas at **F1 0.800**, and selects **95.0% of the tests our policy maps to each change's security areas**;
-the rules alone catch 43.8%. Counted apart (plan step 23.1): **95.2% of the changes that open a hole** (reversed fixes and
-planted changes) and 92.9% of the changes that fix one (section 3.2).
-Across five hidden sets scored once each, detection was **88.2-98.1%** and test selection **88.2-97.8%** (section 3.1); the
+names, plan step 18), three small models together (93B in all, since 1 Jan 2027) catch **97.2% of risky changes** with **6.9% false alarms**, name the
+right security areas at **F1 0.805**, and select **96.8% of the tests our policy maps to each change's security areas**;
+the rules alone catch 43.8%.
+**The hardest test is real mistakes.** On 40 real commits that quietly opened a hole (`holdout6`, 1 Jan 2027, section 3.1) the engine
+catches **56.7%**, and **78%** of those a careful reader can see in the change; the rules alone catch 17.5%. This is what to expect from
+it on an honest mistake, and why it works next to scanners and reviewers, never instead of them.
+Across the five earlier hidden sets, mostly security fixes, scored once each, detection was **88.2-98.1%** and test selection **88.2-97.8%** (section 3.1); the
 newest, `holdout5` (13 Dec), is the first scored without case names: **98.1% / 9.5% / 0.705 / 95.2% / 97.8%**. Naming the security area is the weakest point. The selected tests take about **3.2 of 12.2
 runner-minutes per change (74% fewer)**, a model built from measured per-test runtimes on small projects.
 
@@ -127,7 +129,7 @@ fixes, which step 13 then addressed). Area naming met the target only on `holdou
 Read with care:
 - **Case names (found 12 Dec, plan step 18):** every hidden-set run above except `holdout5` showed the model the benchmark case name
   (`decoy-...`, `fix-...-xss`). Removing it lowered practice-set detection by 3.3 points (section 3.2), so these numbers are
-  likely a little high. No hidden set is left to re-score.
+  likely a little high. No hidden set was left to re-score.
 - The original holdout was scored three times at agreed milestones (M3, final, model switch; GLM-4.7 on 21 Nov: 93.5% /
   3.2% / 0.741 / 95.2% / 86.4%); nothing was tuned on it, but it is no longer fresh.
 - **`holdout4` label review (15 Dec):** one of its 32 fix cases held only a harmless follow-up commit (the advisory's real
@@ -138,11 +140,46 @@ Read with care:
 - `holdout3` and `holdout4` come from projects used nowhere else in the benchmark, with advisories published after the
   models' release (1 Oct - 22 Nov 2026).
 
-**What the hidden sets taught us:** the AI turns the rules' 39% detection into 88-98% on code it has never seen, with few
+**Real commits that opened a hole (`holdout6`, 1 Jan 2027, plan steps 23.2 and 26.8).** The sets above are mostly security fixes, some of them
+reversed. This one has 40 commits in which a developer really introduced a vulnerability, and 36 harmless ones, from 34 projects used
+nowhere else. Scored once, 3 passes, 0 fallbacks:
+
+| | Rules only | Two models (before) | **Three models (now)** |
+|---|---|---|---|
+| Openings caught (medium or more) | 17.5% | 50.0% | **56.7%** (47.7-65.2%) |
+| - of the 23 a blind reader saw in the change | | 72% | **78%** |
+| - of the 17 the blind reader did not see | | 20% | **27%** |
+| False alarms | 0.0% | 12.0% | **14.8%** |
+| Right security areas (F1) | 0.281 | 0.455 | **0.470** |
+| Risk within one level | 67.1% | 80.3% | **82.0%** |
+| Policy tests selected | 37.3% | 62.7% | **66.7%** |
+| Guard | 100% | 100% | **100%** |
+
+Real mistakes look harmless in the change: the blind reader found 23 of the 40. The engine is about as good as that one careful
+reading, and it reads every change in seconds. The labels come from Claude sessions; a check by people is open. File:
+`benchmark/results/20270101-step26.8_holdout6.json`.
+
+**What the earlier hidden sets taught us:** the AI turns the rules' 39% detection into 88-98% on code it has never seen, with few
 false alarms. Its weakest point is naming *which* security area a real CVE fix touches; more model questions and showing
 the code around a change did not help (steps 10, 11), so the remaining misses look like area-boundary calls.
 
 ### 3.2 The current engine on the practice set
+
+**Since 1 Jan 2027 (plan step 26.3) a third small model that thinks first, Qwen4-35B, joins the pair.** 3 passes, no case names:
+
+| Practice set, 263 cases | Two models (12 Dec) | **Three models (now)** |
+|---|---|---|
+| Risky changes caught | 94.1% | **97.2%** |
+| False alarms | 6.9% | **6.9%** |
+| Right security areas (F1) | 0.800 | **0.805** |
+| Risk within one level | 95.7% | **97.1%** |
+| Policy tests selected | 95.0% | **96.8%** |
+| Same risk in all 3 runs | 94.3% | 93.9% |
+| Human review on changes labelled high or more | 77.4% | **80.2%** |
+| Time per change (median) | 5.2 s | 5.7 s |
+
+The three-model column merges saved answers pass by pass through the same rules; one full run confirmed it (96.6% / 8.1% / 0.812 / 97.0% /
+96.4%, where the two models alone had 93.2% / 6.9%). The rest of this section describes the two-model engine of 12 Dec.
 
 The practice set has 263 cases (the newest 66 added 23 Nov). Current reference, 12 Dec, default pair, 3 passes, 0 fallbacks:
 
@@ -195,7 +232,7 @@ dependency-fix scenarios) and **230/230 judgement checks**.
 | Merge check, real history | 0 false findings on 66 real consecutive-commit pairs from 9 open-source projects |
 | Dependency reachability | right verdict on 14 of 15 real projects; **0 reachable projects called safe** |
 | Dependency upgrade (depfix) | 13 real upgrades, 3 repeats: right every time (GLM-4.7 39/39; Gemma-4-31B 33/33 checks) |
-| Call-site mitigation | 5 cases with real public exploits that must work before and fail after: GLM-4.7 15/15, Gemma-4-31B 13/15 |
+| Call-site mitigation | 5 cases with real public exploits that must work before and fail after: GLM-4.7 15/15; Gemma-4-31B 13/15, **15/15 since it thinks first (1 Jan 2027)** |
 
 ### 3.4 On GitHub
 

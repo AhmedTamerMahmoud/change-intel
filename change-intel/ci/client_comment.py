@@ -165,6 +165,16 @@ def fold(title: str, body: list[str]) -> list[str]:
     return [f"<details><summary>{title}</summary>", "", *body, "", "</details>", ""] if body else []
 
 
+def _pentest_plan(plan: dict) -> list[str]:
+    """What the model wrote for one place, already checked against the code (plan step 26.7)."""
+    out = [f"**The attacker:** {say(plan.get('attacker'), 300)}", ""]
+    if plan.get("check"):
+        out += [f"**What stands in the way:** {say(plan['check'], 300)}", ""]
+    for i, t in enumerate([t for t in plan.get("tries") or [] if isinstance(t, dict)][:PENTEST_TRIES], 1):
+        out += [f"{i}. {say(t.get('do'), 300)}", f"   - A hole: {say(t.get('hole'), 240)}", f"   - Safe: {say(t.get('safe'), 240)}"]
+    return [*out, ""]
+
+
 def render_pentest(mp) -> list[str]:
     """The "Manual penetration test" section (plan step 17.2): advice only, from the assessment. One entry per place in the
     code, however many rules point at it."""
@@ -175,19 +185,24 @@ def render_pentest(mp) -> list[str]:
     out += [f"- {w}" for w in whys if w] + [""]
     places: dict[tuple, dict] = {}
     for h in [h for h in mp.get("hotspots") or [] if isinstance(h, dict)][:8]:
-        at = places.setdefault((h.get("file"), h.get("function")), {"lines": [], "tries": []})
+        at = places.setdefault((h.get("file"), h.get("function")), {"lines": [], "tries": [], "plan": None})
+        if isinstance(h.get("plan"), dict) and h["plan"].get("tries"):
+            at["plan"] = at["plan"] or h["plan"]
         if h.get("lines") and h["lines"] not in at["lines"]:
             at["lines"].append(h["lines"])
         at["tries"] += [t for t in (h.get("what_to_try") or [])[:4] if isinstance(t, str) and t not in at["tries"]]
     for (file, fn), at in places.items():
         lines = "" if not at["lines"] else ":" + ", ".join(esc(x, 20) for x in at["lines"][:4])
         out += [f"**{'In ' + code(fn) if fn else 'In this file'}** <sub>({esc(file, 120)}{lines})</sub>"
-                + (", try:" if at["tries"] else ""), ""]
+                + (", try:" if at["tries"] and not at["plan"] else ""), ""]
         tries = [f"- {say(plain.cap(t), 160)}" for t in at["tries"]]
+        if at["plan"]:
+            out += _pentest_plan(at["plan"]) + fold("General ideas for this kind of code", tries)
+            continue
         out += tries[:PENTEST_TRIES] + ([""] if tries else [])
         rest = tries[PENTEST_TRIES:]
         out += fold(f"{len(rest)} more idea{'s' if len(rest) != 1 else ''}", rest)
-    return [*out, "<sub>Advice for the pentest team. It does not block the merge.</sub>", ""]
+    return [*out, "<sub>Advice for the pentest team, for your own test environment. It does not block the merge.</sub>", ""]
 
 
 QA_VERDICT = {"required": "🧪 **Yes, have someone test this by hand before it is merged.**",

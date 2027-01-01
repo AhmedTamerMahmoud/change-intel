@@ -65,6 +65,9 @@ class OpenRouterSettings:
     temperature: float = 0.1
     reasoning: bool = False           # off: hidden reasoning tokens are billed as output
     timeout_seconds: float = 90.0     # a normal answer takes 10-30 s; a stuck request is retried sooner
+    # The commands in which the model thinks before it writes a code change (plan step 26.6): mitigations went from 13 to 15
+    # of 15; "depfix" is not measured yet
+    fix_thinking: list = field(default_factory=lambda: ["mitigate"])
     # the QA question only (`structured_thinking`): room for the thinking, and how much of it per model
     thinking_max_tokens: int = 12000
     thinking_timeout_seconds: float = 150.0
@@ -74,7 +77,7 @@ class OpenRouterSettings:
     prices: dict = field(default_factory=lambda: {
         "google/gemma-4-31b-it": (0.20, 0.40),
         "qwen/qwen3.8-27b": (0.04, 1.35),          # the default pair's second model (OpenRouter list price, 12 Dec)
-        "qwen/qwen4-35b-a3b": (0.02, 0.15),        # third voice of the manual QA scores only (31 Dec)
+        "qwen/qwen4-35b-a3b": (0.02, 0.15),        # the third voice: security question and manual QA scores
         "z-ai/glm-4.7": (0.60, 2.20),
         "z-ai/glm-4.6": (0.50, 2.00),
         "qwen/qwen3-235b-a22b-2507": (0.14, 0.80),
@@ -112,6 +115,10 @@ class AgentSettings:
     # at medium or above, ask each model one narrow question: who reaches the changed code, past which check. Any
     # answer "high" raises the risk to high (the guard only raises). Never asked below medium (no new false alarms).
     borderline_question: bool = False
+    # Plan step 26.7: for a change the rules send to a pentester, one more question writes what to try at each place. Off
+    # until measured. `pentest_cut`: a mean score under it moves an unbacked `required` to `consider` (0 = never).
+    pentest_model: bool = False
+    pentest_cut: int = 0
     # One extra model question that may only ADD to the rules' manual QA triage (plan step 20). On since the team's
     # 20.4 decision (14 Dec 2026); asked only when a model runs (rules only: no question).
     qa_model: bool = True
@@ -119,6 +126,11 @@ class AgentSettings:
                                            # "required" from the models was right 39% of the time on qa_dev
     # Plan step 25.1: the code around the change and where the changed names are used, for the QA question only (needs a
     # repository; at most about this many characters; 0 = off). Small (4K) models never get it.
+    # Hosted models that think before they answer the security question (not the notes on a long diff): a list of OpenRouter
+    # model ids, or true for every model. Plan step 26.1: thinking on for the whole default pair missed its bar on dev. Plan
+    # step 26.3: the third voice thinks.
+    security_thinking: bool | list = field(default_factory=lambda: ["qwen/qwen4-35b-a3b"])
+    text_models: int = 2              # with three or more models, how many write the QA / pentest text (the first ones)
     qa_thinking: bool = True          # hosted models think before they answer the QA question (plan step 25.2)
     qa_senior: bool = True            # then the first model checks both answers against the code and writes the final one
     qa_context_chars: int = 9000

@@ -38,6 +38,7 @@ from urllib.parse import quote
 
 from . import sources
 from .change import Change, split_diff
+from .llm import write_code
 from .proc import BOT_IDENTITY, git, run_cmd, split_cmd
 
 REGISTRY = {"pypi": ("PyPI", "https://pypi.org/pypi/{name}/json"),
@@ -841,7 +842,7 @@ def propose_repair(provider, package: str, old: str, new: str, failure: dict, wt
         messages += [{"role": "assistant", "text": rejected[0].reply or rejected[0].patch or ""},
                      {"role": "user", "content": retry_message(rejected[0], rejected[1])}]
     system = REPAIR_SYSTEM.replace(DIFF_FORMAT, WHOLE_FILE_FORMAT) if whole else REPAIR_SYSTEM
-    reply = provider.chat(system, messages, [])
+    reply = write_code(provider, system, messages, "depfix")
     return proposal_from_reply(reply.text, wt, shown, whole, tracked)
 
 

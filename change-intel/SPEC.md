@@ -124,6 +124,9 @@ or more and it would otherwise have no category; signal categories are always ke
   [{file, lines, function, area, why, what_to_try, rule}]}` from `policy/pentest.toml` (`src/change_intel/pentest.py`).
   Advice only: it changes no risk, test or review. A client catalogue with `settings.pentest = "require_signoff"`
   makes a `required` level require the human review (`ci/decide.py`).
+  With `agent.pentest_model` (plan step 26.7, off by default) a hotspot may also have `plan = {attacker, check, tries: [{do, hole, safe}], file,
+  line, function}`, written by a model and kept only when it quotes a real line and names nothing invented; `need` is its score. Model
+  output: escape it. With `agent.pentest_cut` (0 = off) a low score moves `required` to `consider`, never when a fixed signal stands behind it.
 - Optional field `manual_qa` (plan step 19, 13 Dec) = `{level: none | consider | required, reasons: [{rule, label, level,
   why}], hotspots: [{file, lines, function, journey, why, what_to_test: [{scenario, expected}], rule}]}` from
   `policy/manual_qa.toml` (`src/change_intel/manual_qa.py`): does the change need a human QA tester, where, and what to
@@ -136,14 +139,14 @@ or more and it would otherwise have no category; signal categories are always ke
     words of one model, never a mix; `sees_no_need` (a rule asks for a look, the model saw nothing), `not_agreed` (one model
     wanted a test, the level stays `none`) with `look` = that model's first planned hotspot. All text here is model output:
     escape it before showing it.
-  Hosted models think before they answer (`agent.qa_thinking`; the security question does not). With a pair, the first model then
+  Hosted models think before they answer (`agent.qa_thinking`; for the security question only the models in `agent.security_thinking`). With a pair, the first model then
   reads both drafts, as untrusted data, against the code and writes the final answer (`agent.qa_senior`; `meta.qa_drafts` = the
   drafts' levels): it settles a disagreement, still only above the rules' level and up to `qa_model_max_level`. Without a final
   answer the level needs both drafts, as before.
   *Scores first (plan step 25.8):* when every model of the run is in `agent.qa_panel` (the default pair plus Qwen4-35B-A3B, asked for
   this question only), each gives two scores from 0 to 100 (`need`: any manual look; `must`: a full test). The means against
   `qa_need_at` and `qa_must_at` give the level, up to `qa_panel_max_level` and never below the rules' level; the text is written only
-  when the level is not `none`. `meta.qa_scores` has them. With fewer than two answers, or another model, the way above is used.
+  when the level is not `none`. `meta.qa_scores` has them. With three or more models only the first `agent.text_models` (2) write the text. With fewer than two answers, or another model, the way above is used.
   The QA question reads the function around each change and where its names are used (`qa_context.py`, at most
   `agent.qa_context_chars`; private files never), and the pull request's title and description from the file named by
   `CHANGE_INTEL_QA_PR_TEXT`, as untrusted text. The security question gets none of this.

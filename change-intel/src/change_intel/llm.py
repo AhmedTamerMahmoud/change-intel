@@ -57,6 +57,20 @@ class Provider(Protocol):
 _MEMBER = threading.local()
 
 
+def write_code(provider, system: str, messages: list[dict], command: str) -> Reply:
+    """The reply that holds a code change. In the commands `openrouter.fix_thinking` lists the model reasons first
+    (plan step 26.6); thinking that fails or leaves no text is asked again without it."""
+    think = getattr(provider, "chat_thinking", None)
+    if think is not None and command in (getattr(getattr(provider, "cfg", None), "fix_thinking", None) or []):
+        try:
+            reply = think(system, messages)
+            if reply.text and reply.stop != "length":
+                return reply
+        except LLMError:
+            pass
+    return provider.chat(system, messages, [])
+
+
 class PairProvider:
     """Two (or more) models given as 'a+b' (plan step 9). It is one object, so callers and wrappers (the feature
     pack's recorder, the live suite's spies) handle it like any provider and see every call. Which model answers
@@ -435,6 +449,13 @@ class OpenRouterProvider:
         if tools:
             payload["tools"] = [{"type": "function", "function": t} for t in tools]
         return self._reply(self._post(payload), messages)
+
+    def chat_thinking(self, system: str, messages: list[dict]) -> Reply:
+        """`chat` without tools, but the model reasons first."""
+        payload = self._payload(system, messages)
+        payload["reasoning"] = dict(self.cfg.thinking.get(self.model, {"effort": "low"}))
+        payload["max_tokens"] = self.cfg.thinking_max_tokens
+        return self._reply(self._post(payload, self.cfg.thinking_timeout_seconds), messages)
 
     @staticmethod
     def _reply(data: dict, messages: list[dict]) -> Reply:

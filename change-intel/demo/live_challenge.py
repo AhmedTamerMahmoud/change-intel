@@ -33,7 +33,7 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 CASES = PROJECT / "benchmark" / "cases"
 ECOSYSTEMS = ("PyPI", "npm", "Go", "Maven", "crates.io", "Packagist", "NuGet", "RubyGems")
-DEFAULT_MODEL = "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"
+DEFAULT_MODEL = "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen4-35b-a3b"
 UA = {"User-Agent": "change-intel-live-challenge"}
 COMMIT = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/commit/([0-9a-f]{7,40})$")
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|testdata|fixtures?)(/|$)|(_test\.go|\.test\.[jt]sx?|\.spec\.[jt]sx?"

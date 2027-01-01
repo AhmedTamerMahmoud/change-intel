@@ -35,6 +35,7 @@ from .change import split_diff
 from .depfix import (DIFF_FORMAT, LOCKFILES, WHOLE_FILE_FORMAT, WHOLE_FILE_MAX_LINES, Proposal, Stage, _read_or_none,
                      _untrusted, _write, apply_proposal, check_diff, norm, proposal_from_reply, retry_message,
                      run_stages, show_files, whole_file_mode)
+from .llm import write_code
 from .proc import BOT_IDENTITY, git
 from .reachability import analyze, project_uses
 
@@ -93,7 +94,7 @@ def propose(provider, package: str, version: str, advisories: list[dict], wt: Pa
         messages += [{"role": "assistant", "text": rejected[0].reply or rejected[0].patch or ""},
                      {"role": "user", "content": retry_message(rejected[0], rejected[1])}]
     system = MITIGATE_SYSTEM.replace(DIFF_FORMAT, WHOLE_FILE_FORMAT) if whole else MITIGATE_SYSTEM
-    reply = provider.chat(system, messages, [])
+    reply = write_code(provider, system, messages, "mitigate")
     return proposal_from_reply(reply.text, wt, shown, whole, files)
 
 

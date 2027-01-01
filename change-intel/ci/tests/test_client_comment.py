@@ -397,3 +397,12 @@ def test_a_cut_comment_never_hides_the_notice_in_a_folded_part(tmp_path, monkeyp
     a, needs, checks = setup_run(tmp_path, load_fixture("high.json"), gate="success")
     text = run(tmp_path, a, needs, checks)
     assert "truncated" in text and text.count("<details>") == text.count("</details>")
+
+
+def test_a_pentest_plan_replaces_the_general_ideas_and_keeps_them_folded():
+    plan = {"attacker": "Any user, who picks `note_id`.", "check": "Nothing.", "tries": [
+        {"do": "Send DELETE `/notes/7` as bob <img>.", "hole": "204", "safe": "403"}, {"do": "Again.", "hole": "a", "safe": "b"}]}
+    mp = {"level": "required", "reasons": [], "hotspots": [{"file": "a.py", "function": "f", "lines": "3", "what_to_try": ["ids"], "plan": plan}]}
+    text = "\n".join(client_comment.render_pentest(mp))
+    assert "**The attacker:** Any user, who picks `note_id`." in text and "   - A hole: 204" in text and "   - Safe: 403" in text
+    assert text.index("A hole") < text.index("<details>") < text.index("- Ids") and "<img>" not in text
