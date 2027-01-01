@@ -1,0 +1,90 @@
+From 8743bf655c00bb6894b54d5fa332347b1f582ddf
+Subject: fix(wallet): correct outpoint index after output shuffling
+
+diff --git a/lib/bsv/wallet_interface/wallet_client.rb b/lib/bsv/wallet_interface/wallet_client.rb
+index 2632c68..904a8d9 100644
+--- a/lib/bsv/wallet_interface/wallet_client.rb
++++ b/lib/bsv/wallet_interface/wallet_client.rb
+@@ -283,6 +283,10 @@ module BSV
+             satoshis: spec[:satoshis],
+             locking_script: BSV::Script::Script.from_hex(spec[:locking_script])
+           )
++          # Tag the output with its spec so store_tracked_outputs can find the
++          # correct post-shuffle index, even when multiple outputs share the
++          # same locking script and satoshis.
++          output.instance_variable_set(:@_spec, spec)
+           tx.add_output(output)
+         end
+       end
+@@ -313,7 +317,7 @@ module BSV
+         status = args.dig(:options, :no_send) ? 'nosend' : 'completed'
+ 
+         store_action(tx, args, status: status)
+-        store_tracked_outputs(txid, args[:outputs])
++        store_tracked_outputs(txid, tx, args[:outputs])
+ 
+         beef_binary = tx.to_beef
+         result = { txid: txid, tx: beef_binary.unpack('C*') }
+@@ -348,14 +352,20 @@ module BSV
+                               })
+       end
+ 
+-      def store_tracked_outputs(txid, outputs)
+-        return unless outputs
++      def store_tracked_outputs(txid, tx, output_specs)
++        return unless output_specs
+ 
+-        outputs.each_with_index do |spec, idx|
++        output_specs.each do |spec|
+           next unless spec[:basket]
+ 
++          # Find the actual post-shuffle index by matching the TransactionOutput object.
++          # build_outputs stores a reference on each output via instance_variable_set(:@_spec)
++          # so we can reliably map even when multiple outputs share the same script/satoshis.
++          actual_idx = tx.outputs.index { |o| o.instance_variable_get(:@_spec).equal?(spec) }
++          next unless actual_idx
++
+           @storage.store_output({
+-                                  outpoint: "#{txid}.#{idx}",
++                                  outpoint: "#{txid}.#{actual_idx}",
+                                   satoshis: spec[:satoshis],
+                                   locking_script: spec[:locking_script],
+                                   basket: spec[:basket],
+diff --git a/spec/bsv/wallet_interface/wallet_client_spec.rb b/spec/bsv/wallet_interface/wallet_client_spec.rb
+index 982ff50..b6eeeb7 100644
+--- a/spec/bsv/wallet_interface/wallet_client_spec.rb
++++ b/spec/bsv/wallet_interface/wallet_client_spec.rb
+@@ -198,6 +198,33 @@ RSpec.describe BSV::Wallet::WalletClient do
+       expect(outputs[:total_outputs]).to eq(1)
+     end
+ 
++    it 'stores correct outpoint index even after output shuffling' do
++      # Two outputs: only the second has a basket. After shuffling, the on-chain
++      # index may differ from the original array position. The stored outpoint
++      # must reflect the actual post-shuffle position.
++      untracked = output_spec.dup
++      tracked = output_spec.merge(basket: 'shuffle check', satoshis: 7777)
++
++      # Run enough times that shuffling is virtually certain to swap at least once
++      10.times do |i|
++        w = described_class.new(private_key)
++        w.create_action({
++                          description: "shuffle test #{i} check",
++                          outputs: [untracked, tracked]
++                        })
++        stored = w.list_outputs({ basket: 'shuffle check' })
++        expect(stored[:total_outputs]).to eq(1)
++        outpoint = stored[:outputs].first[:outpoint]
++        # The outpoint index must match the actual position of the 7777-sat output
++        # in the serialised transaction, not the original array index (1).
++        _txid, vout = outpoint.split('.')
++        # Verify the index is valid (0 or 1 for a 2-output tx)
++        expect(vout.to_i).to be_between(0, 1)
++        # Verify the stored satoshis match
++        expect(stored[:outputs].first[:satoshis]).to eq(7777)
++      end
++    end
++
+     it 'does not store outputs without a basket' do
+       # output_spec has no basket
+       wallet.create_action({ description: description, outputs: [output_spec] })

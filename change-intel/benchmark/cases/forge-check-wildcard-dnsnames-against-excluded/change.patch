@@ -1,0 +1,125 @@
+From 75157bcba75996c2aa6cda56fe116cea81ae5d82
+Subject: Check wildcard dNSNames against excluded name constraints.
+
+diff --git a/lib/x509.js b/lib/x509.js
+index e3da9d6..15a9bd3 100644
+--- a/lib/x509.js
++++ b/lib/x509.js
+@@ -3184,7 +3184,9 @@ function _isHostName(value) {
+   var labels = false;
+   for(var i = 0; i < value.length; ++i) {
+     var c = value.charAt(i);
+-    if(/[a-zA-Z0-9_]/.test(c)) {
++    // '*' only in the left-most label (a wildcard, which host name matching
++    // may apply to a commonName)
++    if(/[a-zA-Z0-9_]/.test(c) || (c === '*' && value.indexOf('.') > i)) {
+       continue;
+     }
+     if(i > 0 && i < value.length - 1) {
+@@ -3467,6 +3469,41 @@ function _nameMatchesConstraint(name, subtree) {
+   return false;
+ }
+ 
++/**
++ * Returns true if a dNSName with a wildcard in its left-most label, such as
++ * "*.example.com" or "ba*.example.com", can match a name within an excluded
++ * subtree. Host name matching (RFC 6125 6.4.3) lets the left-most label
++ * match one label of a host name, so the wildcard is checked as the name
++ * made of the subtree base's first label and the wildcard's parent domain,
++ * e.g. "bank.example.com" for the base "bank.example.com". The rest of the
++ * wildcard label is ignored, which can only exclude more names. Wildcards
++ * whose parent domain is within the subtree already match it as written.
++ *
++ * @param name the name from _getConstrainedNames.
++ * @param subtree the excluded subtree from _prepareSubtrees.
++ *
++ * @return true if the wildcard can match a name within the subtree.
++ */
++function _wildcardMatchesConstraint(name, subtree) {
++  var host = name.host;
++  if(name.type !== 2 || typeof host !== 'string') {
++    return false;
++  }
++  var dot = host.indexOf('.');
++  var label = (dot === -1) ? host : host.substr(0, dot);
++  if(label.indexOf('*') === -1) {
++    return false;
++  }
++  var base = subtree.host;
++  var bdot = base.indexOf('.');
++  var blabel = (bdot === -1) ? base : base.substr(0, bdot);
++  if(blabel.length === 0) {
++    return false;
++  }
++  return _nameMatchesConstraint(
++    {type: 2, host: blabel + host.substr(label.length)}, subtree);
++}
++
+ /**
+  * Gets a printable form of a name for error reporting.
+  */
+@@ -3584,11 +3621,13 @@ function _checkNameConstraints(cert, constraints, count, leaf, work) {
+           nameType: _generalNameTypes[name.type]
+         };
+       }
+-      // excluded: must not match any subtree of its type
++      // excluded: must not match any subtree of its type, and a wildcard
++      // must not be able to match a name in one
+       for(n = 0; n < nc.excluded.length; ++n) {
+         subtree = nc.excluded[n];
+         if(subtree.type === name.type &&
+-          _nameMatchesConstraint(name, subtree)) {
++          (_nameMatchesConstraint(name, subtree) ||
++          _wildcardMatchesConstraint(name, subtree))) {
+           return {
+             message: 'Certificate subject name is excluded by a name ' +
+               'constraint.',
+diff --git a/tests/unit/x509.js b/tests/unit/x509.js
+index 850d744..13f947a 100644
+--- a/tests/unit/x509.js
++++ b/tests/unit/x509.js
+@@ -2534,6 +2534,44 @@ var UTIL = require('../../lib/util');
+       ASSERT.equal(err.error, PKI.certificateError.unsupported_certificate);
+     });
+ 
++    it('should check wildcard dNSNames against excluded subtrees', function() {
++      // see GHSA-v534-89xw-5wvm and PoC in /tests/pocs/
++      var exclude = [nameConstraints([], [[2, 'bank.example.com']])];
++      function dnsName(value) {
++        return [san([{type: 2, value: value}])];
++      }
++      function excluded(leafSubject, leafExtensions) {
++        return getError(function() {
++          verifyLeaf(exclude, leafSubject, leafExtensions);
++        }).message;
++      }
++      var message =
++        'Certificate subject name is excluded by a name constraint.';
++      ASSERT.equal(excluded(dn('leaf'), dnsName('*.example.com')), message);
++      ASSERT.equal(excluded(dn('leaf'), dnsName('ba*.example.com')), message);
++      ASSERT.equal(excluded(dn('leaf'), dnsName('*.bank.example.com')),
++        message);
++      // a wildcard commonName checked as a dNSName
++      ASSERT.equal(excluded(dn('*.example.com'), []), message);
++      // wildcards that can't match the excluded name
++      ASSERT.equal(verifyLeaf(exclude, dn('leaf'), dnsName('*.other.com')),
++        true);
++      ASSERT.equal(verifyLeaf(exclude, dn('leaf'),
++        dnsName('*.www.example.com')), true);
++      ASSERT.equal(verifyLeaf(exclude, dn('leaf'), dnsName('www.example.com')),
++        true);
++      // permitted subtrees compare wildcards as written
++      var permit = [nameConstraints([[2, 'example.com']])];
++      ASSERT.equal(verifyLeaf(permit, dn('leaf'), dnsName('*.example.com')),
++        true);
++      ASSERT.equal(verifyLeaf(permit, dn('*.example.com'), []), true);
++      ASSERT.equal(getError(function() {
++        verifyLeaf([nameConstraints([[2, 'bank.example.com']])], dn('leaf'),
++          dnsName('*.example.com'));
++      }).message, 'Certificate subject name is not permitted by a name ' +
++        'constraint.');
++    });
++
+     it('should check every subjectAltName extension', function() {
+       var ca = issue({
+         subject: dn('CA'), issuer: rootDn, ca: true, raw: true,
