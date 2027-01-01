@@ -214,7 +214,7 @@ The report shows `unneeded tests run`: per case, the share of not-needed tests t
 runner-minutes (measured runtimes, `policy/measured_minutes.toml`). `score.py --rescore <results.json>` scores the
 assessments of an earlier run against today's labels without calling the engine.
 
-**pentest** (plan step 17.1; required on every dev, `holdout5` and `holdout6` case): does this change need a **manual** penetration test, and in which
+**pentest** (plan step 17.1; required on every dev, `dev_open`, `holdout5`, `holdout6` and `holdout7` case): does this change need a **manual** penetration test, and in which
 files? Written from the plan's rule, the patch and the other labels, never from engine output.
 
 ```toml
