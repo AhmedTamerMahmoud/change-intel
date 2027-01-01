@@ -1,0 +1,531 @@
+From b2df6053a9cdc5c0919146cec2485dd5f487bfa7
+Subject: feat: dynamic mode
+
+diff --git a/.eslintrc.js b/.eslintrc.js
+index 682b651..a0160fd 100644
+--- a/.eslintrc.js
++++ b/.eslintrc.js
+@@ -17,7 +17,8 @@ module.exports = {
+ 		'@typescript-eslint/no-non-null-assertion': 'off',
+ 		'@typescript-eslint/no-extra-semi': 'off',
+ 		'@typescript-eslint/ban-ts-comment': 'off',
+-		'@typescript-eslint/no-namespace': 'off'
++		'@typescript-eslint/no-namespace': 'off',
++		'no-case-declarations': 'off'
+ 	},
+ 	ignorePatterns: ['example/*', 'tests/**/*']
+ }
+diff --git a/example/a.ts b/example/a.ts
+index ece51f8..2be5376 100644
+--- a/example/a.ts
++++ b/example/a.ts
+@@ -1,13 +1,15 @@
+ import { Elysia, t } from '../src'
+-import { swagger } from '@elysiajs/swagger'
+ 
+-new Elysia()
+-	// @ts-ignore
+-	.use(swagger)
+-	.get('/id/:id', ({ params: { id } }) => id)
+-	.post("/", ({ body }) => body, {
+-		body: t.Object({
+-			hello: t.String()
+-		})
++const res = new Elysia({
++	aot: false
++})
++	.get('/', () => 'Hi')
++	.onError(({ code }) => {
++		if (code === 'NOT_FOUND')
++			return new Response("I'm a teapot", {
++				status: 418
++			})
+ 	})
+ 	.listen(3000)
++
++console.log('Running a.ts')
+diff --git a/package.json b/package.json
+index 8047ed2..badffdf 100644
+--- a/package.json
++++ b/package.json
+@@ -1,7 +1,7 @@
+ {
+   "name": "elysia",
+   "description": "Fast, and friendly Bun web framework",
+-  "version": "0.5.20",
++  "version": "0.6.0-alpha.0",
+   "author": {
+     "name": "saltyAom",
+     "url": "https://github.com/SaltyAom",
+diff --git a/src/compose.ts b/src/compose.ts
+index e245ad4..7270ec1 100644
+--- a/src/compose.ts
++++ b/src/compose.ts
+@@ -24,9 +24,6 @@ const _demoHeaders = new Headers()
+ 
+ const findAliases = new RegExp(` (\\w+) = context`, 'g')
+ 
+-const isProduction =
+-	process.env.NODE_ENV === 'production' || process.env.ENV === 'production'
+-
+ export const hasReturn = (fnLiteral: string) => {
+ 	const parenthesisEnd = fnLiteral.indexOf(')')
+ 
+@@ -286,7 +283,7 @@ export const composeHandler = ({
+ 			if (hooks.type) {
+ 				switch (hooks.type) {
+ 					case 'application/json':
+-						fnLiteral += `c.body = JSON.parse(await c.request.text());`
++						fnLiteral += `c.body = await c.request.json();`
+ 						break
+ 
+ 					case 'text/plain':
+@@ -387,7 +384,7 @@ export const composeHandler = ({
+ 
+ 			fnLiteral += `switch (contentType) {
+ 			case 'application/json':
+-				c.body = JSON.parse(await c.request.text())
++				c.body = await c.request.json()
+ 				break
+ 
+ 			case 'text/plain':
+diff --git a/src/dynamic-handle.ts b/src/dynamic-handle.ts
+new file mode 100644
+index 0000000..e21d8d4
+--- /dev/null
++++ b/src/dynamic-handle.ts
+@@ -0,0 +1,292 @@
++import type { Elysia } from '.'
++
++import { ElysiaErrors, NotFoundError, ValidationError } from './error'
++import { mapEarlyResponse, mapResponse } from './handler'
++
++import type { Context } from './context'
++import type { Handler, RegisteredHook, SchemaValidator } from './types'
++
++import { parse as parseQuery } from 'fast-querystring'
++
++export type DynamicHandler = {
++	handle: Handler<any, any>
++	content?: string
++	hooks: RegisteredHook<any>
++	validator?: SchemaValidator
++}
++
++export const createDynamicHandler =
++	(app: Elysia<any>) =>
++	async (request: Request): Promise<Response> => {
++		const set: Context['set'] = {
++			status: 200,
++			headers: {}
++		}
++
++		let context: Context
++
++		// @ts-ignore
++		if (app.decorators) {
++			// @ts-ignore
++			context = app.decorators as any as Context
++
++			context.request = request
++			context.set = set
++			context.store = app.store
++		} else {
++			// @ts-ignore
++			context = {
++				set,
++				store: app.store,
++				request
++			}
++		}
++
++		const url = request.url,
++			s = url.indexOf('/', 12),
++			q = url.indexOf('?', s + 1),
++			path = q === -1 ? url.substring(s) : url.substring(s, q)
++
++		try {
++			for (let i = 0; i < app.event.request.length; i++) {
++				const onRequest = app.event.request[i]
++				let response = onRequest(context)
++				if (response instanceof Promise) response = await response
++
++				response = mapEarlyResponse(response, set)
++				if (response) return response
++			}
++
++			const handler =
++				// @ts-ignore
++				app.dynamicRouter.find(request.method, path) ??
++				// @ts-ignore
++				app.dynamicRouter.find('ALL', path)
++
++			if (!handler) throw new NotFoundError()
++
++			const { handle, hooks, validator, content } = handler.store
++
++			let body: string | Record<string, any> | undefined
++			if (request.method !== 'GET') {
++				if (content) {
++					switch (content) {
++						case 'application/json':
++							body = await request.json()
++							break
++
++						case 'text/plain':
++							body = await request.text()
++							break
++
++						case 'application/x-www-form-urlencoded':
++							body = parseQuery(await request.text())
++							break
++
++						case 'application/octet-stream':
++							body = await request.arrayBuffer()
++							break
++
++						case 'multipart/form-data':
++							body = {}
++
++							const form = await request.formData()
++							for (const key of form.keys()) {
++								if (body[key]) continue
++
++								const value = form.getAll(key)
++								if (value.length === 1) body[key] = value[0]
++								else body[key] = value
++							}
++
++							break
++					}
++				} else {
++					let contentType = request.headers.get('content-type')
++
++					if (contentType) {
++						const index = contentType.indexOf(';')
++						if (index !== -1)
++							contentType = contentType.slice(0, index)
++
++						for (let i = 0; i < app.event.parse.length; i++) {
++							let temp = app.event.parse[i](context, contentType)
++							if (temp instanceof Promise) temp = await temp
++
++							if (temp) {
++								body = temp
++								break
++							}
++						}
++
++						// body might be empty string thus can't use !body
++						if (body === undefined) {
++							switch (contentType) {
++								case 'application/json':
++									body = await request.json()
++									break
++
++								case 'text/plain':
++									body = await request.text()
++									break
++
++								case 'application/x-www-form-urlencoded':
++									body = parseQuery(await request.text())
++									break
++
++								case 'application/octet-stream':
++									body = await request.arrayBuffer()
++									break
++
++								case 'multipart/form-data':
++									body = {}
++
++									const form = await request.formData()
++									for (const key of form.keys()) {
++										if (body[key]) continue
++
++										const value = form.getAll(key)
++										if (value.length === 1)
++											body[key] = value[0]
++										else body[key] = value
++									}
++
++									break
++							}
++						}
++					}
++				}
++			}
++
++			context.body = body
++			context.params = handler?.params || {}
++			context.query = parseQuery(url.substring(q + 1))
++
++			for (let i = 0; i < hooks.transform.length; i++) {
++				const operation = hooks.transform[i](context)
++				if (operation instanceof Promise) await operation
++			}
++
++			if (validator) {
++				if (validator.headers) {
++					const _header: Record<string, string> = {}
++					for (const key in request.headers)
++						_header[key] = request.headers.get(key)!
++
++					if (validator.headers.Check(_header) === false)
++						throw new ValidationError(
++							'header',
++							validator.headers,
++							_header
++						)
++				}
++
++				if (validator.params?.Check(context.params) === false)
++					throw new ValidationError(
++						'params',
++						validator.params,
++						context.params
++					)
++
++				if (validator.query?.Check(context.query) === false)
++					throw new ValidationError(
++						'query',
++						validator.query,
++						context.query
++					)
++
++				if (validator.body?.Check(body) === false)
++					throw new ValidationError('body', validator.body, body)
++			}
++
++			for (let i = 0; i < hooks.beforeHandle.length; i++) {
++				let response = hooks.beforeHandle[i](context)
++				if (response instanceof Promise) response = await response
++
++				// `false` is a falsey value, check for undefined instead
++				if (response !== undefined) {
++					for (let i = 0; i < hooks.afterHandle.length; i++) {
++						let newResponse = hooks.afterHandle[i](
++							context,
++							response
++						)
++						if (newResponse instanceof Promise)
++							newResponse = await newResponse
++
++						if (newResponse) response = newResponse
++					}
++
++					const result = mapEarlyResponse(response, context.set)
++					if (result) return result
++				}
++			}
++
++			let response = handle(context)
++			if (response instanceof Promise) response = await response
++
++			if (!hooks.afterHandle.length) {
++				const responseValidator = validator?.response?.[response.status]
++
++				if (responseValidator?.Check(response) === false)
++					throw new ValidationError(
++						'response',
++						responseValidator,
++						response
++					)
++			} else
++				for (let i = 0; i < hooks.afterHandle.length; i++) {
++					let newResponse = hooks.afterHandle[i](context, response)
++					if (newResponse instanceof Promise)
++						newResponse = await newResponse
++
++					const result = mapEarlyResponse(newResponse, context.set)
++					if (result !== undefined) {
++						const responseValidator =
++							validator?.response?.[response.status]
++
++						if (responseValidator?.Check(result) === false)
++							throw new ValidationError(
++								'response',
++								responseValidator,
++								result
++							)
++
++						return result
++					}
++				}
++
++			return mapResponse(response, context.set)
++		} catch (error) {
++			return app.handleError(request, error as Error, set)
++		}
++	}
++
++export const createDynamicErrorHandler =
++	(app: Elysia<any>) =>
++	async (
++		request: Request,
++		error: ElysiaErrors,
++		set: Context['set'] = {
++			headers: {}
++		}
++	) => {
++		for (let i = 0; i < app.event.error.length; i++) {
++			let response = app.event.error[i]({
++				request,
++				code: (error.code as any) ?? 'UNKNOWN',
++				error,
++				set
++			})
++			if (response instanceof Promise) response = await response
++			if (response !== undefined && response !== null)
++				return mapResponse(response, set)
++		}
++
++		return new Response(
++			typeof error.cause === 'string' ? error.cause : error.message,
++			{
++				headers: set.headers,
++				status: error.status ?? 500
++			}
++		)
++	}
+diff --git a/src/error.ts b/src/error.ts
+index b2c6d03..939b6e6 100644
+--- a/src/error.ts
++++ b/src/error.ts
+@@ -4,6 +4,12 @@ import type { TypeCheck } from '@sinclair/typebox/compiler'
+ const isProduction =
+ 	process.env.NODE_ENV === 'production' || process.env.ENV === 'production'
+ 
++export type ElysiaErrors =
++	| InternalServerError
++	| NotFoundError
++	| ParseError
++	| ValidationError
++
+ export class InternalServerError extends Error {
+ 	code = 'NOT_FOUND'
+ 	status = 500
+diff --git a/src/index.ts b/src/index.ts
+index 00cfb44..cb79cf0 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -66,6 +66,11 @@ import type {
+ 
+ // @ts-ignore
+ import type { Permission } from '@elysiajs/fn'
++import {
++	createDynamicErrorHandler,
++	createDynamicHandler,
++	type DynamicHandler
++} from './dynamic-handle'
+ 
+ /**
+  * ### Elysia Server
+@@ -109,7 +114,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 	private $schema: SchemaValidator | null = null
+ 
+ 	private router = new Memoirist<ComposedHandler>()
+-	protected routes: InternalRoute<Instance>[] = []
++	private routes: InternalRoute<Instance>[] = []
+ 
+ 	private staticRouter = {
+ 		handlers: [] as ComposedHandler[],
+@@ -123,7 +128,9 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		>,
+ 		all: ''
+ 	}
+-	private wsRouter: Memoirist<any> | undefined
++	wsRouter: Memoirist<any> | undefined
++
++	private dynamicRouter = new Memoirist<DynamicHandler>()
+ 
+ 	private lazyLoadModules: Promise<Elysia<any>>[] = []
+ 
+@@ -132,6 +139,8 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 			fn: '/~fn',
+ 			forceErrorEncapsulation: false,
+ 			basePath: '',
++			// @ts-ignore
++			aot: typeof CF === 'undefined',
+ 			...config
+ 		}
+ 	}
+@@ -220,6 +229,17 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 
+ 		const hooks = mergeHook(this.event, hook as RegisteredHook)
+ 
++		if (this.config.aot === false) {
++			this.dynamicRouter.add(method, path, {
++				validator,
++				hooks,
++				content: hook?.type as string,
++				handle: handler
++			})
++
++			return
++		}
++
+ 		const mainHandler = composeHandler({
+ 			path,
+ 			method,
+@@ -254,8 +274,6 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		} else {
+ 			this.router.add(method, path, mainHandler)
+ 		}
+-
+-		// this.fetch = composeGeneralHandler(this)
+ 	}
+ 
+ 	/**
+@@ -2692,7 +2710,9 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 	}
+ 
+ 	compile() {
+-		this.fetch = composeGeneralHandler(this)
++		this.fetch = this.config.aot
++			? composeGeneralHandler(this)
++			: createDynamicHandler(this)
+ 
+ 		if (this.server)
+ 			this.server.reload({
+@@ -2711,7 +2731,9 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 	 * Beside benchmark purpose, please use 'handle' instead.
+ 	 */
+ 	fetch = (request: Request): MaybePromise<Response> =>
+-		(this.fetch = composeGeneralHandler(this))(request)
++		(this.fetch = this.config.aot
++			? composeGeneralHandler(this)
++			: createDynamicHandler(this))(request)
+ 
+ 	handleError = async (
+ 		request: Request,
+@@ -2722,7 +2744,10 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 			| NotFoundError
+ 			| InternalServerError,
+ 		set: Context['set']
+-	) => (this.handleError = composeErrorHandler(this))(request, error, set)
++	) =>
++		(this.handleError = this.config.aot
++			? composeErrorHandler(this)
++			: createDynamicErrorHandler(this))(request, error, set)
+ 
+ 	private outerErrorHandler = (error: Error) =>
+ 		new Response(error.message, {
+diff --git a/src/types.ts b/src/types.ts
+index 5175408..5781d5e 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -498,6 +498,14 @@ export interface ElysiaConfig {
+ 	 * Disable `new Error` thrown marked as Error on Bun 0.6
+ 	 */
+ 	forceErrorEncapsulation?: boolean
++	/**
++	 * Disable Ahead of Time compliation
++	 * 
++	 * Reduced performance but faster startup time
++	 * 
++	 * @default !isCloudflareWorker (false if not Cloudflare worker)
++	 */
++	aot: boolean
+ }
+ 
+ export type IsPathParameter<Part> = Part extends `:${infer Parameter}`

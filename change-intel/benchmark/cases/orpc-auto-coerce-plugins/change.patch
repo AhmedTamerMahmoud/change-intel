@@ -1,0 +1,577 @@
+From 97230923e02ffe71d19686d084d95a698399c81e
+Subject: feat(server)!: replace `schema coercers` with `auto coerce plugins` (#123)
+
+diff --git a/apps/content/examples/contract.ts b/apps/content/examples/contract.ts
+index 1f446b1f..fdf2a7fa 100644
+--- a/apps/content/examples/contract.ts
++++ b/apps/content/examples/contract.ts
+@@ -1,7 +1,7 @@
+ import type { InferContractRouterInputs, InferContractRouterOutputs } from '@orpc/contract'
+ import { oc } from '@orpc/contract'
+ import { implement, ORPCError } from '@orpc/server'
+-import { oz, ZodCoercer } from '@orpc/zod'
++import { oz, ZodAutoCoercePlugin } from '@orpc/zod'
+ import { z } from 'zod'
+ 
+ // Define your contract first
+@@ -124,8 +124,8 @@ import { createServer } from 'node:http'
+ import { OpenAPIHandler } from '@orpc/openapi/node'
+ 
+ const openAPIHandler = new OpenAPIHandler(router, {
+-  schemaCoercers: [
+-    new ZodCoercer(),
++  plugins: [
++    new ZodAutoCoercePlugin(),
+   ],
+ })
+ 
+diff --git a/apps/content/examples/server.ts b/apps/content/examples/server.ts
+index fb7e77c0..f1d95c9a 100644
+--- a/apps/content/examples/server.ts
++++ b/apps/content/examples/server.ts
+@@ -1,6 +1,6 @@
+ import type { InferRouterInputs, InferRouterOutputs } from '@orpc/server'
+ import { ORPCError, os } from '@orpc/server'
+-import { oz, ZodCoercer } from '@orpc/zod'
++import { oz, ZodAutoCoercePlugin } from '@orpc/zod'
+ import { z } from 'zod'
+ 
+ export type Context = { user?: { id: string } }
+@@ -95,8 +95,8 @@ import { createServer } from 'node:http'
+ import { OpenAPIHandler } from '@orpc/openapi/node'
+ 
+ const openAPIHandler = new OpenAPIHandler(router, {
+-  schemaCoercers: [
+-    new ZodCoercer(),
++  plugins: [
++    new ZodAutoCoercePlugin(),
+   ],
+ })
+ 
+diff --git a/packages/openapi/src/adapters/standard/index.ts b/packages/openapi/src/adapters/standard/index.ts
+index 67d5f4e5..e206bf31 100644
+--- a/packages/openapi/src/adapters/standard/index.ts
++++ b/packages/openapi/src/adapters/standard/index.ts
+@@ -3,4 +3,3 @@ export * from './openapi-codec'
+ export * from './openapi-handler'
+ export * from './openapi-matcher'
+ export * from './openapi-serializer'
+-export * from './schema-coercer'
+diff --git a/packages/openapi/src/adapters/standard/openapi-codec.ts b/packages/openapi/src/adapters/standard/openapi-codec.ts
+index 774b41eb..222a692d 100644
+--- a/packages/openapi/src/adapters/standard/openapi-codec.ts
++++ b/packages/openapi/src/adapters/standard/openapi-codec.ts
+@@ -1,23 +1,18 @@
+ import type { AnyProcedure } from '@orpc/server'
+ import type { StandardBody, StandardCodec, StandardHeaders, StandardParams, StandardRequest, StandardResponse } from '@orpc/server/standard'
+ import { fallbackContractConfig, type ORPCError } from '@orpc/contract'
+-import { isPlainObject, once } from '@orpc/shared'
++import { isPlainObject } from '@orpc/shared'
+ import { OpenAPISerializer } from './openapi-serializer'
+-import { CompositeSchemaCoercer, type SchemaCoercer } from './schema-coercer'
+ 
+ export interface OpenAPICodecOptions {
+   serializer?: OpenAPISerializer
+-  schemaCoercers?: SchemaCoercer[]
+ }
+ 
+ export class OpenAPICodec implements StandardCodec {
+   private readonly serializer: OpenAPISerializer
+-  private readonly compositeSchemaCoercer: SchemaCoercer
+ 
+   constructor(options?: OpenAPICodecOptions) {
+     this.serializer = options?.serializer ?? new OpenAPISerializer()
+-
+-    this.compositeSchemaCoercer = new CompositeSchemaCoercer(options?.schemaCoercers ?? [])
+   }
+ 
+   async decode(request: StandardRequest, params: StandardParams | undefined, procedure: AnyProcedure): Promise<unknown> {
+@@ -29,31 +24,36 @@ export class OpenAPICodec implements StandardCodec {
+         : this.serializer.deserialize(await request.body())
+ 
+       if (data === undefined) {
+-        return this.compositeSchemaCoercer.coerce(procedure['~orpc'].inputSchema, params)
++        return params
+       }
+ 
+       if (isPlainObject(data)) {
+-        return this.compositeSchemaCoercer.coerce(procedure['~orpc'].inputSchema, {
++        return {
+           ...params,
+           ...data,
+-        })
++        }
+       }
+ 
+-      return this.compositeSchemaCoercer.coerce(procedure['~orpc'].inputSchema, data)
++      return data
+     }
+ 
+-    const query = once(() => {
++    const deserializeSearchParams = () => {
+       return this.serializer.deserialize(request.url.searchParams)
+-    })
++    }
+ 
+-    return this.compositeSchemaCoercer.coerce(procedure['~orpc'].inputSchema, {
++    return {
+       params,
+       get query() {
+-        return query()
++        const value = deserializeSearchParams()
++        Object.defineProperty(this, 'query', { value, writable: true })
++        return value
++      },
++      set query(value) {
++        Object.defineProperty(this, 'query', { value, writable: true })
+       },
+       headers: request.headers,
+       body: this.serializer.deserialize(await request.body()),
+-    })
++    }
+   }
+ 
+   encode(output: unknown, procedure: AnyProcedure): StandardResponse {
+diff --git a/packages/openapi/src/adapters/standard/openapi-matcher.ts b/packages/openapi/src/adapters/standard/openapi-matcher.ts
+index 35b42c45..ffad7130 100644
+--- a/packages/openapi/src/adapters/standard/openapi-matcher.ts
++++ b/packages/openapi/src/adapters/standard/openapi-matcher.ts
+@@ -114,7 +114,7 @@ export class OpenAPIMatcher implements StandardMatcher {
+     return {
+       path: match.data.path,
+       procedure: match.data.procedure,
+-      params: match.params,
++      params: match.params ? { ...match.params } : undefined, // normalize params to be a plain object
+     }
+   }
+ }
+diff --git a/packages/openapi/src/adapters/standard/schema-coercer.ts b/packages/openapi/src/adapters/standard/schema-coercer.ts
+deleted file mode 100644
+index 9732d815..00000000
+--- a/packages/openapi/src/adapters/standard/schema-coercer.ts
++++ /dev/null
+@@ -1,20 +0,0 @@
+-import type { Schema } from '@orpc/contract'
+-
+-export interface SchemaCoercer {
+-  coerce(schema: Schema, value: unknown): unknown
+-}
+-
+-export class CompositeSchemaCoercer implements SchemaCoercer {
+-  constructor(
+-    private readonly coercers: SchemaCoercer[],
+-  ) {}
+-
+-  coerce(schema: Schema, value: unknown): unknown {
+-    let current = value
+-    for (const coercer of this.coercers) {
+-      current = coercer.coerce(schema, current)
+-    }
+-
+-    return current
+-  }
+-}
+diff --git a/packages/server/src/adapters/standard/handler.ts b/packages/server/src/adapters/standard/handler.ts
+index a501543d..6bbc91ea 100644
+--- a/packages/server/src/adapters/standard/handler.ts
++++ b/packages/server/src/adapters/standard/handler.ts
+@@ -1,7 +1,8 @@
+-import type { HTTPPath } from '@orpc/contract'
++import type { ErrorMap, HTTPPath, Meta, Schema } from '@orpc/contract'
+ import type { Interceptor } from '@orpc/shared'
+ import type { Context } from '../../context'
+ import type { Plugin } from '../../plugins'
++import type { CreateProcedureClientOptions } from '../../procedure-client'
+ import type { Router } from '../../router'
+ import type { StandardCodec, StandardMatcher, StandardRequest, StandardResponse } from './types'
+ import { toORPCError } from '@orpc/contract'
+@@ -23,6 +24,11 @@ export type StandardHandleResult = { matched: true, response: StandardResponse }
+ 
+ export type StandardHandlerInterceptorOptions<TContext extends Context> = WellStandardHandleOptions<TContext> & { request: StandardRequest }
+ 
++export type WellCreateProcedureClientOptions<TContext extends Context> =
++  CreateProcedureClientOptions<TContext, Schema, Schema, unknown, ErrorMap, Meta, unknown> & {
++    context: TContext
++  }
++
+ export interface StandardHandlerOptions<TContext extends Context> {
+   plugins?: Plugin<TContext>[]
+ 
+@@ -53,21 +59,22 @@ export class StandardHandler<TContext extends Context> {
+   }
+ 
+   handle(request: StandardRequest, ...[options]: StandardHandleRest<TContext>): Promise<StandardHandleResult> {
+-    const handleOptions = (options ?? {}) as WellStandardHandleOptions<TContext> // options only undefined when all fields are optional so we can safely force it to have a context
+-    handleOptions.context ??= {} as TContext // context is optional only when all fields are optional so we can safely force it to have a context
+-
+     return intercept(
+       this.options.interceptorsRoot ?? [],
+-      { request, ...handleOptions },
+-      async (interceptorRootOptions) => {
++      {
++        request,
++        ...options,
++        context: options?.context ?? {} as TContext, // context is optional only when all fields are optional so we can safely force it to have a context
++      },
++      async (interceptorOptions) => {
+         try {
+           return await intercept(
+             this.options.interceptors ?? [],
+-            interceptorRootOptions,
+-            async ({ request, context }) => {
+-              const method = request.method
+-              const url = request.url
+-              const pathname = `/${trim(url.pathname.replace(options?.prefix ?? '', ''), '/')}` as const
++            interceptorOptions,
++            async (interceptorOptions) => {
++              const method = interceptorOptions.request.method
++              const url = interceptorOptions.request.url
++              const pathname = `/${trim(url.pathname.replace(interceptorOptions.prefix ?? '', ''), '/')}` as const
+ 
+               const match = await this.matcher.match(method, pathname)
+ 
+@@ -75,10 +82,14 @@ export class StandardHandler<TContext extends Context> {
+                 return { matched: false, response: undefined }
+               }
+ 
+-              const client = createProcedureClient(match.procedure, {
+-                context,
++              const clientOptions: WellCreateProcedureClientOptions<TContext> = {
++                context: interceptorOptions.context,
+                 path: match.path,
+-              })
++              }
++
++              this.plugin.beforeCreateProcedureClient(clientOptions, interceptorOptions)
++
++              const client = createProcedureClient(match.procedure, clientOptions)
+ 
+               const input = await this.codec.decode(request, match.params, match.procedure)
+ 
+diff --git a/packages/server/src/plugins/base.ts b/packages/server/src/plugins/base.ts
+index 42469c60..76ff7107 100644
+--- a/packages/server/src/plugins/base.ts
++++ b/packages/server/src/plugins/base.ts
+@@ -1,8 +1,13 @@
+-import type { StandardHandlerOptions } from '../adapters/standard'
++import type { StandardHandlerInterceptorOptions, StandardHandlerOptions, WellCreateProcedureClientOptions } from '../adapters/standard'
+ import type { Context } from '../context'
+ 
+ export interface Plugin<TContext extends Context> {
+   init?(options: StandardHandlerOptions<TContext>): void
++
++  beforeCreateProcedureClient?(
++    clientOptions: WellCreateProcedureClientOptions<TContext>,
++    interceptorOptions: StandardHandlerInterceptorOptions<TContext>
++  ): void
+ }
+ 
+ export class CompositePlugin<TContext extends Context> implements Plugin<TContext> {
+@@ -13,4 +18,13 @@ export class CompositePlugin<TContext extends Context> implements Plugin<TContex
+       plugin.init?.(options)
+     }
+   }
++
++  beforeCreateProcedureClient(
++    clientOptions: WellCreateProcedureClientOptions<TContext>,
++    interceptorOptions: StandardHandlerInterceptorOptions<TContext>,
++  ): void {
++    for (const plugin of this.plugins) {
++      plugin.beforeCreateProcedureClient?.(clientOptions, interceptorOptions)
++    }
++  }
+ }
+diff --git a/packages/server/src/procedure-client.ts b/packages/server/src/procedure-client.ts
+index aad4a88d..06af1628 100644
+--- a/packages/server/src/procedure-client.ts
++++ b/packages/server/src/procedure-client.ts
+@@ -100,19 +100,17 @@ export function createProcedureClient<
+     const context = await value(options?.context ?? {}, callerOptions?.context) as TInitialContext
+     const errors = createORPCErrorConstructorMap(procedure['~orpc'].errorMap)
+ 
+-    const interceptorOptions: ProcedureClientInterceptorOptions<TInitialContext, TInputSchema, TErrorMap, TMeta> = {
+-      context,
+-      input: input as SchemaInput<TInputSchema>, // input only optional when it undefinable so we can safely cast it
+-      errors,
+-      path,
+-      procedure: procedure as AnyProcedure,
+-      signal: callerOptions?.signal,
+-    }
+-
+     try {
+       return await intercept(
+         options?.interceptors ?? [],
+-        interceptorOptions,
++        {
++          context,
++          input: input as SchemaInput<TInputSchema>, // input only optional when it undefinable so we can safely cast it
++          errors,
++          path,
++          procedure: procedure as AnyProcedure,
++          signal: callerOptions?.signal,
++        },
+         interceptorOptions => executeProcedureInternal(interceptorOptions.procedure, interceptorOptions),
+       )
+     }
+diff --git a/packages/server/src/router-client.ts b/packages/server/src/router-client.ts
+index 4aea4a40..996e0094 100644
+--- a/packages/server/src/router-client.ts
++++ b/packages/server/src/router-client.ts
+@@ -17,20 +17,22 @@ export type RouterClient<TRouter extends AnyRouter, TClientContext> = TRouter ex
+         [K in keyof TRouter]: TRouter[K] extends AnyRouter ? RouterClient<TRouter[K], TClientContext> : never
+       }
+ 
++export type CreateRouterClientRest<TRouter extends AnyRouter, TClientContext> = CreateProcedureClientRest<
++  TRouter extends Router<infer UContext, any> ? UContext : never,
++  undefined,
++  undefined,
++  unknown,
++  ErrorMap,
++  Meta,
++  TClientContext
++>
++
+ export function createRouterClient<
+   TRouter extends AnyRouter,
+   TClientContext,
+ >(
+   router: TRouter | Lazy<undefined>,
+-  ...rest: CreateProcedureClientRest<
+-    TRouter extends Router<infer UContext, any> ? UContext : never,
+-    undefined,
+-    undefined,
+-    unknown,
+-    ErrorMap,
+-    Meta,
+-    TClientContext
+-  >
++  ...rest: CreateRouterClientRest<TRouter, TClientContext>
+ ): RouterClient<TRouter, TClientContext> {
+   if (isProcedure(router)) {
+     const caller = createProcedureClient(router, ...rest)
+diff --git a/packages/shared/src/interceptor.ts b/packages/shared/src/interceptor.ts
+index 402ccd94..ef5355b1 100644
+--- a/packages/shared/src/interceptor.ts
++++ b/packages/shared/src/interceptor.ts
+@@ -93,18 +93,18 @@ export async function intercept<TOptions extends InterceptableOptions, TResult,
+ ): Promise<TResult> {
+   let index = 0
+ 
+-  const next = async (nextOptions: TOptions = options): Promise<TResult> => {
++  const next = async (options: TOptions): Promise<TResult> => {
+     const interceptor = interceptors[index++]
+ 
+     if (!interceptor) {
+-      return await main(nextOptions)
++      return await main(options)
+     }
+ 
+     return await interceptor({
+-      ...nextOptions,
+-      next,
++      ...options,
++      next: (newOptions: TOptions = options) => next(newOptions),
+     })
+   }
+ 
+-  return await next()
++  return await next(options)
+ }
+diff --git a/packages/zod/package.json b/packages/zod/package.json
+index 55960271..e17886f9 100644
+--- a/packages/zod/package.json
++++ b/packages/zod/package.json
+@@ -42,7 +42,8 @@
+     "type:check": "tsc -b"
+   },
+   "peerDependencies": {
+-    "@orpc/openapi": "workspace:*"
++    "@orpc/openapi": "workspace:*",
++    "@orpc/server": "workspace:*"
+   },
+   "dependencies": {
+     "json-schema-typed": "^8.0.1",
+diff --git a/packages/zod/src/coercer.ts b/packages/zod/src/coercer.ts
+index 727fb6ac..5bbc4c60 100644
+--- a/packages/zod/src/coercer.ts
++++ b/packages/zod/src/coercer.ts
+@@ -1,5 +1,6 @@
+-import type { Schema } from '@orpc/contract'
+-import type { SchemaCoercer } from '@orpc/openapi/standard'
++import type { Context } from '@orpc/server'
++import type { Plugin } from '@orpc/server/plugins'
++import type { WellCreateProcedureClientOptions } from '@orpc/server/standard'
+ import { guard } from '@orpc/shared'
+ import { getCustomZodType } from '@orpc/zod'
+ import { isPlainObject } from 'is-what'
+@@ -28,15 +29,21 @@ import {
+   type ZodUnion,
+ } from 'zod'
+ 
+-export class ZodCoercer implements SchemaCoercer {
+-  coerce(schema: Schema, value: unknown): unknown {
+-    if (!schema || schema['~standard'].vendor !== 'zod') {
+-      return value
+-    }
++export class ZodAutoCoercePlugin<TContext extends Context> implements Plugin<TContext> {
++  beforeCreateProcedureClient(clientOptions: WellCreateProcedureClientOptions<TContext>): void {
++    clientOptions.interceptors ??= []
++
++    clientOptions.interceptors.unshift((options) => {
++      const inputSchema = options.procedure['~orpc'].inputSchema
++
++      if (!inputSchema || inputSchema['~standard'].vendor !== 'zod') {
++        return options.next()
++      }
++
++      const coercedInput = zodCoerceInternal(inputSchema as ZodTypeAny, options.input, { bracketNotation: true })
+ 
+-    const zodSchema = schema as ZodTypeAny
+-    const coerced = zodCoerceInternal(zodSchema, value, { bracketNotation: true })
+-    return coerced
++      return options.next({ ...options, input: coercedInput })
++    })
+   }
+ }
+ 
+diff --git a/playgrounds/contract-openapi/src/main.ts b/playgrounds/contract-openapi/src/main.ts
+index 5c345737..07642136 100644
+--- a/playgrounds/contract-openapi/src/main.ts
++++ b/playgrounds/contract-openapi/src/main.ts
+@@ -3,20 +3,20 @@ import { OpenAPIGenerator } from '@orpc/openapi'
+ import { OpenAPIHandler } from '@orpc/openapi/node'
+ import { onError } from '@orpc/server'
+ import { RPCHandler } from '@orpc/server/node'
+-import { ZodCoercer, ZodToJsonSchemaConverter } from '@orpc/zod'
++import { ZodAutoCoercePlugin, ZodToJsonSchemaConverter } from '@orpc/zod'
+ import { contract } from './contract'
+ import { router } from './router'
+ import './polyfill'
+ 
+ const openAPIHandler = new OpenAPIHandler(router, {
+-  schemaCoercers: [
+-    new ZodCoercer(),
+-  ],
+   interceptors: [
+     onError((error) => {
+       console.error(error)
+     }),
+   ],
++  plugins: [
++    new ZodAutoCoercePlugin(),
++  ],
+ })
+ 
+ const rpcHandler = new RPCHandler(router, {
+diff --git a/playgrounds/expressjs/src/main.ts b/playgrounds/expressjs/src/main.ts
+index 2b169627..d0149e27 100644
+--- a/playgrounds/expressjs/src/main.ts
++++ b/playgrounds/expressjs/src/main.ts
+@@ -2,7 +2,7 @@ import { OpenAPIGenerator } from '@orpc/openapi'
+ import { OpenAPIHandler } from '@orpc/openapi/node'
+ import { onError } from '@orpc/server'
+ import { RPCHandler } from '@orpc/server/node'
+-import { ZodCoercer, ZodToJsonSchemaConverter } from '@orpc/zod'
++import { ZodAutoCoercePlugin, ZodToJsonSchemaConverter } from '@orpc/zod'
+ import express from 'express'
+ import { router } from './router'
+ import './polyfill'
+@@ -10,14 +10,14 @@ import './polyfill'
+ const app = express()
+ 
+ const openAPIHandler = new OpenAPIHandler(router, {
+-  schemaCoercers: [
+-    new ZodCoercer(),
+-  ],
+   interceptors: [
+     onError((error) => {
+       console.error(error)
+     }),
+   ],
++  plugins: [
++    new ZodAutoCoercePlugin(),
++  ],
+ })
+ 
+ app.use('/api/*', async (req, res, next) => {
+diff --git a/playgrounds/nextjs/src/app/api/[...rest]/route.ts b/playgrounds/nextjs/src/app/api/[...rest]/route.ts
+index 0b8fef71..6d81f49a 100644
+--- a/playgrounds/nextjs/src/app/api/[...rest]/route.ts
++++ b/playgrounds/nextjs/src/app/api/[...rest]/route.ts
+@@ -2,18 +2,18 @@ import { router } from '@/router'
+ import { OpenAPIHandler } from '@orpc/openapi/next'
+ import { onError } from '@orpc/server'
+ import { serve } from '@orpc/server/next'
+-import { ZodCoercer } from '@orpc/zod'
++import { ZodAutoCoercePlugin } from '@orpc/zod'
+ import '../../../polyfill'
+ 
+ const openAPIHandler = new OpenAPIHandler(router, {
+-  schemaCoercers: [
+-    new ZodCoercer(),
+-  ],
+   interceptors: [
+     onError((error) => {
+       console.error(error)
+     }),
+   ],
++  plugins: [
++    new ZodAutoCoercePlugin(),
++  ],
+ })
+ 
+ export const { GET, POST, PUT, PATCH, DELETE } = serve(openAPIHandler, {
+diff --git a/playgrounds/nuxt/server/routes/api/[...rest].ts b/playgrounds/nuxt/server/routes/api/[...rest].ts
+index 43974dae..20553a29 100644
+--- a/playgrounds/nuxt/server/routes/api/[...rest].ts
++++ b/playgrounds/nuxt/server/routes/api/[...rest].ts
+@@ -1,17 +1,17 @@
+ import { OpenAPIHandler } from '@orpc/openapi/node'
+ import { onError } from '@orpc/server'
+-import { ZodCoercer } from '@orpc/zod'
++import { ZodAutoCoercePlugin } from '@orpc/zod'
+ import { router } from '~/server/router'
+ 
+ const openAPIHandler = new OpenAPIHandler(router, {
+-  schemaCoercers: [
+-    new ZodCoercer(),
+-  ],
+   interceptors: [
+     onError((error) => {
+       console.error(error)
+     }),
+   ],
++  plugins: [
++    new ZodAutoCoercePlugin(),
++  ],
+ })
+ 
+ export default defineEventHandler(async (event) => {
+diff --git a/playgrounds/openapi/src/main.ts b/playgrounds/openapi/src/main.ts
+index ee2c2f4b..3636bcc3 100644
+--- a/playgrounds/openapi/src/main.ts
++++ b/playgrounds/openapi/src/main.ts
+@@ -4,14 +4,11 @@ import { OpenAPIHandler } from '@orpc/openapi/node'
+ import { onError } from '@orpc/server'
+ import { RPCHandler } from '@orpc/server/node'
+ import { CORSPlugin, ResponseHeadersPlugin } from '@orpc/server/plugins'
+-import { ZodCoercer, ZodToJsonSchemaConverter } from '@orpc/zod'
++import { ZodAutoCoercePlugin, ZodToJsonSchemaConverter } from '@orpc/zod'
+ import { router } from './router'
+ import './polyfill'
+ 
+ const openAPIHandler = new OpenAPIHandler(router, {
+-  schemaCoercers: [
+-    new ZodCoercer(),
+-  ],
+   interceptors: [
+     onError((error) => {
+       console.error(error)
+@@ -22,6 +19,7 @@ const openAPIHandler = new OpenAPIHandler(router, {
+       origin: 'http://localhost:3000',
+     }),
+     new ResponseHeadersPlugin(),
++    new ZodAutoCoercePlugin(),
+   ],
+ })
+ 

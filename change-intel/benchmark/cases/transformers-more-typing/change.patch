@@ -1,0 +1,793 @@
+From 38a08b6e8ae35857109cedad75377997fecbf9d0
+Subject: More typing fixes (#41102)
+
+diff --git a/src/transformers/data/data_collator.py b/src/transformers/data/data_collator.py
+index 368135e15f..b125428a05 100644
+--- a/src/transformers/data/data_collator.py
++++ b/src/transformers/data/data_collator.py
+@@ -17,7 +17,7 @@ import warnings
+ from collections.abc import Mapping
+ from dataclasses import dataclass
+ from random import randint
+-from typing import Any, Callable, NewType, Optional, Union
++from typing import Any, Callable, Optional, Union
+ 
+ import numpy as np
+ 
+@@ -25,17 +25,17 @@ from ..tokenization_utils_base import PreTrainedTokenizerBase
+ from ..utils import PaddingStrategy
+ 
+ 
+-InputDataClass = NewType("InputDataClass", Any)
++InputDataClass = Any
+ 
+ """
+ A DataCollator is a function that takes a list of samples from a Dataset and collate them into a batch, as a dictionary
+ of PyTorch tensors or NumPy arrays.
+ """
+-DataCollator = NewType("DataCollator", Callable[[list[InputDataClass]], dict[str, Any]])
++DataCollator = Callable[[list[InputDataClass]], dict[str, Any]]
+ 
+ 
+ class DataCollatorMixin:
+-    def __call__(self, features, return_tensors=None):
++    def __call__(self, features, return_tensors: Optional[str] = None):
+         if return_tensors is None:
+             return_tensors = self.return_tensors
+         if return_tensors == "pt":
+diff --git a/src/transformers/feature_extraction_utils.py b/src/transformers/feature_extraction_utils.py
+index ae56eaadf6..98037256d3 100644
+--- a/src/transformers/feature_extraction_utils.py
++++ b/src/transformers/feature_extraction_utils.py
+@@ -187,7 +187,7 @@ class BatchFeature(UserDict):
+             [`BatchFeature`]: The same instance after modification.
+         """
+         requires_backends(self, ["torch"])
+-        import torch  # noqa
++        import torch
+ 
+         device = kwargs.get("device")
+         non_blocking = kwargs.get("non_blocking", False)
+diff --git a/src/transformers/generation/utils.py b/src/transformers/generation/utils.py
+index 95cee542b2..ee94a8e54e 100644
+--- a/src/transformers/generation/utils.py
++++ b/src/transformers/generation/utils.py
+@@ -996,7 +996,7 @@ class GenerationMixin(ContinuousMixin):
+         input_ids: torch.LongTensor,
+         inputs_tensor: torch.Tensor,
+         logits_processor: LogitsProcessorList,
+-        model_kwargs: dict,
++        model_kwargs: dict[str, Any],
+         assistant_model: Optional["PreTrainedModel"] = None,
+         target_tokenizer: Optional["PreTrainedTokenizerBase"] = None,
+         assistant_tokenizer: Optional["PreTrainedTokenizerBase"] = None,
+@@ -1687,7 +1687,10 @@ class GenerationMixin(ContinuousMixin):
+         return generation_config
+ 
+     def _prepare_generation_config(
+-        self, generation_config: Optional[GenerationConfig], use_model_defaults: Optional[bool] = None, **kwargs: dict
++        self,
++        generation_config: Optional[GenerationConfig],
++        use_model_defaults: Optional[bool] = None,
++        **kwargs: Any,
+     ) -> tuple[GenerationConfig, dict]:
+         """
+         Prepares the base generation config, then applies any generation configuration options from kwargs. This
+@@ -2115,7 +2118,7 @@ class GenerationMixin(ContinuousMixin):
+         generation_config._pad_token_tensor = pad_token_tensor
+         generation_config._decoder_start_token_tensor = decoder_start_token_tensor
+ 
+-    def _valid_auto_compile_criteria(self, model_kwargs: dict, generation_config: GenerationConfig) -> bool:
++    def _valid_auto_compile_criteria(self, model_kwargs: dict[str, Any], generation_config: GenerationConfig) -> bool:
+         """
+         Determines whether to trigger auto-compilation of the model's forward pass at generation time.
+         """
+diff --git a/src/transformers/image_utils.py b/src/transformers/image_utils.py
+index d018174dd8..d6d0e19afb 100644
+--- a/src/transformers/image_utils.py
++++ b/src/transformers/image_utils.py
+@@ -76,7 +76,7 @@ logger = logging.get_logger(__name__)
+ 
+ ImageInput = Union[
+     "PIL.Image.Image", np.ndarray, "torch.Tensor", list["PIL.Image.Image"], list[np.ndarray], list["torch.Tensor"]
+-]  # noqa
++]
+ 
+ 
+ class ChannelDimension(ExplicitEnum):
+diff --git a/src/transformers/integrations/flex_attention.py b/src/transformers/integrations/flex_attention.py
+index 85ddc433e6..039203441b 100644
+--- a/src/transformers/integrations/flex_attention.py
++++ b/src/transformers/integrations/flex_attention.py
+@@ -36,7 +36,7 @@ from ..utils.import_utils import _torch_version, is_torch_less_or_equal, is_torc
+ 
+ 
+ if is_torch_flex_attn_available():
+-    from torch.nn.attention.flex_attention import _DEFAULT_SPARSE_BLOCK_SIZE as flex_default_block_size  # noqa: N811
++    from torch.nn.attention.flex_attention import _DEFAULT_SPARSE_BLOCK_SIZE as flex_default_block_size
+     from torch.nn.attention.flex_attention import BlockMask, create_block_mask, flex_attention
+ 
+ 
+diff --git a/src/transformers/integrations/integration_utils.py b/src/transformers/integrations/integration_utils.py
+index 267b1be82f..db6b634582 100755
+--- a/src/transformers/integrations/integration_utils.py
++++ b/src/transformers/integrations/integration_utils.py
+@@ -681,7 +681,7 @@ class TensorBoardCallback(TrainerCallback):
+             )
+         if has_tensorboard:
+             try:
+-                from torch.utils.tensorboard import SummaryWriter  # noqa: F401
++                from torch.utils.tensorboard import SummaryWriter
+ 
+                 self._SummaryWriter = SummaryWriter
+             except ImportError:
+diff --git a/src/transformers/masking_utils.py b/src/transformers/masking_utils.py
+index 65668f667b..ab8f457dbb 100644
+--- a/src/transformers/masking_utils.py
++++ b/src/transformers/masking_utils.py
+@@ -26,7 +26,7 @@ from .utils.import_utils import is_torch_flex_attn_available, is_torch_greater_o
+ 
+ 
+ if is_torch_flex_attn_available():
+-    from torch.nn.attention.flex_attention import _DEFAULT_SPARSE_BLOCK_SIZE as flex_default_block_size  # noqa: N811
++    from torch.nn.attention.flex_attention import _DEFAULT_SPARSE_BLOCK_SIZE as flex_default_block_size
+     from torch.nn.attention.flex_attention import BlockMask, create_block_mask
+ else:
+     # Register a fake type to avoid crashing for annotations and `isinstance` checks
+@@ -43,7 +43,7 @@ if _is_torch_greater_or_equal_than_2_6:
+ logger = logging.get_logger(__name__)
+ 
+ 
+-def and_masks(*mask_functions: list[Callable]) -> Callable:
++def and_masks(*mask_functions: Callable) -> Callable:
+     """Returns a mask function that is the intersection of provided mask functions"""
+     if not all(callable(arg) for arg in mask_functions):
+         raise RuntimeError(f"All inputs should be callable mask_functions: {mask_functions}")
+@@ -57,7 +57,7 @@ def and_masks(*mask_functions: list[Callable]) -> Callable:
+     return and_mask
+ 
+ 
+-def or_masks(*mask_functions: list[Callable]) -> Callable:
++def or_masks(*mask_functions: Callable) -> Callable:
+     """Returns a mask function that is the union of provided mask functions"""
+     if not all(callable(arg) for arg in mask_functions):
+         raise RuntimeError(f"All inputs should be callable mask_functions: {mask_functions}")
+diff --git a/src/transformers/model_debugging_utils.py b/src/transformers/model_debugging_utils.py
+index 0bffc4382b..2c7b47c04f 100644
+--- a/src/transformers/model_debugging_utils.py
++++ b/src/transformers/model_debugging_utils.py
+@@ -21,6 +21,7 @@ from contextlib import contextmanager, redirect_stdout
+ from io import StringIO
+ from typing import Optional
+ 
++from .utils import logging
+ from .utils.import_utils import is_torch_available, requires
+ 
+ 
+@@ -28,6 +29,7 @@ if is_torch_available():
+     import torch
+     from safetensors.torch import save_file
+ 
++    _torch_distributed_available = False
+     # Note to code inspectors: this toolbox is intended for people who add models to `transformers`.
+     if torch.distributed.is_available():
+         import torch.distributed.tensor
+@@ -35,7 +37,6 @@ if is_torch_available():
+         _torch_distributed_available = True
+ else:
+     _torch_distributed_available = False
+-from .utils import logging
+ 
+ 
+ logger = logging.get_logger(__name__)
+@@ -224,7 +225,7 @@ def prune_intermediate_layers(node):
+         prune_intermediate_layers(child)
+ 
+ 
+-def log_model_debug_trace(debug_path, model):
++def log_model_debug_trace(debug_path: Optional[str], model):
+     if debug_path:
+         try:
+             os.makedirs(debug_path, exist_ok=True)
+@@ -283,7 +284,7 @@ def _attach_debugger_logic(
+         debug_path (`str`): Optional directory to dump debug JSON files.
+         do_prune_layers (`bool`, *optional*, defaults to `True`): Whether to prune intermediate layers.
+         use_repr (bool, *optional*, defaults to `True`): Whether to save a `repr()`-ized version of the tensors as the
+-            `value` property in the asscoiated FULL_TENSORS.json file, or to store full tensors in separate SafeTensors
++            `value` property in the associated FULL_TENSORS.json file, or to store full tensors in separate SafeTensors
+             files and store the relative path to that file in the `value` property.
+     """
+     class_name = model.__class__.__name__
+diff --git a/src/transformers/modeling_utils.py b/src/transformers/modeling_utils.py
+index 5e8e7bd500..4c2317d96d 100644
+--- a/src/transformers/modeling_utils.py
++++ b/src/transformers/modeling_utils.py
+@@ -1805,7 +1805,7 @@ class EmbeddingAccessMixin:
+             )
+ 
+     def set_input_embeddings(self, value: nn.Module):
+-        """Fallback setter that handles **~70 %** of models in the code‑base.
++        """Fallback setter that handles **~70%** of models in the code-base.
+ 
+         Order of attempts:
+         1. `self.model.embed_tokens`
+diff --git a/src/transformers/models/auto/tokenization_auto.py b/src/transformers/models/auto/tokenization_auto.py
+index 5aecc11956..d0c3af490d 100644
+--- a/src/transformers/models/auto/tokenization_auto.py
++++ b/src/transformers/models/auto/tokenization_auto.py
+@@ -1142,7 +1142,7 @@ class AutoTokenizer:
+         # Otherwise we have to be creative.
+         # if model is an encoder decoder, the encoder tokenizer class is used by default
+         if isinstance(config, EncoderDecoderConfig):
+-            if type(config.decoder) is not type(config.encoder):  # noqa: E721
++            if type(config.decoder) is not type(config.encoder):
+                 logger.warning(
+                     f"The encoder model config class: {config.encoder.__class__} is different from the decoder model "
+                     f"config class: {config.decoder.__class__}. It is not recommended to use the "
+diff --git a/src/transformers/models/csm/generation_csm.py b/src/transformers/models/csm/generation_csm.py
+index 400c023e02..cf8bc141f5 100644
+--- a/src/transformers/models/csm/generation_csm.py
++++ b/src/transformers/models/csm/generation_csm.py
+@@ -15,7 +15,7 @@
+ 
+ import os
+ from dataclasses import dataclass
+-from typing import TYPE_CHECKING, Optional, Union
++from typing import TYPE_CHECKING, Any, Optional, Union
+ 
+ import torch
+ import torch.nn as nn
+@@ -90,7 +90,7 @@ class CsmGenerationMixin(GenerationMixin):
+         return kept_criteria
+ 
+     def _prepare_generation_config(
+-        self, generation_config: Optional[GenerationConfig], use_model_defaults: Optional[bool] = None, **kwargs: dict
++        self, generation_config: Optional[GenerationConfig], use_model_defaults: Optional[bool] = None, **kwargs: Any
+     ) -> tuple[GenerationConfig, dict]:
+         """
+         This method overrides [~generation.utils.GenerationMixin._prepare_generation_config].
+diff --git a/src/transformers/models/deprecated/graphormer/collating_graphormer.py b/src/transformers/models/deprecated/graphormer/collating_graphormer.py
+index 19bcaac3f5..88657bab43 100644
+--- a/src/transformers/models/deprecated/graphormer/collating_graphormer.py
++++ b/src/transformers/models/deprecated/graphormer/collating_graphormer.py
+@@ -14,7 +14,7 @@ if is_cython_available():
+     import pyximport
+ 
+     pyximport.install(setup_args={"include_dirs": np.get_include()})
+-    from . import algos_graphormer  # noqa E402
++    from . import algos_graphormer
+ 
+ 
+ def convert_to_single_emb(x, offset: int = 512):
+diff --git a/src/transformers/models/dia/generation_dia.py b/src/transformers/models/dia/generation_dia.py
+index bf18c775ee..c297de7203 100644
+--- a/src/transformers/models/dia/generation_dia.py
++++ b/src/transformers/models/dia/generation_dia.py
+@@ -109,7 +109,7 @@ class DiaGenerationMixin(GenerationMixin):
+         return merged_processors
+ 
+     def _prepare_generation_config(
+-        self, generation_config: Optional[GenerationConfig], use_model_defaults: Optional[bool] = None, **kwargs: dict
++        self, generation_config: Optional[GenerationConfig], use_model_defaults: Optional[bool] = None, **kwargs: Any
+     ) -> tuple[GenerationConfig, dict]:
+         generation_config, model_kwargs = super()._prepare_generation_config(
+             generation_config, use_model_defaults, **kwargs
+diff --git a/src/transformers/models/diffllama/modular_diffllama.py b/src/transformers/models/diffllama/modular_diffllama.py
+index fc0b7a9172..253b99edff 100644
+--- a/src/transformers/models/diffllama/modular_diffllama.py
++++ b/src/transformers/models/diffllama/modular_diffllama.py
+@@ -439,7 +439,7 @@ class DiffLlamaForTokenClassification(LlamaForTokenClassification):
+ 
+ __all__ = [
+     "DiffLlamaPreTrainedModel",
+-    "DiffLlamaModel",  # noqa: F822
++    "DiffLlamaModel",
+     "DiffLlamaForCausalLM",
+     "DiffLlamaForSequenceClassification",
+     "DiffLlamaForQuestionAnswering",
+diff --git a/src/transformers/models/fuyu/image_processing_fuyu.py b/src/transformers/models/fuyu/image_processing_fuyu.py
+index a1aa184a3b..76c3b61306 100644
+--- a/src/transformers/models/fuyu/image_processing_fuyu.py
++++ b/src/transformers/models/fuyu/image_processing_fuyu.py
+@@ -135,7 +135,7 @@ class FuyuBatchFeature(BatchFeature):
+             [`BatchFeature`]: The same instance after modification.
+         """
+         requires_backends(self, ["torch"])
+-        import torch  # noqa
++        import torch
+ 
+         new_data = {}
+         device = kwargs.get("device")
+diff --git a/src/transformers/models/gemma/modular_gemma.py b/src/transformers/models/gemma/modular_gemma.py
+index df07b721fb..e17545822d 100644
+--- a/src/transformers/models/gemma/modular_gemma.py
++++ b/src/transformers/models/gemma/modular_gemma.py
+@@ -517,5 +517,5 @@ __all__ = [
+     "GemmaForCausalLM",
+     "GemmaForSequenceClassification",
+     "GemmaForTokenClassification",
+-    "GemmaPreTrainedModel",  # noqa: F822
++    "GemmaPreTrainedModel",
+ ]
+diff --git a/src/transformers/models/gemma2/modular_gemma2.py b/src/transformers/models/gemma2/modular_gemma2.py
+index 12024bdcb7..0fc87b992a 100644
+--- a/src/transformers/models/gemma2/modular_gemma2.py
++++ b/src/transformers/models/gemma2/modular_gemma2.py
+@@ -586,7 +586,7 @@ __all__ = [
+     "Gemma2Config",
+     "Gemma2ForCausalLM",
+     "Gemma2Model",
+-    "Gemma2PreTrainedModel",  # noqa: F822
++    "Gemma2PreTrainedModel",
+     "Gemma2ForSequenceClassification",
+     "Gemma2ForTokenClassification",
+ ]
+diff --git a/src/transformers/models/gemma3/modular_gemma3.py b/src/transformers/models/gemma3/modular_gemma3.py
+index 0f995c5498..13858faf06 100644
+--- a/src/transformers/models/gemma3/modular_gemma3.py
++++ b/src/transformers/models/gemma3/modular_gemma3.py
+@@ -1162,7 +1162,7 @@ class Gemma3TextForSequenceClassification(GenericForSequenceClassification, Gemm
+ __all__ = [
+     "Gemma3Config",
+     "Gemma3TextConfig",
+-    "Gemma3PreTrainedModel",  # noqa: F822
++    "Gemma3PreTrainedModel",
+     "Gemma3TextModel",
+     "Gemma3ForCausalLM",
+     "Gemma3ForConditionalGeneration",
+diff --git a/src/transformers/models/gemma3n/modular_gemma3n.py b/src/transformers/models/gemma3n/modular_gemma3n.py
+index 0d83f0f292..5b778672bd 100644
+--- a/src/transformers/models/gemma3n/modular_gemma3n.py
++++ b/src/transformers/models/gemma3n/modular_gemma3n.py
+@@ -2674,7 +2674,7 @@ __all__ = [
+     "Gemma3nForCausalLM",
+     "Gemma3nForConditionalGeneration",
+     "Gemma3nModel",
+-    "Gemma3nPreTrainedModel",  # noqa: F822
++    "Gemma3nPreTrainedModel",
+     "Gemma3nTextConfig",
+     "Gemma3nTextModel",
+     "Gemma3nVisionConfig",
+diff --git a/src/transformers/models/got_ocr2/convert_got_ocr2_weights_to_hf.py b/src/transformers/models/got_ocr2/convert_got_ocr2_weights_to_hf.py
+index 9cf873a275..39496fe043 100644
+--- a/src/transformers/models/got_ocr2/convert_got_ocr2_weights_to_hf.py
++++ b/src/transformers/models/got_ocr2/convert_got_ocr2_weights_to_hf.py
+@@ -182,7 +182,7 @@ class GotOcr2Converter(TikTokenConverter):
+ 
+ def write_tokenizer(tokenizer_path: str, save_dir: str, push_to_hub: bool = False):
+     model_max_length = CONTEXT_LENGTH
+-    pattern = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"  # noqa: W605
++    pattern = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+     # Special tokens
+     special_tokens = (
+         ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
+diff --git a/src/transformers/models/llama4/convert_llama4_weights_to_hf.py b/src/transformers/models/llama4/convert_llama4_weights_to_hf.py
+index 5af63ebc73..2363a77b10 100644
+--- a/src/transformers/models/llama4/convert_llama4_weights_to_hf.py
++++ b/src/transformers/models/llama4/convert_llama4_weights_to_hf.py
+@@ -662,7 +662,7 @@ class Llama4Converter(TikTokenConverter):
+         )
+ 
+ 
+-O200K_PATTERN = r"""[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"""  # noqa: E501
++O200K_PATTERN = r"""[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+ 
+ 
+ def write_tokenizer(args):
+diff --git a/src/transformers/models/longcat_flash/modeling_longcat_flash.py b/src/transformers/models/longcat_flash/modeling_longcat_flash.py
+index 87e812852b..4681cfb60e 100644
+--- a/src/transformers/models/longcat_flash/modeling_longcat_flash.py
++++ b/src/transformers/models/longcat_flash/modeling_longcat_flash.py
+@@ -534,7 +534,7 @@ class LongcatFlashModel(LongcatFlashPreTrainedModel):
+         self.rotary_emb = LongcatFlashRotaryEmbedding(config=config)
+         self.gradient_checkpointing = False
+         # Each layer above has 2 sublayers, config hack to have a correct cache (to avoid a checkpoint change)
+-        self.head_dim = config.head_dim  # For CI happiness (we didn't convert so head_dim is not directly used) # noqa
++        self.head_dim = config.head_dim  # For CI happiness (we didn't convert so head_dim is not directly used)
+ 
+         self.config.num_hidden_layers = 2 * config.num_layers
+ 
+diff --git a/src/transformers/models/longcat_flash/modular_longcat_flash.py b/src/transformers/models/longcat_flash/modular_longcat_flash.py
+index f58ca870ae..60c93239d2 100644
+--- a/src/transformers/models/longcat_flash/modular_longcat_flash.py
++++ b/src/transformers/models/longcat_flash/modular_longcat_flash.py
+@@ -300,7 +300,7 @@ class LongcatFlashModel(DeepseekV3Model):
+             [LongcatFlashDecoderLayer(config, layer_idx) for layer_idx in range(config.num_layers)]
+         )
+         # Each layer above has 2 sublayers, config hack to have a correct cache (to avoid a checkpoint change)
+-        self.head_dim = config.head_dim  # For CI happiness (we didn't convert so head_dim is not directly used) # noqa
++        self.head_dim = config.head_dim  # For CI happiness (we didn't convert so head_dim is not directly used)
+ 
+         self.config.num_hidden_layers = 2 * config.num_layers
+         self.norm = LongcatFlashRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+diff --git a/src/transformers/models/longt5/modeling_longt5.py b/src/transformers/models/longt5/modeling_longt5.py
+index 534b148b95..0a25c70d1f 100644
+--- a/src/transformers/models/longt5/modeling_longt5.py
++++ b/src/transformers/models/longt5/modeling_longt5.py
+@@ -250,7 +250,7 @@ class LongT5LayerNorm(nn.Module):
+ try:
+     from apex.normalization import FusedRMSNorm
+ 
+-    LongT5LayerNorm = FusedRMSNorm  # noqa
++    LongT5LayerNorm = FusedRMSNorm
+ 
+     logger.info("Discovered apex.normalization.FusedRMSNorm - will use it instead of LongT5LayerNorm")
+ except ImportError:
+diff --git a/src/transformers/models/mistral3/modular_mistral3.py b/src/transformers/models/mistral3/modular_mistral3.py
+index 213ab98fe9..6bc499d214 100644
+--- a/src/transformers/models/mistral3/modular_mistral3.py
++++ b/src/transformers/models/mistral3/modular_mistral3.py
+@@ -332,6 +332,6 @@ class Mistral3ForConditionalGeneration(LlavaForConditionalGeneration):
+ 
+ __all__ = [
+     "Mistral3Model",
+-    "Mistral3PreTrainedModel",  # noqa
++    "Mistral3PreTrainedModel",
+     "Mistral3ForConditionalGeneration",
+ ]
+diff --git a/src/transformers/models/mllama/convert_mllama_weights_to_hf.py b/src/transformers/models/mllama/convert_mllama_weights_to_hf.py
+index 9465e410be..c773d0514f 100644
+--- a/src/transformers/models/mllama/convert_mllama_weights_to_hf.py
++++ b/src/transformers/models/mllama/convert_mllama_weights_to_hf.py
+@@ -496,7 +496,7 @@ class MllamaConverter(TikTokenConverter):
+ 
+ def write_tokenizer(tokenizer_path: str, save_dir: str, instruct: bool = False):
+     model_max_length = CONTEXT_LENGTH
+-    pattern = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"  # noqa: W605
++    pattern = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+ 
+     # Special tokens
+     num_reserved_special_tokens = 256
+diff --git a/src/transformers/models/nougat/processing_nougat.py b/src/transformers/models/nougat/processing_nougat.py
+index b50c23e4c4..2815dcfa7b 100644
+--- a/src/transformers/models/nougat/processing_nougat.py
++++ b/src/transformers/models/nougat/processing_nougat.py
+@@ -65,13 +65,13 @@ class NougatProcessor(ProcessorMixin):
+         data_format: Optional["ChannelDimension"] = "channels_first",  # noqa: F821
+         input_data_format: Optional[Union[str, "ChannelDimension"]] = None,  # noqa: F821
+         text_pair: Optional[Union[TextInput, PreTokenizedInput, list[TextInput], list[PreTokenizedInput]]] = None,
+-        text_target: Union[TextInput, PreTokenizedInput, list[TextInput], list[PreTokenizedInput]] = None,
++        text_target: Optional[Union[TextInput, PreTokenizedInput, list[TextInput], list[PreTokenizedInput]]] = None,
+         text_pair_target: Optional[
+             Union[TextInput, PreTokenizedInput, list[TextInput], list[PreTokenizedInput]]
+         ] = None,
+         add_special_tokens: bool = True,
+         padding: Union[bool, str, PaddingStrategy] = False,
+-        truncation: Union[bool, str, TruncationStrategy] = None,
++        truncation: Optional[Union[bool, str, TruncationStrategy]] = None,
+         max_length: Optional[int] = None,
+         stride: int = 0,
+         is_split_into_words: bool = False,
+diff --git a/src/transformers/models/olmo2/modular_olmo2.py b/src/transformers/models/olmo2/modular_olmo2.py
+index c7e4706976..84aa250900 100644
+--- a/src/transformers/models/olmo2/modular_olmo2.py
++++ b/src/transformers/models/olmo2/modular_olmo2.py
+@@ -317,5 +317,5 @@ __all__ = [
+     "Olmo2Config",
+     "Olmo2ForCausalLM",
+     "Olmo2Model",
+-    "Olmo2PreTrainedModel",  # noqa: F822
++    "Olmo2PreTrainedModel",
+ ]
+diff --git a/src/transformers/models/olmo3/modular_olmo3.py b/src/transformers/models/olmo3/modular_olmo3.py
+index 8799c8dc07..963b18ea0a 100644
+--- a/src/transformers/models/olmo3/modular_olmo3.py
++++ b/src/transformers/models/olmo3/modular_olmo3.py
+@@ -423,5 +423,5 @@ __all__ = [
+     "Olmo3Config",
+     "Olmo3ForCausalLM",
+     "Olmo3Model",
+-    "Olmo3PreTrainedModel",  # noqa: F822
++    "Olmo3PreTrainedModel",
+ ]
+diff --git a/src/transformers/models/pix2struct/modeling_pix2struct.py b/src/transformers/models/pix2struct/modeling_pix2struct.py
+index 049cb7f0bd..bddd7cbf9a 100644
+--- a/src/transformers/models/pix2struct/modeling_pix2struct.py
++++ b/src/transformers/models/pix2struct/modeling_pix2struct.py
+@@ -86,7 +86,7 @@ class Pix2StructLayerNorm(nn.Module):
+ try:
+     from apex.normalization import FusedRMSNorm
+ 
+-    Pix2StructLayerNorm = FusedRMSNorm  # noqa
++    Pix2StructLayerNorm = FusedRMSNorm
+ 
+     logger.info("Discovered apex.normalization.FusedRMSNorm - will use it instead of Pix2StructLayerNorm")
+ except ImportError:
+diff --git a/src/transformers/models/pop2piano/configuration_pop2piano.py b/src/transformers/models/pop2piano/configuration_pop2piano.py
+index 484e1a4f93..6bc9096115 100644
+--- a/src/transformers/models/pop2piano/configuration_pop2piano.py
++++ b/src/transformers/models/pop2piano/configuration_pop2piano.py
+@@ -87,7 +87,7 @@ class Pop2PianoConfig(PretrainedConfig):
+         dropout_rate=0.1,
+         layer_norm_epsilon=1e-6,
+         initializer_factor=1.0,
+-        feed_forward_proj="gated-gelu",  # noqa
++        feed_forward_proj="gated-gelu",
+         is_encoder_decoder=True,
+         use_cache=True,
+         pad_token_id=0,
+diff --git a/src/transformers/models/pop2piano/modeling_pop2piano.py b/src/transformers/models/pop2piano/modeling_pop2piano.py
+index 83bc759e72..15fea2105b 100644
+--- a/src/transformers/models/pop2piano/modeling_pop2piano.py
++++ b/src/transformers/models/pop2piano/modeling_pop2piano.py
+@@ -88,7 +88,7 @@ class Pop2PianoLayerNorm(nn.Module):
+ 
+ 
+ if not _load_pop2piano_layer_norm:
+-    Pop2PianoLayerNorm = FusedRMSNorm  # noqa
++    Pop2PianoLayerNorm = FusedRMSNorm
+ 
+ 
+ # Copied from transformers.models.t5.modeling_t5.T5DenseActDense with T5->Pop2Piano,t5->pop2piano
+diff --git a/src/transformers/models/reformer/modeling_reformer.py b/src/transformers/models/reformer/modeling_reformer.py
+index 2160663ed5..b2ec54f0d8 100755
+--- a/src/transformers/models/reformer/modeling_reformer.py
++++ b/src/transformers/models/reformer/modeling_reformer.py
+@@ -2065,10 +2065,10 @@ class ReformerModel(ReformerPreTrainedModel):
+             raise ValueError("You cannot specify both input_ids and inputs_embeds at the same time")
+         elif input_ids is not None:
+             self.warn_if_padding_and_no_attention_mask(input_ids, attention_mask)
+-            input_shape = input_ids.size()  # noqa: F841
++            input_shape = input_ids.size()
+             device = input_ids.device
+         elif inputs_embeds is not None:
+-            input_shape = inputs_embeds.size()[:-1]  # noqa: F841
++            input_shape = inputs_embeds.size()[:-1]
+             device = inputs_embeds.device
+         else:
+             raise ValueError("You have to specify either input_ids or inputs_embeds")
+diff --git a/src/transformers/models/rwkv/modeling_rwkv.py b/src/transformers/models/rwkv/modeling_rwkv.py
+index 816b22f1b2..6c1edc7450 100644
+--- a/src/transformers/models/rwkv/modeling_rwkv.py
++++ b/src/transformers/models/rwkv/modeling_rwkv.py
+@@ -532,7 +532,7 @@ class RwkvModel(RwkvPreTrainedModel):
+     def forward(
+         self,
+         input_ids: Optional[torch.LongTensor] = None,
+-        attention_mask: Optional[torch.LongTensor] = None,  # noqa
++        attention_mask: Optional[torch.LongTensor] = None,
+         inputs_embeds: Optional[torch.FloatTensor] = None,
+         state: Optional[list[torch.FloatTensor]] = None,
+         use_cache: Optional[bool] = None,
+@@ -730,7 +730,7 @@ class RwkvForCausalLM(RwkvPreTrainedModel, GenerationMixin):
+     def forward(
+         self,
+         input_ids: Optional[torch.LongTensor] = None,
+-        attention_mask: Optional[torch.LongTensor] = None,  # noqa
++        attention_mask: Optional[torch.LongTensor] = None,
+         inputs_embeds: Optional[torch.FloatTensor] = None,
+         state: Optional[list[torch.FloatTensor]] = None,
+         labels: Optional[torch.LongTensor] = None,
+diff --git a/src/transformers/models/switch_transformers/convert_switch_transformers_original_flax_checkpoint_to_pytorch.py b/src/transformers/models/switch_transformers/convert_switch_transformers_original_flax_checkpoint_to_pytorch.py
+index e73a1f7181..79528cf5c3 100644
+--- a/src/transformers/models/switch_transformers/convert_switch_transformers_original_flax_checkpoint_to_pytorch.py
++++ b/src/transformers/models/switch_transformers/convert_switch_transformers_original_flax_checkpoint_to_pytorch.py
+@@ -36,7 +36,7 @@ def load_flax_weights_in_pytorch_model(pt_model, flax_state):
+     """Load flax checkpoints in a PyTorch model"""
+ 
+     try:
+-        import torch  # noqa: F401
++        import torch
+     except (ImportError, ModuleNotFoundError):
+         logger.error(
+             "Loading a Flax weights in PyTorch, requires both PyTorch and Flax to be installed. Please see"
+diff --git a/src/transformers/models/t5/modeling_t5.py b/src/transformers/models/t5/modeling_t5.py
+index f74569574c..02e4eb25c4 100644
+--- a/src/transformers/models/t5/modeling_t5.py
++++ b/src/transformers/models/t5/modeling_t5.py
+@@ -144,7 +144,7 @@ class T5LayerNorm(nn.Module):
+ try:
+     from apex.normalization import FusedRMSNorm
+ 
+-    T5LayerNorm = FusedRMSNorm  # noqa
++    T5LayerNorm = FusedRMSNorm
+ 
+     logger.info("Discovered apex.normalization.FusedRMSNorm - will use it instead of T5LayerNorm")
+ except ImportError:
+diff --git a/src/transformers/models/t5gemma/modular_t5gemma.py b/src/transformers/models/t5gemma/modular_t5gemma.py
+index dafa2217d0..d41c8796e5 100644
+--- a/src/transformers/models/t5gemma/modular_t5gemma.py
++++ b/src/transformers/models/t5gemma/modular_t5gemma.py
+@@ -1378,7 +1378,7 @@ __all__ = [
+     "T5GemmaForConditionalGeneration",
+     "T5GemmaModel",
+     "T5GemmaEncoderModel",
+-    "T5GemmaPreTrainedModel",  # noqa: F822
++    "T5GemmaPreTrainedModel",
+     "T5GemmaForSequenceClassification",
+     "T5GemmaForTokenClassification",
+ ]
+diff --git a/src/transformers/pipelines/base.py b/src/transformers/pipelines/base.py
+index 20f32d9944..46ebf7172b 100644
+--- a/src/transformers/pipelines/base.py
++++ b/src/transformers/pipelines/base.py
+@@ -957,7 +957,7 @@ class Pipeline(_ScikitCompat, PushToHubMixin):
+         self,
+         save_directory: Union[str, os.PathLike],
+         safe_serialization: bool = True,
+-        **kwargs,
++        **kwargs: Any,
+     ):
+         """
+         Save the pipeline's model and tokenizer.
+diff --git a/src/transformers/processing_utils.py b/src/transformers/processing_utils.py
+index 5ed381dff2..5f3f455662 100644
+--- a/src/transformers/processing_utils.py
++++ b/src/transformers/processing_utils.py
+@@ -1266,7 +1266,7 @@ class ProcessorMixin(PushToHubMixin):
+         used_keys = set()
+ 
+         # get defaults from set model processor kwargs if they exist
+-        for modality in default_kwargs:  # noqa: PLC0206
++        for modality in default_kwargs:
+             default_kwargs[modality] = ModelProcessorKwargs._defaults.get(modality, {}).copy()
+             # update defaults with arguments from tokenizer init
+             for modality_key in ModelProcessorKwargs.__annotations__[modality].__annotations__:
+diff --git a/src/transformers/trainer.py b/src/transformers/trainer.py
+index 76d36327b3..30122f76f6 100755
+--- a/src/transformers/trainer.py
++++ b/src/transformers/trainer.py
+@@ -922,7 +922,7 @@ class Trainer:
+         uses the new tokens as well.
+         """
+         if isinstance(self.processing_class, ProcessorMixin):
+-            tokenizer = self.processing_class.tokenizer
++            tokenizer: PreTrainedTokenizerBase = self.processing_class.tokenizer
+         else:
+             tokenizer = self.processing_class
+         model_has_generation_config = (
+@@ -2215,7 +2215,7 @@ class Trainer:
+         resume_from_checkpoint: Optional[Union[str, bool]] = None,
+         trial: Union["optuna.Trial", dict[str, Any], None] = None,
+         ignore_keys_for_eval: Optional[list[str]] = None,
+-        **kwargs,
++        **kwargs: Any,
+     ):
+         """
+         Main training entry point.
+@@ -2411,7 +2411,7 @@ class Trainer:
+                     " (torchrun or torch.distributed.launch (deprecated))."
+                 )
+             else:
+-                debug_overflow = DebugUnderflowOverflow(self.model)  # noqa
++                DebugUnderflowOverflow(self.model)
+ 
+         delay_optimizer_creation = is_sagemaker_mp_enabled() or self.is_fsdp_xla_enabled or self.is_fsdp_enabled
+ 
+diff --git a/src/transformers/trainer_utils.py b/src/transformers/trainer_utils.py
+index 5ef1e49ebe..951e7b5201 100644
+--- a/src/transformers/trainer_utils.py
++++ b/src/transformers/trainer_utils.py
+@@ -294,7 +294,7 @@ def default_hp_space_optuna(trial) -> dict[str, float]:
+     }
+ 
+ 
+-def default_hp_space_ray(trial) -> dict[str, float]:
++def default_hp_space_ray(trial) -> dict[str, Any]:
+     from .integrations import is_ray_tune_available
+ 
+     assert is_ray_tune_available(), "This function needs ray installed: `pip install ray[tune]`"
+@@ -321,7 +321,7 @@ def default_hp_space_sigopt(trial):
+     ]
+ 
+ 
+-def default_hp_space_wandb(trial) -> dict[str, float]:
++def default_hp_space_wandb(trial) -> dict[str, Any]:
+     from .integrations import is_wandb_available
+ 
+     if not is_wandb_available():
+@@ -474,7 +474,7 @@ class TrainerMemoryTracker:
+         if self.skip_memory_metrics:
+             return
+ 
+-        import psutil  # noqa
++        import psutil
+ 
+         if is_torch_cuda_available() or is_torch_mlu_available() or is_torch_musa_available():
+             import torch
+diff --git a/src/transformers/training_args.py b/src/transformers/training_args.py
+index 5e71f2a30a..ac67b545a5 100644
+--- a/src/transformers/training_args.py
++++ b/src/transformers/training_args.py
+@@ -514,11 +514,9 @@ class TrainingArguments:
+                     A list of options along the following:
+ 
+                     - `"backward_pre"` : Prefetches the next set of parameters before the current set of parameter's
+-                      gradient
+-                        computation.
++                      gradient computation.
+                     - `"backward_post"` : This prefetches the next set of parameters after the current set of
+-                      parameter’s
+-                        gradient computation.
++                      parameter's gradient computation.
+                 - forward_prefetch (`bool`, *optional*, defaults to `False`)
+                     FSDP's forward prefetch mode (useful only when `fsdp` field is passed).
+                      If `"True"`, then FSDP explicitly prefetches the next upcoming all-gather while executing in the
+@@ -2359,7 +2357,7 @@ class TrainingArguments:
+ 
+     def to_sanitized_dict(self) -> dict[str, Any]:
+         """
+-        Sanitized serialization to use with TensorBoard’s hparams
++        Sanitized serialization to use with TensorBoard's hparams
+         """
+         d = self.to_dict()
+         d = {**d, **{"train_batch_size": self.train_batch_size, "eval_batch_size": self.eval_batch_size}}
+diff --git a/src/transformers/utils/generic.py b/src/transformers/utils/generic.py
+index 994ab6a6b8..dfd5f27d24 100644
+--- a/src/transformers/utils/generic.py
++++ b/src/transformers/utils/generic.py
+@@ -46,7 +46,7 @@ logger = logging.get_logger(__name__)
+ 
+ if is_torch_available():
+     # required for @can_return_tuple decorator to work with torchdynamo
+-    import torch  # noqa: F401
++    import torch
+ 
+     from ..model_debugging_utils import model_addition_debugger_context
+ 
+diff --git a/src/transformers/utils/import_utils.py b/src/transformers/utils/import_utils.py
+index 9c69addc94..430153690c 100644
+--- a/src/transformers/utils/import_utils.py
++++ b/src/transformers/utils/import_utils.py
+@@ -911,7 +911,7 @@ def is_habana_gaudi1() -> bool:
+     if not is_torch_hpu_available():
+         return False
+ 
+-    import habana_frameworks.torch.utils.experimental as htexp  # noqa: F401
++    import habana_frameworks.torch.utils.experimental as htexp
+ 
+     # Check if the device is Gaudi1 (vs Gaudi2, Gaudi3)
+     return htexp._get_device_type() == htexp.synDeviceType.synDeviceGaudi
+@@ -937,7 +937,7 @@ def is_torchdynamo_compiling() -> Union[tuple[bool, str], bool]:
+         return torch.compiler.is_compiling()
+     except Exception:
+         try:
+-            import torch._dynamo as dynamo  # noqa: F401
++            import torch._dynamo as dynamo
+ 
+             return dynamo.is_compiling()
+         except Exception:
+@@ -954,7 +954,7 @@ def is_torchdynamo_exporting() -> bool:
+         return torch.compiler.is_exporting()
+     except Exception:
+         try:
+-            import torch._dynamo as dynamo  # noqa: F401
++            import torch._dynamo as dynamo
+ 
+             return dynamo.is_exporting()
+         except Exception:
+diff --git a/src/transformers/utils/logging.py b/src/transformers/utils/logging.py
+index 88a6a9769f..e383653871 100644
+--- a/src/transformers/utils/logging.py
++++ b/src/transformers/utils/logging.py
+@@ -20,13 +20,13 @@ import sys
+ import threading
+ from logging import (
+     CRITICAL,  # NOQA
+-    DEBUG,  # NOQA
+-    ERROR,  # NOQA
++    DEBUG,
++    ERROR,
+     FATAL,  # NOQA
+-    INFO,  # NOQA
++    INFO,
+     NOTSET,  # NOQA
+     WARN,  # NOQA
+-    WARNING,  # NOQA
++    WARNING,
+ )
+ from logging import captureWarnings as _captureWarnings
+ from typing import Optional
+diff --git a/src/transformers/video_utils.py b/src/transformers/video_utils.py
+index 30ad1f39f2..452762418c 100644
+--- a/src/transformers/video_utils.py
++++ b/src/transformers/video_utils.py
+@@ -74,7 +74,7 @@ VideoInput = Union[
+     Path,
+     list[Path],
+     list[list[Path]],
+-]  # noqa
++]
+ 
+ 
+ @dataclass

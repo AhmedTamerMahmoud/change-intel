@@ -1,0 +1,46 @@
+From bc962eff735025481f40c475928ea25a96c53275
+Subject: Convert bytearray to bytes in `StreamProtocol.receive()` (#777)
+
+diff --git a/docs/versionhistory.rst b/docs/versionhistory.rst
+index b5845c4..73463d9 100644
+--- a/docs/versionhistory.rst
++++ b/docs/versionhistory.rst
+@@ -20,6 +20,9 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
+   (`#696 <https://github.com/agronholm/anyio/issues/696>`_)
+ - Fixed ``TaskInfo.has_pending_cancellation()`` on asyncio not respecting shielded
+   scopes (`#771 <https://github.com/agronholm/anyio/issues/771>`_; PR by @gschaffner)
++- Fixed ``SocketStream.receive()`` returning ``bytearray`` instead of ``bytes`` when
++  using asyncio with ``ProactorEventLoop`` (Windows)
++  (`#776 <https://github.com/agronholm/anyio/issues/776>`_)
+ - Fixed quitting the debugger in a pytest test session while in an active task group
+   failing the test instead of exiting the test session (because the exit exception
+   arrives in an exception group)
+diff --git a/src/anyio/_backends/_asyncio.py b/src/anyio/_backends/_asyncio.py
+index 074a043..b531ad4 100644
+--- a/src/anyio/_backends/_asyncio.py
++++ b/src/anyio/_backends/_asyncio.py
+@@ -1064,7 +1064,8 @@ class StreamProtocol(asyncio.Protocol):
+         self.write_event.set()
+ 
+     def data_received(self, data: bytes) -> None:
+-        self.read_queue.append(data)
++        # ProactorEventloop sometimes sends bytearray instead of bytes
++        self.read_queue.append(bytes(data))
+         self.read_event.set()
+ 
+     def eof_received(self) -> bool | None:
+diff --git a/tests/test_sockets.py b/tests/test_sockets.py
+index 219aa9d..43738ee 100644
+--- a/tests/test_sockets.py
++++ b/tests/test_sockets.py
+@@ -202,7 +202,9 @@ class TestTCPStream:
+             thread.start()
+             response = b""
+             while len(response) < len(buffer):
+-                response += await stream.receive()
++                chunk = await stream.receive()
++                assert isinstance(chunk, bytes)
++                response += chunk
+ 
+         thread.join()
+         assert response == buffer

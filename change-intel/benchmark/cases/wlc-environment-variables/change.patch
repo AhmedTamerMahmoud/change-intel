@@ -1,0 +1,151 @@
+From 94b20869c383c4c0b80516af976cf60481137bb9
+Subject: feat: Add WLC_KEY and WLC_URL environment variable support (#1252)
+
+diff --git a/README.md b/README.md
+index 3afbcb3..386d4b8 100644
+--- a/README.md
++++ b/README.md
+@@ -66,6 +66,20 @@ timeout = 30
+ https://hosted.weblate.org/api/ = APIKEY
+ ```
+ 
++## Environment variables
++
++The API URL and key can also be configured using environment variables. This is
++especially useful for CI workflows:
++
++- `WLC_URL` — API URL
++- `WLC_KEY` — API key
++
++The configuration precedence (highest to lowest) is:
++
++1. Command-line arguments (`--url`, `--key`)
++1. Environment variables (`WLC_URL`, `WLC_KEY`)
++1. Configuration file
++
+ ## Docker image
+ 
+ The image is published on [Docker Hub](https://hub.docker.com/r/weblate/wlc).
+diff --git a/wlc/config.py b/wlc/config.py
+index 4bfbb27..042d398 100644
+--- a/wlc/config.py
++++ b/wlc/config.py
+@@ -90,8 +90,16 @@ class WeblateConfig(RawConfigParser):
+ 
+     def get_url_key(self) -> tuple[str, str]:
+         """Get API URL and key."""
+-        url = self.cli_url or cast("str", self.get(self.section, "url"))
+-        key = self.cli_key or cast("str", self.get("keys", url, fallback=""))
++        url = (
++            self.cli_url
++            or os.environ.get("WLC_URL", "")
++            or cast("str", self.get(self.section, "url"))
++        )
++        key = (
++            self.cli_key
++            or os.environ.get("WLC_KEY", "")
++            or cast("str", self.get("keys", url, fallback=""))
++        )
+         return url, key
+ 
+     def get_request_options(self):
+diff --git a/wlc/test_config.py b/wlc/test_config.py
+index fb7b7fa..e762ac7 100644
+--- a/wlc/test_config.py
++++ b/wlc/test_config.py
+@@ -4,9 +4,11 @@
+ 
+ """Configuration parsing tests."""
+ 
++import os
+ from pathlib import Path
+ from unittest import TestCase
+ 
++import wlc
+ from wlc.config import WeblateConfig, WLCConfigurationError
+ 
+ TEST_DATA = Path(__file__).parent / "test_data"
+@@ -26,3 +28,54 @@ class WeblateConfigTestCase(TestCase):
+         config = WeblateConfig(section="withkey")
+         with self.assertRaises(WLCConfigurationError):
+             config.load(TEST_CONFIG)
++
++    def test_env_key(self) -> None:
++        """Environment variable WLC_KEY is used for API key."""
++        config = WeblateConfig()
++        try:
++            os.environ["WLC_KEY"] = "env-api-key"
++            url, key = config.get_url_key()
++            self.assertEqual(key, "env-api-key")
++            self.assertEqual(url, wlc.API_URL)
++        finally:
++            del os.environ["WLC_KEY"]
++
++    def test_env_url(self) -> None:
++        """Environment variable WLC_URL is used for API URL."""
++        config = WeblateConfig()
++        try:
++            os.environ["WLC_URL"] = "https://env.example.com/api/"
++            url, key = config.get_url_key()
++            self.assertEqual(url, "https://env.example.com/api/")
++            self.assertEqual(key, "")
++        finally:
++            del os.environ["WLC_URL"]
++
++    def test_env_precedence_over_config(self) -> None:
++        """Environment variables take precedence over config file values."""
++        config = WeblateConfig()
++        config.load(TEST_CONFIG)
++        try:
++            os.environ["WLC_URL"] = "https://env.example.com/api/"
++            os.environ["WLC_KEY"] = "env-key"
++            url, key = config.get_url_key()
++            self.assertEqual(url, "https://env.example.com/api/")
++            self.assertEqual(key, "env-key")
++        finally:
++            del os.environ["WLC_URL"]
++            del os.environ["WLC_KEY"]
++
++    def test_cli_precedence_over_env(self) -> None:
++        """CLI arguments take precedence over environment variables."""
++        config = WeblateConfig()
++        config.cli_url = "https://cli.example.com/api/"
++        config.cli_key = "cli-key"
++        try:
++            os.environ["WLC_URL"] = "https://env.example.com/api/"
++            os.environ["WLC_KEY"] = "env-key"
++            url, key = config.get_url_key()
++            self.assertEqual(url, "https://cli.example.com/api/")
++            self.assertEqual(key, "cli-key")
++        finally:
++            del os.environ["WLC_URL"]
++            del os.environ["WLC_KEY"]
+diff --git a/wlc/test_main.py b/wlc/test_main.py
+index 24597c1..6aaf170 100644
+--- a/wlc/test_main.py
++++ b/wlc/test_main.py
+@@ -116,6 +116,24 @@ class TestSettings(CLITestBase):
+         finally:
+             del os.environ["APPDATA"]
+ 
++    def test_env_key(self) -> None:
++        """Verify WLC_KEY environment variable provides API key."""
++        try:
++            os.environ["WLC_KEY"] = "KEY"
++            output = self.execute(["show", "acl"], settings=False)
++            self.assertIn("ACL", output)
++        finally:
++            del os.environ["WLC_KEY"]
++
++    def test_env_url(self) -> None:
++        """Verify WLC_URL environment variable provides API URL."""
++        try:
++            os.environ["WLC_URL"] = "https://example.net/"
++            output = self.execute(["list-projects"], settings=False)
++            self.assertIn("Hello", output)
++        finally:
++            del os.environ["WLC_URL"]
++
+     def test_config_cwd(self) -> None:
+         """Test loading settings from current dir."""
+         current = os.path.abspath(".")

@@ -1,0 +1,327 @@
+From a40c0482daeccd139fdf7358a2744c215ea2760f
+Subject: chore: import OSS subtree with full history (#1212)
+
+diff --git a/frontend/src/component/newInUnleash/FeatureCard.story.tsx b/frontend/src/component/newInUnleash/FeatureCard.story.tsx
+index 90791bbc0..956de6043 100644
+--- a/frontend/src/component/newInUnleash/FeatureCard.story.tsx
++++ b/frontend/src/component/newInUnleash/FeatureCard.story.tsx
+@@ -1,7 +1,7 @@
+ import { styled } from '@mui/material';
+ import type { Story, StoryMeta } from 'component/stories/types';
+ import { FeatureCard } from './FeatureCard';
+-import { features, type ReleasedFeature } from './features';
++import { features } from './features';
+ 
+ export const meta: StoryMeta = {
+     title: 'NewInUnleash / FeatureCard',
+@@ -16,10 +16,7 @@ const Container = styled('div')(({ theme }) => ({
+ }));
+ 
+ const samplePreviewSrc =
+-    features.find(
+-        (f): f is ReleasedFeature =>
+-            f.phase === 'released' && Boolean(f.previewImageSrc),
+-    )?.previewImageSrc ?? '';
++    features.find((f) => f.previewImageSrc)?.previewImageSrc ?? '';
+ 
+ export const Current: Story = () => (
+     <Container>
+@@ -90,6 +87,18 @@ export const PhaseBeta: Story = () => (
+             title: 'Release plans',
+             description:
+                 'Coordinate gradual rollouts across environments with a guided plan: define milestones, target audiences, and progress automatically.',
++            docsLink: 'https://docs.getunleash.io/reference/release-plans',
++        }}
++    />
++);
++
++export const PhaseBetaWithoutDocs: Story = () => (
++    <FeatureCard
++        feature={{
++            phase: 'beta',
++            title: 'Beta without docs',
++            description:
++                'An early-access feature that has not yet been documented publicly — useful to verify the card renders without an Actions row.',
+         }}
+     />
+ );
+@@ -104,3 +113,15 @@ export const Exploring: Story = () => (
+         }}
+     />
+ );
++
++export const ExploringWithDocs: Story = () => (
++    <FeatureCard
++        feature={{
++            phase: 'exploring',
++            title: 'Exploring with a feedback link',
++            description:
++                'Some exploration cards link to a discovery doc or a feedback form so customers can opt in to the conversation.',
++            docsLink: 'https://docs.getunleash.io',
++        }}
++    />
++);
+diff --git a/frontend/src/component/newInUnleash/FeatureCard.test.tsx b/frontend/src/component/newInUnleash/FeatureCard.test.tsx
+deleted file mode 100644
+index b3ef082a3..000000000
+--- a/frontend/src/component/newInUnleash/FeatureCard.test.tsx
++++ /dev/null
+@@ -1,29 +0,0 @@
+-import { describe, expect, it } from 'vitest';
+-import { render } from 'utils/testRenderer';
+-import { screen } from '@testing-library/react';
+-import { FeatureCard } from './FeatureCard.tsx';
+-
+-describe('FeatureCard "Share your input" button', () => {
+-    it('opens a mailto with the feature title prefilled in subject and body', () => {
+-        render(
+-            <FeatureCard
+-                feature={{
+-                    phase: 'exploring',
+-                    title: 'Service Now integration',
+-                    description: 'desc',
+-                }}
+-            />,
+-        );
+-
+-        const link = screen.getByRole('link', { name: /share your input/i });
+-        const href = link.getAttribute('href') ?? '';
+-
+-        expect(href).toMatch(/^mailto:beta@getunleash\.io\?/);
+-        expect(href).toContain(
+-            `subject=${encodeURIComponent('Input on Service Now integration')}`,
+-        );
+-        expect(href).toContain(
+-            `body=${encodeURIComponent("Hi Unleash team,\n\nI'd like to share some input on Service Now integration:\n\n")}`,
+-        );
+-    });
+-});
+diff --git a/frontend/src/component/newInUnleash/FeatureCard.tsx b/frontend/src/component/newInUnleash/FeatureCard.tsx
+index 0fc23df03..ef2449a36 100644
+--- a/frontend/src/component/newInUnleash/FeatureCard.tsx
++++ b/frontend/src/component/newInUnleash/FeatureCard.tsx
+@@ -1,17 +1,9 @@
+-import { Button, styled, Typography } from '@mui/material';
++import { styled, Typography } from '@mui/material';
+ import OpenInNew from '@mui/icons-material/OpenInNew';
+ import { useLocationSettings } from 'hooks/useLocationSettings';
+ import { formatDateYMD } from 'utils/formatDate';
+ import type { Feature, InProgressFeature, ReleasedFeature } from './features';
+ 
+-const buildInputMailto = (title: string) => {
+-    const subject = encodeURIComponent(`Input on ${title}`);
+-    const body = encodeURIComponent(
+-        `Hi Unleash team,\n\nI'd like to share some input on ${title}:\n\n`,
+-    );
+-    return `mailto:beta@getunleash.io?subject=${subject}&body=${body}`;
+-};
+-
+ const IMAGE_HEIGHT = 190;
+ const IMAGE_WIDTH = 160;
+ 
+@@ -36,26 +28,11 @@ const Content = styled('div')(({ theme }) => ({
+ const InProgressCard = styled('article')(({ theme }) => ({
+     display: 'flex',
+     flexDirection: 'column',
++    gap: theme.spacing(1),
++    padding: theme.spacing(2.5),
+     borderRadius: theme.shape.borderRadiusLarge,
+     backgroundColor: theme.palette.background.paper,
+     border: `1px solid ${theme.palette.divider}`,
+-    overflow: 'hidden',
+-}));
+-
+-const InProgressBody = styled('div')(({ theme }) => ({
+-    display: 'flex',
+-    flexDirection: 'column',
+-    gap: theme.spacing(1),
+-    padding: theme.spacing(2.5),
+-}));
+-
+-const InProgressFooter = styled('div')(({ theme }) => ({
+-    display: 'flex',
+-    padding: theme.spacing(1.5, 1),
+-    justifyContent: 'flex-end',
+-    alignItems: 'center',
+-    borderTop: `1px solid ${theme.palette.divider}`,
+-    backgroundColor: theme.palette.background.elevation1,
+ }));
+ 
+ const CardHeader = styled('header')(({ theme }) => ({
+@@ -169,28 +146,29 @@ const ReleasedFeatureCard = ({ feature }: { feature: ReleasedFeature }) => {
+ 
+ const InProgressFeatureCard = ({ feature }: { feature: InProgressFeature }) => (
+     <InProgressCard>
+-        <InProgressBody>
+-            <CardHeader>
+-                <Typography component='h2' variant='h4'>
+-                    {feature.title}
+-                </Typography>
+-                <PhaseBadge phase={feature.phase}>
+-                    {phaseLabel(feature.phase)}
+-                </PhaseBadge>
+-            </CardHeader>
+-            <Typography variant='body2' color='text.secondary'>
+-                {feature.description}
++        <CardHeader>
++            <Typography component='h2' variant='h4'>
++                {feature.title}
+             </Typography>
+-        </InProgressBody>
+-        <InProgressFooter>
+-            <Button
+-                color='secondary'
+-                variant='outlined'
+-                href={buildInputMailto(feature.title)}
+-            >
+-                Share your input
+-            </Button>
+-        </InProgressFooter>
++            <PhaseBadge phase={feature.phase}>
++                {phaseLabel(feature.phase)}
++            </PhaseBadge>
++        </CardHeader>
++        <Typography variant='body2' color='text.secondary'>
++            {feature.description}
++        </Typography>
++        {feature.docsLink ? (
++            <Actions>
++                <DocsLink
++                    href={feature.docsLink}
++                    rel='noopener noreferrer'
++                    target='_blank'
++                >
++                    <OpenInNew fontSize='small' />
++                    Docs
++                </DocsLink>
++            </Actions>
++        ) : null}
+     </InProgressCard>
+ );
+ 
+diff --git a/frontend/src/component/newInUnleash/features.tsx b/frontend/src/component/newInUnleash/features.tsx
+index 770134cf3..a2d289ab4 100644
+--- a/frontend/src/component/newInUnleash/features.tsx
++++ b/frontend/src/component/newInUnleash/features.tsx
+@@ -6,16 +6,13 @@ import McpImage from 'assets/img/new-in-unleash/mcp.png';
+ type FeatureBase = {
+     title: string;
+     description: string;
++    previewImageSrc?: string;
++    docsLink?: string;
+ };
+ 
+ export type Feature = FeatureBase &
+     (
+-        | {
+-              phase: 'released';
+-              releasedAt: string;
+-              docsLink?: string;
+-              previewImageSrc?: string;
+-          }
++        | { phase: 'released'; releasedAt: string }
+         | { phase: 'beta' | 'exploring' }
+     );
+ 
+diff --git a/frontend/src/component/providers/LogRocketProvider/LogRocketProvider.tsx b/frontend/src/component/providers/LogRocketProvider/LogRocketProvider.tsx
+index 425fb038f..82c6665fc 100644
+--- a/frontend/src/component/providers/LogRocketProvider/LogRocketProvider.tsx
++++ b/frontend/src/component/providers/LogRocketProvider/LogRocketProvider.tsx
+@@ -1,10 +1,14 @@
+ import type React from 'react';
+-import { type FC, lazy, Suspense } from 'react';
++import { type FC, lazy, Suspense, useState } from 'react';
+ import useUiConfig from 'hooks/api/getters/useUiConfig/useUiConfig';
+ import { useUiFlag } from 'hooks/useUiFlag';
+ import { useAuthUser } from 'hooks/api/getters/useAuth/useAuthUser';
+ import { useInstanceStatus } from 'hooks/api/getters/useInstanceStatus/useInstanceStatus';
+ import { isTrialInstance } from 'utils/instanceTrial';
++import {
++    LogRocketContext,
++    type LogRocketInstance,
++} from 'contexts/LogRocketContext';
+ 
+ const LogRocketRunner = lazy(() => import('./LogRocketRunner.tsx'));
+ 
+@@ -21,22 +25,25 @@ export const LogRocketProvider: FC<{ children?: React.ReactNode }> = ({
+     const isEnterprisePayg =
+         isEnterprise() && uiConfig?.billing === 'pay-as-you-go';
+     const isTrial = isTrialInstance(instanceStatus);
++    const [logRocketInstance, setLogRocketInstance] =
++        useState<LogRocketInstance | null>(null);
+ 
+     const shouldLoad =
+         isEnabled && isEnterprisePayg && isTrial && appId && clientId && userId;
+ 
+     return (
+-        <>
++        <LogRocketContext.Provider value={logRocketInstance}>
+             {shouldLoad ? (
+                 <Suspense fallback={null}>
+                     <LogRocketRunner
+                         appId={appId}
+                         clientId={clientId}
+                         userId={userId}
++                        onReady={setLogRocketInstance}
+                     />
+                 </Suspense>
+             ) : null}
+             {children}
+-        </>
++        </LogRocketContext.Provider>
+     );
+ };
+diff --git a/frontend/src/component/providers/LogRocketProvider/LogRocketRunner.tsx b/frontend/src/component/providers/LogRocketProvider/LogRocketRunner.tsx
+index 1a738815d..871217cfc 100644
+--- a/frontend/src/component/providers/LogRocketProvider/LogRocketRunner.tsx
++++ b/frontend/src/component/providers/LogRocketProvider/LogRocketRunner.tsx
+@@ -1,14 +1,20 @@
+-import { useEffect } from 'react';
++import { useEffect, useRef } from 'react';
+ import LogRocket from 'logrocket';
+ import { scrubUrl, scrubBrowserUrl, isStaticAsset } from './scrubUrl';
++import type { LogRocketInstance } from 'contexts/LogRocketContext';
+ 
+ type Props = {
+     appId: string;
+     clientId: string;
+     userId: number;
++    onReady: (instance: LogRocketInstance) => void;
+ };
+ 
+-const LogRocketRunner = ({ appId, clientId, userId }: Props) => {
++const LogRocketRunner = ({ appId, clientId, userId, onReady }: Props) => {
++    // make sure we won't re-initialize even if onReady isn't stable
++    const onReadyRef = useRef(onReady);
++    onReadyRef.current = onReady;
++
+     useEffect(() => {
+         try {
+             LogRocket.init(appId, {
+@@ -41,6 +47,7 @@ const LogRocketRunner = ({ appId, clientId, userId }: Props) => {
+                 clientId,
+                 userId: String(userId),
+             });
++            onReadyRef.current({ track: LogRocket.track.bind(LogRocket) });
+         } catch (error) {
+             console.warn(error);
+         }
+diff --git a/frontend/src/contexts/LogRocketContext.ts b/frontend/src/contexts/LogRocketContext.ts
+new file mode 100644
+index 000000000..2b193e0f0
+--- /dev/null
++++ b/frontend/src/contexts/LogRocketContext.ts
+@@ -0,0 +1,13 @@
++import { createContext } from 'react';
++import type { TrackEventOptions } from './EventTrackerContext';
++
++/**
++ * The post-init LogRocket API surface available to consumers.
++ * Intentionally narrow: init and identify are handled by LogRocketProvider.
++ * Expose additional LogRocket methods here as we need them.
++ */
++export type LogRocketInstance = {
++    track: (event: string, props?: TrackEventOptions['props']) => void;
++};
++
++export const LogRocketContext = createContext<LogRocketInstance | null>(null);
