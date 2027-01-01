@@ -695,6 +695,30 @@ rules' floor or a baseline test; the team agreed to it.
 
 Budget: at most $1.70 on the OpenRouter key, whose limit is now $85 (agreed 1 Jan).
 
+## Step 30: find more of the changes that need a pentest (plan change, 1 Jan 2027)
+
+Asked for by Ahmed Tamer after step 29. Why: on `holdout8` a `required` pentest is right 83% of the time, but only 37% of the changes that need one
+get it. Free check on the saved practice answers (`dev_open` and `dev_open2`, 101 cases, 3 passes; dev 263; no model call, no sealed case):
+- **Most misses are dangerous-input cases (R3): 9 of 13.** About half of the missed cases have a mean need score of 40-59, just under the cut-off of 60.
+  That cut-off was chosen when the question was asked once; the mean of three answers has fewer high values.
+- **Only lowering the cut-off is a poor trade:** at 45, recall on the practice cases goes 67 -> 80%, but precision 86 -> 78% and `required` on
+  changes that need none 4.7 -> 10.9%.
+- **Agreement is a better sign:** `required` already from 40 when at least two of three answers name the same danger (R1-R6) and the old code had no
+  hole that the change closes (`closed` under 30): recall 67 -> 77%, precision 86 -> 85%, on changes that need none 4.7 -> 6.2%; dev recall 93%
+  (same), precision 71 -> 70%. Chosen on these cases, so it needs fresh ones.
+- **The other half score under 40:** the model does not see the attack (a library that puts a passed-on value in a page or a path). No cut-off finds
+  them; they need a second reader.
+
+| Step | What | Kept only if | Depends on | Owner |
+|---|---|---|---|---|
+| 30.1 | **Agreement rule** as above, advice only, no extra model call | 30.3's set | - | Ahmed Tamer |
+| 30.2 | **A second reader:** Gemma-4-31B and Qwen3.8-27B (both already in the engine) answer the attacker question too; each tried alone and together with today's model. One fixed way to combine them, chosen on `dev_open` | `dev_open2`, 3 passes, on top of 30.1: `required` recall up by 8 points or more, precision down by at most 3, on changes that need none up by at most 2; detection and false alarms of the security part not more than 1 point worse; at most $0.002 more per change | 30.1 | Ahmed Tamer |
+| 30.3 | **Sealed `holdout9`**, about 50 cases, at least 20 that need a pentest, by 27.1's written rule, new projects, separate labelling sessions, second labels blind. Frozen code, scored once, 3 passes, the version before next to it. 30.1 (and 30.2) stay on only if `required` recall goes up by 8 points or more and precision falls by at most 5 | reported whatever it shows | 30.1, 30.2 | Ahmed Ibrahim |
+
+**Hard rule:** advice only. The pentest level changes no risk, test or gate, unless a client set `pentest = "require_signoff"`.
+
+Budget: at most $2.00 on the OpenRouter key (limit $85, about $69.9 used).
+
 ## Milestone scoring (the only times the holdout is used)
 
 Plan change 21 Nov 2026 (team agreement, reported by Ahmed Tamer; its own PR, `Plan step: none (plan change)`): the M3 scoring
