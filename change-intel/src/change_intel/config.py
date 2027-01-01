@@ -127,8 +127,9 @@ class AgentSettings:
     # of this panel: the cut-offs were fitted for it and mean nothing for another model. {model: weight}; empty = off
     qa_panel: dict = field(default_factory=lambda: {
         "google/gemma-4-31b-it": 1.0, "qwen/qwen3.8-27b": 1.0, "qwen/qwen4-35b-a3b": 1.0})
-    qa_need_at: float = 40.0
-    qa_must_at: float = 65.0
+    qa_need_at: float = 35.0                # refitted on all 179 practice cases (1 Jan 2027)
+    qa_must_at: float = 60.0
+    qa_panel_max_level: str = "required"    # the panel's "required" was right in 96 of 106 runs; `qa_model_max_level` holds without it
     tool_output_chars: int = 6000     # cap per tool result
     inline_diff_chars: int = 12000    # diffs up to this size go in the first message
     # Direct mode, large models: the enclosing function of each changed block (NEW version) and the file's imports,

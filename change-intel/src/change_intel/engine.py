@@ -131,7 +131,7 @@ def _qa_scores(panel: dict, change: Change, signals, ctx, cfg, openrouter, meta:
             got.append((model, raw))
     if len(got) < min(2, len(panel)):
         return None
-    level, need, must = qa_model.level_of([(d, panel[m]) for m, d in got], cfg.qa_need_at, cfg.qa_must_at, cfg.qa_model_max_level)
+    level, need, must = qa_model.level_of([(d, panel[m]) for m, d in got], cfg.qa_need_at, cfg.qa_must_at, cfg.qa_panel_max_level)
     meta["qa_scores"] = {"need": need, "must": must, "level": level, "models": {m: [d["need"], d["must"]] for m, d in got}}
     nearest = min((d for _, d in got), key=lambda d: abs(d["need"] - need))
     return level, nearest

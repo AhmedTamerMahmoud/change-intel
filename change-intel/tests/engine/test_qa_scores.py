@@ -89,8 +89,8 @@ def test_the_average_decides_and_an_answer_that_argues_still_gives_the_places(ru
 
 def test_the_cap_holds_and_the_rules_level_is_never_lowered(run):
     high = panel((100, 100), (100, 100), (100, 100))
-    assert run(high, qa_model_max_level="consider")[0]["level"] == "consider"
-    assert run(high, qa_model_max_level="required")[0]["level"] == "required"
+    assert run(high, qa_panel_max_level="consider")[0]["level"] == "consider"
+    assert run(high, qa_panel_max_level="required")[0]["level"] == "required"
     rules = {"level": "required", "reasons": [{"rule": "r", "label": "R3", "level": "required", "why": "w"}], "hotspots": []}
     assert run(panel((0, 0), (0, 0), (0, 0)), rules)[0]["level"] == "required"
 

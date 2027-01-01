@@ -140,6 +140,10 @@ or more and it would otherwise have no category; signal categories are always ke
   reads both drafts, as untrusted data, against the code and writes the final answer (`agent.qa_senior`; `meta.qa_drafts` = the
   drafts' levels): it settles a disagreement, still only above the rules' level and up to `qa_model_max_level`. Without a final
   answer the level needs both drafts, as before.
+  *Scores first (plan step 25.8):* when every model of the run is in `agent.qa_panel` (the default pair plus Qwen4-35B-A3B, asked for
+  this question only), each gives two scores from 0 to 100 (`need`: any manual look; `must`: a full test). The means against
+  `qa_need_at` and `qa_must_at` give the level, up to `qa_panel_max_level` and never below the rules' level; the text is written only
+  when the level is not `none`. `meta.qa_scores` has them. With fewer than two answers, or another model, the way above is used.
   The QA question reads the function around each change and where its names are used (`qa_context.py`, at most
   `agent.qa_context_chars`; private files never), and the pull request's title and description from the file named by
   `CHANGE_INTEL_QA_PR_TEXT`, as untrusted text. The security question gets none of this.
