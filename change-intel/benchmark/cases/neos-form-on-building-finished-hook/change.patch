@@ -1,0 +1,385 @@
+From a681cfbe98ddb361571edcb01215068dfc044094
+Subject: [FEATURE] "onBuildingFinished" hook for customizable form elements
+
+diff --git a/Classes/TYPO3/Form/Core/Model/Renderable/AbstractRenderable.php b/Classes/TYPO3/Form/Core/Model/Renderable/AbstractRenderable.php
+index e8c2c35..2e2ba35 100644
+--- a/Classes/TYPO3/Form/Core/Model/Renderable/AbstractRenderable.php
++++ b/Classes/TYPO3/Form/Core/Model/Renderable/AbstractRenderable.php
+@@ -350,4 +350,16 @@ abstract class AbstractRenderable implements RenderableInterface {
+ 	public function beforeRendering(\TYPO3\Form\Core\Runtime\FormRuntime $formRuntime) {
+ 	}
+ 
++	/**
++	 * This is a callback that is invoked by the Form Factory after the whole form has been built.
++	 * It can be used to add new form elements as children for complex form elements.
++	 *
++	 * Override this method in your custom Renderable if needed.
++	 *
++	 * @return void
++	 * @api
++	 */
++	public function onBuildingFinished() {
++	}
++
+ }
+diff --git a/Classes/TYPO3/Form/Core/Model/Renderable/RenderableInterface.php b/Classes/TYPO3/Form/Core/Model/Renderable/RenderableInterface.php
+index b4f0ee4..37e58e1 100644
+--- a/Classes/TYPO3/Form/Core/Model/Renderable/RenderableInterface.php
++++ b/Classes/TYPO3/Form/Core/Model/Renderable/RenderableInterface.php
+@@ -67,4 +67,13 @@ interface RenderableInterface extends RootRenderableInterface {
+ 	 * @internal
+ 	 */
+ 	public function onRemoveFromParentRenderable();
++
++	/**
++	 * This is a callback that is invoked by the Form Factory after the whole form has been built.
++	 * It can be used to add new form elements as children for complex form elements.
++	 *
++	 * @return void
++	 * @api
++	 */
++	public function onBuildingFinished();
+ }
+diff --git a/Classes/TYPO3/Form/Core/Runtime/FormRuntime.php b/Classes/TYPO3/Form/Core/Runtime/FormRuntime.php
+index 50335da..6e78d96 100644
+--- a/Classes/TYPO3/Form/Core/Runtime/FormRuntime.php
++++ b/Classes/TYPO3/Form/Core/Runtime/FormRuntime.php
+@@ -229,7 +229,7 @@ class FormRuntime implements \TYPO3\Form\Core\Model\Renderable\RootRenderableInt
+ 	 * @return boolean
+ 	 */
+ 	protected function userWentBackToPreviousStep() {
+-		return $this->currentPage->getIndex() < $this->lastDisplayedPage->getIndex();
++		return !$this->isAfterLastPage() && !$this->isFirstRequest() && $this->currentPage->getIndex() < $this->lastDisplayedPage->getIndex();
+ 	}
+ 
+ 	/**
+diff --git a/Classes/TYPO3/Form/Factory/AbstractFormFactory.php b/Classes/TYPO3/Form/Factory/AbstractFormFactory.php
+index b56ffbc..56f738c 100644
+--- a/Classes/TYPO3/Form/Factory/AbstractFormFactory.php
++++ b/Classes/TYPO3/Form/Factory/AbstractFormFactory.php
+@@ -139,6 +139,20 @@ abstract class AbstractFormFactory implements FormFactoryInterface {
+ 		return $preset;
+ 	}
+ 
++	/**
++	 * Helper to be called by every AbstractFormFactory after everything has been built to trigger the "onBuildingFinished"
++	 * template method on all form elements.
++	 *
++	 * @param \TYPO3\Form\Core\Model\FormDefinition $form
++	 * @return void
++	 * @api
++	 */
++	protected function triggerFormBuildingFinished(\TYPO3\Form\Core\Model\FormDefinition $form) {
++		foreach ($form->getRenderablesRecursively() as $renderable) {
++			$renderable->onBuildingFinished();
++		}
++	}
++
+ 	/**
+ 	 * Get the available preset names
+ 	 *
+diff --git a/Classes/TYPO3/Form/Factory/ArrayFormFactory.php b/Classes/TYPO3/Form/Factory/ArrayFormFactory.php
+index 3dca1c8..8600ef4 100644
+--- a/Classes/TYPO3/Form/Factory/ArrayFormFactory.php
++++ b/Classes/TYPO3/Form/Factory/ArrayFormFactory.php
+@@ -42,6 +42,8 @@ class ArrayFormFactory extends AbstractFormFactory {
+ 		unset($configuration['label']);
+ 		$form->setOptions($configuration);
+ 
++		$this->triggerFormBuildingFinished($form);
++
+ 		return $form;
+ 	}
+ 
+diff --git a/Configuration/Testing/Settings.yaml b/Configuration/Testing/Settings.yaml
+new file mode 100644
+index 0000000..296ca89
+--- /dev/null
++++ b/Configuration/Testing/Settings.yaml
+@@ -0,0 +1,10 @@
++TYPO3:
++  Form:
++    presets:
++      default:
++        formElementTypes:
++          'TYPO3.Form:TestingFormElementWithSubElements':
++            implementationClassName: 'TYPO3\Form\Tests\Functional\Fixtures\TestingFormElementWithSubElements'
++            superTypes: ['TYPO3.Form:Section']
++            renderingOptions:
++              templatePathPattern: 'resource://{@package}/Private/Form/Section.html'
+diff --git a/Tests/Functional/AbstractFunctionalTestCase.php b/Tests/Functional/AbstractFunctionalTestCase.php
+new file mode 100644
+index 0000000..716492a
+--- /dev/null
++++ b/Tests/Functional/AbstractFunctionalTestCase.php
+@@ -0,0 +1,73 @@
++<?php
++namespace TYPO3\Form\Tests\Functional;
++
++/*                                                                        *
++ * This script belongs to the TYPO3 Flow package "TYPO3.Form".            *
++ *                                                                        *
++ * It is free software; you can redistribute it and/or modify it under    *
++ * the terms of the GNU Lesser General Public License, either version 3   *
++ * of the License, or (at your option) any later version.                 *
++ *                                                                        *
++ * The TYPO3 project - inspiring people to share!                         *
++ *                                                                        */
++use Symfony\Component\DomCrawler\Field\InputFormField;
++
++/**
++ * Testcase for Simple Form
++ *
++ * @group large
++ */
++abstract class AbstractFunctionalTestCase extends \TYPO3\Flow\Tests\FunctionalTestCase {
++
++	/**
++	 * @var \TYPO3\Flow\Http\Client\Browser
++	 */
++	protected $browser;
++
++	/**
++	 * Initializer
++	 */
++	public function setUp() {
++		parent::setUp();
++
++		$route = new \TYPO3\Flow\Mvc\Routing\Route();
++		$route->setUriPattern('test/form/simpleform/{formFactoryClassName}');
++		$route->setDefaults(array(
++			'@package' => 'TYPO3.Form',
++			'@subpackage' => 'Tests\Functional\Fixtures',
++			'@controller' => 'Form',
++			'@action' => 'index',
++			'@format' => 'html'
++		));
++		$route->setAppendExceedingArguments(TRUE);
++		$this->router->addRoute($route);
++	}
++
++	/**
++	 * Go to the next form page
++	 *
++	 * @param \Symfony\Component\DomCrawler\Form $form
++	 * @return \TYPO3\Flow\Http\Response
++	 */
++	protected function gotoNextFormPage(\Symfony\Component\DomCrawler\Form $form) {
++		$nextButton = $this->browser->getCrawler()->filterXPath('//nav[@class="form-navigation"]/*/*[contains(@class, "next")]/button');
++		$nextButton->rewind();
++		$form->set(new InputFormField($nextButton->current()));
++
++		return $this->browser->submit($form);
++	}
++
++	/**
++	 * Go to the previous form page
++	 *
++	 * @param \Symfony\Component\DomCrawler\Form $form
++	 * @return \TYPO3\Flow\Http\Response
++	 */
++	protected function gotoPreviousFormPage(\Symfony\Component\DomCrawler\Form $form) {
++		$previousButton = $this->browser->getCrawler()->filterXPath('//nav[@class="form-navigation"]/*/*[contains(@class, "previous")]/button');
++		$previousButton->rewind();
++		$form->set(new InputFormField($previousButton->current()));
++
++		return $this->browser->submit($form);
++	}
++}
+diff --git a/Tests/Functional/Fixtures/FormFactories/TestingFormBuildingFinishedFactory.php b/Tests/Functional/Fixtures/FormFactories/TestingFormBuildingFinishedFactory.php
+new file mode 100644
+index 0000000..14cb529
+--- /dev/null
++++ b/Tests/Functional/Fixtures/FormFactories/TestingFormBuildingFinishedFactory.php
+@@ -0,0 +1,41 @@
++<?php
++namespace TYPO3\Form\Tests\Functional\Fixtures\FormFactories;
++
++/*                                                                        *
++ * This script belongs to the TYPO3 Flow package "TYPO3.Form".            *
++ *                                                                        *
++ * It is free software; you can redistribute it and/or modify it under    *
++ * the terms of the GNU Lesser General Public License, either version 3   *
++ * of the License, or (at your option) any later version.                 *
++ *                                                                        *
++ * The TYPO3 project - inspiring people to share!                         *
++ *                                                                        */
++
++use TYPO3\Flow\Annotations as Flow;
++
++/**
++ * Simple form for testing
++ */
++class TestingFormBuildingFinishedFactory extends \TYPO3\Form\Factory\ArrayFormFactory {
++
++	public function build(array $configuration, $presetName) {
++		$configuration = array(
++			'type' => 'TYPO3.Form:Form',
++			'identifier' => 'testing',
++			'label' => 'My Label',
++			'renderables' => array(
++				array(
++					'type' => 'TYPO3.Form:Page',
++					'identifier' => 'general',
++					'renderables' => array(
++						array(
++							'type' => 'TYPO3.Form:TestingFormElementWithSubElements',
++							'identifier' => 'subel',
++						)
++					)
++				)
++			)
++		);
++		return parent::build($configuration, $presetName);
++	}
++}
+diff --git a/Tests/Functional/Fixtures/TestingFormElementWithSubElements.php b/Tests/Functional/Fixtures/TestingFormElementWithSubElements.php
+new file mode 100644
+index 0000000..8dc35c0
+--- /dev/null
++++ b/Tests/Functional/Fixtures/TestingFormElementWithSubElements.php
+@@ -0,0 +1,31 @@
++<?php
++namespace TYPO3\Form\Tests\Functional\Fixtures;
++
++/*                                                                        *
++ * This script belongs to the TYPO3 Flow package "TYPO3.Form".            *
++ *                                                                        *
++ * It is free software; you can redistribute it and/or modify it under    *
++ * the terms of the GNU Lesser General Public License, either version 3   *
++ * of the License, or (at your option) any later version.                 *
++ *                                                                        *
++ * The TYPO3 project - inspiring people to share!                         *
++ *                                                                        */
++
++use TYPO3\Flow\Annotations as Flow;
++
++/**
++ * Form element that amends itself with another field having a validator
++ */
++class TestingFormElementWithSubElements extends \TYPO3\Form\FormElements\Section {
++
++	/**
++	 * This is a callback that is invoked by the Form Factory after the whole form has been built.
++	 *
++	 * @return void
++	 * @api
++	 */
++	public function onBuildingFinished() {
++		$element = $this->createElement('myInteger', 'TYPO3.Form:SingleLineText');
++		$element->addValidator(new \TYPO3\Flow\Validation\Validator\IntegerValidator());
++	}
++}
+diff --git a/Tests/Functional/FormBuildingFinishedTest.php b/Tests/Functional/FormBuildingFinishedTest.php
+new file mode 100644
+index 0000000..d9e5899
+--- /dev/null
++++ b/Tests/Functional/FormBuildingFinishedTest.php
+@@ -0,0 +1,37 @@
++<?php
++namespace TYPO3\Form\Tests\Functional;
++
++/*                                                                        *
++ * This script belongs to the TYPO3 Flow package "TYPO3.Form".            *
++ *                                                                        *
++ * It is free software; you can redistribute it and/or modify it under    *
++ * the terms of the GNU Lesser General Public License, either version 3   *
++ * of the License, or (at your option) any later version.                 *
++ *                                                                        *
++ * The TYPO3 project - inspiring people to share!                         *
++ *                                                                        */
++use Symfony\Component\DomCrawler\Field\InputFormField;
++
++/**
++ * Testcase for onBuildingFinished
++ *
++ * @group large
++ */
++class FormBuildingFinishedTest extends AbstractFunctionalTestCase {
++
++	/**
++	 * @test
++	 */
++	public function aFormElementCanAddNewSubelementsWithValidationApplied() {
++		$this->browser->request('http://localhost/test/form/simpleform/TestingFormBuildingFinished');
++
++		$form = $this->browser->getForm();
++		$form['--testing']['myInteger']->setValue('no int');
++
++		$this->gotoNextFormPage($form);
++		$this->assertSame('no int', $form['--testing']['myInteger']->getValue());
++		$this->assertSame(' error', $this->browser->getCrawler()->filterXPath('//*[contains(@class,"error")]//input[@id="testing-myInteger"]')->attr('class'));
++
++		$this->browser->getForm();
++	}
++}
+diff --git a/Tests/Functional/SimpleFormTest.php b/Tests/Functional/SimpleFormTest.php
+index 6cc6750..d17f8b3 100644
+--- a/Tests/Functional/SimpleFormTest.php
++++ b/Tests/Functional/SimpleFormTest.php
+@@ -17,32 +17,7 @@ use Symfony\Component\DomCrawler\Field\InputFormField;
+  *
+  * @group large
+  */
+-class SimpleFormTest extends \TYPO3\Flow\Tests\FunctionalTestCase {
+-
+-	/**
+-	 * @var \TYPO3\Flow\Http\Client\Browser
+-	 */
+-	protected $browser;
+-
+-	/**
+-	 * Initializer
+-	 */
+-	public function setUp() {
+-		parent::setUp();
+-
+-		$route = new \TYPO3\Flow\Mvc\Routing\Route();
+-		$route->setUriPattern('test/form/simpleform/{formFactoryClassName}');
+-		$route->setDefaults(array(
+-			'@package' => 'TYPO3.Form',
+-			'@subpackage' => 'Tests\Functional\Fixtures',
+-			'@controller' => 'Form',
+-			'@action' => 'index',
+-			'@format' => 'html'
+-		));
+-		$route->setAppendExceedingArguments(TRUE);
+-		$this->router->addRoute($route);
+-	}
+-
++class SimpleFormTest extends AbstractFunctionalTestCase {
+ 	/**
+ 	 * @test
+ 	 */
+@@ -100,31 +75,4 @@ class SimpleFormTest extends \TYPO3\Flow\Tests\FunctionalTestCase {
+ 		$this->assertSame('', $form['--three-page-form-with-validation']['text3-1']->getValue());
+ 	}
+ 
+-	/**
+-	 * Go to the next form page
+-	 *
+-	 * @param \Symfony\Component\DomCrawler\Form $form
+-	 * @return \TYPO3\Flow\Http\Response
+-	 */
+-	protected function gotoNextFormPage(\Symfony\Component\DomCrawler\Form $form) {
+-		$nextButton = $this->browser->getCrawler()->filterXPath('//nav[@class="form-navigation"]/*/*[@class="next"]/button');
+-		$nextButton->rewind();
+-		$form->set(new InputFormField($nextButton->current()));
+-
+-		return $this->browser->submit($form);
+-	}
+-
+-	/**
+-	 * Go to the previous form page
+-	 *
+-	 * @param \Symfony\Component\DomCrawler\Form $form
+-	 * @return \TYPO3\Flow\Http\Response
+-	 */
+-	protected function gotoPreviousFormPage(\Symfony\Component\DomCrawler\Form $form) {
+-		$previousButton = $this->browser->getCrawler()->filterXPath('//nav[@class="form-navigation"]/*/*[@class="previous"]/button');
+-		$previousButton->rewind();
+-		$form->set(new InputFormField($previousButton->current()));
+-
+-		return $this->browser->submit($form);
+-	}
+ }
