@@ -1071,6 +1071,11 @@ as the PR comment, verdict first; a failed vulnerability lookup is no longer sho
 Labelled by three separate Claude sessions (the second blind, from the diff alone: it saw 23 of the 40); a check by people is open
 (23.5). Never open or tune on it; plan step 26.8 scores it once.
 
+**Plan steps 25.5 / 25.8, manual QA scores first (1 Jan 2027, $4.3):** three small models score the change (0-100), fixed cut-offs give
+the level, the text is written only when a test is needed; the model may now say `required`. 119 new practice cases with cut-offs fixed
+before: macro F1 0.70-0.80 (`main` 0.60-0.61), any level on `none` 4-8% (27%), `required` right 74 of 79. Whole engine, 60 cases, 1 pass:
+0.819 (`main` 0.61-0.63), file hit@3 92%. Used only with the default pair. Next: `qa_holdout3` once (25.7). Needs the next release.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
