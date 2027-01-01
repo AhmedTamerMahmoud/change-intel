@@ -93,6 +93,8 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     assessment["ast_rules"] = ast_rules_state(change, s.rules_dir, s.semgrep, notes)
     mp = pentest_triage(assessment, change)          # plan step 17.2: advice only, changes nothing else
     if mp is not None:
+        if provider is not None and s.agent.pentest_scorers:
+            mp = _pentest_scores(provider, change, signals, mp, meta, assessment.setdefault("errors", []), s)
         if provider is not None and s.agent.pentest_model and mp["hotspots"]:
             mp = _pentest_model(provider, change, signals, mp, meta, assessment.setdefault("errors", []), s.agent)
         assessment["manual_pentest"] = mp
@@ -209,6 +211,33 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
             return qa_model.merge(mq, [qa_model.borrow_plans(final, answers[:-1])], max_level)
         answers = answers[:-1]                  # no final answer: what both drafts agree on, as before
     return qa_model.merge(mq, answers, max_level)
+
+
+def _pentest_scores(provider, change: Change, signals, mp: dict, meta: dict, errors: list, s: Settings) -> dict:
+    """Plan step 27.2: the pentest level no longer hangs on the security verdict alone. Adds only."""
+    members = [m for m in (getattr(provider, "members", None) or [provider]) if isinstance(m, OpenRouterProvider)]
+    models = [m for m in s.agent.pentest_scorers if any(x.model == m for x in members)]
+    if not models or not pentest_model.has_code(change):
+        return mp
+    try:
+        ctx = qa_context.build(change, s.agent.qa_context_chars)
+    except Exception as exc:  # a help, never a reason to fail the assessment
+        errors.append(f"manual pentest context: {type(exc).__name__}: {str(exc)[:200]}")
+        ctx = qa_context.QaContext()
+
+    def one(model):
+        p = OpenRouterProvider(model, s.openrouter)
+        raw, usage, err = pentest_model.score(p, change, signals, 12000, ctx)
+        return model, raw, usage, p.cost(usage) if usage else 0.0, err
+    got = []
+    for model, raw, usage, cost, err in ensemble.run_parallel([lambda m=m: one(m) for m in models]):
+        _add_usage(meta, usage, cost)
+        if raw is None:
+            errors.append(f"manual pentest scores ({model}): {err}")
+        else:
+            got.append(raw)
+    meta["pentest_scores"] = got
+    return pentest_model.raise_level(mp, got, change, ctx, s.agent.pentest_consider_at, s.agent.pentest_require_at)
 
 
 def _pentest_model(provider, change: Change, signals, mp: dict, meta: dict, errors: list, cfg) -> dict:
