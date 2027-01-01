@@ -94,7 +94,8 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     mp = pentest_triage(assessment, change)          # plan step 17.2: advice only, changes nothing else
     if mp is not None:
         if provider is not None and s.agent.pentest_scorers:
-            mp = _pentest_scores(provider, change, signals, mp, meta, assessment.setdefault("errors", []), s)
+            mp = _pentest_scores(provider, change, signals, mp, meta, assessment.setdefault("errors", []), s,
+                                 assessment)
         if provider is not None and s.agent.pentest_model and mp["hotspots"]:
             mp = _pentest_model(provider, change, signals, mp, meta, assessment.setdefault("errors", []), s.agent)
         assessment["manual_pentest"] = mp
@@ -213,8 +214,9 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
     return qa_model.merge(mq, answers, max_level)
 
 
-def _pentest_scores(provider, change: Change, signals, mp: dict, meta: dict, errors: list, s: Settings) -> dict:
-    """Plan step 27.2: the pentest level no longer hangs on the security verdict alone. Adds only."""
+def _pentest_scores(provider, change: Change, signals, mp: dict, meta: dict, errors: list, s: Settings,
+                    assessment: dict) -> dict:
+    """Plan step 27.2: the pentest level no longer hangs on the security verdict alone."""
     members = [m for m in (getattr(provider, "members", None) or [provider]) if isinstance(m, OpenRouterProvider)]
     models = [m for m in s.agent.pentest_scorers if any(x.model == m for x in members)]
     if not models or not pentest_model.has_code(change):
@@ -237,7 +239,11 @@ def _pentest_scores(provider, change: Change, signals, mp: dict, meta: dict, err
         else:
             got.append(raw)
     meta["pentest_scores"] = got
-    return pentest_model.raise_level(mp, got, change, ctx, s.agent.pentest_consider_at, s.agent.pentest_require_at)
+    if got:
+        mp = pentest_triage(assessment, change, scored=True) or mp
+    high_risk = assessment.get("risk_level") in ("high", "critical")
+    return pentest_model.raise_level(mp, got, change, ctx, s.agent.pentest_consider_at, s.agent.pentest_require_at,
+                                     0.0 if high_risk or len(got) < len(models) else s.agent.pentest_lower_under)
 
 
 def _pentest_model(provider, change: Change, signals, mp: dict, meta: dict, errors: list, cfg) -> dict:

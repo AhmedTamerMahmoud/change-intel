@@ -120,10 +120,12 @@ class AgentSettings:
     pentest_model: bool = False
     pentest_cut: int = 0
     # Plan step 27.2: one question of its own for every code change, whatever its risk, to these models (only when the run uses
-    # them, and only hosted ones); the mean `need` score can raise the pentest level and add a place, never lower. Empty = off.
+    # them, and only hosted ones); the mean `need` score can raise the pentest level and add a place. Empty = off. `pentest_lower_under` (step 27.3, 0 = never):
+    # under it a `required` becomes `consider`, except at high risk or with a fixed text / AST signal behind it.
     pentest_scorers: list = field(default_factory=list)
-    pentest_consider_at: float = 30.0
+    pentest_consider_at: float = 40.0
     pentest_require_at: float = 60.0
+    pentest_lower_under: float = 0.0
     # One extra model question that may only ADD to the rules' manual QA triage (plan step 20). On since the team's
     # 20.4 decision (14 Dec 2026); asked only when a model runs (rules only: no question).
     qa_model: bool = True
