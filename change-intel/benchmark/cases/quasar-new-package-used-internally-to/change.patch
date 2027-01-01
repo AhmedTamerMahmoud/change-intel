@@ -1,0 +1,312 @@
+From aefa06d30ce0896cfa7152bf532d1bf249f64193
+Subject: feat(ssl-certificate): new package used internally to generate localhost SSL certificates
+
+diff --git a/utils/render-ssr-error/package.json b/utils/render-ssr-error/package.json
+index 2e6e378d3..368a8071f 100644
+--- a/utils/render-ssr-error/package.json
++++ b/utils/render-ssr-error/package.json
+@@ -29,7 +29,7 @@
+     "url": "https://donate.quasar.dev"
+   },
+   "engines": {
+-    "node": ">= 14.17.0"
++    "node": ">= 16"
+   },
+   "publishConfig": {
+     "access": "public"
+diff --git a/utils/ssl-certificate/.eslintignore b/utils/ssl-certificate/.eslintignore
+new file mode 100644
+index 000000000..07e6e472c
+--- /dev/null
++++ b/utils/ssl-certificate/.eslintignore
+@@ -0,0 +1 @@
++/node_modules
+diff --git a/utils/ssl-certificate/.eslintrc.cjs b/utils/ssl-certificate/.eslintrc.cjs
+new file mode 100644
+index 000000000..fc7e52de9
+--- /dev/null
++++ b/utils/ssl-certificate/.eslintrc.cjs
+@@ -0,0 +1,66 @@
++
++module.exports = {
++  // https://eslint.org/docs/user-guide/configuring#configuration-cascading-and-hierarchy
++  // This option interrupts the configuration hierarchy at this file
++  // Remove this if you have an higher level ESLint config file (it usually happens into a monorepos)
++  root: true,
++
++  parserOptions: {
++    ecmaVersion: 'latest',
++    sourceType: 'module'
++  },
++
++  env: {
++    node: true
++  },
++
++  // Rules order is important, please avoid shuffling them
++  extends: [
++    'eslint:recommended',
++    'standard'
++  ],
++
++  plugins: [
++    // https://eslint.vuejs.org/user-guide/#why-doesn-t-it-work-on-vue-files
++    // required to lint *.vue files
++  ],
++
++  // add your custom rules here
++  rules: {
++    'brace-style': [ 2, 'stroustrup', { allowSingleLine: true } ],
++    'prefer-const': 2,
++    'prefer-promise-reject-errors': 'off',
++    'multiline-ternary': 'off',
++    'no-prototype-builtins': 'off',
++    'no-case-declarations': 'off',
++    'generator-star-spacing': 'off',
++    'arrow-parens': 'off',
++    'object-property-newline': 'off',
++    'one-var': 'off',
++    'no-void': 'off',
++    'no-lone-blocks': 'error',
++    'no-unused-expressions': [ 'error', { allowShortCircuit: true } ],
++    'no-useless-concat': 'error',
++    'no-useless-return': 'error',
++    'no-unneeded-ternary': 'error',
++    'no-confusing-arrow': [ 'error', { allowParens: true } ],
++    'operator-linebreak': [ 'error', 'before' ],
++
++    'array-bracket-spacing': [ 'error', 'always' ],
++    'object-curly-spacing': [ 'error', 'always' ],
++    'computed-property-spacing': [ 'error', 'always' ],
++    'template-curly-spacing': [ 'error', 'always' ],
++
++    'import/first': 'off',
++    'import/named': 'error',
++    'import/namespace': 'error',
++    'import/default': 'error',
++    'import/export': 'error',
++    'import/extensions': 'off',
++    'import/no-unresolved': 'off',
++    'import/no-extraneous-dependencies': 'off',
++
++    // allow debugger during development only
++    'no-debugger': process.env.NODE_ENV === 'production' ? 'error' : 'off'
++  }
++}
+diff --git a/utils/ssl-certificate/.gitignore b/utils/ssl-certificate/.gitignore
+new file mode 100644
+index 000000000..d2e820baf
+--- /dev/null
++++ b/utils/ssl-certificate/.gitignore
+@@ -0,0 +1 @@
++/ssl-server.pem
+diff --git a/utils/ssl-certificate/.npmignore b/utils/ssl-certificate/.npmignore
+new file mode 100644
+index 000000000..d2e820baf
+--- /dev/null
++++ b/utils/ssl-certificate/.npmignore
+@@ -0,0 +1 @@
++/ssl-server.pem
+diff --git a/utils/ssl-certificate/README.md b/utils/ssl-certificate/README.md
+new file mode 100644
+index 000000000..7d76eada1
+--- /dev/null
++++ b/utils/ssl-certificate/README.md
+@@ -0,0 +1,27 @@
++![Quasar Framework logo](https://cdn.quasar.dev/logo-v2/header.png)
++
++# SSL Certificate for localhost
++> **Used internally by Quasar CLI(s).**
++
++<img src="https://img.shields.io/npm/v/%40quasar/ssl-certificate.svg?label=@quasar/ssl-certificate">
++
++## Chat Support
++
++Ask questions at the official community Discord server: [https://chat.quasar.dev](https://chat.quasar.dev)
++
++## Community Forum
++
++Ask questions at the official community forum: [https://forum.quasar.dev](https://forum.quasar.dev)
++
++## Contributing
++
++I'm excited if you want to contribute to Quasar under any form (report bugs, write a plugin, fix an issue, write a new feature). Please read the [Contributing Guide](../../CONTRIBUTING.md).
++
++## Semver
++Quasar is following [Semantic Versioning 2.0](https://semver.org/).
++
++## License
++
++Copyright (c) 2023-present Razvan Stoenescu
++
++[MIT License](http://en.wikipedia.org/wiki/MIT_License)
+diff --git a/utils/ssl-certificate/package.json b/utils/ssl-certificate/package.json
+new file mode 100644
+index 000000000..cdac71ee9
+--- /dev/null
++++ b/utils/ssl-certificate/package.json
+@@ -0,0 +1,44 @@
++{
++  "name": "@quasar/ssl-certificate",
++  "version": "1.0.0",
++  "description": "SSL Certificate for localhost - used by Quasar CLI(s)",
++  "type": "module",
++  "main": "src/index.js",
++  "module": "src/index.js",
++  "scripts": {
++    "lint": "eslint ./ --ext .js --fix --report-unused-disable-directives"
++  },
++  "author": {
++    "name": "Razvan Stoenescu",
++    "email": "razvan.stoenescu@gmail.com",
++    "url": "https://github.com/quasarframework"
++  },
++  "repository": {
++    "type": "git",
++    "url": "https://github.com/quasarframework/quasar"
++  },
++  "license": "MIT",
++  "bugs": "https://github.com/quasarframework/quasar/issues",
++  "homepage": "https://quasar.dev",
++  "funding": {
++    "type": "github",
++    "url": "https://donate.quasar.dev"
++  },
++  "engines": {
++    "node": ">= 16"
++  },
++  "publishConfig": {
++    "access": "public"
++  },
++  "dependencies": {
++    "fs-extra": "^11.1.1",
++    "selfsigned": "^2.1.1"
++  },
++  "devDependencies": {
++    "eslint": "^8.40.0",
++    "eslint-config-standard": "^17.0.0",
++    "eslint-plugin-import": "^2.27.5",
++    "eslint-plugin-n": "^16.0.0",
++    "eslint-plugin-promise": "^6.1.1"
++  }
++}
+diff --git a/utils/ssl-certificate/src/index.js b/utils/ssl-certificate/src/index.js
+new file mode 100644
+index 000000000..76fa66fd6
+--- /dev/null
++++ b/utils/ssl-certificate/src/index.js
+@@ -0,0 +1,114 @@
++
++import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs'
++import fse from 'fs-extra'
++import { generate } from 'selfsigned'
++
++const certPath = new URL('../ssl-server.pem', import.meta.url)
++
++export function generateCertificate ({
++  log,
++  fatal
++}) {
++  log('Generating self signed localhost SSL Certificate...')
++
++  const attrs = [
++    { name: 'commonName', value: 'localhost' }
++  ]
++
++  const pems = generate(attrs, {
++    algorithm: 'sha256',
++    days: 30,
++    keySize: 2048,
++    extensions: [
++      {
++        name: 'basicConstraints',
++        cA: true
++      },
++      {
++        name: 'keyUsage',
++        keyCertSign: true,
++        digitalSignature: true,
++        nonRepudiation: true,
++        keyEncipherment: true,
++        dataEncipherment: true
++      },
++      {
++        name: 'extKeyUsage',
++        serverAuth: true,
++        clientAuth: true,
++        codeSigning: true,
++        timeStamping: true
++      },
++      {
++        name: 'subjectAltName',
++        altNames: [
++          {
++            // type 2 is DNS
++            type: 2,
++            value: 'localhost'
++          },
++          {
++            type: 2,
++            value: 'localhost.localdomain'
++          },
++          {
++            type: 2,
++            value: 'lvh.me'
++          },
++          {
++            type: 2,
++            value: '*.lvh.me'
++          },
++          {
++            type: 2,
++            value: '[::1]'
++          },
++          {
++            // type 7 is IP
++            type: 7,
++            ip: '127.0.0.1'
++          },
++          {
++            type: 7,
++            ip: 'fe80::1'
++          }
++        ]
++      }
++    ]
++  })
++
++  const certContent = pems.private + pems.cert
++  try {
++    writeFileSync(certPath, certContent, 'utf-8')
++  }
++  catch (err) {
++    console.error(err)
++    fatal('Cannot write localhost SSL certificate to: ' + certPath + '. Aborting...')
++  }
++
++  return certContent
++}
++
++export function getCertificate ({
++  log,
++  fatal
++}) {
++  let certExists = existsSync(certPath)
++
++  if (certExists === true) {
++    const certStat = statSync(certPath)
++    const certTtl = 1000 * 60 * 60 * 24
++    const now = new Date()
++
++    // cert is more than 30 days old
++    if ((now - certStat.ctime) / certTtl > 30) {
++      log('Localhost SSL Certificate is more than 30 days old. Removing.')
++      fse.removeSync(certPath)
++      certExists = false
++    }
++  }
++
++  return certExists === true
++    ? readFileSync(certPath, 'utf-8')
++    : generateCertificate({ log, fatal })
++}

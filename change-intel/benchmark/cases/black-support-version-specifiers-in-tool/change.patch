@@ -1,0 +1,41 @@
+From b5b1eb6f60ce9febc473c6cb49f935954d108678
+Subject: Support version specifiers in `tool.black.required-version` for GitHub Action (fixes #4406) (#5399)
+
+diff --git a/CHANGES.md b/CHANGES.md
+index 76b55c5..87449b2 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -218,6 +218,9 @@
+ 
+ <!-- For example, Docker, GitHub Actions, pre-commit, editors -->
+ 
++- Support PEP 440 version specifiers in `tool.black.required-version` for the GitHub
++  Action (#5399)
++
+ ### Documentation
+ 
+ <!-- Major changes to documentation and policies. Small docs changes
+diff --git a/action/main.py b/action/main.py
+index 7dc6ae0..d940a06 100644
+--- a/action/main.py
++++ b/action/main.py
+@@ -72,11 +72,14 @@ def read_version_specifier_from_pyproject() -> str:
+ 
+     version = pyproject.get("tool", {}).get("black", {}).get("required-version")
+     if version is not None:
+-        # Match the two supported usages of `required-version`:
+-        if "." in version:
+-            return f"=={version}"
+-        else:
+-            return f"~={version}.0"
++        version = str(version).strip()
++        # If bare version number or major version is provided, format accordingly:
++        if version and version[0] in "0123456789":
++            if "." in version:
++                return f"=={version}"
++            else:
++                return f"~={version}.0"
++        return version
+ 
+     arrays = [
+         *pyproject.get("dependency-groups", {}).values(),

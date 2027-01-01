@@ -1,0 +1,79 @@
+From bfe04dd6846a163b5a51b743bd6d249730dc5773
+Subject: Add documentation for rerank VLM
+
+diff --git a/libs/ai-endpoints/README.md b/libs/ai-endpoints/README.md
+index 9c2563b..2c3e295 100644
+--- a/libs/ai-endpoints/README.md
++++ b/libs/ai-endpoints/README.md
+@@ -337,6 +337,33 @@ response = client.compress_documents(
+ print(f"Most relevant: {response[0].page_content}\nLeast relevant: {response[-1].page_content}")
+ ```
+ 
++### Ranking with a Vision-Language Rerank Model
++
++`NVIDIARerank` can also rerank documents that carry an image alongside their text using a ranking VLM such as
++[nvidia/llama-nemotron-rerank-vl-1b-v2](https://build.nvidia.com/nvidia/llama-nemotron-rerank-vl-1b-v2).
++
++The following example connects to a ranking VLM.
++
++```python
++from langchain_nvidia_ai_endpoints import NVIDIARerank
++from langchain_core.documents import Document
++
++query = "Show me a picture of a cat"
++documents = [
++    Document(
++        page_content="The picture of a cat.",
++        metadata={"image": "/path/to/image"},
++    ),
++    Document(
++        page_content="",
++        metadata={"image": "/path/to/image"},
++    ),
++    Document(page_content="The weather today is sunny."),
++]
++
++ranker = NVIDIARerank(model="nvidia/llama-nemotron-rerank-vl-1b-v2")
++response = ranker.compress_documents(query=query, documents=documents)
++```
+ 
+ ### Retrieval
+ 
+diff --git a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/reranking.py b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/reranking.py
+index ec9ad97..40778a9 100644
+--- a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/reranking.py
++++ b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/reranking.py
+@@ -153,6 +153,33 @@ class NVIDIARerank(BaseDocumentCompressor):
+             # memory bandwidth at over 2 terabytes per second (TB/s) to run the largest
+             # models and datasets.
+             ```
++
++        Ranking with a Vision-Language Rerank Model:
++            `NVIDIARerank` can also rerank documents that carry an image
++            alongside their text using a ranking VLM such as
++            ``nvidia/llama-nemotron-rerank-vl-1b-v2``.
++
++
++            ```python
++            from langchain_nvidia_ai_endpoints import NVIDIARerank
++            from langchain_core.documents import Document
++
++            query = "Show me a picture of a cat"
++            documents = [
++                Document(
++                    page_content="The picture of a cat.",
++                    metadata={"image": "/path/to/image"},
++                ),
++                Document(
++                    page_content="",
++                    metadata={"image": "/path/to/image"},
++                ),
++                Document(page_content="The weather today is sunny."),
++            ]
++
++            ranker = NVIDIARerank(model="nvidia/llama-nemotron-rerank-vl-1b-v2")
++            response = ranker.compress_documents(query=query, documents=documents)
++            ```
+         """
+ 
+         super().__init__(**kwargs)

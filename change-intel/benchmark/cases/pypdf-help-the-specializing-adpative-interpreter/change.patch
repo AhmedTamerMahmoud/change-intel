@@ -1,0 +1,121 @@
+From 6407e1dd12aa797c55465768d9e32889d01c2cb1
+Subject: PERF: Help the specializing adpative interpreter (#1522)
+
+diff --git a/pypdf/_cmap.py b/pypdf/_cmap.py
+index 096b1fdb..c533604e 100644
+--- a/pypdf/_cmap.py
++++ b/pypdf/_cmap.py
+@@ -348,7 +348,7 @@ def parse_bfchar(l: bytes, map_dict: Dict[Any, Any], int_entry: List[int]) -> No
+ def compute_space_width(
+     ft: DictionaryObject, space_code: int, space_width: float
+ ) -> float:
+-    sp_width: float = space_width * 2  # default value
++    sp_width: float = space_width * 2.0  # default value
+     w = []
+     w1 = {}
+     st: int = 0
+diff --git a/pypdf/_codecs/__init__.py b/pypdf/_codecs/__init__.py
+index 7e056181..70d8e666 100644
+--- a/pypdf/_codecs/__init__.py
++++ b/pypdf/_codecs/__init__.py
+@@ -23,9 +23,7 @@ def rev_encoding(enc: List[str]) -> Dict[str, int]:
+         char = enc[i]
+         if char == "\u0000":
+             continue
+-        assert char not in rev, (
+-            str(char) + " at " + str(i) + " already at " + str(rev[char])
+-        )
++        assert char not in rev, f"{char} at {i} already at {rev[char]}"
+         rev[char] = i
+     return rev
+ 
+diff --git a/pypdf/_reader.py b/pypdf/_reader.py
+index c50ad5f9..def375e3 100644
+--- a/pypdf/_reader.py
++++ b/pypdf/_reader.py
+@@ -626,16 +626,16 @@ class PdfReader:
+                         "/Sig": "Signature",
+                     }
+                     if field[attr] in types:
+-                        fileobj.write(attr_name + ": " + types[field[attr]] + "\n")
++                        fileobj.write(f"{attr_name}: {types[field[attr]]}\n")
+                 elif attr == FieldDictionaryAttributes.Parent:
+                     # Let's just write the name of the parent
+                     try:
+                         name = field[attr][FieldDictionaryAttributes.TM]
+                     except KeyError:
+                         name = field[attr][FieldDictionaryAttributes.T]
+-                    fileobj.write(attr_name + ": " + name + "\n")
++                    fileobj.write(f"{attr_name}: {name}\n")
+                 else:
+-                    fileobj.write(attr_name + ": " + str(field[attr]) + "\n")
++                    fileobj.write(f"{attr_name}: {field[attr]}\n")
+             except KeyError:
+                 # Field attribute is N/A or unknown, so don't write anything
+                 pass
+diff --git a/pypdf/_writer.py b/pypdf/_writer.py
+index 1187b6a6..2aa1464a 100644
+--- a/pypdf/_writer.py
++++ b/pypdf/_writer.py
+@@ -1912,7 +1912,7 @@ class PdfWriter:
+                 dash_pattern = ArrayObject([NameObject(n) for n in border[3]])
+                 border_arr.append(dash_pattern)
+         else:
+-            border_arr = [NumberObject(2)] * 3
++            border_arr = [NumberObject(2), NumberObject(2), NumberObject(2)]
+ 
+         if isinstance(rect, str):
+             rect = NameObject(rect)
+diff --git a/pypdf/generic/_annotations.py b/pypdf/generic/_annotations.py
+index bb46dd90..e7a35bf0 100644
+--- a/pypdf/generic/_annotations.py
++++ b/pypdf/generic/_annotations.py
+@@ -83,16 +83,16 @@ class AnnotationBuilder:
+         """
+         font_str = "font: "
+         if bold is True:
+-            font_str = font_str + "bold "
++            font_str = f"{font_str}bold "
+         if italic is True:
+-            font_str = font_str + "italic "
+-        font_str = font_str + font + " " + font_size
+-        font_str = font_str + ";text-align:left;color:#" + font_color
++            font_str = f"{font_str}italic "
++        font_str = f"{font_str}{font} {font_size}"
++        font_str = f"{font_str};text-align:left;color:#{font_color}"
+ 
+         bg_color_str = ""
+         for st in hex_to_rgb(border_color):
+-            bg_color_str = bg_color_str + str(st) + " "
+-        bg_color_str = bg_color_str + "rg"
++            bg_color_str = f"{bg_color_str}{st} "
++        bg_color_str = f"{bg_color_str}rg"
+ 
+         free_text = DictionaryObject()
+         free_text.update(
+diff --git a/pypdf/xmp.py b/pypdf/xmp.py
+index 1f54cf68..296315dd 100644
+--- a/pypdf/xmp.py
++++ b/pypdf/xmp.py
+@@ -97,7 +97,7 @@ def _converter_date(value: str) -> datetime.datetime:
+     minute = int(matches.group("minute") or "0")
+     second = decimal.Decimal(matches.group("second") or "0")
+     seconds_dec = second.to_integral(decimal.ROUND_FLOOR)
+-    milliseconds_dec = (second - seconds_dec) * 1000000
++    milliseconds_dec = (second - seconds_dec) * 1_000_000
+ 
+     seconds = int(seconds_dec)
+     milliseconds = int(milliseconds_dec)
+diff --git a/tests/test_generic.py b/tests/test_generic.py
+index e96872ad..a59cd3d3 100644
+--- a/tests/test_generic.py
++++ b/tests/test_generic.py
+@@ -58,7 +58,7 @@ def test_number_object_exception(caplog):
+ 
+ 
+ def test_number_object_no_exception():
+-    NumberObject(2**100000000)
++    NumberObject(2**100_000_000)
+ 
+ 
+ def test_create_string_object_exception():

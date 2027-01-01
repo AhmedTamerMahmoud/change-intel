@@ -1,0 +1,124 @@
+From 8e8b9a0a675c2892a4b940b8ce5457727ad823b0
+Subject: Use Application#confidential? to determine revocation auth eligibility
+
+diff --git a/NEWS.md b/NEWS.md
+index 606fa29a..5acf4fd9 100644
+--- a/NEWS.md
++++ b/NEWS.md
+@@ -13,6 +13,7 @@ User-visible changes worth mentioning.
+ - [#1116] `AccessGrant`s will now be revoked along with `AccessToken`s when
+   hitting the `AuthorizedApplicationController#destroy` route.
+ - [#1114] Make token info endpoint's attributes consistent with token creation
++- [#1119] Fix token revocation for OAuth apps using "implicit" grant flow
+ 
+ ## 5.0.0.rc1
+ 
+diff --git a/app/controllers/doorkeeper/tokens_controller.rb b/app/controllers/doorkeeper/tokens_controller.rb
+index ff759c49..af5134c5 100644
+--- a/app/controllers/doorkeeper/tokens_controller.rb
++++ b/app/controllers/doorkeeper/tokens_controller.rb
+@@ -56,16 +56,15 @@ module Doorkeeper
+     # https://tools.ietf.org/html/rfc6749#section-2.1
+     # https://tools.ietf.org/html/rfc7009
+     def authorized?
+-      if token.present?
+-        # Client is confidential, therefore client authentication & authorization
+-        # is required
+-        if token.application_id?
+-          # We authorize client by checking token's application
+-          server.client && server.client.application == token.application
+-        else
+-          # Client is public, authentication unnecessary
+-          true
+-        end
++      return unless token.present?
++      # Client is confidential, therefore client authentication & authorization
++      # is required
++      if token.application_id? && token.application.confidential?
++        # We authorize client by checking token's application
++        server.client && server.client.application == token.application
++      else
++        # Client is public, authentication unnecessary
++        true
+       end
+     end
+ 
+diff --git a/spec/controllers/tokens_controller_spec.rb b/spec/controllers/tokens_controller_spec.rb
+index 6b554b12..6226ae54 100644
+--- a/spec/controllers/tokens_controller_spec.rb
++++ b/spec/controllers/tokens_controller_spec.rb
+@@ -56,15 +56,67 @@ describe Doorkeeper::TokensController do
+     end
+   end
+ 
+-  describe 'when revoke authorization has failed' do
+-    # http://tools.ietf.org/html/rfc7009#section-2.2
+-    it 'returns no error response' do
+-      token = double(:token, authorize: false, application_id?: true)
+-      allow(controller).to receive(:token) { token }
++  # http://tools.ietf.org/html/rfc7009#section-2.2
++  describe 'revoking tokens' do
++    let(:client) { FactoryBot.create(:application) }
++    let(:access_token) { FactoryBot.create(:access_token, application: client) }
++
++    before(:each) do
++      allow(controller).to receive(:token) { access_token }
++    end
++
++    context 'when associated app is public' do
++      let(:client) { FactoryBot.create(:application, confidential: false) }
++
++      it 'returns 200' do
++        post :revoke
++
++        expect(response.status).to eq 200
++      end
++
++      it 'revokes the access token' do
++        post :revoke
++
++        expect(access_token.reload).to have_attributes(revoked?: true)
++      end
++    end
++
++    context 'when associated app is confidential' do
++      let(:client) { FactoryBot.create(:application, confidential: true) }
++      let(:oauth_client) { Doorkeeper::OAuth::Client.new(client) }
+ 
+-      post :revoke
++      before(:each) do
++        allow_any_instance_of(Doorkeeper::Server).to receive(:client) { oauth_client }
++      end
++
++      it 'returns 200' do
++        post :revoke
++
++        expect(response.status).to eq 200
++      end
++
++      it 'revokes the access token' do
++        post :revoke
++
++        expect(access_token.reload).to have_attributes(revoked?: true)
++      end
++
++      context 'when authorization fails' do
++        let(:some_other_client) { FactoryBot.create(:application, confidential: true) }
++        let(:oauth_client) { Doorkeeper::OAuth::Client.new(some_other_client) }
++
++        it 'returns 200' do
++          post :revoke
+ 
+-      expect(response.status).to eq 200
++          expect(response.status).to eq 200
++        end
++
++        it 'does not revoke the access token' do
++          post :revoke
++
++          expect(access_token.reload).to have_attributes(revoked?: false)
++        end
++      end
+     end
+   end
+ 

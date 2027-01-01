@@ -1,0 +1,228 @@
+From 8c66e3b814922d60ca5240a2f5258e9a1e30382d
+Subject: New Toggler plugin (#41966)
+
+diff --git a/.bundlewatch.config.json b/.bundlewatch.config.json
+index a57d79670..90851acb4 100644
+--- a/.bundlewatch.config.json
++++ b/.bundlewatch.config.json
+@@ -38,7 +38,7 @@
+     },
+     {
+       "path": "./dist/js/bootstrap.bundle.min.js",
+-      "maxSize": "24.0 kB"
++      "maxSize": "24.5 kB"
+     },
+     {
+       "path": "./dist/js/bootstrap.esm.js",
+@@ -50,11 +50,11 @@
+     },
+     {
+       "path": "./dist/js/bootstrap.js",
+-      "maxSize": "33.75 kB"
++      "maxSize": "34.0 kB"
+     },
+     {
+       "path": "./dist/js/bootstrap.min.js",
+-      "maxSize": "18.5 kB"
++      "maxSize": "18.25 kB"
+     }
+   ],
+   "ci": {
+diff --git a/js/index.esm.js b/js/index.esm.js
+index d67e5f69c..e90572178 100644
+--- a/js/index.esm.js
++++ b/js/index.esm.js
+@@ -16,4 +16,5 @@ export { default as Popover } from './src/popover.js'
+ export { default as ScrollSpy } from './src/scrollspy.js'
+ export { default as Tab } from './src/tab.js'
+ export { default as Toast } from './src/toast.js'
++export { default as Toggler } from './src/toggler.js'
+ export { default as Tooltip } from './src/tooltip.js'
+diff --git a/js/index.umd.js b/js/index.umd.js
+index d228e7f2b..a2dfece89 100644
+--- a/js/index.umd.js
++++ b/js/index.umd.js
+@@ -16,6 +16,7 @@ import Popover from './src/popover.js'
+ import ScrollSpy from './src/scrollspy.js'
+ import Tab from './src/tab.js'
+ import Toast from './src/toast.js'
++import Toggler from './src/toggler.js'
+ import Tooltip from './src/tooltip.js'
+ 
+ export default {
+@@ -30,5 +31,6 @@ export default {
+   ScrollSpy,
+   Tab,
+   Toast,
++  Toggler,
+   Tooltip
+ }
+diff --git a/js/src/toggler.js b/js/src/toggler.js
+new file mode 100644
+index 000000000..b42a12ebb
+--- /dev/null
++++ b/js/src/toggler.js
+@@ -0,0 +1,96 @@
++/**
++ * --------------------------------------------------------------------------
++ * Bootstrap toggler.js
++ * Licensed under MIT (https://github.com/twbs/bootstrap/blob/main/LICENSE)
++ * --------------------------------------------------------------------------
++ */
++
++import BaseComponent from './base-component.js'
++import EventHandler from './dom/event-handler.js'
++import { eventActionOnPlugin } from './util/component-functions.js'
++
++/**
++ * Constants
++ */
++
++const NAME = 'toggler'
++const DATA_KEY = 'bs.toggler'
++const EVENT_KEY = `.${DATA_KEY}`
++
++const EVENT_TOGGLE = `toggle${EVENT_KEY}`
++const EVENT_TOGGLED = `toggled${EVENT_KEY}`
++const EVENT_CLICK = 'click'
++
++const SELECTOR_DATA_TOGGLE = '[data-bs-toggle="toggler"]'
++
++const DefaultType = {
++  attribute: 'string',
++  value: '(string|number|boolean)'
++}
++
++const Default = {
++  attribute: 'class',
++  value: null
++}
++
++/**
++ * Class definition
++ */
++
++class Toggler extends BaseComponent {
++  // Getters
++  static get Default() {
++    return Default
++  }
++
++  static get DefaultType() {
++    return DefaultType
++  }
++
++  static get NAME() {
++    return NAME
++  }
++
++  // Public
++  toggle() {
++    const toggleEvent = EventHandler.trigger(this._element, EVENT_TOGGLE)
++
++    if (toggleEvent.defaultPrevented) {
++      return
++    }
++
++    this._execute()
++
++    EventHandler.trigger(this._element, EVENT_TOGGLED)
++  }
++
++  // Private
++  _execute() {
++    const { attribute, value } = this._config
++
++    if (attribute === 'id') {
++      return // You have to be kidding
++    }
++
++    if (attribute === 'class') {
++      this._element.classList.toggle(value)
++      return
++    }
++
++    // Compare as strings since getAttribute() always returns a string
++    if (this._element.getAttribute(attribute) === String(value)) {
++      this._element.removeAttribute(attribute)
++      return
++    }
++
++    this._element.setAttribute(attribute, value)
++  }
++}
++
++/**
++ * Data API implementation
++ */
++
++eventActionOnPlugin(Toggler, EVENT_CLICK, SELECTOR_DATA_TOGGLE, 'toggle')
++
++export default Toggler
+diff --git a/js/src/util/component-functions.js b/js/src/util/component-functions.js
+index 4be828f83..6fb0db950 100644
+--- a/js/src/util/component-functions.js
++++ b/js/src/util/component-functions.js
+@@ -30,6 +30,34 @@ const enableDismissTrigger = (component, method = 'hide') => {
+   })
+ }
+ 
++const eventActionOnPlugin = (Plugin, onEvent, stringSelector, method, callback = null) => {
++  eventAction(`${onEvent}.${Plugin.NAME}`, stringSelector, data => {
++    const instances = data.targets.filter(Boolean).map(element => Plugin.getOrCreateInstance(element))
++    if (typeof callback === 'function') {
++      callback({ ...data, instances })
++    }
++
++    for (const instance of instances) {
++      instance[method]()
++    }
++  })
++}
++
++const eventAction = (onEvent, stringSelector, callback) => {
++  const selector = `${stringSelector}:not(.disabled):not(:disabled)`
++  EventHandler.on(document, onEvent, selector, function (event) {
++    if (['A', 'AREA'].includes(this.tagName)) {
++      event.preventDefault()
++    }
++
++    const selector = SelectorEngine.getSelectorFromElement(this)
++    const targets = selector ? SelectorEngine.find(selector) : [this]
++
++    callback({ targets, event })
++  })
++}
++
+ export {
+-  enableDismissTrigger
++  enableDismissTrigger,
++  eventActionOnPlugin
+ }
+diff --git a/site/data/plugins.yml b/site/data/plugins.yml
+index 98ba5f2be..e846e2a3a 100644
+--- a/site/data/plugins.yml
++++ b/site/data/plugins.yml
+@@ -42,6 +42,10 @@
+   description: Show and hide notifications to your visitors.
+   link: components/toasts/
+ 
++- name: Toggler
++  description: Toggle attributes or classes, using simple html markup
++  link: components/toggler/
++
+ - name: Tooltip
+   description: Replace browser tooltips with custom ones. Built on Popper.
+   link: components/tooltips/
+diff --git a/site/data/sidebar.yml b/site/data/sidebar.yml
+index ec230f92e..d448507eb 100644
+--- a/site/data/sidebar.yml
++++ b/site/data/sidebar.yml
+@@ -103,6 +103,7 @@
+     - title: Scrollspy
+     - title: Spinner
+     - title: Toasts
++    - title: Toggler
+     - title: Tooltip
+ 
+ - title: Helpers

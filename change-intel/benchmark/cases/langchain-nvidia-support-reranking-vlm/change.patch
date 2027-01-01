@@ -1,0 +1,325 @@
+From e5df5e6551952d360bf9a9bc96d7fdbfb76988ba
+Subject: feat: Support reranking VLM
+
+diff --git a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/_statics.py b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/_statics.py
+index d934b9c..8fcbb73 100644
+--- a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/_statics.py
++++ b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/_statics.py
+@@ -47,7 +47,16 @@ class Model(BaseModel):
+ 
+     # why do we have a model_type? because ChatNVIDIA can speak both chat and vlm.
+     model_type: Optional[
+-        Literal["chat", "vlm", "nv-vlm", "embedding", "ranking", "completions", "qa"]
++        Literal[
++            "chat",
++            "vlm",
++            "nv-vlm",
++            "embedding",
++            "ranking",
++            "ranking-vlm",
++            "completions",
++            "qa",
++        ]
+     ] = None
+ 
+     client: Optional[
+@@ -83,7 +92,7 @@ class Model(BaseModel):
+             supported = {
+                 "ChatNVIDIA": ("chat", "vlm", "nv-vlm", "qa"),
+                 "NVIDIAEmbeddings": ("embedding",),
+-                "NVIDIARerank": ("ranking",),
++                "NVIDIARerank": ("ranking", "ranking-vlm"),
+                 "NVIDIA": ("completions",),
+             }
+             if self.model_type not in supported.get(self.client, ()):
+@@ -1000,6 +1009,15 @@ RANKING_MODEL_TABLE = {
+     ),
+ }
+ 
++RANKING_VLM_MODEL_TABLE = {
++    "nvidia/llama-nemotron-rerank-vl-1b-v2": Model(
++        id="nvidia/llama-nemotron-rerank-vl-1b-v2",
++        model_type="ranking-vlm",
++        client="NVIDIARerank",
++        endpoint="https://ai.api.nvidia.com/v1/retrieval/nvidia/llama-nemotron-rerank-vl-1b-v2/reranking",
++    ),
++}
++
+ COMPLETION_MODEL_TABLE = {
+     "bigcode/starcoder2-7b": Model(
+         id="bigcode/starcoder2-7b",
+@@ -1031,6 +1049,7 @@ MODEL_TABLE = {
+     **VLM_MODEL_TABLE,
+     **EMBEDDING_MODEL_TABLE,
+     **RANKING_MODEL_TABLE,
++    **RANKING_VLM_MODEL_TABLE,
+     **COMPLETION_MODEL_TABLE,
+ }
+ 
+diff --git a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/_utils.py b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/_utils.py
+index beae453..6c99c32 100644
+--- a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/_utils.py
++++ b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/_utils.py
+@@ -1,5 +1,9 @@
+ from __future__ import annotations
+ 
++import base64
++import logging
++import os
++import urllib.parse
+ from typing import (
+     Any,
+     Dict,
+@@ -15,6 +19,40 @@ from langchain_core.messages import (
+     ToolMessage,
+ )
+ 
++logger = logging.getLogger(__name__)
++
++
++def _is_url(s: str) -> bool:
++    try:
++        result = urllib.parse.urlparse(s)
++        return all([result.scheme, result.netloc])
++    except Exception as e:
++        logger.debug(f"Unable to parse URL: {e}")
++        return False
++
++
++def _url_to_b64_string(image_source: str) -> str:
++    try:
++        if _is_url(image_source):
++            return image_source
++        elif image_source.startswith("data:image"):
++            return image_source
++        elif os.path.exists(image_source):
++            with open(image_source, "rb") as f:
++                image_data = f.read()
++                import filetype  # type: ignore
++
++                kind = filetype.guess(image_data)
++                image_type = kind.extension if kind else "unknown"
++                encoded = base64.b64encode(image_data).decode("utf-8")
++                return f"data:image/{image_type};base64,{encoded}"
++        else:
++            raise ValueError(
++                "The provided string is not a valid URL, base64, or file path."
++            )
++    except Exception as e:
++        raise ValueError(f"Unable to process the provided image source: {e}")
++
+ 
+ def _normalize_content(content: Any) -> Any:
+     """Normalize message content to handle LangChain 1.0 content blocks.
+diff --git a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/chat_models.py b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/chat_models.py
+index d30738c..517479c 100644
+--- a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/chat_models.py
++++ b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/chat_models.py
+@@ -2,13 +2,10 @@
+ 
+ from __future__ import annotations
+ 
+-import base64
+ import enum
+ import json
+ import logging
+-import os
+ import re
+-import urllib.parse
+ import warnings
+ from typing import (
+     Any,
+@@ -65,7 +62,10 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+ 
+ from langchain_nvidia_ai_endpoints._common import _NVIDIAClient
+ from langchain_nvidia_ai_endpoints._statics import Model
+-from langchain_nvidia_ai_endpoints._utils import convert_message_to_dict
++from langchain_nvidia_ai_endpoints._utils import (
++    _url_to_b64_string,
++    convert_message_to_dict,
++)
+ from langchain_nvidia_ai_endpoints.data._profiles import _PROFILES
+ 
+ # Type variable for generic parser types
+@@ -84,74 +84,6 @@ def _get_default_model_profile(model_name: str) -> ModelProfile:
+     return default.copy()
+ 
+ 
+-def _is_url(s: str) -> bool:
+-    try:
+-        result = urllib.parse.urlparse(s)
+-        return all([result.scheme, result.netloc])
+-    except Exception as e:
+-        logger.debug(f"Unable to parse URL: {e}")
+-        return False
+-
+-
+-def _url_to_b64_string(image_source: str) -> str:
+-    try:
+-        if _is_url(image_source):
+-            return image_source
+-            # import sys
+-            # import io
+-            # try:
+-            #     import PIL.Image
+-            #     has_pillow = True
+-            # except ImportError:
+-            #     has_pillow = False
+-            # def _resize_image(img_data: bytes, max_dim: int = 1024) -> str:
+-            #     if not has_pillow:
+-            #         print(  # noqa: T201
+-            #             "Pillow is required to resize images down to reasonable scale."  # noqa: E501
+-            #             " Please install it using `pip install pillow`."
+-            #             " For now, not resizing; may cause NVIDIA API to fail."
+-            #         )
+-            #         return base64.b64encode(img_data).decode("utf-8")
+-            #     image = PIL.Image.open(io.BytesIO(img_data))
+-            #     max_dim_size = max(image.size)
+-            #     aspect_ratio = max_dim / max_dim_size
+-            #     new_h = int(image.size[1] * aspect_ratio)
+-            #     new_w = int(image.size[0] * aspect_ratio)
+-            #     resized_image = image.resize((new_w, new_h), PIL.Image.Resampling.LANCZOS)  # noqa: E501
+-            #     output_buffer = io.BytesIO()
+-            #     resized_image.save(output_buffer, format="JPEG")
+-            #     output_buffer.seek(0)
+-            #     resized_b64_string = base64.b64encode(output_buffer.read()).decode("utf-8")  # noqa: E501
+-            #     return resized_b64_string
+-            # b64_template = "data:image/png;base64,{b64_string}"
+-            # response = requests.get(
+-            #     image_source, headers={"User-Agent": "langchain-nvidia-ai-endpoints"}
+-            # )
+-            # response.raise_for_status()
+-            # encoded = base64.b64encode(response.content).decode("utf-8")
+-            # if sys.getsizeof(encoded) > 200000:
+-            #     ## (VK) Temporary fix. NVIDIA API has a limit of 250KB for the input.
+-            #     encoded = _resize_image(response.content)
+-            # return b64_template.format(b64_string=encoded)
+-        elif image_source.startswith("data:image"):
+-            return image_source
+-        elif os.path.exists(image_source):
+-            with open(image_source, "rb") as f:
+-                image_data = f.read()
+-                import filetype  # type: ignore
+-
+-                kind = filetype.guess(image_data)
+-                image_type = kind.extension if kind else "unknown"
+-                encoded = base64.b64encode(image_data).decode("utf-8")
+-                return f"data:image/{image_type};base64,{encoded}"
+-        else:
+-            raise ValueError(
+-                "The provided string is not a valid URL, base64, or file path."
+-            )
+-    except Exception as e:
+-        raise ValueError(f"Unable to process the provided image source: {e}")
+-
+-
+ def _deep_merge(base: dict, update: dict) -> dict:
+     """Deep merge update dict into base dict."""
+     result = base.copy()
+diff --git a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/reranking.py b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/reranking.py
+index b19d322..ec9ad97 100644
+--- a/libs/ai-endpoints/langchain_nvidia_ai_endpoints/reranking.py
++++ b/libs/ai-endpoints/langchain_nvidia_ai_endpoints/reranking.py
+@@ -16,6 +16,7 @@ from pydantic import (
+ 
+ from langchain_nvidia_ai_endpoints._common import _NVIDIAClient
+ from langchain_nvidia_ai_endpoints._statics import Model
++from langchain_nvidia_ai_endpoints._utils import _url_to_b64_string
+ 
+ 
+ class Ranking(BaseModel):
+@@ -24,6 +25,7 @@ class Ranking(BaseModel):
+ 
+ 
+ _DEFAULT_MODEL_NAME: str = "nvidia/llama-3.2-nv-rerankqa-1b-v2"
++_DEFAULT_VLM_MODEL_NAME: str = "nvidia/llama-nemotron-rerank-vl-1b-v2"
+ _DEFAULT_BATCH_SIZE: int = 32
+ 
+ 
+@@ -205,20 +207,42 @@ class NVIDIARerank(BaseDocumentCompressor):
+         """Get a list of available models that work with `NVIDIARerank`."""
+         return cls(**kwargs).available_models
+ 
+-    def _prepare_payload(self, documents: List[str], query: str) -> Dict[str, Any]:
++    def _prepare_payload(self, documents: List[Document], query: str) -> Dict[str, Any]:
+         """Prepare payload for both sync and async methods.
+ 
+         Args:
+-            documents: List of document texts to rank
++            documents: List of documents to rank
+             query: Query text
+ 
+         Returns:
+             Payload dictionary
+         """
+-        payload = {
++        passages = []
++        has_image = False
++        for doc in documents:
++            passage: Dict[str, Any] = {"text": doc.page_content}
++            if image := doc.metadata.get("image"):
++                passage["image"] = _url_to_b64_string(image)
++                has_image = True
++            passages.append(passage)
++
++        if has_image:
++            model_info = getattr(self._client, "model", None)
++            model_type = getattr(model_info, "model_type", None)
++            if model_type and model_type != "ranking-vlm":
++                warnings.warn(
++                    (
++                        f"Passage image metadata was supplied, but the "
++                        f"reranking model '{self.model}' is not known to "
++                        f"support image inputs."
++                    ),
++                    UserWarning,
++                )
++
++        payload: Dict[str, Any] = {
+             "model": self.model,
+             "query": {"text": query},
+-            "passages": [{"text": passage} for passage in documents],
++            "passages": passages,
+         }
+         if self.truncate:
+             payload["truncate"] = self.truncate
+@@ -282,7 +306,7 @@ class NVIDIARerank(BaseDocumentCompressor):
+         results.sort(key=lambda x: x.metadata["relevance_score"], reverse=True)
+ 
+     # todo: batching when len(documents) > endpoint's max batch size
+-    def _rank(self, documents: List[str], query: str) -> List[Ranking]:
++    def _rank(self, documents: List[Document], query: str) -> List[Ranking]:
+         payload = self._prepare_payload(documents, query)
+         response = self._client.get_req(
+             payload=payload, extra_headers=self.default_headers
+@@ -315,9 +339,7 @@ class NVIDIARerank(BaseDocumentCompressor):
+         doc_list = list(documents)
+         results: List[Document] = []
+         for doc_batch in self._batch(doc_list, self.max_batch_size):
+-            rankings = self._rank(
+-                query=query, documents=[d.page_content for d in doc_batch]
+-            )
++            rankings = self._rank(query=query, documents=doc_batch)
+             self._process_batch_rankings(doc_batch, rankings, results)
+ 
+         # if we batched, we need to sort the results
+@@ -326,7 +348,7 @@ class NVIDIARerank(BaseDocumentCompressor):
+ 
+         return results[: self.top_n]
+ 
+-    async def _arank(self, documents: List[str], query: str) -> List[Ranking]:
++    async def _arank(self, documents: List[Document], query: str) -> List[Ranking]:
+         """Async version of _rank."""
+         payload = self._prepare_payload(documents, query)
+         response_text = await self._client.aget_req(
+@@ -348,9 +370,7 @@ class NVIDIARerank(BaseDocumentCompressor):
+         doc_list = list(documents)
+         results: List[Document] = []
+         for doc_batch in self._batch(doc_list, self.max_batch_size):
+-            rankings = await self._arank(
+-                query=query, documents=[d.page_content for d in doc_batch]
+-            )
++            rankings = await self._arank(query=query, documents=doc_batch)
+             self._process_batch_rankings(doc_batch, rankings, results)
+ 
+         # if we batched, we need to sort the results
