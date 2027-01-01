@@ -1,0 +1,85 @@
+From ec0caaec7ce41ca6236da9d661e92dc433e1951b
+Subject: markup/highlight: Add wrapperClass option
+
+diff --git a/markup/highlight/config.go b/markup/highlight/config.go
+index 62db6b23..338ea77e 100644
+--- a/markup/highlight/config.go
++++ b/markup/highlight/config.go
+@@ -45,13 +45,18 @@ var DefaultConfig = Config{
+ 	NoClasses:          true,
+ 	LineNumbersInTable: true,
+ 	TabWidth:           4,
++	WrapperClass:       "highlight",
+ }
+ 
+ type Config struct {
+ 	Style string
+ 
++	// Enable syntax highlighting of fenced code blocks.
+ 	CodeFences bool
+ 
++	// The class or classes to use for the outermost element of the highlighted code.
++	WrapperClass string
++
+ 	// Use inline CSS styles.
+ 	NoClasses bool
+ 
+diff --git a/markup/highlight/highlight.go b/markup/highlight/highlight.go
+index a284b598..30f225c0 100644
+--- a/markup/highlight/highlight.go
++++ b/markup/highlight/highlight.go
+@@ -202,7 +202,7 @@ func highlight(fw hugio.FlexiWriter, code, lang string, attributes []attributes.
+ 	}
+ 
+ 	if !cfg.Hl_inline {
+-		writeDivStart(w, attributes)
++		writeDivStart(w, attributes, cfg.WrapperClass)
+ 	}
+ 
+ 	options := cfg.toHTMLOptions()
+@@ -303,8 +303,9 @@ func (s startEnd) End(code bool) string {
+ 	return s.end(code)
+ }
+ 
+-func writeDivStart(w hugio.FlexiWriter, attrs []attributes.Attribute) {
+-	w.WriteString(`<div class="highlight`)
++func writeDivStart(w hugio.FlexiWriter, attrs []attributes.Attribute, wrapperClass string) {
++	w.WriteString(`<div class="`)
++	w.WriteString(wrapperClass)
+ 	if attrs != nil {
+ 		for _, attr := range attrs {
+ 			if attr.Name == "class" {
+diff --git a/markup/highlight/highlight_integration_test.go b/markup/highlight/highlight_integration_test.go
+index d36bc820..e6cc16d2 100644
+--- a/markup/highlight/highlight_integration_test.go
++++ b/markup/highlight/highlight_integration_test.go
+@@ -103,3 +103,29 @@ xəx := 0
+ 		<span class="nx">xəx</span>
+ 	`)
+ }
++
++func TestHighlightClass(t *testing.T) {
++	t.Parallel()
++
++	files := `
++-- config.toml --
++[markup.highlight]
++noClasses = false
++wrapperClass = "highlight no-prose"
++-- content/_index.md --
++---
++title: home
++---
++§§§go
++xəx := 0
++§§§
++-- layouts/index.html --
++{{ .Content }}
++`
++
++	b := hugolib.Test(t, files)
++
++	b.AssertFileContent("public/index.html", `
++		 <div class="highlight no-prose"><pre
++	`)
++}

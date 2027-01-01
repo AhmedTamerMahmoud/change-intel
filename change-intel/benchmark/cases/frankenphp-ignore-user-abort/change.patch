@@ -1,0 +1,80 @@
+From b02d99ae8a958efa9707f47164e8cfcc07876c67
+Subject: feat: always ignore user abort (#2189)
+
+diff --git a/docs/worker.md b/docs/worker.md
+index f344bec..f952c30 100644
+--- a/docs/worker.md
++++ b/docs/worker.md
+@@ -72,9 +72,6 @@ The following example shows how to create your own worker script without relying
+ <?php
+ // public/index.php
+ 
+-// Prevent worker script termination when a client connection is interrupted
+-ignore_user_abort(true);
+-
+ // Boot your app
+ require __DIR__.'/vendor/autoload.php';
+ 
+diff --git a/frankenphp.c b/frankenphp.c
+index 20b3613..67ffdf2 100644
+--- a/frankenphp.c
++++ b/frankenphp.c
+@@ -71,6 +71,8 @@ frankenphp_config frankenphp_get_config() {
+ }
+ 
+ bool should_filter_var = 0;
++bool original_user_abort_setting = 0;
++
+ __thread uintptr_t thread_index;
+ __thread bool is_worker_thread = false;
+ __thread zval *os_environment = NULL;
+@@ -113,6 +115,9 @@ __thread session_user_handlers *worker_session_handlers_snapshot = NULL;
+ 
+ void frankenphp_update_local_thread_context(bool is_worker) {
+   is_worker_thread = is_worker;
++
++  /* workers should keep running if the user aborts the connection */
++  PG(ignore_user_abort) = is_worker ? 1 : original_user_abort_setting;
+ }
+ 
+ static void frankenphp_update_request_context() {
+@@ -1241,6 +1246,7 @@ static void *php_main(void *arg) {
+   char *default_filter;
+   cfg_get_string("filter.default", &default_filter);
+   should_filter_var = default_filter != NULL;
++  original_user_abort_setting = PG(ignore_user_abort);
+ 
+   go_frankenphp_main_thread_is_ready();
+ 
+diff --git a/worker_test.go b/worker_test.go
+index 37ba192..75b8242 100644
+--- a/worker_test.go
++++ b/worker_test.go
+@@ -1,6 +1,7 @@
+ package frankenphp_test
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"io"
+ 	"log"
+@@ -157,3 +158,19 @@ func TestWorkerHasOSEnvironmentVariableInSERVER(t *testing.T) {
+ 		assert.Contains(t, string(body), "custom_env_variable_value")
+ 	}, &testOptions{workerScript: "worker.php", nbWorkers: 1, nbParallelRequests: 1})
+ }
++
++func TestKeepRunningOnConnectionAbort(t *testing.T) {
++	runTest(t, func(handler func(http.ResponseWriter, *http.Request), _ *httptest.Server, i int) {
++		req := httptest.NewRequest("GET", "http://example.com/worker-with-counter.php", nil)
++
++		ctx, cancel := context.WithCancel(req.Context())
++		req = req.WithContext(ctx)
++		cancel()
++		body1, _ := testRequest(req, handler, t)
++
++		assert.Equal(t, "requests:1", body1, "should have handled exactly one request")
++		body2, _ := testGet("http://example.com/worker-with-counter.php", handler, t)
++
++		assert.Equal(t, "requests:2", body2, "should not have stopped execution after the first request was aborted")
++	}, &testOptions{workerScript: "worker-with-counter.php", nbWorkers: 1, nbParallelRequests: 1})
++}

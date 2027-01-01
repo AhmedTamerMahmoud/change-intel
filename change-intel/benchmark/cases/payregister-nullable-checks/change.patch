@@ -1,0 +1,130 @@
+From 991012fee486f79b73554575de1d34f47f2cb0e3
+Subject: refactor: remove phpstan baseline file and update nullable checks in code
+
+diff --git a/phpstan-baseline.neon b/phpstan-baseline.neon
+deleted file mode 100644
+index 234e210..0000000
+--- a/phpstan-baseline.neon
++++ /dev/null
+@@ -1,21 +0,0 @@
+-parameters:
+-	ignoreErrors:
+-		-
+-			message: "#^Method Igniter\\\\PayRegister\\\\Models\\\\Payment\\:\\:listPayments\\(\\) should return Illuminate\\\\Database\\\\Eloquent\\\\Collection\\<int, static\\(Igniter\\\\PayRegister\\\\Models\\\\Payment\\)\\> but returns Illuminate\\\\Database\\\\Eloquent\\\\Collection\\<int, Illuminate\\\\Database\\\\Eloquent\\\\Model\\>\\.$#"
+-			count: 1
+-			path: src/Models/Payment.php
+-
+-		-
+-			message: "#^Parameter \\#1 \\$callback of method Illuminate\\\\Database\\\\Eloquent\\\\Collection\\<\\(int\\|string\\),Illuminate\\\\Database\\\\Eloquent\\\\Model\\>\\:\\:map\\(\\) expects callable\\(Illuminate\\\\Database\\\\Eloquent\\\\Model, int\\|string\\)\\: array\\{string, string\\|null\\}, Closure\\(Igniter\\\\PayRegister\\\\Models\\\\Payment\\)\\: array\\{string, string\\|null\\} given\\.$#"
+-			count: 1
+-			path: src/Models/Payment.php
+-
+-		-
+-			message: "#^Parameter \\#1 \\$callback of method Illuminate\\\\Support\\\\Collection\\<int,Illuminate\\\\Database\\\\Eloquent\\\\Model\\>\\:\\:filter\\(\\) expects \\(callable\\(Illuminate\\\\Database\\\\Eloquent\\\\Model, int\\)\\: bool\\)\\|null, Closure\\(Igniter\\\\PayRegister\\\\Models\\\\Payment\\)\\: bool given\\.$#"
+-			count: 1
+-			path: src/Models/Payment.php
+-
+-		-
+-			message: "#^Using nullsafe property access on non\\-nullable type Mollie\\\\Api\\\\Resources\\\\Customer\\. Use \\-\\> instead\\.$#"
+-			count: 1
+-			path: src/Payments/Mollie.php
+diff --git a/phpstan.neon.dist b/phpstan.neon.dist
+index 4eec031..2b30fac 100644
+--- a/phpstan.neon.dist
++++ b/phpstan.neon.dist
+@@ -1,6 +1,5 @@
+ includes:
+     - ./vendor/larastan/larastan/extension.neon
+-    - phpstan-baseline.neon
+ 
+ parameters:
+     level: 5
+@@ -10,6 +9,7 @@ parameters:
+         - resources/
+     ignoreErrors:
+         - '#Access to an undefined property Igniter\\PayRegister\\Models\\Payment::\$[a-zA-Z]+#'
++        - identifier: generics.notGeneric
+ #    excludePaths:
+ #        - ./*/*/FileToBeExcluded.php
+ #    checkMissingIterableValueType: false
+diff --git a/src/Listeners/UpdatePaymentIntentSessionOnCheckout.php b/src/Listeners/UpdatePaymentIntentSessionOnCheckout.php
+index 6b836e9..c1fb132 100644
+--- a/src/Listeners/UpdatePaymentIntentSessionOnCheckout.php
++++ b/src/Listeners/UpdatePaymentIntentSessionOnCheckout.php
+@@ -12,7 +12,7 @@ class UpdatePaymentIntentSessionOnCheckout
+ {
+     public function handle(Order $order): void
+     {
+-        if (!$order->payment_method || !$order->payment_method instanceof Payment) {
++        if (!$order->payment_method instanceof Payment) {
+             return;
+         }
+ 
+diff --git a/src/Models/Payment.php b/src/Models/Payment.php
+index e4e124d..6c75158 100644
+--- a/src/Models/Payment.php
++++ b/src/Models/Payment.php
+@@ -85,6 +85,7 @@ class Payment extends Model
+     {
+         $all = self::query()->select('code', 'name', 'description')->whereIsEnabled()->get();
+ 
++        // @phpstan-ignore-next-line argument.type
+         return $all->keyBy('code')->map(fn(self $model): array => [$model->name, $model->description]);
+     }
+ 
+@@ -182,6 +183,7 @@ class Payment extends Model
+      */
+     public static function listPayments()
+     {
++        // @phpstan-ignore-next-line return.type
+         return self::query()->whereIsEnabled()->get()->filter(fn(self $model): bool => strlen($model->class_name) > 0);
+     }
+ 
+diff --git a/src/Payments/Mollie.php b/src/Payments/Mollie.php
+index 17fbf16..ff41a97 100644
+--- a/src/Payments/Mollie.php
++++ b/src/Payments/Mollie.php
+@@ -250,7 +250,7 @@ class Mollie extends BasePaymentGateway
+ 
+         if (!$newCustomerRequired) {
+             $response = $client->customers->get(array_get($profileData, 'customer_id'));
+-            $newCustomerRequired = $response?->id !== array_get($profileData, 'customer_id', false);
++            $newCustomerRequired = $response->id !== array_get($profileData, 'customer_id', false);
+         }
+ 
+         if ($newCustomerRequired) {
+diff --git a/src/Payments/Stripe.php b/src/Payments/Stripe.php
+index 84c3a1d..1a630b5 100644
+--- a/src/Payments/Stripe.php
++++ b/src/Payments/Stripe.php
+@@ -147,7 +147,7 @@ class Stripe extends BasePaymentGateway
+                 $this->putSession($this->intentSessionKey, $response->id);
+             }
+ 
+-            return $response?->client_secret;
++            return $response->client_secret;
+         } catch (Exception $ex) {
+             logger()->error($ex);
+             $order->logPaymentAttempt('Creating checkout session failed: '.$ex->getMessage(), 0, [], []);
+diff --git a/tests/Payments/MollieTest.php b/tests/Payments/MollieTest.php
+index 73957ab..be0cc7b 100644
+--- a/tests/Payments/MollieTest.php
++++ b/tests/Payments/MollieTest.php
+@@ -85,7 +85,7 @@ it('processes mollie payment form and redirects to checkout url', function(): vo
+     $molliePayment->shouldReceive('isOpen')->andReturn(true)->once();
+     $molliePayment->shouldReceive('getCheckoutUrl')->andReturn('http://checkout.url')->once();
+     $customerEndpoint = Mockery::mock(CustomerEndpoint::class);
+-    $customerEndpoint->shouldReceive('get')->andReturnNull();
++    $customerEndpoint->shouldReceive('get')->andReturn(mock(MollieCustomer::class));
+     $paymentEndpoint = Mockery::mock(PaymentEndpoint::class);
+     $paymentEndpoint->shouldReceive('create')->andReturn($molliePayment)->once();
+     $customerEndpoint->shouldReceive('create')->andReturn($mollieCustomer = mock(MollieCustomer::class))->once();
+@@ -115,7 +115,7 @@ it('throws exception when fails to create payment profile', function(): void {
+     ]);
+ 
+     $customerEndpoint = Mockery::mock(CustomerEndpoint::class);
+-    $customerEndpoint->shouldReceive('get')->andReturnNull();
++    $customerEndpoint->shouldReceive('get')->andReturn(mock(MollieCustomer::class));
+     $customerEndpoint->shouldReceive('create')->andReturn(mock(MollieCustomer::class))->once();
+ 
+     $mollieClient = Mockery::mock(MollieApiClient::class)->makePartial();

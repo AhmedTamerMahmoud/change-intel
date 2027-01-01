@@ -1,0 +1,424 @@
+From 16b624ddcd0973e9c3bee319015998bd9c1f4c29
+Subject: search: trigram code-search index and search_text tool
+
+diff --git a/internal/indexer/grep.go b/internal/indexer/grep.go
+new file mode 100644
+index 000000000..1a8fc7ed9
+--- /dev/null
++++ b/internal/indexer/grep.go
+@@ -0,0 +1,54 @@
++package indexer
++
++import (
++	"sort"
++
++	"github.com/zzet/gortex/internal/search/trigram"
++)
++
++// GrepText runs a trigram-accelerated literal search for query across
++// the indexed repo, returning up to limit matching lines (a
++// non-positive limit returns every match). The trigram index is built
++// lazily on first use and reused across calls; it is rebuilt only when
++// a full or incremental index has advanced the repo generation, so a
++// burst of searches between reindexes all hit a warm index.
++func (idx *Indexer) GrepText(query string, limit int) []trigram.Match {
++	if query == "" {
++		return nil
++	}
++	s := idx.warmTrigramSearcher()
++	if s == nil {
++		return nil
++	}
++	return s.Grep(query, limit)
++}
++
++// warmTrigramSearcher returns the current trigram searcher, rebuilding it
++// when the index generation has moved since the cached searcher was
++// built. Returns nil before anything has been indexed.
++func (idx *Indexer) warmTrigramSearcher() *trigram.Searcher {
++	gen := idx.indexGen.Load()
++
++	idx.trigramMu.Lock()
++	defer idx.trigramMu.Unlock()
++	if idx.trigramSearcher != nil && idx.trigramGen == gen {
++		return idx.trigramSearcher
++	}
++
++	root := idx.rootPath
++	if root == "" {
++		return idx.trigramSearcher
++	}
++
++	idx.mtimeMu.RLock()
++	rels := make([]string, 0, len(idx.fileMtimes))
++	for rel := range idx.fileMtimes {
++		rels = append(rels, rel)
++	}
++	idx.mtimeMu.RUnlock()
++	sort.Strings(rels)
++
++	idx.trigramSearcher = trigram.Build(root, rels)
++	idx.trigramGen = gen
++	return idx.trigramSearcher
++}
+diff --git a/internal/indexer/indexer.go b/internal/indexer/indexer.go
+index 5049463c5..761e6303b 100644
+--- a/internal/indexer/indexer.go
++++ b/internal/indexer/indexer.go
+@@ -35,6 +35,7 @@ import (
+ 	"github.com/zzet/gortex/internal/reach"
+ 	"github.com/zzet/gortex/internal/resolver"
+ 	"github.com/zzet/gortex/internal/search"
++	"github.com/zzet/gortex/internal/search/trigram"
+ 	"github.com/zzet/gortex/internal/semantic"
+ 	gortexsql "github.com/zzet/gortex/internal/sql"
+ 	"github.com/zzet/gortex/internal/todos"
+@@ -118,6 +119,16 @@ type Indexer struct {
+ 	parseQuar   *crashpool.Quarantine
+ 	parsePoolMu sync.Mutex
+ 
++	// Trigram code-search index, lazily built on first GrepText call
++	// and rebuilt only when indexGen advances past the build it was
++	// made from. indexGen is bumped by every full or incremental
++	// index, so a burst of searches between reindexes hits a warm
++	// index.
++	indexGen        atomic.Uint64
++	trigramSearcher *trigram.Searcher
++	trigramGen      uint64
++	trigramMu       sync.Mutex
++
+ 	// repoPrefix is set in multi-repo mode to prefix all file paths and node IDs.
+ 	// When empty, the indexer operates in single-repo mode (backward compatible).
+ 	repoPrefix string
+@@ -1752,6 +1763,7 @@ func (idx *Indexer) IndexCtx(ctx context.Context, root string) (*IndexResult, er
+ 	if idx.merkleEnabled() {
+ 		idx.saveMerkleBaseline(absRoot, files)
+ 	}
++	idx.indexGen.Add(1) // invalidate the trigram search cache
+ 
+ 	nodes, edges := idx.repoNodeEdgeCount()
+ 	result := &IndexResult{
+@@ -2405,6 +2417,7 @@ func (idx *Indexer) IncrementalReindex(root string) (*IndexResult, error) {
+ 	// Re-extract contracts only if stale files were re-indexed.
+ 	if len(staleFiles) > 0 || len(deletedFiles) > 0 {
+ 		idx.extractContracts()
++		idx.indexGen.Add(1) // files changed — invalidate the trigram cache
+ 	}
+ 
+ 	nodes, edges := idx.repoNodeEdgeCount()
+diff --git a/internal/mcp/scope_init.go b/internal/mcp/scope_init.go
+index 8dca79474..ef6f5066e 100644
+--- a/internal/mcp/scope_init.go
++++ b/internal/mcp/scope_init.go
+@@ -71,6 +71,7 @@ var defaultToolScopes = map[string]ToolScope{
+ 	"get_recent_changes":   ScopeRepo,
+ 	"get_untested_symbols": ScopeRepo,
+ 	"suggest_queries":      ScopeRepo,
++	"search_text":          ScopeRepo,
+ 
+ 	// File / repo-level summaries.
+ 	"get_file_summary":    ScopeRepo,
+diff --git a/internal/mcp/tools_analysis.go b/internal/mcp/tools_analysis.go
+index 499a518e4..19f3ffbb2 100644
+--- a/internal/mcp/tools_analysis.go
++++ b/internal/mcp/tools_analysis.go
+@@ -46,6 +46,16 @@ func (s *Server) registerAnalysisTools() {
+ 		),
+ 		s.handleSuggestQueries,
+ 	)
++
++	s.addTool(
++		mcp.NewTool("search_text",
++			mcp.WithDescription("Trigram-accelerated literal code search across the indexed repository — the alt grep backbone. Returns matching file/line/text rows. A trigram index narrows the candidate files, so a repo-wide substring search costs roughly the size of the matching files, not the whole tree. Use for literal-string lookups; use search_symbols for symbol-name / concept queries."),
++			mcp.WithString("query", mcp.Description("Literal substring to search for (case-sensitive).")),
++			mcp.WithNumber("limit", mcp.Description("Max matching lines to return (default 100, capped at 1000).")),
++			mcp.WithString("format", mcp.Description("Output format: json (default), gcx (GCX1 compact wire format), or toon")),
++		),
++		s.handleSearchText,
++	)
+ }
+ 
+ func (s *Server) handleGetCommunities(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+diff --git a/internal/mcp/tools_search_text.go b/internal/mcp/tools_search_text.go
+new file mode 100644
+index 000000000..3a9a70d88
+--- /dev/null
++++ b/internal/mcp/tools_search_text.go
+@@ -0,0 +1,37 @@
++package mcp
++
++import (
++	"context"
++
++	"github.com/mark3labs/mcp-go/mcp"
++)
++
++// handleSearchText runs a trigram-accelerated literal code search
++// across the indexed repository — the alt grep backbone. A trigram
++// index narrows the file set, then each candidate is scanned to
++// confirm the match, so a repo-wide substring search costs roughly
++// the size of the matching files rather than the whole tree.
++func (s *Server) handleSearchText(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
++	query := req.GetString("query", "")
++	if query == "" {
++		return mcp.NewToolResultError("search_text: query is required"), nil
++	}
++	if s.indexer == nil {
++		return mcp.NewToolResultError("search_text: no indexer available"), nil
++	}
++
++	limit := req.GetInt("limit", 100)
++	if limit < 1 {
++		limit = 100
++	}
++	if limit > 1000 {
++		limit = 1000
++	}
++
++	matches := s.indexer.GrepText(query, limit)
++	return s.respondJSONOrTOON(ctx, req, map[string]any{
++		"query":   query,
++		"matches": matches,
++		"count":   len(matches),
++	})
++}
+diff --git a/internal/search/trigram/searcher.go b/internal/search/trigram/searcher.go
+new file mode 100644
+index 000000000..208becd2c
+--- /dev/null
++++ b/internal/search/trigram/searcher.go
+@@ -0,0 +1,87 @@
++package trigram
++
++import (
++	"bufio"
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// Match is one line of one file that contains the query literal.
++type Match struct {
++	Path string `json:"path"` // forward-slash repo-relative path
++	Line int    `json:"line"` // 1-based line number
++	Text string `json:"text"` // the matching line
++}
++
++// Searcher is a trigram-accelerated literal code search over a fixed
++// set of files. Build it once against a repo's file list, then Grep it
++// repeatedly. It is safe for concurrent Grep calls.
++type Searcher struct {
++	root  string
++	ix    *Index
++	paths []string // docID -> forward-slash repo-relative path
++}
++
++// Build reads every file — forward-slash repo-relative paths under
++// root — and indexes its content. A file that cannot be read is left
++// unindexed (it never matches) but keeps its docID slot so the rest
++// stay aligned.
++func Build(root string, relPaths []string) *Searcher {
++	s := &Searcher{
++		root:  root,
++		ix:    New(),
++		paths: make([]string, len(relPaths)),
++	}
++	for i, rel := range relPaths {
++		rel = filepath.ToSlash(rel)
++		s.paths[i] = rel
++		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
++		if err != nil {
++			continue
++		}
++		s.ix.Add(uint32(i), content)
++	}
++	return s
++}
++
++// Grep returns up to limit lines, across the indexed files, that
++// contain the literal query. The trigram index narrows the file set;
++// each candidate file is then scanned to confirm the match and locate
++// its lines. Results are ordered by file, then by line. A non-positive
++// limit returns every match.
++func (s *Searcher) Grep(query string, limit int) []Match {
++	if query == "" {
++		return nil
++	}
++	var matches []Match
++	for _, docID := range s.ix.Candidates(query) {
++		if int(docID) >= len(s.paths) {
++			continue
++		}
++		rel := s.paths[docID]
++		f, err := os.Open(filepath.Join(s.root, filepath.FromSlash(rel)))
++		if err != nil {
++			continue
++		}
++		scanner := bufio.NewScanner(f)
++		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
++		line := 0
++		for scanner.Scan() {
++			line++
++			text := scanner.Text()
++			if strings.Contains(text, query) {
++				matches = append(matches, Match{Path: rel, Line: line, Text: text})
++				if limit > 0 && len(matches) >= limit {
++					_ = f.Close()
++					return matches
++				}
++			}
++		}
++		_ = f.Close()
++	}
++	return matches
++}
++
++// DocCount returns the number of indexed files.
++func (s *Searcher) DocCount() int { return s.ix.DocCount() }
+diff --git a/internal/search/trigram/trigram.go b/internal/search/trigram/trigram.go
+new file mode 100644
+index 000000000..fb01d0282
+--- /dev/null
++++ b/internal/search/trigram/trigram.go
+@@ -0,0 +1,141 @@
++// Package trigram is a Zoekt-style trigram index over file content —
++// an alternative grep backbone. Each document's content contributes
++// its set of 3-byte substrings (trigrams) to a posting map; a literal
++// query intersects the posting lists of its own trigrams down to a
++// small candidate set, which a literal scan then verifies. It turns a
++// repo-wide substring search from an O(total bytes) walk into an
++// O(candidate bytes) one.
++package trigram
++
++import (
++	"slices"
++	"sync"
++)
++
++// trigram is three consecutive content bytes packed into a uint32.
++type trigram uint32
++
++// Index maps each trigram to the document IDs whose content contains
++// it. It is the candidate-filter half of the search; verification of
++// an actual match is the caller's job. Safe for concurrent use.
++type Index struct {
++	mu     sync.RWMutex
++	post   map[trigram][]uint32 // trigram -> docIDs containing it
++	perDoc map[uint32][]trigram // docID -> its trigrams, for O(doc) removal
++	docs   map[uint32]struct{}  // known docIDs
++}
++
++// New returns an empty index.
++func New() *Index {
++	return &Index{
++		post:   make(map[trigram][]uint32),
++		perDoc: make(map[uint32][]trigram),
++		docs:   make(map[uint32]struct{}),
++	}
++}
++
++// trigrams returns the distinct trigrams of content. Content shorter
++// than three bytes has none.
++func trigrams(content []byte) []trigram {
++	if len(content) < 3 {
++		return nil
++	}
++	seen := make(map[trigram]struct{})
++	for i := 0; i+2 < len(content); i++ {
++		tg := trigram(content[i])<<16 | trigram(content[i+1])<<8 | trigram(content[i+2])
++		seen[tg] = struct{}{}
++	}
++	out := make([]trigram, 0, len(seen))
++	for tg := range seen {
++		out = append(out, tg)
++	}
++	return out
++}
++
++// Add records that document docID's content contains its trigrams.
++// Re-adding an existing docID first drops its previous postings, so
++// Add doubles as the re-index path for a changed file.
++func (ix *Index) Add(docID uint32, content []byte) {
++	tgs := trigrams(content)
++	ix.mu.Lock()
++	defer ix.mu.Unlock()
++	ix.removeLocked(docID)
++	ix.docs[docID] = struct{}{}
++	for _, tg := range tgs {
++		ix.post[tg] = append(ix.post[tg], docID)
++	}
++	ix.perDoc[docID] = tgs
++}
++
++// Remove drops docID from every posting list it appears in.
++func (ix *Index) Remove(docID uint32) {
++	ix.mu.Lock()
++	defer ix.mu.Unlock()
++	ix.removeLocked(docID)
++}
++
++func (ix *Index) removeLocked(docID uint32) {
++	tgs, ok := ix.perDoc[docID]
++	if !ok {
++		return
++	}
++	for _, tg := range tgs {
++		list := ix.post[tg]
++		for i, d := range list {
++			if d == docID {
++				ix.post[tg] = append(list[:i], list[i+1:]...)
++				break
++			}
++		}
++		if len(ix.post[tg]) == 0 {
++			delete(ix.post, tg)
++		}
++	}
++	delete(ix.perDoc, docID)
++	delete(ix.docs, docID)
++}
++
++// Candidates returns the docIDs that could contain query: every
++// document whose trigram set includes all of the query's trigrams.
++// A query shorter than three bytes cannot be trigram-filtered, so
++// every known document is returned — the caller verifies regardless.
++// The result is sorted ascending.
++func (ix *Index) Candidates(query string) []uint32 {
++	qtgs := trigrams([]byte(query))
++	ix.mu.RLock()
++	defer ix.mu.RUnlock()
++
++	if len(qtgs) == 0 {
++		out := make([]uint32, 0, len(ix.docs))
++		for d := range ix.docs {
++			out = append(out, d)
++		}
++		slices.Sort(out)
++		return out
++	}
++
++	// A document is a candidate iff it appears under every one of the
++	// query's distinct trigrams. Counting appearances avoids needing
++	// the posting lists pre-sorted for an intersection.
++	hits := make(map[uint32]int)
++	for _, tg := range qtgs {
++		for _, d := range ix.post[tg] {
++			hits[d]++
++		}
++	}
++	out := make([]uint32, 0)
++	for d, c := range hits {
++		if c == len(qtgs) {
++			out = append(out, d)
++		}
++	}
++	slices.Sort(out)
++	return out
++}
++
++// DocCount returns the number of indexed documents.
++func (ix *Index) DocCount() int {
++	ix.mu.RLock()
++	defer ix.mu.RUnlock()
++	return len(ix.docs)
++}

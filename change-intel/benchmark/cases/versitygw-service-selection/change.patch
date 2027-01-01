@@ -1,0 +1,34 @@
+From 6f1629b2bd420cd748c339ff5cfb21fcf4751756
+Subject: fix: cleanup auth.New for service selection
+
+diff --git a/auth/iam.go b/auth/iam.go
+index 47bc3fc..c7952ef 100644
+--- a/auth/iam.go
++++ b/auth/iam.go
+@@ -50,13 +50,15 @@ type Opts struct {
+ }
+ 
+ func New(o *Opts) (IAMService, error) {
+-	if o.Dir == "" {
+-		if o.LDAPServerURL == "" {
+-			return IAMServiceSingle{}, nil
+-		} else {
+-			return NewLDAPService(o.LDAPServerURL, o.LDAPBindDN, o.LDAPPassword, o.LDAPQueryBase, o.LDAPAccessAtr, o.LDAPSecretAtr, o.LDAPRoleAtr, o.LDAPObjClasses)
+-		}
+-	} else {
++	switch {
++	case o.Dir != "":
+ 		return NewInternal(o.Dir)
++	case o.LDAPServerURL != "":
++		return NewLDAPService(o.LDAPServerURL, o.LDAPBindDN, o.LDAPPassword,
++			o.LDAPQueryBase, o.LDAPAccessAtr, o.LDAPSecretAtr, o.LDAPRoleAtr,
++			o.LDAPObjClasses)
++	default:
++		// if no iam options selected, default to the single user mode
++		return IAMServiceSingle{}, nil
+ 	}
+ }
+diff --git a/auth/iam-ldap.go b/auth/iam_ldap.go
+similarity index 100%
+rename from auth/iam-ldap.go
+rename to auth/iam_ldap.go
