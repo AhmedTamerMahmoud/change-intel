@@ -290,7 +290,7 @@ def _pentest_level(mp: dict, asked: dict, change: Change, assessment: dict, cfg)
     mp = pentest_triage(assessment, change, scored=True) or mp
     may_lower = len(got) * 2 > asked["asked"] and assessment.get("risk_level") not in ("high", "critical")
     return pentest_model.raise_level(mp, got, change, asked["ctx"], cfg.pentest_consider_at, cfg.pentest_require_at,
-                                     cfg.pentest_lower_under if may_lower else 0.0)
+                                     cfg.pentest_lower_under if may_lower else 0.0, cfg.pentest_agree_at)
 
 
 def _pentest_model(provider, change: Change, signals, mp: dict, meta: dict, errors: list, cfg) -> dict:

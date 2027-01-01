@@ -126,6 +126,7 @@ class AgentSettings:
     pentest_consider_at: float = 40.0
     pentest_require_at: float = 60.0
     pentest_lower_under: float = 25.0
+    pentest_agree_at: float = 40.0    # step 30.1: enough for `required` when the answers agree on the danger (0 = never)
     pentest_asks: int = 3             # step 29.2: how often each of them is asked, at the same time; the mean counts
     hole_raises_at: float = 40.0      # steps 28.1 / 29.2: a mean of `hole` and `need` from here raises a lower risk to medium (0 = never)
     # Step 29.3, off: a "security fix" only the models see, with `hole` and `closed` under this, would go to low. Measured at
