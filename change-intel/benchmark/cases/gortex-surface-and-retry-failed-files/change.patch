@@ -1,0 +1,109 @@
+From 03c58bb7d448dc946979d2ab3abb2b6536e06334
+Subject: indexer: surface and retry failed files in incremental reindex
+
+diff --git a/internal/indexer/incremental_reindex_test.go b/internal/indexer/incremental_reindex_test.go
+index a9b5903b1..4262fe83c 100644
+--- a/internal/indexer/incremental_reindex_test.go
++++ b/internal/indexer/incremental_reindex_test.go
+@@ -165,3 +165,45 @@ func TestIncrementalReindex_ConvergesToFullIndex(t *testing.T) {
+ 	assert.Equal(t, canonicalGraph(gB), canonicalGraph(gA),
+ 		"incremental reindex must converge to the same graph as a full index")
+ }
++
++// TestIncrementalReindex_FailedFileSurfacedAndRetried checks the
++// failed-chunk replay surface: a stale file that cannot be indexed is
++// reported on IndexResult.FailedFiles (after one in-pass retry), its
++// mtime is left unrecorded so it stays stale, and a later pass
++// recovers it once the obstruction clears.
++func TestIncrementalReindex_FailedFileSurfacedAndRetried(t *testing.T) {
++	if os.Geteuid() == 0 {
++		t.Skip("an unreadable-file test is meaningless as root")
++	}
++
++	dir := t.TempDir()
++	writeFile(t, filepath.Join(dir, "ok.go"), "package main\n\nfunc OK() {}\n")
++	bad := filepath.Join(dir, "bad.go")
++	writeFile(t, bad, "package main\n\nfunc Bad() {}\n")
++
++	g := graph.New()
++	idx := newTestIndexer(g)
++	_, err := idx.Index(dir)
++	require.NoError(t, err)
++	require.NotEmpty(t, g.FindNodesByName("Bad"))
++
++	// Make bad.go unreadable and stale: the incremental pass discovers
++	// it (stat works) but fails to read its content.
++	require.NoError(t, os.Chmod(bad, 0o000))
++	t.Cleanup(func() { _ = os.Chmod(bad, 0o644) })
++	future := time.Now().Add(2 * time.Second)
++	require.NoError(t, os.Chtimes(bad, future, future))
++
++	res, err := idx.IncrementalReindex(dir)
++	require.NoError(t, err)
++	assert.Contains(t, res.FailedFiles, bad,
++		"an unreadable stale file must be surfaced on FailedFiles")
++
++	// Readable again: the file is still stale (its failed pass never
++	// recorded an mtime), so the next incremental pass recovers it.
++	require.NoError(t, os.Chmod(bad, 0o644))
++	res2, err := idx.IncrementalReindex(dir)
++	require.NoError(t, err)
++	assert.Empty(t, res2.FailedFiles, "the file indexes cleanly once readable")
++	assert.NotEmpty(t, g.FindNodesByName("Bad"))
++}
+diff --git a/internal/indexer/indexer.go b/internal/indexer/indexer.go
+index 721b6a52f..88921d880 100644
+--- a/internal/indexer/indexer.go
++++ b/internal/indexer/indexer.go
+@@ -56,6 +56,12 @@ type IndexResult struct {
+ 	// duplicate FileCount). Used by the janitor / reconcile log to
+ 	// report "how much work did the snapshot delta require".
+ 	StaleFileCount int `json:"stale_file_count,omitempty"`
++	// FailedFiles lists files an incremental pass could not index even
++	// after one retry — a parse error, or a file locked or removed
++	// mid-pass. Their mtime is never recorded, so the next incremental
++	// pass retries them, and a caller can replay them explicitly.
++	// Empty on a clean pass and on full-index passes.
++	FailedFiles []string `json:"failed_files,omitempty"`
+ 	// QuarantinedFiles is the number of files held in the parser
+ 	// crash-isolation quarantine after this pass — files that
+ 	// SIGSEGV'd / hung / panicked the parser and were skipped with a
+@@ -2325,11 +2331,29 @@ func (idx *Indexer) IncrementalReindex(root string) (*IndexResult, error) {
+ 		idx.mtimeMu.Unlock()
+ 	}
+ 
+-	// Re-index stale files.
++	// Re-index stale files. A file that fails — most often because it
++	// was locked or mid-write when the walk caught it — is collected
++	// and retried once below. A failure that survives the retry is
++	// surfaced on IndexResult.FailedFiles so the caller can replay it;
++	// since a failed file's mtime is never recorded, it also stays
++	// stale for the next incremental pass.
++	var failedFiles []string
+ 	for _, f := range staleFiles {
+ 		if err := idx.IndexFile(f); err != nil {
+ 			idx.logger.Debug("incremental reindex: failed to index file",
+ 				zap.String("file", f), zap.Error(err))
++			failedFiles = append(failedFiles, f)
++		}
++	}
++	if len(failedFiles) > 0 {
++		retry := failedFiles
++		failedFiles = nil
++		for _, f := range retry {
++			if err := idx.IndexFile(f); err != nil {
++				idx.logger.Warn("incremental reindex: file failed after retry",
++					zap.String("file", f), zap.Error(err))
++				failedFiles = append(failedFiles, f)
++			}
+ 		}
+ 	}
+ 
+@@ -2373,6 +2397,7 @@ func (idx *Indexer) IncrementalReindex(root string) (*IndexResult, error) {
+ 		EdgeCount:      edges,
+ 		FileCount:      len(diskFiles),
+ 		StaleFileCount: len(staleFiles),
++		FailedFiles:    failedFiles,
+ 		DurationMs:     time.Since(start).Milliseconds(),
+ 	}
+ 	idx.warnIfEdgeSanityViolated(result)

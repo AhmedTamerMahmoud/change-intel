@@ -1,0 +1,108 @@
+From cc0b48d5ec3193b0979485a8403a17b8a933cbb7
+Subject: ci: fix linter warnings for preallocation
+
+diff --git a/.golangci.yml b/.golangci.yml
+index 62e1df8e..31f4b033 100644
+--- a/.golangci.yml
++++ b/.golangci.yml
+@@ -53,6 +53,9 @@ linters:
+           - revive
+         path: util/.*\.go$
+         text: "var-naming: avoid meaningless package names"
++      - linters:
++          - prealloc
++        path: _test\.go
+     paths:
+       - third_party$
+       - builtin$
+diff --git a/go.mod b/go.mod
+index f6eb45c2..c998b25f 100644
+--- a/go.mod
++++ b/go.mod
+@@ -13,7 +13,7 @@ require (
+ 	github.com/coreos/go-systemd v0.0.0-20191104093116-d3cd4ed1dbcf
+ 	github.com/fsnotify/fsnotify v1.9.0
+ 	github.com/go-jose/go-jose/v3 v3.0.4
+-	github.com/go-viper/mapstructure/v2 v2.5.0
++	github.com/go-viper/mapstructure/v2 v2.4.0
+ 	github.com/golang-jwt/jwt/v5 v5.3.0
+ 	github.com/google/go-cmp v0.7.0
+ 	github.com/google/uuid v1.6.0
+diff --git a/oauthproxy.go b/oauthproxy.go
+index dda1b34f..8c8bc565 100644
+--- a/oauthproxy.go
++++ b/oauthproxy.go
+@@ -397,9 +397,10 @@ func buildSessionChain(opts *options.Options, provider providers.Provider, sessi
+ 	chain := alice.New()
+ 
+ 	if opts.SkipJwtBearerTokens {
+-		sessionLoaders := []middlewareapi.TokenToSessionFunc{
+-			provider.CreateSessionFromToken,
+-		}
++		verifiers := opts.GetJWTBearerVerifiers()
++
++		sessionLoaders := make([]middlewareapi.TokenToSessionFunc, 0, len(verifiers)+1)
++		sessionLoaders = append(sessionLoaders, provider.CreateSessionFromToken)
+ 
+ 		for _, verifier := range opts.GetJWTBearerVerifiers() {
+ 			sessionLoaders = append(sessionLoaders,
+diff --git a/pkg/validation/allowlist.go b/pkg/validation/allowlist.go
+index 12f67aa7..a74f4ae9 100644
+--- a/pkg/validation/allowlist.go
++++ b/pkg/validation/allowlist.go
+@@ -11,6 +11,7 @@ import (
+ )
+ 
+ func validateAllowlists(o *options.Options) []string {
++	//nolint:prealloc
+ 	msgs := []string{}
+ 
+ 	msgs = append(msgs, validateAuthRoutes(o)...)
+diff --git a/pkg/validation/header.go b/pkg/validation/header.go
+index b1258144..09aedb8e 100644
+--- a/pkg/validation/header.go
++++ b/pkg/validation/header.go
+@@ -7,6 +7,7 @@ import (
+ )
+ 
+ func validateHeaders(headers []options.Header) []string {
++	//nolint:prealloc
+ 	msgs := []string{}
+ 	names := make(map[string]struct{})
+ 
+diff --git a/pkg/validation/upstreams.go b/pkg/validation/upstreams.go
+index 49edc32e..7ceaca1b 100644
+--- a/pkg/validation/upstreams.go
++++ b/pkg/validation/upstreams.go
+@@ -9,6 +9,7 @@ import (
+ )
+ 
+ func validateUpstreams(upstreams options.UpstreamConfig) []string {
++	//nolint:prealloc
+ 	msgs := []string{}
+ 	ids := make(map[string]struct{})
+ 	paths := make(map[string]struct{})
+diff --git a/providers/azure.go b/providers/azure.go
+index 0eafdf6b..b5610cfa 100644
+--- a/providers/azure.go
++++ b/providers/azure.go
+@@ -399,6 +399,7 @@ func (p *AzureProvider) getGroupsFromProfileAPI(ctx context.Context, s *sessions
+ }
+ 
+ func getGroupsFromJSON(json *simplejson.Json, graphGroupField string) []string {
++	//nolint:prealloc
+ 	groups := []string{}
+ 
+ 	for i := range json.Get("value").MustArray() {
+diff --git a/providers/keycloak_oidc.go b/providers/keycloak_oidc.go
+index 6b949f45..284880ba 100644
+--- a/providers/keycloak_oidc.go
++++ b/providers/keycloak_oidc.go
+@@ -89,6 +89,7 @@ func (p *KeycloakOIDCProvider) extractRoles(s *sessions.SessionState) error {
+ 		return err
+ 	}
+ 
++	//nolint:prealloc
+ 	var roles []string
+ 	roles = append(roles, claims.RealmAccess.Roles...)
+ 	roles = append(roles, getClientRoles(claims)...)

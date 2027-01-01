@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import effect, ensemble
@@ -45,6 +46,8 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
     model_name = getattr(provider, "name", None) or (model if model not in ("",) else "none")
     if not security_model:
         model_name = "none"
+    attack = ThreadPoolExecutor(1).submit(_pentest_question, provider, change, s) \
+        if provider is not None and security_model and s.agent.pentest_scorers else None       # at the same time as the verdict
     if provider is not None and security_model:
         n = getattr(provider, "pair_size", 0) or 0      # read through wrappers (recorders) too
 
@@ -84,15 +87,28 @@ def assess_change(change: Change, model: str = "none", settings: Settings | None
         member_verdicts = [verdict] if not n else [v for _n, v, _e, _m, _c in results]
         if s.agent.borderline_question and is_borderline(verdict, member_verdicts):
             _borderline(provider, n, change, signals, catalogue, s, facts, verdict, meta)
+    asked: dict = {}
+    if attack is not None:
+        try:
+            asked = attack.result()
+        except Exception as exc:  # a help, never a reason to fail the assessment
+            errors.append(f"manual pentest scores: {type(exc).__name__}: {str(exc)[:200]}")
+        errors += asked.get("errors", [])
+        for usage, cost in asked.get("usage", []):
+            _add_usage(meta, usage, cost)
+        meta["pentest_scores"] = asked.get("answers", [])
     withdrawn = None
     if verdict is not None and verdict["risk_level"] != "none" and effect.nothing_differs(change):       # plan step 22.3: proven in code, no model asked
         withdrawn, verdict = verdict, effect.withdraw(verdict)
+    elif verdict is not None and asked:
+        verdict = _hole_warning(verdict, asked, s.agent.hole_raises_at)
     assessment, guard_notes = finalize(change.id, signals, catalogue, model_name, verdict, errors,
                                        files_changed=len(change.files), facts=facts,
                                        min_model_confidence=s.agent.min_model_category_confidence)
     assessment["ast_rules"] = ast_rules_state(change, s.rules_dir, s.semgrep, notes)
     mp = pentest_triage(assessment, change)          # plan step 17.2: advice only, changes nothing else
     if mp is not None:
+        mp = _pentest_level(mp, asked, change, assessment, s.agent)
         if provider is not None and s.agent.pentest_model and mp["hotspots"]:
             mp = _pentest_model(provider, change, signals, mp, meta, assessment.setdefault("errors", []), s.agent)
         assessment["manual_pentest"] = mp
@@ -209,6 +225,54 @@ def _qa_model(provider, change: Change, signals, mq: dict, meta: dict, errors: l
             return qa_model.merge(mq, [qa_model.borrow_plans(final, answers[:-1])], max_level)
         answers = answers[:-1]                  # no final answer: what both drafts agree on, as before
     return qa_model.merge(mq, answers, max_level)
+
+
+def _pentest_question(provider, change: Change, s: Settings) -> dict:
+    """Plan step 27.2: the scorers' answers about this change, whatever its risk. {} when nobody is asked."""
+    members = [m for m in (getattr(provider, "members", None) or [provider]) if isinstance(m, OpenRouterProvider)]
+    models = [m for m in s.agent.pentest_scorers if any(x.model == m for x in members)]
+    if not models or not pentest_model.has_code(change):
+        return {}
+    out = {"answers": [], "asked": len(models), "errors": [], "usage": [], "ctx": qa_context.QaContext()}
+    try:
+        out["ctx"] = qa_context.build(change, s.agent.qa_context_chars)
+    except Exception as exc:  # a help, never a reason to fail the assessment
+        out["errors"].append(f"manual pentest context: {type(exc).__name__}: {str(exc)[:200]}")
+
+    def one(model):
+        p = OpenRouterProvider(model, s.openrouter)
+        raw, usage, err = pentest_model.score(p, change, [], 12000, out["ctx"])
+        return model, raw, usage, p.cost(usage) if usage else 0.0, err
+    for model, raw, usage, cost, err in ensemble.run_parallel([lambda m=m: one(m) for m in models]):
+        out["usage"].append((usage, cost))
+        if raw is None:
+            out["errors"].append(f"manual pentest scores ({model}): {err}")
+        else:
+            out["answers"].append(raw)
+    return out
+
+
+def _hole_warning(verdict: dict, asked: dict, at: float) -> dict:
+    """Plan step 28.1: when the scorers find it likely that the change opens a hole, the risk is at least medium. Raises only."""
+    got = asked.get("answers") or []
+    hole = sum(a["hole"] for a in got) / len(got) if got else 0.0
+    if not at or hole < at or verdict["risk_level"] not in ("none", "low"):
+        return verdict
+    why = pentest_model.attack_of(max(got, key=lambda a: a["hole"]))
+    return {**verdict, "risk_level": "medium", "security_relevant": True,
+            "explanation": f"A separate look at how this change could be attacked raised the risk: {why} "
+                           f"{verdict.get('explanation', '')}".strip()}
+
+
+def _pentest_level(mp: dict, asked: dict, change: Change, assessment: dict, cfg) -> dict:
+    """The rules' pentest triage with the scorers' answers: the level no longer hangs on the security verdict alone."""
+    got = asked.get("answers") or []
+    if not got:
+        return mp
+    mp = pentest_triage(assessment, change, scored=True) or mp
+    may_lower = len(got) == asked["asked"] and assessment.get("risk_level") not in ("high", "critical")
+    return pentest_model.raise_level(mp, got, change, asked["ctx"], cfg.pentest_consider_at, cfg.pentest_require_at,
+                                     cfg.pentest_lower_under if may_lower else 0.0)
 
 
 def _pentest_model(provider, change: Change, signals, mp: dict, meta: dict, errors: list, cfg) -> dict:

@@ -1,0 +1,117 @@
+From ffe451c4b30131f306c1ee315b89f4baba5b3c4a
+Subject: Fix encoding of registeredID alt names.
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ee83686..c35aba0 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -379,6 +379,11 @@ Forge ChangeLog
+     `bank.example.com`. Wildcard commonNames of end-entity certificates
+     without a dNSName subjectAltName are now checked against dNSName
+     constraints.
++- [x509] Encode registeredID (type 8) names in `subjectAltName` and
++  `cRLDistributionPoints` extensions. Names given as `oid`, as parsed
++  certificates have them, threw "oid.split is not a function", and names
++  given as `value` threw "URI malformed" for OIDs with an arc above 127,
++  such as `1.2.840.113549`.
+ 
+ ## 1.4.4 - 2026-11-22
+ 
+diff --git a/lib/x509.js b/lib/x509.js
+index 15a9bd3..5aecd5a 100644
+--- a/lib/x509.js
++++ b/lib/x509.js
+@@ -2285,10 +2285,10 @@ function _fillMissingExtensionFields(e, options) {
+       } else if(altName.type === 8) {
+         // handle OID
+         if(altName.oid) {
+-          value = asn1.oidToDer(asn1.oidToDer(altName.oid));
++          value = asn1.oidToDer(altName.oid).getBytes();
+         } else {
+           // deprecated ... convert value to OID
+-          value = asn1.oidToDer(value);
++          value = asn1.oidToDer(value).getBytes();
+         }
+       }
+       e.value.value.push(asn1.create(
+@@ -2367,10 +2367,10 @@ function _fillMissingExtensionFields(e, options) {
+       } else if(altName.type === 8) {
+         // handle OID
+         if(altName.oid) {
+-          value = asn1.oidToDer(asn1.oidToDer(altName.oid));
++          value = asn1.oidToDer(altName.oid).getBytes();
+         } else {
+           // deprecated ... convert value to OID
+-          value = asn1.oidToDer(value);
++          value = asn1.oidToDer(value).getBytes();
+         }
+       }
+       fullNameGeneralNames.value.push(asn1.create(
+diff --git a/tests/unit/x509.js b/tests/unit/x509.js
+index 13f947a..4e4feaa 100644
+--- a/tests/unit/x509.js
++++ b/tests/unit/x509.js
+@@ -423,6 +423,63 @@ var UTIL = require('../../lib/util');
+       });
+     });
+ 
++    it('should generate a certificate with registeredID names', function() {
++      var keys = {
++        privateKey: PKI.privateKeyFromPem(_pem.privateKey),
++        publicKey: PKI.publicKeyFromPem(_pem.publicKey)
++      };
++      var attrs = [{name: 'commonName', value: 'example.org'}];
++      // OIDs with multi-byte arcs, given as `oid` and as the older `value`
++      var cert = createCertificate({
++        publicKey: keys.publicKey,
++        signingKey: keys.privateKey,
++        extensions: [{
++          name: 'subjectAltName',
++          altNames: [
++            {type: 8, oid: '1.2.840.113549.1.1.1'},
++            {type: 8, value: '1.3.6.1.4.1.311'}
++          ]
++        }, {
++          id: '2.5.29.31',
++          altNames: [{type: 8, oid: '1.2.840.113549'}]
++        }],
++        serialNumber: '01',
++        subject: attrs,
++        issuer: attrs,
++        isCA: true
++      });
++
++      var pem = PKI.certificateToPem(cert);
++      cert = PKI.certificateFromPem(pem);
++
++      var ext = cert.getExtension('subjectAltName');
++      ASSERT.equal(ext.altNames.length, 2);
++      ASSERT.equal(ext.altNames[0].type, 8);
++      ASSERT.equal(ext.altNames[0].oid, '1.2.840.113549.1.1.1');
++      ASSERT.equal(ext.altNames[1].type, 8);
++      ASSERT.equal(ext.altNames[1].oid, '1.3.6.1.4.1.311');
++
++      // [8] 1.2.840.113549 in DistributionPoint.distributionPoint.fullName
++      ext = cert.getExtension({id: '2.5.29.31'});
++      ASSERT.equal(ext.value, UTIL.hexToBytes(
++        '300e300ca00aa00888062a864886f70d'));
++
++      // a parsed name can be used to create a new certificate
++      var parsed = cert.getExtension('subjectAltName').altNames;
++      cert = createCertificate({
++        publicKey: keys.publicKey,
++        signingKey: keys.privateKey,
++        extensions: [{name: 'subjectAltName', altNames: parsed}],
++        serialNumber: '02',
++        subject: attrs,
++        issuer: attrs,
++        isCA: true
++      });
++      cert = PKI.certificateFromPem(PKI.certificateToPem(cert));
++      ASSERT.equal(cert.getExtension('subjectAltName').altNames[0].oid,
++        '1.2.840.113549.1.1.1');
++    });
++
+     it('should generate a certificate with nsComment extension', function() {
+       var keys = {
+         privateKey: PKI.privateKeyFromPem(_pem.privateKey),

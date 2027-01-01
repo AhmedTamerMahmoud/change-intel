@@ -1,0 +1,480 @@
+From e6cbc6c3c0e179147a3f4da4568f1f6430ecb477
+Subject: slack_push_events_service and signature verifier
+
+diff --git a/src/client/Cargo.toml b/src/client/Cargo.toml
+index f51692d..774211b 100644
+--- a/src/client/Cargo.toml
++++ b/src/client/Cargo.toml
+@@ -23,4 +23,6 @@ futures = "0.3"
+ futures-util = "0.3"
+ bytes = "0.5"
+ base64 = "0.12"
+-log = "0.4"
+\ No newline at end of file
++hex = "0.4"
++log = "0.4"
++ring = "0.16"
+\ No newline at end of file
+diff --git a/src/client/src/lib.rs b/src/client/src/lib.rs
+index c0e0a3c..a553e5f 100644
+--- a/src/client/src/lib.rs
++++ b/src/client/src/lib.rs
+@@ -14,6 +14,7 @@ use rsb_derive::Builder;
+ use std::collections::HashMap;
+ use std::io::Read;
+ use url::Url;
++use hyper::body::HttpBody;
+ 
+ #[derive(Debug, PartialEq, Clone, Builder)]
+ pub struct SlackApiToken {
+@@ -67,7 +68,7 @@ impl SlackClientHttpApi {
+     fn create_method_uri_path(method_relative_uri: &str) -> String {
+         format!(
+             "{}/{}",
+-            SlackClientHttpApi::SLACK_API_URI_STR,
++            Self::SLACK_API_URI_STR,
+             method_relative_uri
+         )
+     }
+@@ -148,16 +149,21 @@ impl SlackClientHttpApi {
+             .header("accept-charset", "utf-8")
+     }
+ 
++    async fn http_body_to_string<T>(body : T) -> ClientResult<String> where T: HttpBody, T::Error : std::error::Error + Sync + Send + 'static {
++        let http_body = hyper::body::aggregate(body).await?;
++        let mut http_reader = http_body.reader();
++        let mut http_body_str = String::new();
++        http_reader.read_to_string(&mut http_body_str)?;
++        Ok(http_body_str)
++    }
++
+     async fn send_webapi_request<RS>(&self, request: Request<Body>) -> ClientResult<RS>
+     where
+         RS: for<'de> serde::de::Deserialize<'de>,
+     {
+         let http_res = self.connector.request(request).await?;
+         let http_status = http_res.status();
+-        let http_body = hyper::body::aggregate(http_res).await?;
+-        let mut http_reader = http_body.reader();
+-        let mut http_body_str = String::new();
+-        http_reader.read_to_string(&mut http_body_str)?;
++        let http_body_str = Self::http_body_to_string(http_res).await?;
+ 
+         match http_status {
+             StatusCode::OK => {
+@@ -192,9 +198,9 @@ impl SlackClientHttpApi {
+         RS: for<'de> serde::de::Deserialize<'de>,
+     {
+         let base_http_request =
+-            SlackClientHttpApi::create_http_request(full_uri, hyper::http::Method::GET);
++            Self::create_http_request(full_uri, hyper::http::Method::GET);
+ 
+-        let http_request = SlackClientHttpApi::setup_token_auth_header(base_http_request, token);
++        let http_request = Self::setup_token_auth_header(base_http_request, token);
+ 
+         let body = self
+             .send_webapi_request(http_request.body(Body::empty())?)
+@@ -214,8 +220,8 @@ impl SlackClientHttpApi {
+         PT: std::iter::IntoIterator<Item = (&'p str, Option<&'p TS>)> + Clone,
+         TS: std::string::ToString + 'p,
+     {
+-        let full_uri = SlackClientHttpApi::create_url_with_params(
+-            &SlackClientHttpApi::create_method_uri_path(&method_relative_uri),
++        let full_uri = Self::create_url_with_params(
++            &Self::create_method_uri_path(&method_relative_uri),
+             params,
+         );
+ 
+@@ -249,10 +255,10 @@ impl SlackClientHttpApi {
+         let post_json = serde_json::to_string(&request_body)?;
+ 
+         let base_http_request =
+-            SlackClientHttpApi::create_http_request(full_uri, hyper::http::Method::POST)
++            Self::create_http_request(full_uri, hyper::http::Method::POST)
+                 .header("content-type", "application/json; charset=utf-8");
+ 
+-        let http_request = SlackClientHttpApi::setup_token_auth_header(base_http_request, token);
++        let http_request = Self::setup_token_auth_header(base_http_request, token);
+ 
+         let response_body = self
+             .send_webapi_request(http_request.body(post_json.into())?)
+@@ -271,7 +277,7 @@ impl SlackClientHttpApi {
+         RQ: serde::ser::Serialize,
+         RS: for<'de> serde::de::Deserialize<'de>,
+     {
+-        let full_uri = SlackClientHttpApi::create_url(&SlackClientHttpApi::create_method_uri_path(
++        let full_uri = Self::create_url(&SlackClientHttpApi::create_method_uri_path(
+             &method_relative_uri,
+         ));
+ 
+diff --git a/src/client/src/listener/mod.rs b/src/client/src/listener/mod.rs
+index c5923b9..4c2529e 100644
+--- a/src/client/src/listener/mod.rs
++++ b/src/client/src/listener/mod.rs
+@@ -5,6 +5,9 @@ use std::future::Future;
+ pub mod oauth;
+ pub mod push_events;
+ 
++pub mod signature_verifier;
++
++
+ pub fn chain_service_routes_fn<'a, R, D, FR, FD>(
+     route: R,
+     default: D,
+diff --git a/src/client/src/listener/oauth.rs b/src/client/src/listener/oauth.rs
+index 13a3c94..8c673a9 100644
+--- a/src/client/src/listener/oauth.rs
++++ b/src/client/src/listener/oauth.rs
+@@ -64,9 +64,7 @@ where
+         + 'a
+         + Send,
+     I: Fn(Result<SlackOAuthV2AccessTokenResponse,Box<dyn std::error::Error + Send + Sync + 'static>>) -> IF + 'static + Send + Sync + Clone,
+-    IF: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync + 'static>>>
+-        + 'static
+-        + Send,
++    IF: Future<Output = ()> + 'static + Send,
+ {
+     move |req: Request<Body>, chain: D| {
+         let cfg = config.clone();
+@@ -112,9 +110,7 @@ async fn slack_oauth_callback_service<'a, I, IF>(
+ ) -> Result<Response<Body>, Box<dyn std::error::Error + Send + Sync>>
+ where
+     I: Fn(Result<SlackOAuthV2AccessTokenResponse,Box<dyn std::error::Error + Send + Sync + 'static>>) -> IF + 'static + Send + Sync + Clone,
+-    IF: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync + 'static>>>
+-        + 'static
+-        + Send,
++    IF: Future<Output = ()> + 'static + Send,
+ {
+     let params = SlackClientHttpApi::parse_query_params(&req);
+     debug!("Received Slack OAuth callback: {:?}", &params);
+@@ -135,12 +131,12 @@ where
+             match oauth_access_resp {
+                 Ok(oauth_resp) => {
+                     info!("Slack OAuth access: {:#?}", &oauth_resp);
+-                    install_service_fn(Ok(oauth_resp)).await?;
++                    install_service_fn(Ok(oauth_resp)).await;
+                     SlackClientHttpApi::hyper_redirect_to(&config.redirect_installed_url)
+                 }
+                 Err(err) => {
+                     error!("Slack OAuth error: {}", &err);
+-                    install_service_fn(Err(err)).await?;
++                    install_service_fn(Err(err)).await;
+                     SlackClientHttpApi::hyper_redirect_to(&config.redirect_error_redirect_url)
+                 }
+             }
+diff --git a/src/client/src/listener/push_events.rs b/src/client/src/listener/push_events.rs
+index 9b21a3f..e6eedd5 100644
+--- a/src/client/src/listener/push_events.rs
++++ b/src/client/src/listener/push_events.rs
+@@ -1,10 +1,14 @@
+ use rsb_derive::Builder;
+ 
+-use futures::future::{BoxFuture, FutureExt};
++use futures::future::{BoxFuture, FutureExt, TryFutureExt};
+ use hyper::body::*;
+-use hyper::{Method, Request, Response};
++use hyper::{Method, Request, Response, StatusCode};
+ use std::future::Future;
+ use std::sync::Arc;
++use slack_morphism_models::events::SlackPushEvent;
++use crate::SlackClientHttpApi;
++use crate::listener::signature_verifier::SlackEventSignatureVerifier;
++
+ 
+ #[derive(Debug, PartialEq, Clone, Builder)]
+ pub struct SlackPushEventsListenerConfig {
+@@ -17,8 +21,9 @@ impl SlackPushEventsListenerConfig {
+     const DEFAULT_EVENTS_URL_VALUE: &'static str = "/events";
+ }
+ 
+-pub fn create_slack_push_events_service_fn<'a, D, F>(
++pub fn create_slack_push_events_service_fn<'a, D, F, I, IF>(
+     config: Arc<SlackPushEventsListenerConfig>,
++    push_service_fn: I,
+ ) -> impl Fn(
+     Request<Body>,
+     D,
+@@ -31,14 +36,56 @@ where
+     F: Future<Output = Result<Response<Body>, Box<dyn std::error::Error + Send + Sync + 'a>>>
+         + 'a
+         + Send,
++    I: Fn(Result<SlackPushEvent,Box<dyn std::error::Error + Send + Sync + 'static>>) -> IF + 'static + Send + Sync + Clone,
++    IF: Future<Output = ()> + 'static + Send,
+ {
++    let signature_verifier : Arc<SlackEventSignatureVerifier> = Arc::new(
++        SlackEventSignatureVerifier::new(
++            &config.events_signing_secret
++        )
++    );
++
+     move |req: Request<Body>, chain: D| {
+         let cfg = config.clone();
+         let c = chain.clone();
++        let push_serv = push_service_fn.clone();
++        let sign_verifier = signature_verifier.clone();
+         async move {
+             match (req.method(), req.uri().path()) {
+                 (&Method::GET, url) if url == cfg.events_url => {
+-                    Ok(Response::new("Events url".into()))
++                    let headers = &req.headers().clone();
++                    let req_body = req.into_body();
++                    match (
++                        headers.get(SlackEventSignatureVerifier::SLACK_SIGNED_HASH_HEADER),
++                        headers.get(SlackEventSignatureVerifier::SLACK_SIGNED_TIMESTAMP)
++                    ) {
++                        (Some(received_hash),Some(received_ts)) => {
++                            SlackClientHttpApi::http_body_to_string(req_body)
++                                .and_then(|body| {
++                                    async {
++                                        sign_verifier.verify(
++                                            &received_hash.to_str().unwrap(),
++                                            &body,
++                                            &received_ts.to_str().unwrap()
++                                        )
++                                            .map(|_| body)
++                                            .map_err(|e| e.into())
++                                    }
++                                })
++                                .map_ok(|body| {
++                                    serde_json::from_str::<SlackPushEvent>(body.as_str()).map_err(|e| e.into())
++                                })
++                                .and_then( |event|
++                                    push_serv(event).map(|_| Ok(()))
++                                ).
++                                await?;
++                            Ok(Response::new(Body::empty()))
++                        }
++                        _ => {
++                            Response::builder().status(StatusCode::FORBIDDEN).body(Body::empty()).map_err(|e| e.into())
++                        }
++                    }
++
+                 }
+                 _ => c(req).await,
+             }
+diff --git a/src/client/src/listener/signature_verifier.rs b/src/client/src/listener/signature_verifier.rs
+new file mode 100644
+index 0000000..89edb7e
+--- /dev/null
++++ b/src/client/src/listener/signature_verifier.rs
+@@ -0,0 +1,179 @@
++use rsb_derive::Builder;
++use std::fmt::{Formatter, Display};
++use std::error::Error;
++use ring::{hmac};
++
++#[derive(Debug, Clone)]
++pub struct SlackEventSignatureVerifier {
++    secret_len : usize,
++    key : hmac::Key
++}
++
++impl SlackEventSignatureVerifier {
++    pub const SLACK_SIGNED_HASH_HEADER : &'static str = "x-slack-signature";
++    pub const SLACK_SIGNED_TIMESTAMP : &'static str = "x-slack-request-timestamp";
++
++    pub fn new(secret : &str) -> Self {
++        let secret_bytes = secret.as_bytes();
++        SlackEventSignatureVerifier {
++            secret_len : secret_bytes.len(),
++            key : hmac::Key::new(hmac::HMAC_SHA256,secret.as_bytes())
++        }
++    }
++
++    fn sign<'a,'b>(&'a self, body : &'b str, ts : &'b str) -> String {
++        let data_to_sign = format!("v0:{}:{}",ts,body);
++        hex::encode(hmac::sign(&self.key, data_to_sign.as_bytes()))
++    }
++
++    pub fn verify<'b>(&self, hash: &'b str, body : &'b str, ts : &'b str) -> Result<(),SlackEventSignatureVerifierError> {
++        if self.secret_len == 0 {
++            Err(SlackEventSignatureVerifierError::CryptoInitError(SlackEventSignatureCryptoInitError::new("secret key is empty".into())))
++        }
++        else {
++            let hash_to_check = self.sign(body,ts);
++            if hash_to_check != hash {
++                Err(SlackEventSignatureVerifierError::WrongSignatureError(
++                    SlackEventWrongSignatureErrorInit {
++                        body_len : body.len(),
++                        ts : ts.into(),
++                        received_hash : hash.into(),
++                        generated_hash : hash_to_check.clone()
++                    }.into()
++                ))
++            }
++            else {
++                Ok(())
++            }
++        }
++    }
++}
++
++
++
++#[derive(Debug)]
++pub enum SlackEventSignatureVerifierError {
++    CryptoInitError(SlackEventSignatureCryptoInitError),
++    AbsentSignatureError(SlackEventAbsentSignatureError),
++    WrongSignatureError(SlackEventWrongSignatureError)
++}
++
++impl Display for SlackEventSignatureVerifierError {
++    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
++        match *self {
++            SlackEventSignatureVerifierError::CryptoInitError(ref err) => err.fmt(f),
++            SlackEventSignatureVerifierError::AbsentSignatureError(ref err) => err.fmt(f),
++            SlackEventSignatureVerifierError::WrongSignatureError(ref err) => err.fmt(f)
++        }
++    }
++}
++
++impl Error for SlackEventSignatureVerifierError {
++    fn cause(&self) -> Option<&dyn Error> {
++        match *self {
++            SlackEventSignatureVerifierError::CryptoInitError(ref err) => Some(err),
++            SlackEventSignatureVerifierError::AbsentSignatureError(ref err) => Some(err),
++            SlackEventSignatureVerifierError::WrongSignatureError(ref err) => Some(err)
++        }
++    }
++}
++
++#[derive(Debug, PartialEq, Clone, Builder)]
++pub struct SlackEventSignatureCryptoInitError{
++    pub message : String
++}
++
++impl Display for SlackEventSignatureCryptoInitError {
++    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
++        write!(
++            f,
++            "Slack API signature verifier crypto init error: {}",
++            self.message
++        )
++    }
++}
++
++impl Error for SlackEventSignatureCryptoInitError {}
++
++#[derive(Debug, PartialEq, Clone, Builder)]
++pub struct SlackEventAbsentSignatureError{}
++
++impl Display for SlackEventAbsentSignatureError {
++    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
++        write!(
++            f,
++            "Slack API signature is absent"
++        )
++    }
++}
++
++impl Error for SlackEventAbsentSignatureError {}
++
++#[derive(Debug, PartialEq, Clone, Builder)]
++pub struct SlackEventWrongSignatureError{
++    pub body_len : usize,
++    pub ts : String,
++    pub received_hash : String,
++    pub generated_hash : String,
++}
++
++impl Display for SlackEventWrongSignatureError {
++    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
++        write!(
++            f,
++            "Slack API signature validation error: Body len: {}, received ts: {}, received hash: {}, generated hash: {}",
++            self.body_len,
++            self.ts,
++            self.received_hash,
++            self.generated_hash
++        )
++    }
++}
++
++impl Error for SlackEventWrongSignatureError {}
++
++
++#[test]
++fn check_signature_success() {
++    let rng = ring::rand::SystemRandom::new();
++    let key_value: [u8; ring::digest::SHA256_OUTPUT_LEN] = ring::rand::generate(&rng).unwrap().expose();
++    let key_str : String = hex::encode(key_value);
++
++    let verifier = SlackEventSignatureVerifier::new(
++        &key_str
++    );
++
++    const TEST_BODY: &'static str = "test-body";
++    const TEST_TS: &'static str = "test-ts";
++
++    let hash = verifier.sign(TEST_BODY,TEST_TS);
++
++    match verifier.verify(
++        &hash,
++        TEST_BODY,
++        TEST_TS
++    ) {
++        Ok(_) => {
++
++        }
++        Err(e) => {
++            panic!("{}",e);
++        }
++    }
++}
++
++#[test]
++fn check_empty_secret_error_test() {
++    match SlackEventSignatureVerifier::new(
++        ""
++    ).verify(
++        "test-hash",
++        "test-body",
++        "test-ts"
++    ) {
++        Err(SlackEventSignatureVerifierError::CryptoInitError(ref err)) => {
++            assert!(!err.message.is_empty())
++        }
++        _ => unreachable!()
++    }
++}
+\ No newline at end of file
+diff --git a/src/examples/src/main.rs b/src/examples/src/main.rs
+index 05f66b9..886b9b5 100644
+--- a/src/examples/src/main.rs
++++ b/src/examples/src/main.rs
+@@ -18,6 +18,7 @@ use slack_morphism_client::listener::oauth::*;
+ use slack_morphism_client::listener::push_events::*;
+ use slack_morphism_client::listener::*;
+ use std::sync::Arc;
++use slack_morphism_models::events::SlackPushEvent;
+ 
+ #[allow(dead_code)]
+ async fn test_client() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+@@ -96,9 +97,13 @@ async fn test_client() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+ 
+ async fn test_oauth_install_function(
+     resp: Result<SlackOAuthV2AccessTokenResponse,Box<dyn std::error::Error + Send + Sync>>,
+-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
++) {
++    println!("{:#?}", resp);
++}
++
++async fn test_push_events_function(
++    resp: Result<SlackPushEvent,Box<dyn std::error::Error + Send + Sync>>) {
+     println!("{:#?}", resp);
+-    Ok(())
+ }
+ 
+ async fn test_server(
+@@ -136,7 +141,10 @@ async fn test_server(
+                     test_oauth_install_function,
+                 ),
+                 chain_service_routes_fn(
+-                    create_slack_push_events_service_fn(thread_push_events_config),
++                    create_slack_push_events_service_fn(
++                        thread_push_events_config,
++                        test_push_events_function
++                    ),
+                     hello_world,
+                 ),
+             );

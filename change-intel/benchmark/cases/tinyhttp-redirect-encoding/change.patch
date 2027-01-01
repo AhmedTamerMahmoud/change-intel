@@ -1,0 +1,117 @@
+From 29a4c871d25ae532e436e02cf305aa6fea015f2a
+Subject: Rework the encoding in `res.redirect` (#498)
+
+diff --git a/.changeset/warm-crews-change.md b/.changeset/warm-crews-change.md
+new file mode 100644
+index 0000000..d27da11
+--- /dev/null
++++ b/.changeset/warm-crews-change.md
+@@ -0,0 +1,5 @@
++---
++"@tinyhttp/res": patch
++---
++
++harden redirect location handling
+diff --git a/packages/res/src/headers.ts b/packages/res/src/headers.ts
+index da2b2aa..d9bcd70 100644
+--- a/packages/res/src/headers.ts
++++ b/packages/res/src/headers.ts
+@@ -5,6 +5,7 @@ import { vary } from '@tinyhttp/vary'
+ import mime from 'mime'
+ 
+ const charsetRegExp = /;\s*charset\s*=/
++const schemeAndHostRegExp = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^\\/?#]+/
+ 
+ export const setHeader =
+   <Response extends Res = Res>(res: Response) =>
+@@ -40,8 +41,12 @@ export const setLocationHeader =
+     // "back" is an alias for the referrer
+     if (url === 'back') loc = (getRequestHeader(req)('Referrer') as string) || '/'
+ 
+-    // set location
+-    res.setHeader('Location', encodeUrl(loc))
++    const match = schemeAndHostRegExp.exec(loc)
++    const pos = match ? match[0].length + 1 : 0
++
++    // Only encode after the host to avoid turning authority backslashes into
++    // encoded bytes that can bypass redirect allowlists.
++    res.setHeader('Location', loc.slice(0, pos) + encodeUrl(loc.slice(pos)))
+     return res
+   }
+ 
+diff --git a/packages/res/src/redirect.ts b/packages/res/src/redirect.ts
+index 8ff55a9..48fb06d 100644
+--- a/packages/res/src/redirect.ts
++++ b/packages/res/src/redirect.ts
+@@ -30,7 +30,7 @@ export const redirect =
+       html: () => {
+         const u = escapeHTML(address)
+ 
+-        body = `<p>${STATUS_CODES[status]}. Redirecting to <a href="${u}">${u}</a></p>`
++        body = `<p>${STATUS_CODES[status]}. Redirecting to ${u}</p>`
+       },
+       default: () => {
+         body = ''
+diff --git a/tests/modules/res.test.ts b/tests/modules/res.test.ts
+index dfdeba6..aece549 100644
+--- a/tests/modules/res.test.ts
++++ b/tests/modules/res.test.ts
+@@ -124,7 +124,22 @@ describe('Response extensions', () => {
+         headers: {
+           Accept: 'text/html'
+         }
+-      }).expect(302, '<p>Found. Redirecting to <a href="/abc">/abc</a></p>')
++      }).expect(302, '<p>Found. Redirecting to /abc</p>')
++    })
++    it('should not render redirect URLs in an anchor href', async () => {
++      const xss = 'javascript:eval(document.body.innerHTML=`<p>XSS</p>`);'
++      const encodedXss = 'javascript:eval(document.body.innerHTML=%60%3Cp%3EXSS%3C/p%3E%60);'
++
++      const app = runServer((req, res) => {
++        redirect(req, res, () => {})(xss).end()
++      })
++
++      await makeFetch(app)('/', {
++        redirect: 'manual',
++        headers: {
++          Accept: 'text/html'
++        }
++      }).expect(302, `<p>Found. Redirecting to ${encodedXss}</p>`)
+     })
+     it('should send an empty response for unsupported MIME types', async () => {
+       const app = runServer((req, res) => {
+@@ -512,6 +527,34 @@ describe('Response extensions', () => {
+ 
+       await makeFetch(app)('/').expectHeader('Location', 'https://google.com?q=%A710').expectStatus(200)
+     })
++    it('should not encode backslashes in the authority', async () => {
++      const app = runServer((req, res) => {
++        setLocationHeader(req, res)('http://google.com\\@apple.com').end()
++      })
++
++      await makeFetch(app)('/').expectHeader('Location', 'http://google.com\\@apple.com').expectStatus(200)
++    })
++    it('should encode backslashes in the path after the authority', async () => {
++      const app = runServer((req, res) => {
++        setLocationHeader(req, res)('https://google.com/foo\\bar\\baz').end()
++      })
++
++      await makeFetch(app)('/').expectHeader('Location', 'https://google.com/foo%5Cbar%5Cbaz').expectStatus(200)
++    })
++    it('should preserve the host when an authority backslash is followed by a path', async () => {
++      const app = runServer((req, res) => {
++        setLocationHeader(req, res)('https://google.com\\@app\\l\\e.com').end()
++      })
++
++      await makeFetch(app)('/').expectHeader('Location', 'https://google.com\\@app%5Cl%5Ce.com').expectStatus(200)
++    })
++    it('should encode characters in the fragment', async () => {
++      const app = runServer((req, res) => {
++        setLocationHeader(req, res)('https://google.com#\u2603 §10').end()
++      })
++
++      await makeFetch(app)('/').expectHeader('Location', 'https://google.com#%E2%98%83%20%C2%A710').expectStatus(200)
++    })
+     describe('"url" is back', () => {
+       it('should set location from "Referer" header', async () => {
+         const app = runServer((req, res) => {

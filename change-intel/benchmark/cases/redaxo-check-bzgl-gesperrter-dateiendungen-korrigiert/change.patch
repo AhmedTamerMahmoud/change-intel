@@ -1,0 +1,44 @@
+From 9d008697dcec6bf5a972bdc081fadb68e9dab7fa
+Subject: Mediapool: Check bzgl. gesperrter Dateiendungen korrigiert (#6213)
+
+diff --git a/.tools/psalm/baseline.xml b/.tools/psalm/baseline.xml
+index 1e4bd86ab..df995a868 100644
+--- a/.tools/psalm/baseline.xml
++++ b/.tools/psalm/baseline.xml
+@@ -1014,6 +1014,7 @@
+     </MixedInferredReturnType>
+     <MixedOperand>
+       <code><![CDATA[$blockedExtension]]></code>
++      <code><![CDATA[$blockedExtension]]></code>
+     </MixedOperand>
+     <MixedReturnStatement>
+       <code><![CDATA[rex_addon::get('mediapool')->getProperty('blocked_extensions')]]></code>
+diff --git a/redaxo/src/addons/mediapool/lib/mediapool.php b/redaxo/src/addons/mediapool/lib/mediapool.php
+index c30ae2226..024a6f27a 100644
+--- a/redaxo/src/addons/mediapool/lib/mediapool.php
++++ b/redaxo/src/addons/mediapool/lib/mediapool.php
+@@ -122,7 +122,9 @@ public static function isAllowedExtension(string $filename, array $args = []): b
+         foreach ($blockedExtensions as $blockedExtension) {
+             // $blockedExtensions extensions are not allowed within filenames, to prevent double extension vulnerabilities:
+             // -> some webspaces execute files named file.php.txt as php
+-            if (str_contains($filename, '.' . $blockedExtension)) {
++            if (str_ends_with($filename, '.' . $blockedExtension) // Prüfe ob der String mit der verbotenen Endung endet
++                || str_ends_with($filename, '.' . $blockedExtension . '.' . $fileExt) // prüfe ob es keine doppelte Endung der Form *.php.ext gibt
++            ) {
+                 return false;
+             }
+         }
+diff --git a/redaxo/src/addons/mediapool/tests/mediapool_test.php b/redaxo/src/addons/mediapool/tests/mediapool_test.php
+index 3119cac9d..999888aa4 100644
+--- a/redaxo/src/addons/mediapool/tests/mediapool_test.php
++++ b/redaxo/src/addons/mediapool/tests/mediapool_test.php
+@@ -23,6 +23,9 @@ public static function provideIsAllowedExtension(): array
+             [false, 'foo.bar.jsp'],
+             [false, '.htaccess'],
+             [false, '.htpasswd'],
++            [false, 'foo.js.txt'],
++            [true, 'js_datei.txt'],
++            [true, 'foo.json'],
+             [true, 'php_logo.jpg'],
+             [true, 'foo.bar.png', ['types' => 'jpg,png,gif']],
+             [false, 'foo.bar.txt', ['types' => 'jpg,png,gif']],

@@ -1,0 +1,569 @@
+From c71de671b9e509b2d94a8ed0e8f0ef8e8430ae4e
+Subject: feat: implement Stripe webhook processing with job dispatching
+
+diff --git a/resources/js/process.stripe.js b/resources/js/process.stripe.js
+index 43747c6..590395d 100644
+--- a/resources/js/process.stripe.js
++++ b/resources/js/process.stripe.js
+@@ -4,7 +4,9 @@
+     var ProcessStripe = function (element, options) {
+         this.$el = $(element)
+         this.options = options || {}
+-        this.$checkoutForm = this.$el.closest('[data-control="checkout"]')
++        this.$checkoutFormContainer = this.$el.closest('[data-control="checkout"]')
++        this.$checkoutForm = this.$checkoutFormContainer.find('form')
++        this.$checkoutBtn = $('[data-checkout-control="submit"]')
+         this.stripe = null
+         this.elements = null
+         this.paymentElement = null
+@@ -18,7 +20,7 @@
+     }
+ 
+     ProcessStripe.prototype.init = function () {
+-        if (this.$checkoutForm.checkout('selectedPaymentInput').val() !== 'stripe') return
++        if (this.$checkoutFormContainer.checkout('selectedPaymentInput').val() !== 'stripe') return
+ 
+         if (!$(this.options.cardSelector).length || $(this.options.cardSelector+' iframe').length)
+             return
+@@ -36,10 +38,10 @@
+                 if (self.$checkoutForm.find('input[name="fields.payment"]:checked').val() !== 'stripe')
+                     return
+ 
+-                self.paymentElement?.update({disabled: true});
++                self.paymentElement?.update({readOnly: true});
+             })
+             .on('ajaxFail', function () {
+-                self.paymentElement?.update({disabled: false});
++                self.paymentElement?.update({readOnly: false});
+             })
+     }
+ 
+@@ -62,8 +64,9 @@
+         })
+ 
+         this.paymentElement = this.elements.create('payment', {
+-            theme: 'flat',
+-            layout: 'tabs',
++            layout: {
++                type: 'tabs'
++            },
+         })
+ 
+         // Add an instance of the card Element into the `card-element` <div>.
+@@ -75,18 +78,20 @@
+ 
+     ProcessStripe.prototype.validationErrorHandler = function (event) {
+         $('[data-checkout-control="submit"]').prop('disabled', false)
+-        this.paymentElement.update({disabled: false});
++        this.paymentElement.update({readOnly: false});
+     }
+ 
+     ProcessStripe.prototype.submitFormHandler = function (event) {
+         var self = this,
+             $form = this.$checkoutForm
+ 
+-        if (this.$checkoutForm.checkout('selectedPaymentInput').val() !== 'stripe') return
++        if (this.$checkoutFormContainer.checkout('selectedPaymentInput').val() !== 'stripe') return
+ 
+         // Prevent the form from submitting with the default action
+         event.preventDefault()
+ 
++        self.$checkoutBtn.prop('disabled', true)
++
+         this.stripe.confirmPayment({
+             elements: this.elements,
+             redirect: 'if_required',
+@@ -96,6 +101,7 @@
+ 
+             if (result.error && !(paymentIntentStatus === 'requires_capture' || paymentIntentStatus === 'succeeded')) {
+                 // Inform the user if there was an error.
++                self.$checkoutBtn.prop('disabled', false)
+                 self.validationErrorHandler(result)
+             } else {
+                 // Switch back to default to submit form
+diff --git a/src/Http/Controllers/Payments.php b/src/Http/Controllers/Payments.php
+index e370a46..7faf931 100644
+--- a/src/Http/Controllers/Payments.php
++++ b/src/Http/Controllers/Payments.php
+@@ -68,7 +68,7 @@ class Payments extends AdminController
+     {
+         parent::__construct();
+ 
+-        AdminMenu::setContext('payments', 'sales');
++        AdminMenu::setContext('settings', 'system');
+     }
+ 
+     public function index(): void
+diff --git a/src/Jobs/ProcessStripeWebhookJob.php b/src/Jobs/ProcessStripeWebhookJob.php
+new file mode 100644
+index 0000000..8f3ee83
+--- /dev/null
++++ b/src/Jobs/ProcessStripeWebhookJob.php
+@@ -0,0 +1,75 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Igniter\PayRegister\Jobs;
++
++use Igniter\Cart\Models\Order;
++use Igniter\PayRegister\Models\Payment;
++use Illuminate\Bus\Queueable;
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Bus\Dispatchable;
++use Illuminate\Queue\InteractsWithQueue;
++use Illuminate\Queue\SerializesModels;
++use Illuminate\Support\Facades\Event;
++use Illuminate\Support\Str;
++use LogicException;
++
++class ProcessStripeWebhookJob implements ShouldQueue
++{
++    use Dispatchable;
++    use InteractsWithQueue;
++    use Queueable;
++    use SerializesModels;
++
++    public function __construct(
++        protected Payment $payment,
++        protected string $eventName,
++        protected array $payload,
++    ) {}
++
++    public function getMethod(): string
++    {
++        return 'handle'.Str::studly(str_replace('.', '_', $this->eventName));
++    }
++
++    public function checkMethod(): void
++    {
++        throw_unless(method_exists($this, $this->getMethod()), new LogicException(sprintf(
++            'Webhook handler method %s does not exist in %s', $this->getMethod(), static::class,
++        )));
++    }
++
++    public function handle(): void
++    {
++        $this->checkMethod();
++
++        $this->{$this->getMethod()}($this->payload);
++
++        Event::dispatch('payregister.stripe.webhook.handle', [$this]);
++    }
++
++    protected function handlePaymentIntentSucceeded(array $payload)
++    {
++        /** @var null|Order $order */
++        $order = Order::find($payload['data']['object']['metadata']['order_id']);
++        if (!$order) {
++            return;
++        }
++
++        if ($order->isPaymentProcessed()) {
++            $order->logPaymentAttempt('Payment already processed, skipping webhook', 0, [], $payload['data']['object']);
++
++            return;
++        }
++
++        if ($payload['data']['object']['status'] === 'requires_capture') {
++            $order->logPaymentAttempt('Payment authorized via webhook', 1, [], $payload['data']['object']);
++        } else {
++            $order->logPaymentAttempt('Payment successful via webhook', 1, [], $payload['data']['object'], true);
++        }
++
++        $order->updateOrderStatus($this->payment->order_status, ['notify' => false]);
++        $order->markAsPaymentProcessed();
++    }
++}
+diff --git a/src/Models/PaymentLog.php b/src/Models/PaymentLog.php
+index 3050904..dcd6166 100644
+--- a/src/Models/PaymentLog.php
++++ b/src/Models/PaymentLog.php
+@@ -104,7 +104,7 @@ class PaymentLog extends Model
+             OrderBeforeRefundProcessedEvent::dispatch($this);
+ 
+             $this->refunded_at = Carbon::now();
+-            $this->save();
++            $this->saveQuietly();
+ 
+             OrderRefundProcessedEvent::dispatch($this);
+         }
+diff --git a/src/Payments/Stripe.php b/src/Payments/Stripe.php
+index 1a630b5..6b32e35 100644
+--- a/src/Payments/Stripe.php
++++ b/src/Payments/Stripe.php
+@@ -12,14 +12,13 @@ use Igniter\PayRegister\Classes\BasePaymentGateway;
+ use Igniter\PayRegister\Concerns\WithAuthorizedPayment;
+ use Igniter\PayRegister\Concerns\WithPaymentProfile;
+ use Igniter\PayRegister\Concerns\WithPaymentRefund;
++use Igniter\PayRegister\Jobs\ProcessStripeWebhookJob;
+ use Igniter\PayRegister\Models\Payment;
+ use Igniter\PayRegister\Models\PaymentLog;
+ use Igniter\PayRegister\Models\PaymentProfile;
+ use Igniter\System\Traits\SessionMaker;
+ use Igniter\User\Models\Customer;
+ use Illuminate\Http\RedirectResponse;
+-use Illuminate\Support\Facades\Event;
+-use Illuminate\Support\Str;
+ use Override;
+ use Stripe\StripeClient;
+ use Stripe\Webhook;
+@@ -84,7 +83,7 @@ class Stripe extends BasePaymentGateway
+     #[Override]
+     public function beforeRenderPaymentForm($host, $controller): void
+     {
+-        $controller->addJs('https://js.stripe.com/v3/', 'stripe-js');
++        $controller->addJs('https://js.stripe.com/basil/stripe.js', 'stripe-js');
+         $controller->addJs('igniter.payregister::/js/process.stripe.js', 'process-stripe-js');
+     }
+ 
+@@ -220,14 +219,14 @@ class Stripe extends BasePaymentGateway
+             $order->markAsPaymentProcessed();
+ 
+             $this->forgetSession($this->intentSessionKey);
++
++            return true;
+         } catch (Exception $ex) {
+             logger()->error($ex);
+             $order->logPaymentAttempt('Payment error: '.$ex->getMessage(), 0, $data);
+ 
+             throw new ApplicationException('Sorry, there was an error processing your payment. Please try again later.');
+         }
+-
+-        return false;
+     }
+ 
+     #[Override]
+@@ -590,52 +589,39 @@ class Stripe extends BasePaymentGateway
+     public function processWebhookUrl()
+     {
+         if (strtolower(request()->method()) !== 'post') {
+-            return response('Request method must be POST', 400);
++            return response()->json('Request method must be POST', 400);
+         }
+ 
+-        if (!$this->getWebhookSecret()) {
+-            return response('Invalid webhook secret', 400);
++        try {
++            $payload = $this->getWebhookPayload();
++        } catch (Exception $ex) {
++            return response()->json('Failed to parse webhook payload: '.$ex->getMessage(), 400);
+         }
+ 
+-        $payload = $this->getWebhookPayload();
+         if (!isset($payload['type']) || !strlen((string)($eventType = $payload['type']))) {
+-            return response('Missing webhook event name', 400);
++            return response()->json('Missing webhook event name', 400);
+         }
+ 
+-        $eventName = Str::studly(str_replace('.', '_', $eventType));
+-        $methodName = 'webhookHandle'.$eventName;
++        $webhookJob = new ProcessStripeWebhookJob($this->model, $eventType, $payload);
+ 
+-        if (method_exists($this, $methodName)) {
+-            $this->$methodName($payload);
+-        }
++        $webhookJob->checkMethod();
+ 
+-        Event::dispatch('payregister.stripe.webhook.handle'.$eventName, [$payload]);
++        // Delay the job to ensure the webhook is processed after the checkout request is completed
++        dispatch($webhookJob)->delay(now()->addMinute());
+ 
+-        return response('Webhook Handled');
++        return response()->json('Webhook Handled');
+     }
+ 
+-    protected function webhookHandlePaymentIntentSucceeded(array $payload)
++    protected function getWebhookPayload(): array
+     {
+-        /** @var null|Order $order */
+-        $order = Order::find($payload['data']['object']['metadata']['order_id']);
+-        if ($order && !$order->isPaymentProcessed()) {
+-            if ($payload['data']['object']['status'] === 'requires_capture') {
+-                $order->logPaymentAttempt('Payment authorized via webhook', 1, [], $payload['data']['object']);
+-            } else {
+-                $order->logPaymentAttempt('Payment successful via webhook', 1, [], $payload['data']['object'], true);
+-            }
+-
+-            $order->updateOrderStatus($this->model->order_status, ['notify' => false]);
+-            $order->markAsPaymentProcessed();
++        if (!$webhookSecret = $this->getWebhookSecret()) {
++            return json_decode(request()->getContent(), true);
+         }
+-    }
+ 
+-    protected function getWebhookPayload(): array
+-    {
+         $event = Webhook::constructEvent(
+             request()->getContent(),
+             request()->header('stripe-signature'),
+-            $this->getWebhookSecret(),
++            $webhookSecret,
+         );
+ 
+         return $event->toArray();
+diff --git a/tests/Jobs/ProcessStripeWebhookJobTest.php b/tests/Jobs/ProcessStripeWebhookJobTest.php
+new file mode 100644
+index 0000000..30ad778
+--- /dev/null
++++ b/tests/Jobs/ProcessStripeWebhookJobTest.php
+@@ -0,0 +1,117 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Igniter\PayRegister\Tests\Jobs;
++
++use Igniter\Cart\Models\Order;
++use Igniter\PayRegister\Jobs\ProcessStripeWebhookJob;
++use Igniter\PayRegister\Models\Payment;
++use Illuminate\Support\Facades\Event;
++use LogicException;
++
++it('handles payment intent succeeded with valid order and successful status', function(): void {
++    Event::fake();
++    $order = Order::factory()->create(['payment' => 'stripe']);
++    $order->payment_method->applyGatewayClass();
++
++    $payload = [
++        'data' => [
++            'object' => [
++                'metadata' => ['order_id' => $order->getKey()],
++                'status' => 'succeeded',
++            ],
++        ],
++    ];
++
++    $job = new ProcessStripeWebhookJob($order->payment_method, 'payment_intent.succeeded', $payload);
++    $job->handle();
++
++    Event::assertDispatched('payregister.stripe.webhook.handle');
++
++    $this->assertDatabaseHas('payment_logs', [
++        'order_id' => $order->getKey(),
++        'message' => 'Payment successful via webhook',
++        'is_success' => 1,
++        'is_refundable' => 1,
++    ]);
++});
++
++it('handles payment intent succeeded with valid order and requires capture status', function(): void {
++    Event::fake();
++    $order = Order::factory()->create(['payment' => 'stripe']);
++    $order->payment_method->applyGatewayClass();
++
++    $payload = [
++        'data' => [
++            'object' => [
++                'metadata' => ['order_id' => $order->getKey()],
++                'status' => 'requires_capture',
++            ],
++        ],
++    ];
++
++    $job = new ProcessStripeWebhookJob($order->payment_method, 'payment_intent.succeeded', $payload);
++    $job->handle();
++
++    Event::assertDispatched('payregister.stripe.webhook.handle');
++
++    $this->assertDatabaseHas('payment_logs', [
++        'order_id' => $order->getKey(),
++        'message' => 'Payment authorized via webhook',
++        'is_success' => 1,
++        'is_refundable' => 0,
++    ]);
++});
++
++it('skips processing when order is already processed', function(): void {
++    Event::fake();
++    $order = Order::factory()->create(['payment' => 'stripe']);
++    $order->payment_method->applyGatewayClass();
++    $order->markAsPaymentProcessed();
++
++    $payload = [
++        'data' => [
++            'object' => [
++                'metadata' => ['order_id' => $order->getKey()],
++                'status' => 'succeeded',
++            ],
++        ],
++    ];
++
++    $job = new ProcessStripeWebhookJob($order->payment_method, 'payment_intent.succeeded', $payload);
++    $job->handle();
++
++    Event::assertDispatched('payregister.stripe.webhook.handle');
++
++    $this->assertDatabaseHas('payment_logs', [
++        'order_id' => $order->getKey(),
++        'message' => 'Payment already processed, skipping webhook',
++        'is_success' => 0,
++        'is_refundable' => 0,
++    ]);
++});
++
++it('does nothing when order is not found', function(): void {
++    Event::fake();
++
++    $payload = [
++        'data' => [
++            'object' => [
++                'metadata' => ['order_id' => 123],
++                'status' => 'succeeded',
++            ],
++        ],
++    ];
++
++    $job = new ProcessStripeWebhookJob(mock(Payment::class), 'payment_intent.succeeded', $payload);
++    $job->handle();
++
++    Event::assertDispatched('payregister.stripe.webhook.handle');
++});
++
++it('throws exception when webhook handler method does not exist', function(): void {
++    $job = new ProcessStripeWebhookJob(mock(Payment::class), 'non_existent_event', []);
++
++    expect(fn() => $job->checkMethod())->toThrow(LogicException::class);
++});
+diff --git a/tests/Models/PaymentTest.php b/tests/Models/PaymentTest.php
+index bd6b6e3..9d298b3 100644
+--- a/tests/Models/PaymentTest.php
++++ b/tests/Models/PaymentTest.php
+@@ -35,7 +35,7 @@ it('returns dropdown options for enabled payments', function(): void {
+ it('returns list of enabled payments with descriptions', function(): void {
+     $result = Payment::listDropdownOptions();
+ 
+-    expect($result->toArray())->toBe(['cod' => ['Cash On Delivery', 'Accept cash on delivery during checkout']]);
++    expect($result->toArray())->toBe(['cod' => ['Cash On Delivery', 'Pay with cash when you pick up your order or when is delivered']]);
+ });
+ 
+ it('returns true if onboarding is complete', function(): void {
+diff --git a/tests/Payments/StripeTest.php b/tests/Payments/StripeTest.php
+index 5323076..5216859 100644
+--- a/tests/Payments/StripeTest.php
++++ b/tests/Payments/StripeTest.php
+@@ -8,6 +8,7 @@ use Exception;
+ use Igniter\Cart\Models\Order;
+ use Igniter\Flame\Exception\ApplicationException;
+ use Igniter\Main\Classes\MainController;
++use Igniter\PayRegister\Jobs\ProcessStripeWebhookJob;
+ use Igniter\PayRegister\Models\Payment;
+ use Igniter\PayRegister\Models\PaymentLog;
+ use Igniter\PayRegister\Models\PaymentProfile;
+@@ -15,6 +16,7 @@ use Igniter\PayRegister\Payments\Stripe;
+ use Igniter\User\Models\Customer;
+ use Illuminate\Http\Request;
+ use Illuminate\Support\Facades\Event;
++use Illuminate\Support\Facades\Queue;
+ use Mockery;
+ use Stripe\ApiRequestor as StripeApiRequestorAlias;
+ use Stripe\HttpClient\CurlClient;
+@@ -82,7 +84,7 @@ it('returns correct stripe model value', function($attribute, $methodName, $mode
+ 
+ it('adds correct js files for stripe payment form', function(): void {
+     $controller = Mockery::mock(MainController::class);
+-    $controller->shouldReceive('addJs')->with('https://js.stripe.com/v3/', 'stripe-js')->once();
++    $controller->shouldReceive('addJs')->with('https://js.stripe.com/basil/stripe.js', 'stripe-js')->once();
+     $controller->shouldReceive('addJs')->with('igniter.payregister::/js/process.stripe.js', 'process-stripe-js')->once();
+ 
+     $this->stripe->beforeRenderPaymentForm($this->stripe, $controller);
+@@ -194,7 +196,7 @@ it('processes stripe payment form successfully', function(): void {
+     $data = [];
+     $result = $this->stripe->processPaymentForm($data, $this->payment, $order);
+ 
+-    expect($result)->toBeFalse()
++    expect($result)->toBeTrue()
+         ->and($this->stripe->getSession('ti_payregister_stripe_intent'))->toBeNull();
+ 
+     $this->assertDatabaseHas('payment_logs', [
+@@ -779,17 +781,19 @@ it('returns 400 when request method is not POST', function(): void {
+     $response = $this->stripe->processWebhookUrl();
+ 
+     expect($response->getStatusCode())->toBe(400)
+-        ->and($response->getContent())->toBe('Request method must be POST');
++        ->and($response->getContent())->toContain('Request method must be POST');
+ });
+ 
+ it('returns 400 when webhook secret is invalid', function(): void {
++    $this->payment->applyGatewayClass();
++    $this->payment->test_webhook_secret = 'whsec_test_webhook_secret';
+     $request = Request::create('stripe_webhook', 'POST');
+     app()->instance('request', $request);
+ 
+     $response = $this->stripe->processWebhookUrl();
+ 
+     expect($response->getStatusCode())->toBe(400)
+-        ->and($response->getContent())->toBe('Invalid webhook secret');
++        ->and($response->getContent())->toContain('Failed to parse webhook payload: ');
+ });
+ 
+ it('returns 400 if webhook payload is missing event type', function(): void {
+@@ -812,15 +816,13 @@ it('returns 400 if webhook payload is missing event type', function(): void {
+     ]);
+ 
+     expect($response->getStatusCode())->toBe(400)
+-        ->and($response->getContent())->toBe('Missing webhook event name');
++        ->and($response->getContent())->toContain('Missing webhook event name');
+ });
+ 
+-it('handles webhook event and logs payment successful attempt', function(): void {
+-    Event::fake(['payregister.stripe.webhook.handlePaymentIntentSucceeded']);
++it('handles webhook event without webhook secret', function(): void {
++    Queue::fake();
+     $order = Order::factory()->for($this->payment, 'payment_method')->create();
+     $this->payment->applyGatewayClass();
+-    $this->payment->test_webhook_secret = 'whsec_test_webhook_secret';
+-    $webhookSecret = 'whsec_test_webhook_secret';
+     $this->payment->save();
+     $payload = [
+         'id' => 'evt_test_webhook',
+@@ -836,27 +838,20 @@ it('handles webhook event and logs payment successful attempt', function(): void
+     ];
+     $timestamp = time();
+     $payloadJson = json_encode($payload);
+-    $signature = hash_hmac('sha256', sprintf('%d.%s', $timestamp, $payloadJson), $webhookSecret);
++    $signature = hash_hmac('sha256', sprintf('%d.%s', $timestamp, $payloadJson), 'whsec_test_webhook_secret');
+ 
+     $response = $this->postJson('/ti_payregister/stripe_webhook/handle', $payload, [
+         'Stripe-Signature' => sprintf('t=%d,v1=%s', $timestamp, $signature),
+     ]);
+ 
+     expect($response->getStatusCode())->toBe(200)
+-        ->and($response->getContent())->toBe('Webhook Handled');
+-
+-    Event::assertDispatched('payregister.stripe.webhook.handlePaymentIntentSucceeded', fn($eventName, $eventPayload): bool => $eventPayload[0]['data']['object']['metadata']['order_id'] === $order->getKey());
++        ->and($response->getContent())->toContain('Webhook Handled');
+ 
+-    $this->assertDatabaseHas('payment_logs', [
+-        'order_id' => $order->getKey(),
+-        'message' => 'Payment successful via webhook',
+-        'is_success' => 1,
+-        'is_refundable' => 1,
+-    ]);
++    Queue::assertPushed(ProcessStripeWebhookJob::class);
+ });
+ 
+-it('handles webhook event and logs payment authorized attempt', function(): void {
+-    Event::fake(['payregister.stripe.webhook.handlePaymentIntentSucceeded']);
++it('handles webhook event with webhook secret', function(): void {
++    Queue::fake();
+     $order = Order::factory()->for($this->payment, 'payment_method')->create();
+     $this->payment->applyGatewayClass();
+     $this->payment->test_webhook_secret = 'whsec_test_webhook_secret';
+@@ -883,14 +878,7 @@ it('handles webhook event and logs payment authorized attempt', function(): void
+     ]);
+ 
+     expect($response->getStatusCode())->toBe(200)
+-        ->and($response->getContent())->toBe('Webhook Handled');
++        ->and($response->getContent())->toContain('Webhook Handled');
+ 
+-    Event::assertDispatched('payregister.stripe.webhook.handlePaymentIntentSucceeded', fn($eventName, $eventPayload): bool => $eventPayload[0]['data']['object']['metadata']['order_id'] === $order->getKey());
+-
+-    $this->assertDatabaseHas('payment_logs', [
+-        'order_id' => $order->getKey(),
+-        'message' => 'Payment authorized via webhook',
+-        'is_success' => 1,
+-        'is_refundable' => 0,
+-    ]);
++    Queue::assertPushed(ProcessStripeWebhookJob::class);
+ });

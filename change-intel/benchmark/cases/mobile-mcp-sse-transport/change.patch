@@ -1,0 +1,137 @@
+From 1b70d403cd562a97a0723464f2b286f2fd6eee0a
+Subject: feat: support sse transport
+
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index f8b4b19..d05803d 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -31,7 +31,7 @@ jobs:
+       run: npm install
+ 
+     - name: Audit
+-      run: npm audit
++      run: npm audit --audit-level high
+ 
+     - name: Lint
+       run: npm run lint
+diff --git a/package.json b/package.json
+index 41990bc..433146c 100644
+--- a/package.json
++++ b/package.json
+@@ -23,6 +23,10 @@
+   ],
+   "dependencies": {
+     "@modelcontextprotocol/sdk": "^1.6.1",
++    "@types/commander": "^2.12.0",
++    "@types/express": "^5.0.3",
++    "commander": "^14.0.0",
++    "express": "^5.1.0",
+     "fast-xml-parser": "^5.0.9",
+     "zod-to-json-schema": "^3.24.4"
+   },
+@@ -40,8 +44,8 @@
+     "eslint-plugin-import": "^2.31.0",
+     "eslint-plugin-notice": "^1.0.0",
+     "husky": "^9.1.7",
+-    "nyc": "^17.1.0",
+     "mocha": "^11.1.0",
++    "nyc": "^17.1.0",
+     "ts-node": "^10.9.2",
+     "typescript": "^5.8.2"
+   },
+diff --git a/src/index.ts b/src/index.ts
+index 9075b8f..5807e9e 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -1,19 +1,66 @@
+ #!/usr/bin/env node
++import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+-import { createMcpServer } from "./server";
++import { createMcpServer, getAgentVersion } from "./server";
+ import { error } from "./logger";
++import express from "express";
++import { program } from "commander";
+ 
+-async function main() {
+-	const transport = new StdioServerTransport();
+-
++const startSseServer = async (port: number) => {
++	const app = express();
+ 	const server = createMcpServer();
+-	await server.connect(transport);
+ 
+-	error("mobile-mcp server running on stdio");
+-}
++	let transport: SSEServerTransport | null = null;
++
++	app.post("/mcp", (req, res) => {
++		if (transport) {
++			transport.handlePostMessage(req, res);
++		}
++	});
++
++	app.get("/mcp", (req, res) => {
++		if (transport) {
++			transport.close();
++		}
++
++		transport = new SSEServerTransport("/mcp", res);
++		server.connect(transport);
++	});
++
++	app.listen(port, () => {
++		error(`mobile-mcp ${getAgentVersion()} sse server listening on http://localhost:${port}/mcp`);
++	});
++};
++
++const startStdioServer = async () => {
++	try {
++		const transport = new StdioServerTransport();
++
++		const server = createMcpServer();
++		await server.connect(transport);
++
++		error("mobile-mcp server running on stdio");
++	} catch (err: any) {
++		console.error("Fatal error in main():", err);
++		error("Fatal error in main(): " + JSON.stringify(err.stack));
++		process.exit(1);
++	}
++};
++
++const main = async () => {
++	program
++		.version(getAgentVersion())
++		.option("--port <port>", "Start SSE server on this port")
++		.option("--stdio", "Start stdio server (default)")
++		.parse(process.argv);
++
++	const options = program.opts();
++
++	if (options.port) {
++		await startSseServer(+options.port);
++	} else {
++		await startStdioServer();
++	}
++};
+ 
+-main().catch(err => {
+-	console.error("Fatal error in main():", err);
+-	error("Fatal error in main(): " + JSON.stringify(err.stack));
+-	process.exit(1);
+-});
++main().then();
+diff --git a/src/server.ts b/src/server.ts
+index cae9adb..6412aa3 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -10,7 +10,7 @@ import { IosManager, IosRobot } from "./ios";
+ import { PNG } from "./png";
+ import { isImageMagickInstalled, Image } from "./image-utils";
+ 
+-const getAgentVersion = (): string => {
++export const getAgentVersion = (): string => {
+ 	const json = require("../package.json");
+ 	return json.version;
+ };

@@ -67,8 +67,9 @@ Around the assessment, in the same pipeline:
   goes unchecked for more than a day.
 - **Manual penetration-test hotspots (plan step 17):** for each pull request, whether a human pentest is needed (`none`,
   `consider`, `required`), why, and where (file, line, function, what to try), shown in the PR comment; advice only unless
-  a client sets `pentest = "require_signoff"`, which makes a `required` one need the review. On `holdout5`: 90.5% of the
-  changes labelled `required` flagged, none of the harmless ones.
+  a client sets `pentest = "require_signoff"`, which makes a `required` one need the review. Since 1 Jan 2027 a model
+  also looks at every change as an attacker would. On `holdout7`, when it says `required` it is right 89% of the time and it
+  flags 4% of the harmless changes; it finds 67% of the changes that need one.
 - **Manual QA hotspots (plan steps 19-20):** for each pull request, whether a human QA tester should look at it (`none`,
   `consider`, `required`), the user journeys it touches and scenarios with expected results, in a "Manual QA" section of
   the PR comment. Rules first; since 1 Jan 2027 three small models score the change and may raise the level, also to `required`, with test steps a person can follow. Advice
@@ -158,6 +159,23 @@ nowhere else. Scored once, 3 passes, 0 fallbacks:
 Real mistakes look harmless in the change: the blind reader found 23 of the 40. The engine is about as good as that one careful
 reading, and it reads every change in seconds. The labels come from Claude sessions; a check by people is open. File:
 `benchmark/results/20270101-step26.8_holdout6.json`.
+
+**A second look from the attacker's side (`holdout7`, 1 Jan 2027, plan steps 27 and 28).** One model now also asks of every code change:
+who could attack this, how, and through which line? 30 new hole-opening commits and 26 harmless ones, 26 new projects, scored once,
+3 passes; "before" is the engine without that question on the same answers:
+
+| | Before | **Now** |
+|---|---|---|
+| Openings caught (medium or more) | 71.1% | **75.6%** (65.8-83.3%) |
+| False alarms | 23.1% | **23.1%** (6 of 26 cases) |
+| Changes that need a pentest, flagged `required` | 60.0% | **66.7%** |
+| - flagged `required` or `consider` | 61% | **75%** |
+| `required` that was right | 71.4% | **89.3%** |
+| Harmless changes flagged `required` | 19.2% | **3.9%** |
+
+The advice is now much more often right; false alarms on real harmless commits are still above our 15% target. `holdout6` and `holdout7`
+are different samples, so 56.7% and 75.6% must not be read as progress from one to the other. File:
+`benchmark/results/20270101-step27-28_holdout7.json`.
 
 **What the earlier hidden sets taught us:** the AI turns the rules' 39% detection into 88-98% on code it has never seen, with few
 false alarms. Its weakest point is naming *which* security area a real CVE fix touches; more model questions and showing

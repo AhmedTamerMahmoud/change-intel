@@ -1,0 +1,217 @@
+From 03799bd2d097b08fbb15eb92d10c04a40a341f0e
+Subject: UpdateQueryBuilder will now support "limit" and "orderBy" functions for MySQL (issue #1433)
+
+diff --git a/src/error/LimitOnUpdateNotSupportedError.ts b/src/error/LimitOnUpdateNotSupportedError.ts
+new file mode 100644
+index 00000000..2de6a5e8
+--- /dev/null
++++ b/src/error/LimitOnUpdateNotSupportedError.ts
+@@ -0,0 +1,12 @@
++/**
++ * Thrown when user tries to build an UPDATE query with LIMIT but the database does not support it.
++*/
++export class LimitOnUpdateNotSupportedError extends Error {
++
++    constructor() {
++        super(`Your database does not support LIMIT on UPDATE statements.`);
++        Object.setPrototypeOf(this, LimitOnUpdateNotSupportedError.prototype);
++        this.name = "LimitOnUpdateNotSupportedError";
++    }
++
++}
+\ No newline at end of file
+diff --git a/src/error/LockNotSupportedOnGivenDriverError.ts b/src/error/LockNotSupportedOnGivenDriverError.ts
+index e18af15b..0f781f3c 100644
+--- a/src/error/LockNotSupportedOnGivenDriverError.ts
++++ b/src/error/LockNotSupportedOnGivenDriverError.ts
+@@ -7,7 +7,7 @@ export class LockNotSupportedOnGivenDriverError extends Error {
+     constructor() {
+         super();
+         Object.setPrototypeOf(this, LockNotSupportedOnGivenDriverError.prototype);
+-        this.message = `Locking not supported on giver driver.`;
++        this.message = `Locking not supported on given driver.`;
+     }
+ 
+ }
+\ No newline at end of file
+diff --git a/src/query-builder/UpdateQueryBuilder.ts b/src/query-builder/UpdateQueryBuilder.ts
+index 8d2fd7a9..b146788f 100644
+--- a/src/query-builder/UpdateQueryBuilder.ts
++++ b/src/query-builder/UpdateQueryBuilder.ts
+@@ -2,11 +2,14 @@ import {QueryBuilder} from "./QueryBuilder";
+ import {ObjectLiteral} from "../common/ObjectLiteral";
+ import {Connection} from "../connection/Connection";
+ import {QueryRunner} from "../query-runner/QueryRunner";
++import {MysqlDriver} from "../driver/mysql/MysqlDriver";
+ import {SqlServerDriver} from "../driver/sqlserver/SqlServerDriver";
+ import {PostgresDriver} from "../driver/postgres/PostgresDriver";
+ import {WhereExpression} from "./WhereExpression";
+ import {Brackets} from "./Brackets";
+ import {EntityMetadataUtils} from "../metadata/EntityMetadataUtils";
++import {OrderByCondition} from "../find-options/OrderByCondition";
++import {LimitOnUpdateNotSupportedError} from "../error/LimitOnUpdateNotSupportedError";
+ 
+ /**
+  * Allows to build complex sql queries in a fashion way and execute those queries.
+@@ -31,6 +34,8 @@ export class UpdateQueryBuilder<Entity> extends QueryBuilder<Entity> implements
+      */
+     getQuery(): string {
+         let sql = this.createUpdateExpression();
++        sql += this.createOrderByExpression();
++        sql += this.createLimitExpression();
+         return sql.trim();
+     }
+ 
+@@ -119,6 +124,74 @@ export class UpdateQueryBuilder<Entity> extends QueryBuilder<Entity> implements
+         return this;
+     }
+ 
++    /**
++     * Sets ORDER BY condition in the query builder.
++     * If you had previously ORDER BY expression defined,
++     * calling this function will override previously set ORDER BY conditions.
++     *
++     * Calling order by without order set will remove all previously set order bys.
++     */
++    orderBy(): this;
++
++    /**
++     * Sets ORDER BY condition in the query builder.
++     * If you had previously ORDER BY expression defined,
++     * calling this function will override previously set ORDER BY conditions.
++     */
++    orderBy(sort: string, order?: "ASC"|"DESC", nulls?: "NULLS FIRST"|"NULLS LAST"): this;
++
++    /**
++     * Sets ORDER BY condition in the query builder.
++     * If you had previously ORDER BY expression defined,
++     * calling this function will override previously set ORDER BY conditions.
++     */
++    orderBy(order: OrderByCondition): this;
++
++    /**
++     * Sets ORDER BY condition in the query builder.
++     * If you had previously ORDER BY expression defined,
++     * calling this function will override previously set ORDER BY conditions.
++     */
++    orderBy(sort?: string|OrderByCondition, order: "ASC"|"DESC" = "ASC", nulls?: "NULLS FIRST"|"NULLS LAST"): this {
++        if (sort) {
++            if (sort instanceof Object) {
++                this.expressionMap.orderBys = sort as OrderByCondition;
++            } else {
++                if (nulls) {
++                    this.expressionMap.orderBys = { [sort as string]: { order, nulls } };
++                } else {
++                    this.expressionMap.orderBys = { [sort as string]: order };
++                }
++            }
++        } else {
++            this.expressionMap.orderBys = {};
++        }
++        return this;
++    }
++
++    /**
++     * Adds ORDER BY condition in the query builder.
++     */
++    addOrderBy(sort: string, order: "ASC"|"DESC" = "ASC", nulls?: "NULLS FIRST"|"NULLS LAST"): this {
++        if (nulls) {
++            this.expressionMap.orderBys[sort] = { order, nulls };
++        } else {
++            this.expressionMap.orderBys[sort] = order;
++        }
++        return this;
++    }
++
++    /**
++     * Set's LIMIT - maximum number of rows to be selected.
++     * NOTE that it may not work as you expect if you are using joins.
++     * If you want to implement pagination, and you are having join in your query,
++     * then use instead take method instead.
++     */
++    limit(limit?: number): this {
++        this.expressionMap.limit = limit;
++        return this;
++    }
++
+     /**
+      * Optional returning/output clause.
+      */
+@@ -194,6 +267,42 @@ export class UpdateQueryBuilder<Entity> extends QueryBuilder<Entity> implements
+         }
+     }
+ 
++    /**
++     * Creates "ORDER BY" part of SQL query.
++     */
++    protected createOrderByExpression() {
++        const orderBys = this.expressionMap.allOrderBys;
++        if (Object.keys(orderBys).length > 0)
++            return " ORDER BY " + Object.keys(orderBys)
++                    .map(columnName => {
++                        if (typeof orderBys[columnName] === "string") {
++                            return this.replacePropertyNames(columnName) + " " + orderBys[columnName];
++                        } else {
++                            return this.replacePropertyNames(columnName) + " " + (orderBys[columnName] as any).order + " " + (orderBys[columnName] as any).nulls;
++                        }
++                    })
++                    .join(", ");
++
++        return "";
++    }
++
++    /**
++     * Creates "LIMIT" parts of SQL query.
++     */
++    protected createLimitExpression(): string {
++        let limit: number|undefined = this.expressionMap.limit;
++
++        if (this.connection.driver instanceof MysqlDriver) {
++            if (limit) {
++                return " LIMIT " + limit;
++            } else {
++                return "";
++            }
++        } else {
++            throw new LimitOnUpdateNotSupportedError();
++        }
++    }
++
+     /**
+      * Gets array of values need to be inserted into the target table.
+      */
+diff --git a/test/functional/query-builder/update/query-builder-update.ts b/test/functional/query-builder/update/query-builder-update.ts
+index eb83da03..62f6cd3e 100644
+--- a/test/functional/query-builder/update/query-builder-update.ts
++++ b/test/functional/query-builder/update/query-builder-update.ts
+@@ -150,4 +150,29 @@ describe("query builder > update", () => {
+ 
+     })));
+ 
++    it("should perform update with limit correctly", () => Promise.all(connections.map(async connection => {
++
++        const user1 = new User();
++        user1.name = "Alex Messer";
++        const user2 = new User();
++        user2.name = "Muhammad Mirzoev";
++        const user3 = new User();
++        user3.name = "Brad Porter";        
++
++        await connection.manager.save([user1, user2, user3]);
++
++        const limitNum = 2;
++
++        await connection.createQueryBuilder()
++            .update(User)
++            .set({ name: "Dima Zotov" })
++            .limit(limitNum)
++            .execute();
++
++        const loadedUsers = await connection.getRepository(User).find({ name: "Dima Zotov" });
++        expect(loadedUsers).to.exist;
++        loadedUsers!.length.should.be.equal(limitNum);
++
++    })));
++
+ });
+\ No newline at end of file

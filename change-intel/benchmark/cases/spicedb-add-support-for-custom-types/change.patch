@@ -1,0 +1,248 @@
+From 07b20939e87e96928f709367611a578f064cad68
+Subject: Add support for custom types in caveats and implement a prototype IPAddress type
+
+diff --git a/pkg/caveats/customtypes/customtypes.go b/pkg/caveats/customtypes/customtypes.go
+new file mode 100644
+index 00000000..5ceb7910
+--- /dev/null
++++ b/pkg/caveats/customtypes/customtypes.go
+@@ -0,0 +1,11 @@
++package customtypes
++
++import (
++	"github.com/google/cel-go/cel"
++)
++
++var CustomTypes = map[string][]cel.EnvOption{}
++
++func registerCustomType(name string, opts ...cel.EnvOption) {
++	CustomTypes[name] = opts
++}
+diff --git a/pkg/caveats/customtypes/ipaddress.go b/pkg/caveats/customtypes/ipaddress.go
+new file mode 100644
+index 00000000..0cd26782
+--- /dev/null
++++ b/pkg/caveats/customtypes/ipaddress.go
+@@ -0,0 +1,82 @@
++package customtypes
++
++import (
++	"fmt"
++	"net/netip"
++	"reflect"
++
++	"github.com/google/cel-go/cel"
++
++	"github.com/google/cel-go/common/types"
++	"github.com/google/cel-go/common/types/ref"
++	"github.com/google/cel-go/common/types/traits"
++)
++
++// ParseIPAddress parses the string form of an IP Address into an IPAddress object type.
++func ParseIPAddress(ip string) (IPAddress, error) {
++	parsed, err := netip.ParseAddr(ip)
++	return IPAddress{parsed}, err
++}
++
++var ipaddressCelType = types.NewTypeValue("IPAddress", traits.ReceiverType)
++
++// IPAddress defines a custom type for representing an IP Address in caveats.
++type IPAddress struct {
++	ip netip.Addr
++}
++
++func (ipa IPAddress) ConvertToNative(typeDesc reflect.Type) (interface{}, error) {
++	switch typeDesc {
++	case reflect.TypeOf(""):
++		return ipa.ip.String(), nil
++	}
++	return nil, fmt.Errorf("type conversion error from 'IPAddress' to '%v'", typeDesc)
++}
++
++func (ipa IPAddress) ConvertToType(typeVal ref.Type) ref.Val {
++	switch typeVal {
++	case types.StringType:
++		return types.String(ipa.ip.String())
++	case types.TypeType:
++		return ipaddressCelType
++	}
++	return types.NewErr("type conversion error from '%s' to '%s'", ipaddressCelType, typeVal)
++}
++
++func (ipa IPAddress) Equal(other ref.Val) ref.Val {
++	o2, ok := other.(IPAddress)
++	if !ok {
++		return types.ValOrErr(other, "no such overload")
++	}
++	return types.Bool(ipa == o2)
++}
++
++func (ipa IPAddress) Type() ref.Type {
++	return ipaddressCelType
++}
++
++func (ipa IPAddress) Value() interface{} {
++	return ipa
++}
++
++func init() {
++	registerCustomType("IPAddress", cel.Function("in_cidr",
++		cel.MemberOverload("ipaddress_in_cidr_string",
++			[]*cel.Type{cel.ObjectType("IPAddress"), cel.StringType},
++			cel.BoolType,
++			cel.BinaryBinding(func(lhs, rhs ref.Val) ref.Val {
++				cidr, ok := rhs.Value().(string)
++				if !ok {
++					return types.NewErr("expected CIDR string")
++				}
++
++				network, err := netip.ParsePrefix(cidr)
++				if err != nil {
++					return types.NewErr("invalid CIDR string: `%s`", cidr)
++				}
++
++				return types.Bool(network.Contains(lhs.(IPAddress).ip))
++			}),
++		),
++	))
++}
+diff --git a/pkg/caveats/env.go b/pkg/caveats/env.go
+index 67406783..84f46160 100644
+--- a/pkg/caveats/env.go
++++ b/pkg/caveats/env.go
+@@ -4,6 +4,8 @@ import (
+ 	"fmt"
+ 
+ 	"github.com/google/cel-go/cel"
++
++	"github.com/authzed/spicedb/pkg/caveats/customtypes"
+ )
+ 
+ // Environment defines the evaluation environment for a caveat.
+@@ -50,7 +52,13 @@ func (e *Environment) AddVariable(name string, varType VariableType) error {
+ 
+ // asCelEnvironment converts the exported Environment into an internal CEL environment.
+ func (e *Environment) asCelEnvironment() (*cel.Env, error) {
+-	opts := make([]cel.EnvOption, 0, len(e.variables))
++	opts := make([]cel.EnvOption, 0, len(e.variables)+1)
++
++	// Add the custom type adapter and functions.
++	opts = append(opts, cel.CustomTypeAdapter(&customTypeAdapter{}))
++	for _, customTypeOpts := range customtypes.CustomTypes {
++		opts = append(opts, customTypeOpts...)
++	}
+ 
+ 	// Set options.
+ 	// DefaultUTCTimeZone: ensure all timestamps are evaluated at UTC
+diff --git a/pkg/caveats/types.go b/pkg/caveats/types.go
+index feae1825..7734feba 100644
+--- a/pkg/caveats/types.go
++++ b/pkg/caveats/types.go
+@@ -2,8 +2,13 @@ package caveats
+ 
+ import (
+ 	"fmt"
++	"strings"
+ 
+ 	"github.com/google/cel-go/cel"
++	"github.com/google/cel-go/common/types"
++	"github.com/google/cel-go/common/types/ref"
++
++	"github.com/authzed/spicedb/pkg/caveats/customtypes"
+ )
+ 
+ // VariableType defines the supported types of variables in caveats.
+@@ -13,6 +18,7 @@ type VariableType struct {
+ }
+ 
+ var (
++	AnyType       = VariableType{"any", cel.AnyType}
+ 	BooleanType   = VariableType{"bool", cel.BoolType}
+ 	StringType    = VariableType{"string", cel.StringType}
+ 	IntType       = VariableType{"int", cel.IntType}
+@@ -24,6 +30,7 @@ var (
+ )
+ 
+ var basicTypes = []VariableType{
++	AnyType,
+ 	BooleanType,
+ 	StringType,
+ 	IntType,
+@@ -66,5 +73,26 @@ func BasicTypeKeywords() []string {
+ 
+ // TypeKeywords returns all keywords associated with types.
+ func TypeKeywords() []string {
+-	return append(BasicTypeKeywords(), listTypeKeyword, mapTypeKeyword)
++	keywords := append(BasicTypeKeywords(), listTypeKeyword, mapTypeKeyword)
++	for customTypeName := range customtypes.CustomTypes {
++		keywords = append(keywords, strings.ToLower(customTypeName))
++	}
++	return keywords
++}
++
++// Register the custom types.
++
++// IPAddressType defines a specialized representation of an IPAddress.
++var IPAddressType = VariableType{"ipaddress", cel.ObjectType("IPAddress")}
++
++type customTypeAdapter struct{}
++
++func (customTypeAdapter) NativeToValue(value interface{}) ref.Val {
++	switch t := value.(type) {
++	case customtypes.IPAddress:
++		return t
++
++	default:
++		return types.DefaultTypeAdapter.NativeToValue(value)
++	}
+ }
+diff --git a/pkg/caveats/types_test.go b/pkg/caveats/types_test.go
+new file mode 100644
+index 00000000..5febe56f
+--- /dev/null
++++ b/pkg/caveats/types_test.go
+@@ -0,0 +1,44 @@
++package caveats
++
++import (
++	"testing"
++
++	"github.com/stretchr/testify/require"
++
++	"github.com/authzed/spicedb/pkg/caveats/customtypes"
++)
++
++func TestIPAddress(t *testing.T) {
++	compiled, err := CompileCaveat(mustEnvForVariables(map[string]VariableType{
++		"user_ip": IPAddressType,
++	}), "user_ip.in_cidr('192.168.0.0/16')")
++	require.NoError(t, err)
++
++	parsed, _ := customtypes.ParseIPAddress("192.168.10.10")
++	result, err := EvaluateCaveat(compiled, map[string]any{
++		"user_ip": parsed,
++	})
++	require.NoError(t, err)
++	require.True(t, result.Value())
++
++	parsed, _ = customtypes.ParseIPAddress("1.2.3.4")
++	result, err = EvaluateCaveat(compiled, map[string]any{
++		"user_ip": parsed,
++	})
++	require.NoError(t, err)
++	require.False(t, result.Value())
++}
++
++func TestIPAddressInvalidCIDR(t *testing.T) {
++	compiled, err := CompileCaveat(mustEnvForVariables(map[string]VariableType{
++		"user_ip": IPAddressType,
++	}), "user_ip.in_cidr('invalidcidr')")
++	require.NoError(t, err)
++
++	parsed, _ := customtypes.ParseIPAddress("192.168.10.10")
++	_, err = EvaluateCaveat(compiled, map[string]any{
++		"user_ip": parsed,
++	})
++	require.Error(t, err)
++	require.Equal(t, "invalid CIDR string: `invalidcidr`", err.Error())
++}

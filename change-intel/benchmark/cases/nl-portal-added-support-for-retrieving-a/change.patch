@@ -1,0 +1,361 @@
+From b2f87cab525db37cca9d9ecb85a02d0c6636adff
+Subject: Added support for retrieving a Formio definition from the objects api.
+
+diff --git a/form/build.gradle.kts b/form/build.gradle.kts
+index 4945bdbc..57aaee64 100644
+--- a/form/build.gradle.kts
++++ b/form/build.gradle.kts
+@@ -28,6 +28,7 @@ dependencies {
+     api(project(":core"))
+     api(project(":data"))
+     api(project(":graphql"))
++    api(project(":zgw:objectenapi"))
+ 
+     testImplementation("org.springframework.boot", "spring-boot-starter-test")
+     testImplementation("org.assertj", "assertj-core")
+diff --git a/form/src/main/kotlin/com/ritense/portal/form/autoconfigure/FormAutoConfiguration.kt b/form/src/main/kotlin/com/ritense/portal/form/autoconfigure/FormAutoConfiguration.kt
+index b007a526..b5080ac7 100644
+--- a/form/src/main/kotlin/com/ritense/portal/form/autoconfigure/FormAutoConfiguration.kt
++++ b/form/src/main/kotlin/com/ritense/portal/form/autoconfigure/FormAutoConfiguration.kt
+@@ -20,6 +20,8 @@ import com.ritense.portal.form.autodeployment.FormApplicationReadyEventListener
+ import com.ritense.portal.form.autodeployment.FormDefinitionDeploymentService
+ import com.ritense.portal.form.repository.FormIoFormDefinitionRepository
+ import com.ritense.portal.form.service.FormIoFormDefinitionService
++import com.ritense.valtimo.portal.form.service.ObjectsApiFormDefinitionService
++import nl.nlportal.zgw.objectenapi.service.ObjectenApiService
+ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
+ import org.springframework.boot.autoconfigure.domain.EntityScan
+ import org.springframework.context.annotation.Bean
+@@ -48,6 +50,14 @@ class FormAutoConfiguration {
+         return FormIoFormDefinitionService(formIoFormDefinitionRepository)
+     }
+ 
++    @Bean
++    @ConditionalOnMissingBean(ObjectsApiFormDefinitionService::class)
++    fun objectsApiFormDefinitionService(
++        objectenApiService: ObjectenApiService
++    ): ObjectsApiFormDefinitionService {
++        return ObjectsApiFormDefinitionService(objectenApiService)
++    }
++
+     @Bean
+     @ConditionalOnMissingBean(FormDefinitionDeploymentService::class)
+     fun formDefinitionDeploymentService(
+diff --git a/form/src/main/kotlin/com/ritense/portal/form/autoconfigure/GraphqlAutoConfiguration.kt b/form/src/main/kotlin/com/ritense/portal/form/autoconfigure/GraphqlAutoConfiguration.kt
+index 5f09bdf2..201795be 100644
+--- a/form/src/main/kotlin/com/ritense/portal/form/autoconfigure/GraphqlAutoConfiguration.kt
++++ b/form/src/main/kotlin/com/ritense/portal/form/autoconfigure/GraphqlAutoConfiguration.kt
+@@ -17,6 +17,7 @@ package com.ritense.portal.form.autoconfigure
+ 
+ import com.ritense.portal.form.graphql.FormDefinitionQuery
+ import com.ritense.portal.form.service.FormIoFormDefinitionService
++import com.ritense.valtimo.portal.form.service.ObjectsApiFormDefinitionService
+ import org.springframework.context.annotation.Bean
+ import org.springframework.context.annotation.Configuration
+ 
+@@ -25,8 +26,9 @@ class GraphqlAutoConfiguration {
+ 
+     @Bean
+     fun formDefinitionQuery(
+-        formIoFormDefinitionService: FormIoFormDefinitionService
++        formIoFormDefinitionService: FormIoFormDefinitionService,
++        objectenApiFormDefinitionService: ObjectsApiFormDefinitionService
+     ): FormDefinitionQuery {
+-        return FormDefinitionQuery(formIoFormDefinitionService)
++        return FormDefinitionQuery(formIoFormDefinitionService, objectenApiFormDefinitionService)
+     }
+ }
+\ No newline at end of file
+diff --git a/form/src/main/kotlin/com/ritense/portal/form/domain/ObjectsApiFormIoFormDefinition.kt b/form/src/main/kotlin/com/ritense/portal/form/domain/ObjectsApiFormIoFormDefinition.kt
+new file mode 100644
+index 00000000..1413142f
+--- /dev/null
++++ b/form/src/main/kotlin/com/ritense/portal/form/domain/ObjectsApiFormIoFormDefinition.kt
+@@ -0,0 +1,22 @@
++/*
++ * Copyright 2015-2022 Ritense BV, the Netherlands.
++ *
++ * Licensed under EUPL, Version 1.2 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package com.ritense.valtimo.portal.form.domain
++
++import com.fasterxml.jackson.databind.node.ObjectNode
++
++data class ObjectsApiFormIoFormDefinition(
++    val formDefinition: ObjectNode,
++)
+\ No newline at end of file
+diff --git a/form/src/main/kotlin/com/ritense/portal/form/graphql/FormDefinition.kt b/form/src/main/kotlin/com/ritense/portal/form/graphql/FormDefinition.kt
+index d9e75c1a..45e8ec44 100644
+--- a/form/src/main/kotlin/com/ritense/portal/form/graphql/FormDefinition.kt
++++ b/form/src/main/kotlin/com/ritense/portal/form/graphql/FormDefinition.kt
+@@ -18,6 +18,5 @@ package com.ritense.portal.form.graphql
+ import com.fasterxml.jackson.databind.node.ObjectNode
+ 
+ data class FormDefinition(
+-    var name: String,
+     var formDefinition: ObjectNode
+ )
+\ No newline at end of file
+diff --git a/form/src/main/kotlin/com/ritense/portal/form/graphql/FormDefinitionQuery.kt b/form/src/main/kotlin/com/ritense/portal/form/graphql/FormDefinitionQuery.kt
+index c9265d2a..37c59327 100644
+--- a/form/src/main/kotlin/com/ritense/portal/form/graphql/FormDefinitionQuery.kt
++++ b/form/src/main/kotlin/com/ritense/portal/form/graphql/FormDefinitionQuery.kt
+@@ -18,20 +18,40 @@ package com.ritense.portal.form.graphql
+ import com.expediagroup.graphql.generator.annotations.GraphQLDescription
+ import com.expediagroup.graphql.server.operations.Query
+ import com.ritense.portal.form.service.FormIoFormDefinitionService
++import com.ritense.valtimo.portal.form.service.ObjectsApiFormDefinitionService
+ 
+-class FormDefinitionQuery(private val formIoFormDefinitionService: FormIoFormDefinitionService) : Query {
++class FormDefinitionQuery(
++    private val formIoFormDefinitionService: FormIoFormDefinitionService,
++    private val objectenApiFormDefinitionService: ObjectsApiFormDefinitionService
++) : Query {
+ 
+     @GraphQLDescription("find all form definitions from repository")
++    @Deprecated("Deprecated")
+     fun allFormDefinitions(): List<FormDefinition> {
+         return formIoFormDefinitionService.findAllFormDefinitions()
+-            .map { FormDefinition(it.name, it.formDefinition) }
++            .map { FormDefinition(it.formDefinition) }
+     }
+ 
+     @GraphQLDescription("find single form definition from repository")
++    @Deprecated("Replaced by getFormDefinitionById and getFormDefinitionByObjectenApiUrl")
+     fun getFormDefinition(
+         @GraphQLDescription("The form definition name") name: String
+     ): FormDefinition? {
+         val formIoFormDefinition = formIoFormDefinitionService.findFormIoFormDefinition(name) ?: return null
+-        return FormDefinition(formIoFormDefinition.name, formIoFormDefinition.formDefinition)
++        return FormDefinition(formIoFormDefinition.formDefinition)
++    }
++
++    fun getFormDefinitionById(
++        @GraphQLDescription("The form definition id") id: String
++    ): FormDefinition? {
++        val formIoFormDefinition = formIoFormDefinitionService.findFormIoFormDefinition(id) ?: return null
++        return FormDefinition(formIoFormDefinition.formDefinition)
++    }
++
++    suspend fun getFormDefinitionByObjectenApiUrl(
++        @GraphQLDescription("The form definition url") url: String
++    ): FormDefinition? {
++        val objectenApiFormDefinition = objectenApiFormDefinitionService.findObjectsApiFormDefinition(url) ?: return null
++        return FormDefinition(objectenApiFormDefinition.formDefinition)
+     }
+ }
+\ No newline at end of file
+diff --git a/form/src/main/kotlin/com/ritense/portal/form/service/ObjectenApiFormDefinitionService.kt b/form/src/main/kotlin/com/ritense/portal/form/service/ObjectenApiFormDefinitionService.kt
+new file mode 100644
+index 00000000..199d194b
+--- /dev/null
++++ b/form/src/main/kotlin/com/ritense/portal/form/service/ObjectenApiFormDefinitionService.kt
+@@ -0,0 +1,30 @@
++/*
++ * Copyright 2015-2022 Ritense BV, the Netherlands.
++ *
++ * Licensed under EUPL, Version 1.2 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" basis,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package com.ritense.valtimo.portal.form.service
++
++
++import com.ritense.valtimo.portal.form.domain.ObjectsApiFormIoFormDefinition
++import nl.nlportal.zgw.objectenapi.service.ObjectenApiService
++import org.springframework.transaction.annotation.Transactional
++
++@Transactional
++class ObjectsApiFormDefinitionService(
++    private val objectenApiService: ObjectenApiService
++) {
++    suspend fun findObjectsApiFormDefinition(objectUrl: String): ObjectsApiFormIoFormDefinition? {
++        return objectenApiService.getObjectByUrl<ObjectsApiFormIoFormDefinition>(objectUrl)?.record?.data
++    }
++}
+\ No newline at end of file
+diff --git a/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/autoconfiguration/ObjectsApiAutoConfiguration.kt b/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/autoconfiguration/ObjectsApiAutoConfiguration.kt
+index 158020c4..5dc44798 100644
+--- a/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/autoconfiguration/ObjectsApiAutoConfiguration.kt
++++ b/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/autoconfiguration/ObjectsApiAutoConfiguration.kt
+@@ -16,6 +16,7 @@
+ package nl.nlportal.zgw.objectenapi.autoconfiguration
+ 
+ import nl.nlportal.zgw.objectenapi.client.ObjectsApiClient
++import nl.nlportal.zgw.objectenapi.service.ObjectenApiService
+ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
+ import org.springframework.boot.context.properties.EnableConfigurationProperties
+ import org.springframework.context.annotation.Bean
+@@ -27,9 +28,18 @@ class ObjectsApiAutoConfiguration {
+ 
+     @Bean
+     @ConditionalOnMissingBean(ObjectsApiClient::class)
+-    fun gzacObjectsApiClient(
++    fun objectsApiClient(
+         objectsApiClientConfig: ObjectsApiClientConfig
+     ): ObjectsApiClient {
+         return ObjectsApiClient(objectsApiClientConfig)
+     }
++
++    @Bean
++    @ConditionalOnMissingBean(ObjectenApiService::class)
++    fun objectenApiService(
++        objectsApiClient: ObjectsApiClient,
++        objectsApiClientConfig: ObjectsApiClientConfig
++    ): ObjectenApiService {
++        return ObjectenApiService(objectsApiClient, objectsApiClientConfig)
++    }
+ }
+\ No newline at end of file
+diff --git a/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/autoconfiguration/ObjectsApiClientConfig.kt b/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/autoconfiguration/ObjectsApiClientConfig.kt
+index 39605073..a855f0ae 100644
+--- a/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/autoconfiguration/ObjectsApiClientConfig.kt
++++ b/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/autoconfiguration/ObjectsApiClientConfig.kt
+@@ -16,9 +16,10 @@
+ package nl.nlportal.zgw.objectenapi.autoconfiguration
+ 
+ import org.springframework.boot.context.properties.ConfigurationProperties
++import java.net.URI
+ 
+ @ConfigurationProperties(prefix = "valtimo.objectsapi")
+ class ObjectsApiClientConfig(
+-    var url: String = "",
++    var url: URI = URI.create(""),
+     var token: String = ""
+ )
+\ No newline at end of file
+diff --git a/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/client/ObjectsApiClient.kt b/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/client/ObjectsApiClient.kt
+index 7d33da4b..6288f60e 100644
+--- a/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/client/ObjectsApiClient.kt
++++ b/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/client/ObjectsApiClient.kt
+@@ -23,6 +23,7 @@ import nl.nlportal.zgw.objectenapi.domain.UpdateObjectsApiObjectRequest
+ import io.netty.handler.logging.LogLevel
+ import java.util.UUID
+ import kotlinx.coroutines.reactor.awaitSingle
++import kotlinx.coroutines.reactor.awaitSingleOrNull
+ import org.springframework.core.ParameterizedTypeReference
+ import org.springframework.http.MediaType
+ import org.springframework.http.client.reactive.ReactorClientHttpConnector
+@@ -33,6 +34,26 @@ import reactor.netty.transport.logging.AdvancedByteBufFormat
+ open class ObjectsApiClient(
+     private val objectsApiClientConfig: ObjectsApiClientConfig,
+ ) {
++    suspend inline fun <reified T> getObjectById(id: String): ObjectsApiObject<T>? {
++        return webClient()
++            .get()
++            .uri("/api/v2/objects/$id")
++            .accept(MediaType.APPLICATION_JSON)
++            .retrieve()
++            .bodyToMono(object : ParameterizedTypeReference<ObjectsApiObject<T>>() {})
++            .awaitSingleOrNull()
++    }
++
++    suspend inline fun <reified T> getObjectByUrl(url: String): ObjectsApiObject<T>? {
++        return webClientWithoutBaseUrl()
++            .get()
++            .uri(url)
++            .accept(MediaType.APPLICATION_JSON)
++            .retrieve()
++            .bodyToMono(object : ParameterizedTypeReference<ObjectsApiObject<T>>() {})
++            .awaitSingleOrNull()
++    }
++
+     suspend inline fun <reified T> getObjects(
+         objectSearchParameters: List<ObjectSearchParameter>,
+         objectTypeUrl: String? = null,
+@@ -80,7 +101,24 @@ open class ObjectsApiClient(
+                     )
+                 )
+             )
+-            .baseUrl(objectsApiClientConfig.url)
++            .baseUrl(objectsApiClientConfig.url.toString())
++            .defaultHeader("Accept-Crs", "EPSG:4326")
++            .defaultHeader("Content-Crs", "EPSG:4326")
++            .defaultHeader("Authorization", "Token ${objectsApiClientConfig.token}")
++            .build()
++    }
++
++    fun webClientWithoutBaseUrl(): WebClient {
++        return WebClient.builder()
++            .clientConnector(
++                ReactorClientHttpConnector(
++                    HttpClient.create().wiretap(
++                        "reactor.netty.http.client.HttpClient",
++                        LogLevel.DEBUG,
++                        AdvancedByteBufFormat.TEXTUAL
++                    )
++                )
++            )
+             .defaultHeader("Accept-Crs", "EPSG:4326")
+             .defaultHeader("Content-Crs", "EPSG:4326")
+             .defaultHeader("Authorization", "Token ${objectsApiClientConfig.token}")
+diff --git a/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/service/ObjectenApiService.kt b/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/service/ObjectenApiService.kt
+new file mode 100644
+index 00000000..840b3b46
+--- /dev/null
++++ b/zgw/objectenapi/src/main/kotlin/nl/nlportal/zgw/objectenapi/service/ObjectenApiService.kt
+@@ -0,0 +1,44 @@
++package nl.nlportal.zgw.objectenapi.service
++
++import nl.nlportal.zgw.objectenapi.autoconfiguration.ObjectsApiClientConfig
++import nl.nlportal.zgw.objectenapi.client.ObjectsApiClient
++import nl.nlportal.zgw.objectenapi.domain.ObjectSearchParameter
++import nl.nlportal.zgw.objectenapi.domain.ObjectsApiObject
++import nl.nlportal.zgw.objectenapi.domain.ResultPage
++import java.net.URI
++
++class ObjectenApiService(
++    val objectsApiClient: ObjectsApiClient,
++    val objectsApiClientConfig: ObjectsApiClientConfig
++) {
++    suspend inline fun <reified T> getObjects(
++        objectSearchParameters: List<ObjectSearchParameter>,
++        objectTypeUrl: String,
++        pageNumber: Int,
++        pageSize: Int
++    ): ResultPage<ObjectsApiObject<T>> {
++        return objectsApiClient.getObjects(
++            objectSearchParameters = objectSearchParameters,
++            objectTypeUrl = objectTypeUrl,
++            page = pageNumber,
++            pageSize = pageSize,
++        )
++    }
++
++    suspend inline fun <reified T> getObjectById(
++        objectId: String
++    ): ObjectsApiObject<T>? {
++        return objectsApiClient.getObjectById(objectId)
++    }
++
++    suspend inline fun <reified T> getObjectByUrl(
++        url: String
++    ): ObjectsApiObject<T>? {
++        val requestedObjectenApiHost = URI.create(url).host
++        val configuredObjectenApiHost = objectsApiClientConfig.url.host
++        if(!requestedObjectenApiHost.equals(configuredObjectenApiHost)) {
++            throw IllegalArgumentException("Configured Objects API hostname does not match the requested object")
++        }
++        return objectsApiClient.getObjectByUrl(url)
++    }
++}
+\ No newline at end of file

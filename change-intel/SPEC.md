@@ -126,7 +126,9 @@ or more and it would otherwise have no category; signal categories are always ke
   makes a `required` level require the human review (`ci/decide.py`).
   With `agent.pentest_model` (plan step 26.7, off by default) a hotspot may also have `plan = {attacker, check, tries: [{do, hole, safe}], file,
   line, function}`, written by a model and kept only when it quotes a real line and names nothing invented; `need` is its score. Model
-  output: escape it. With `agent.pentest_cut` (0 = off) a low score moves `required` to `consider`, never when a fixed signal stands behind it.
+  output: escape it. With `agent.pentest_scorers` (plan step 27.2, on by default: Qwen4-35B, asked only when it is one of the run's models) those models score every code change (`score`, 0-100), whatever
+  its risk: the level can go up, with a reason and hotspot of rule `model`; `lowered` says why a `required` became `consider`
+  (`agent.pentest_lower_under`, 0 = never). The same answer's `hole` score raises a lower risk to `medium` from `agent.hole_raises_at` (plan step 28.1; raises only). With `agent.pentest_cut` (0 = off) a low score moves `required` to `consider`, never when a fixed signal stands behind it.
 - Optional field `manual_qa` (plan step 19, 13 Dec) = `{level: none | consider | required, reasons: [{rule, label, level,
   why}], hotspots: [{file, lines, function, journey, why, what_to_test: [{scenario, expected}], rule}]}` from
   `policy/manual_qa.toml` (`src/change_intel/manual_qa.py`): does the change need a human QA tester, where, and what to

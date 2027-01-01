@@ -1,0 +1,289 @@
+From 6bfb1cbd4250b0b347e84a80f38e8bf46acac705
+Subject: Endpoint for SOLR streaming expressions
+
+diff --git a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/exceptions/WebApplicationExceptionMapper.java b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/exceptions/WebApplicationExceptionMapper.java
+index e65b758602..329fc19644 100644
+--- a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/exceptions/WebApplicationExceptionMapper.java
++++ b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/exceptions/WebApplicationExceptionMapper.java
+@@ -37,6 +37,7 @@ import de.unigoettingen.sub.commons.contentlib.exceptions.ContentNotFoundExcepti
+ import de.unigoettingen.sub.commons.contentlib.servlet.rest.ContentExceptionMapper;
+ import de.unigoettingen.sub.commons.contentlib.servlet.rest.ContentExceptionMapper.ErrorMessage;
+ import io.goobi.viewer.api.rest.ViewerRestServiceBinding;
++import io.goobi.viewer.exceptions.IndexUnreachableException;
+ import io.goobi.viewer.exceptions.NotImplementedException;
+ import io.goobi.viewer.exceptions.PresentationException;
+ 
+@@ -60,6 +61,7 @@ public class WebApplicationExceptionMapper implements ExceptionMapper<WebApplica
+     @Override
+     public Response toResponse(WebApplicationException eParent) {
+         Response.Status status = Status.INTERNAL_SERVER_ERROR;
++        boolean printStackTrace = false;
+         Throwable e = eParent.getCause();
+         if (e == null) {
+             e = eParent;
+@@ -78,14 +80,18 @@ public class WebApplicationExceptionMapper implements ExceptionMapper<WebApplica
+         } else if (e instanceof PresentationException) {
+             status = Status.INTERNAL_SERVER_ERROR;
+             logger.error("Error on request {};\t ERROR MESSAGE: {}", request.getRequestURL(), e.getMessage());
++        } else if (e instanceof IndexUnreachableException) {
++            status = Status.INTERNAL_SERVER_ERROR;
++            logger.error("Error on request {};\t SOLR is not responding; ERROR MESSAGE: {}", request.getRequestURL(), e.getMessage());
+         } else {
+             //unknown error. Probably request error
+             status = Status.BAD_REQUEST;
++            printStackTrace = true;
+             logger.error(e.getMessage());
+         }
+ 
+         String mediaType = MediaType.APPLICATION_JSON;
+-        return Response.status(status).type(mediaType).entity(new ErrorMessage(status, e, true)).build();
++        return Response.status(status).type(mediaType).entity(new ErrorMessage(status, e, printStackTrace)).build();
+     }
+ 
+     /**
+diff --git a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/ApiUrls.java b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/ApiUrls.java
+index 6511defc09..6327516ee9 100644
+--- a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/ApiUrls.java
++++ b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/ApiUrls.java
+@@ -25,11 +25,13 @@ import io.goobi.viewer.controller.DataManager;
+  *
+  */
+ public class ApiUrls extends AbstractApiUrlManager {
++    
++    public static final String INDEXER =                                    "/indexer";
+ 
+-    public static final String RECORDS_INDEX =                              "/index";
+-    public static final String RECORDS_INDEXER =                            "/indexer";
+-    public static final String RECORDS_QUERY =                              "/query";
+-    public static final String RECORDS_STATISTICS =                         "/statistics";
++    public static final String INDEX =                                      "/index";
++    public static final String INDEX_QUERY =                                "/query";
++    public static final String INDEX_STREAM =                               "/stream";
++    public static final String INDEX_STATISTICS =                           "/statistics";
+     
+     public static final String RECORDS_RSS =                                "/records/rss";
+     public static final String RECORDS_RSS_JSON =                           "/channel.json";
+diff --git a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/Application.java b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/Application.java
+index 419d8059a1..fbcf30a642 100644
+--- a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/Application.java
++++ b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/Application.java
+@@ -27,6 +27,7 @@ import javax.ws.rs.core.Context;
+ import org.glassfish.jersey.internal.inject.AbstractBinder;
+ import org.glassfish.jersey.media.multipart.MultiPartFeature;
+ import org.glassfish.jersey.server.ResourceConfig;
++import org.glassfish.jersey.server.ServerProperties;
+ 
+ import io.goobi.viewer.api.rest.AbstractApiUrlManager;
+ import io.goobi.viewer.api.rest.ViewerRestServiceBinding;
+@@ -91,6 +92,8 @@ public class Application extends ResourceConfig {
+         packages(true, "de.unigoettingen.sub.commons.contentlib.servlet.rest");
+         packages(true, "io.swagger");
+         
++        property(ServerProperties.OUTBOUND_CONTENT_LENGTH_BUFFER, 0);
++        
+     }
+ 
+ }
+diff --git a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/index/IndexResource.java b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/index/IndexResource.java
+index 2afeb914be..f7785ce074 100644
+--- a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/index/IndexResource.java
++++ b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/index/IndexResource.java
+@@ -15,13 +15,12 @@
+  */
+ package io.goobi.viewer.api.rest.v1.index;
+ 
+-import static io.goobi.viewer.api.rest.v1.ApiUrls.RECORDS_INDEX;
+-import static io.goobi.viewer.api.rest.v1.ApiUrls.RECORDS_QUERY;
+-import static io.goobi.viewer.api.rest.v1.ApiUrls.RECORDS_STATISTICS;
++import static io.goobi.viewer.api.rest.v1.ApiUrls.*;
+ 
++import java.io.IOException;
++import java.io.OutputStream;
+ import java.net.MalformedURLException;
+ import java.util.ArrayList;
+-import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Random;
+@@ -34,13 +33,19 @@ import javax.ws.rs.POST;
+ import javax.ws.rs.Path;
+ import javax.ws.rs.Produces;
+ import javax.ws.rs.QueryParam;
++import javax.ws.rs.WebApplicationException;
+ import javax.ws.rs.core.Context;
+ import javax.ws.rs.core.MediaType;
++import javax.ws.rs.core.StreamingOutput;
+ 
+ import org.apache.commons.lang3.StringUtils;
+-import org.apache.solr.client.solrj.io.stream.expr.StreamFactory;
++import org.apache.solr.client.solrj.io.Tuple;
++import org.apache.solr.client.solrj.io.stream.SolrStream;
++import org.apache.solr.client.solrj.io.stream.StreamContext;
++import org.apache.solr.client.solrj.io.stream.TupleStream;
+ import org.apache.solr.client.solrj.response.QueryResponse;
+ import org.apache.solr.common.SolrDocumentList;
++import org.apache.solr.common.params.ModifiableSolrParams;
+ import org.json.JSONArray;
+ import org.json.JSONObject;
+ import org.slf4j.Logger;
+@@ -60,6 +65,7 @@ import io.goobi.viewer.exceptions.DAOException;
+ import io.goobi.viewer.exceptions.IndexUnreachableException;
+ import io.goobi.viewer.exceptions.PresentationException;
+ import io.goobi.viewer.exceptions.ViewerConfigurationException;
++import io.goobi.viewer.model.misc.NumberIterator;
+ import io.goobi.viewer.model.search.SearchHelper;
+ import io.goobi.viewer.model.viewer.StringPair;
+ import io.goobi.viewer.servlets.rest.content.RecordsRequestParameters;
+@@ -71,7 +77,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
+  * @author florian
+  *
+  */
+-@Path(RECORDS_INDEX)
++@Path(INDEX)
+ @CORSBinding
+ @ViewerRestServiceBinding
+ public class IndexResource {
+@@ -85,7 +91,7 @@ public class IndexResource {
+ 
+     
+     @GET
+-    @Path(RECORDS_STATISTICS)
++    @Path(INDEX_STATISTICS)
+     @Produces({ MediaType.APPLICATION_JSON })
+     @Operation(
+             tags = { "index" },
+@@ -109,13 +115,13 @@ public class IndexResource {
+     }
+     
+     @POST
+-    @Path(RECORDS_QUERY)
++    @Path(INDEX_QUERY)
+     @Consumes({ MediaType.APPLICATION_JSON })
+     @Produces({ MediaType.APPLICATION_JSON })
+     @Operation(
+             tags = { "index" },
+             summary = "Post a query directly the SOLR index")
+-    @ApiResponse(responseCode = "406", description = "Illegal query or query parameters")
++    @ApiResponse(responseCode = "400", description = "Illegal query or query parameters")
+     public String getRecordsForQuery(RecordsRequestParameters params) throws MalformedURLException, ContentNotFoundException,
+             ServiceNotAllowedException, IndexUnreachableException, PresentationException, ViewerConfigurationException, DAOException,
+             IllegalRequestException {
+@@ -185,4 +191,48 @@ public class IndexResource {
+             throw new IllegalRequestException(e.getMessage());
+         }
+     }
++    
++
++    @POST
++    @Path(INDEX_STREAM)
++    @Consumes({ MediaType.TEXT_PLAIN })
++    @Produces({ MediaType.APPLICATION_JSON })
++    @Operation(
++            tags = { "index" },
++            summary = "Post a streaming expression to the SOLR index and forward its response")
++    @ApiResponse(responseCode = "400", description = "Illegal query or query parameters")
++    @ApiResponse(responseCode = "500", description = "Solr not available or unable to respond")
++    public StreamingOutput stream(String expression) throws IndexUnreachableException {
++        String solrUrl = DataManager.getInstance().getSearchIndex().getSolrServerUrl();
++        logger.trace("Call solr " + solrUrl);
++        logger.trace("Streaming expression " + expression);
++        return executeStreamingExpression(expression, solrUrl);
++    }
++    
++    private StreamingOutput executeStreamingExpression(String expr, String solrUrl) throws IndexUnreachableException {
++        return (out) -> {         
++            ObjectMapper mapper = new ObjectMapper();
++            ModifiableSolrParams paramsLoc = new ModifiableSolrParams();
++            paramsLoc.set("expr", expr);
++            paramsLoc.set("qt", "/stream");
++            // Note, the "/collection" below can be an alias.
++            try(TupleStream solrStream = new SolrStream(solrUrl, paramsLoc)) {            
++                StreamContext context = new StreamContext();
++                solrStream.setStreamContext(context);
++                solrStream.open();
++                Tuple tuple;
++                do {
++                    tuple = solrStream.read();
++                    String json = mapper.writeValueAsString(tuple);
++                    out.write((json + "\n").getBytes());
++                    out.flush();
++                } while(!tuple.EOF);
++            } catch (IOException e) {
++                if(e.getMessage() != null && e.getMessage().contains("not a proper expression clause")) {
++                    throw new WebApplicationException(new IllegalRequestException(e.getMessage()));
++                }
++                throw new WebApplicationException(new IndexUnreachableException(e.toString()));
++            }
++        };
++    }
+ }
+diff --git a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/index/IndexerResource.java b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/index/IndexerResource.java
+index 69550db351..79a18f356d 100644
+--- a/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/index/IndexerResource.java
++++ b/goobi-viewer-core/src/main/java/io/goobi/viewer/api/rest/v1/index/IndexerResource.java
+@@ -15,7 +15,7 @@
+  */
+ package io.goobi.viewer.api.rest.v1.index;
+ 
+-import static io.goobi.viewer.api.rest.v1.ApiUrls.RECORDS_INDEXER;
++import static io.goobi.viewer.api.rest.v1.ApiUrls.INDEXER;
+ 
+ import javax.servlet.http.HttpServletRequest;
+ import javax.servlet.http.HttpServletResponse;
+@@ -43,7 +43,7 @@ import io.goobi.viewer.controller.DataManager;
+ /**
+  * Resource for communicating with the indexer process.
+  */
+-@Path(RECORDS_INDEXER)
++@Path(INDEXER)
+ @ViewerRestServiceBinding
+ public class IndexerResource {
+ 
+diff --git a/goobi-viewer-core/src/main/java/io/goobi/viewer/controller/SolrSearchIndex.java b/goobi-viewer-core/src/main/java/io/goobi/viewer/controller/SolrSearchIndex.java
+index aba07b3803..ca8ecaaeaf 100644
+--- a/goobi-viewer-core/src/main/java/io/goobi/viewer/controller/SolrSearchIndex.java
++++ b/goobi-viewer-core/src/main/java/io/goobi/viewer/controller/SolrSearchIndex.java
+@@ -1647,4 +1647,12 @@ public final class SolrSearchIndex {
+         }
+         return SearchHelper.ALL_RECORDS_QUERY + " AND " + SolrConstants.ACCESSCONDITION + ":\"" + accessCondition + "\"";
+     }
++    
++    public String getSolrServerUrl() {
++        if(server != null && server instanceof HttpSolrClient) {
++            return ((HttpSolrClient)server).getBaseURL();
++        } else {
++            return null;
++        }
++    }
+ }
+diff --git a/goobi-viewer-core/src/test/java/io/goobi/viewer/api/rest/v1/index/IndexResourceTest.java b/goobi-viewer-core/src/test/java/io/goobi/viewer/api/rest/v1/index/IndexResourceTest.java
+index 4fb26ad3f6..e9cdfe5c8e 100644
+--- a/goobi-viewer-core/src/test/java/io/goobi/viewer/api/rest/v1/index/IndexResourceTest.java
++++ b/goobi-viewer-core/src/test/java/io/goobi/viewer/api/rest/v1/index/IndexResourceTest.java
+@@ -79,7 +79,7 @@ public class IndexResourceTest extends AbstractRestApiTest{
+     public void testInvalidQuery() throws JsonMappingException, JsonProcessingException {
+         params.sortFields = Stream.of("BLA").collect(Collectors.toList());
+         Entity<RecordsRequestParameters> entity = Entity.entity(params, MediaType.APPLICATION_JSON);
+-        try(Response response = target(urls.path(RECORDS_INDEX, RECORDS_QUERY).build())
++        try(Response response = target(urls.path(INDEX, INDEX_QUERY).build())
+                 .request()
+                 .accept(MediaType.APPLICATION_JSON)
+                 .post(entity)) {
+@@ -95,7 +95,7 @@ public class IndexResourceTest extends AbstractRestApiTest{
+         params.count = 4;
+         params.jsonFormat = "recordcentric";
+         Entity<RecordsRequestParameters> entity = Entity.entity(params, MediaType.APPLICATION_JSON);
+-        try(Response response = target(urls.path(RECORDS_INDEX, RECORDS_QUERY).build())
++        try(Response response = target(urls.path(INDEX, INDEX_QUERY).build())
+                 .request()
+                 .accept(MediaType.APPLICATION_JSON)
+                 .post(entity)) {
+@@ -108,7 +108,7 @@ public class IndexResourceTest extends AbstractRestApiTest{
+     
+     @Test
+     public void testStatistics() throws JsonMappingException, JsonProcessingException {
+-        String url = urls.path(RECORDS_INDEX, RECORDS_STATISTICS).build();
++        String url = urls.path(INDEX, INDEX_STATISTICS).build();
+         try(Response response = target(url)
+                 .request()
+                 .accept(MediaType.APPLICATION_JSON)
