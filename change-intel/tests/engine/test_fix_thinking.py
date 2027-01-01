@@ -1,4 +1,4 @@
-"""Thinking before a code change is written (plan step 26.6): off by default, and never the reason a fix is lost."""
+"""Thinking before a code change is written (plan step 26.6): only where it was measured, and never the reason a fix is lost."""
 
 from types import SimpleNamespace
 
@@ -10,7 +10,7 @@ from change_intel.llm import LLMError, Reply, write_code
 
 class P:
     def __init__(self, thinks, on=True):
-        self.cfg, self.thinks, self.calls = SimpleNamespace(fix_thinking=on), thinks, []
+        self.cfg, self.thinks, self.calls = SimpleNamespace(fix_thinking=["mitigate"] if on else []), thinks, []
 
     def chat(self, system, messages, tools):
         self.calls.append("plain")
@@ -23,21 +23,24 @@ class P:
         return self.thinks
 
 
-def test_off_by_default():
+def test_only_the_measured_command_thinks():
+    assert OpenRouterSettings().fix_thinking == ["mitigate"]
+    p = P(Reply("t"))
+    assert write_code(p, "s", [], "depfix").text == "plain" and p.calls == ["plain"]
     p = P(Reply("t"), on=False)
-    assert OpenRouterSettings().fix_thinking is False and write_code(p, "s", []).text == "plain" and p.calls == ["plain"]
+    assert write_code(p, "s", [], "mitigate").text == "plain" and p.calls == ["plain"]
 
 
 def test_a_provider_without_thinking_is_asked_plainly():
-    assert write_code(SimpleNamespace(chat=lambda s, m, t: Reply("x")), "s", []).text == "x"
+    assert write_code(SimpleNamespace(chat=lambda s, m, t: Reply("x")), "s", [], "mitigate").text == "x"
 
 
 def test_thinking_answers():
     p = P(Reply("t", stop="stop"))
-    assert write_code(p, "s", []).text == "t" and p.calls == ["think"]
+    assert write_code(p, "s", [], "mitigate").text == "t" and p.calls == ["think"]
 
 
 @pytest.mark.parametrize("bad", [LLMError("timeout"), Reply(""), Reply("half a file", stop="length")])
 def test_failed_empty_or_cut_thinking_is_asked_again_plainly(bad):
     p = P(bad)
-    assert write_code(p, "s", []).text == "plain" and p.calls == ["think", "plain"]
+    assert write_code(p, "s", [], "mitigate").text == "plain" and p.calls == ["think", "plain"]

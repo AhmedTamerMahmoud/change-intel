@@ -65,8 +65,9 @@ class OpenRouterSettings:
     temperature: float = 0.1
     reasoning: bool = False           # off: hidden reasoning tokens are billed as output
     timeout_seconds: float = 90.0     # a normal answer takes 10-30 s; a stuck request is retried sooner
-    # `depfix` / `mitigate`: the model thinks before it writes a code change (plan step 26.6). Off until measured.
-    fix_thinking: bool = False
+    # The commands in which the model thinks before it writes a code change (plan step 26.6): mitigations went from 13 to 15
+    # of 15; "depfix" is not measured yet
+    fix_thinking: list = field(default_factory=lambda: ["mitigate"])
     # the QA question only (`structured_thinking`): room for the thinking, and how much of it per model
     thinking_max_tokens: int = 12000
     thinking_timeout_seconds: float = 150.0

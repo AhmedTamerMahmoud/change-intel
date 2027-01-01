@@ -57,11 +57,11 @@ class Provider(Protocol):
 _MEMBER = threading.local()
 
 
-def write_code(provider, system: str, messages: list[dict]) -> Reply:
-    """The reply that holds a code change (`depfix`, `mitigate`). With `openrouter.fix_thinking` the model reasons first
+def write_code(provider, system: str, messages: list[dict], command: str) -> Reply:
+    """The reply that holds a code change. In the commands `openrouter.fix_thinking` lists the model reasons first
     (plan step 26.6); thinking that fails or leaves no text is asked again without it."""
     think = getattr(provider, "chat_thinking", None)
-    if think is not None and getattr(getattr(provider, "cfg", None), "fix_thinking", False):
+    if think is not None and command in (getattr(getattr(provider, "cfg", None), "fix_thinking", None) or []):
         try:
             reply = think(system, messages)
             if reply.text and reply.stop != "length":

@@ -133,7 +133,7 @@ uv run change-intel assess --repo ../some-repo --base main --head feature-x --mo
 |---|---|---|
 | `none` (default) | rules only | free, deterministic, ~0.1 s per change |
 | `qwen3:8b` (any Ollama name) | local Ollama | `ollama pull qwen3:8b`; 4K context so it fits a 6 GB GPU (settings in `config.py` `OllamaSettings`) |
-| `openrouter:<vendor/model>` | OpenRouter (hosted) | e.g. `openrouter:google/gemma-4-31b-it`, `openrouter:z-ai/glm-4.7`; two models joined by `+` assess together (CI default since 22 Nov: `openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b`, plan step 9; the nightly fixes use Gemma); reasoning off; exact cost per case recorded |
+| `openrouter:<vendor/model>` | OpenRouter (hosted) | e.g. `openrouter:google/gemma-4-31b-it`, `openrouter:z-ai/glm-4.7`; models joined by `+` assess together (default since 1 Jan 2027: `openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen4-35b-a3b`, plan step 26.3; the nightly fixes use Gemma); only the third model thinks; exact cost per case recorded |
 | `claude-*` | Claude API | implemented, unused (no API key) |
 
 **OpenRouter key:** put `OPENROUTER_API_KEY=...` in `change-intel/.env` (git-ignored) or set the
@@ -1079,6 +1079,15 @@ before: macro F1 0.70-0.80 (`main` 0.60-0.61), any level on `none` 4-8% (27%), `
 recall 62.5% (12.5%), any level on `none` 17.6% (29.4%), file hit@3 85-91%. Two targets missed: `required` recall and, by one case, any
 level on `none`. Do not tune on it; no sealed QA set is left.
 
+**Plan step 26, models (1 Jan 2027, about $8.0):** **new default: three voices**, `google/gemma-4-31b-it+qwen/qwen3.8-27b+qwen/qwen4-35b-a3b`, 93B
+in all, only the third thinks. Dev 263, 3 passes: **97.2 / 6.9 / 0.805 / 97.1 / 96.8** (pair 94.1 / 6.9 / 0.800 / 95.7 / 95.0), same risk
+93.9%, median 5.7 s, about $0.002 per change; a replay of saved verdicts, confirmed by one engine pass (96.6 / 8.1 / 0.812 / 97.0 / 96.4).
+Thinking is on for writing mitigations (26.6): 15 of 15; upgrades are not measured with it, so it is off there. Off, bars missed: thinking for the pair (26.1), a score per area (26.2), scores that
+lower a pentest (26.7); the pentest text waits for a person's comparison. Needs the next release; the client examples change with its pin.
+**26.8, sealed `holdout6` once: real commits that opened a hole. Detection 56.7% (pair 50.0%, rules 17.5%), false alarms 14.8%**, category F1
+0.470, test recall 66.7%, guard 100%. On the 23 openings a blind reader saw in the diff 78%, on the other 17 27%. **Say this number next to the
+practice numbers.** Do not tune on it. No sealed set of any kind is left.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -1092,9 +1101,10 @@ level on `none`. Do not tune on it; no sealed QA set is left.
 ## 8. Next steps (28 Dec 2026)
 
 **Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 and 22 are done; release **v0.3.5** is pinned in the examples
-and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 18, default pair, 3 passes): detection 94.1%, false alarms 6.9%,
-category F1 0.800, risk within one 95.7%, test recall 95.0%, guard 100%. Manual QA (rules + models): on the sealed `qa_holdout3`
-macro F1 0.78-0.80, file hit@3 85-91%, `required` recall 62.5% (1 Jan, plan step 25.7). Only the security set `holdout6` is still sealed.
+and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 26.3, three voices, 3 passes): detection 97.2%, false alarms
+6.9%, category F1 0.805, risk within one 97.1%, test recall 96.8%, guard 100%. Manual QA (rules + models): on the sealed `qa_holdout3`
+macro F1 0.78-0.80, file hit@3 85-91%, `required` recall 62.5% (1 Jan, plan step 25.7). Security on `holdout6` (real hole-opening
+commits, 1 Jan): detection 56.7%. No sealed set is left.
 OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
 use `gh pr merge --auto`; merge only after reading every check green.
 

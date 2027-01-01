@@ -94,7 +94,7 @@ def propose(provider, package: str, version: str, advisories: list[dict], wt: Pa
         messages += [{"role": "assistant", "text": rejected[0].reply or rejected[0].patch or ""},
                      {"role": "user", "content": retry_message(rejected[0], rejected[1])}]
     system = MITIGATE_SYSTEM.replace(DIFF_FORMAT, WHOLE_FILE_FORMAT) if whole else MITIGATE_SYSTEM
-    reply = write_code(provider, system, messages)
+    reply = write_code(provider, system, messages, "mitigate")
     return proposal_from_reply(reply.text, wt, shown, whole, files)
 
 
