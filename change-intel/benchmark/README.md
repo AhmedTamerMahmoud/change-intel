@@ -74,7 +74,8 @@ a guard failure.
 220 cases, about 30-40% held out per kind (20 Nov, plan step 2.5: +14 dev blind-spot cases: 2 reversed advisory fixes, 3 reversed fixes with no advisory id (kind planted), 3 planted skipped security tests, 6 decoys; 18 Nov: +6 dev `cve_fix` cases from advisories published Oct-Nov 2026, so models cannot have seen them in training; 20 Nov, plan step 1.3: +19 `benign` and +14 `decoy` real commits made after 1 Nov 2026, half dev and half holdout; 20 Nov, plan step 2.3: +15 reversed fixes in dev, twins of dev `cve_fix` cases):
 
 Plus the later sets, which are not in this table: 69 cases of plan step 7.1 (39 dev, 30 `holdout2`), `holdout3` (76, step
-12.1), 128 of step 13.2 (66 dev, 62 `holdout4`), `holdout5` (56, step 17.5) and `holdout6` (76, step 23.2: real commits that opened a hole, with harmless ones from the same files; `holdout6_selection.json`). `holdout2` to `holdout6` are sealed: each
+12.1), 128 of step 13.2 (66 dev, 62 `holdout4`), `holdout5` (56, step 17.5) and `holdout6` (76, step 23.2: real commits that opened a hole, with harmless ones from the same files; `holdout6_selection.json`), `holdout7` (56) and the practice split `dev_open` (53), both of step 27.1
+and of the same kind. `holdout2` to `holdout7` are sealed: each
 is scored once, in its own plan step, and never used for tuning. How `holdout5` was chosen: `holdout5_selection.json`.
 
 | kind | n | holdout | what |

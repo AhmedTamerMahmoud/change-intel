@@ -195,7 +195,7 @@ def render_pentest(mp) -> list[str]:
         lines = "" if not at["lines"] else ":" + ", ".join(esc(x, 20) for x in at["lines"][:4])
         out += [f"**{'In ' + code(fn) if fn else 'In this file'}** <sub>({esc(file, 120)}{lines})</sub>"
                 + (", try:" if at["tries"] and not at["plan"] else ""), ""]
-        tries = [f"- {say(plain.cap(t), 160)}" for t in at["tries"]]
+        tries = [f"- {say(plain.cap(t), 300)}" for t in at["tries"]]
         if at["plan"]:
             out += _pentest_plan(at["plan"]) + fold("General ideas for this kind of code", tries)
             continue

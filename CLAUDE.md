@@ -82,7 +82,7 @@ change-intel/
                               scripts, two-user authz tester, measure/ (runtime measurement)
   Dockerfile, .dockerignore   engine container image (docs/engine-image.md); the PR pipeline's `engine-image` input
   demo/                       small Flask app + 3 patches (benign, dependency bump, authz removal)
-  benchmark/                  493 labelled cases (dev 263 + 4 sealed holdouts), scorer (`--rescore`), labelling guide, results/
+  benchmark/                  labelled cases (dev 263, practice split dev_open 53, sealed holdouts), scorer (`--rescore`), labelling guide, results/
   feature_pack/               35 end-to-end scenarios for a real model (not the benchmark): run.py, cases.py
   tests/                      engine + rules tests
 ```
@@ -1086,7 +1086,13 @@ Thinking is on for writing mitigations (26.6): 15 of 15; upgrades are not measur
 lower a pentest (26.7); the pentest text waits for a person's comparison. Needs the next release; the client examples change with its pin.
 **26.8, sealed `holdout6` once: real commits that opened a hole. Detection 56.7% (pair 50.0%, rules 17.5%), false alarms 14.8%**, category F1
 0.470, test recall 66.7%, guard 100%. On the 23 openings a blind reader saw in the diff 78%, on the other 17 27%. **Say this number next to the
-practice numbers.** Do not tune on it. No sealed set of any kind is left.
+practice numbers.** Do not tune on it.
+
+**Plan steps 27 and 28, pentest advice and a second warning (1 Jan 2027, about $1.4, team agreed):** one small model now asks of every code change who
+could attack it and how (`pentest_model.score`, same time as the security question). Its score sets the pentest level with the rules; a likely
+hole raises the risk to `medium` (never lowers). New practice set `dev_open` (53 real commits). **Sealed `holdout7` (56) once, before -> now:
+pentest `required` recall 60.0 -> 66.7%, precision 71.4 -> 89.3%, on harmless 19.2 -> 3.9%; detection 71.1 -> 75.6%, false alarms 23.1% (same)**,
+guard 100%. Dev pentest recall 94.3 -> 91.1%. Do not tune on `holdout7`; no sealed set of any kind is left. Needs the next release.
 
 ## 7. Milestones
 
@@ -1104,7 +1110,7 @@ practice numbers.** Do not tune on it. No sealed set of any kind is left.
 and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 26.3, three voices, 3 passes): detection 97.2%, false alarms
 6.9%, category F1 0.805, risk within one 97.1%, test recall 96.8%, guard 100%. Manual QA (rules + models): on the sealed `qa_holdout3`
 macro F1 0.78-0.80, file hit@3 85-91%, `required` recall 62.5% (1 Jan, plan step 25.7). Security on `holdout6` (real hole-opening
-commits, 1 Jan): detection 56.7%. No sealed set is left.
+commits, 1 Jan): detection 56.7%; on `holdout7` with steps 27-28: 75.6%, false alarms 23.1%. No sealed set is left.
 OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
 use `gh pr merge --auto`; merge only after reading every check green.
 
