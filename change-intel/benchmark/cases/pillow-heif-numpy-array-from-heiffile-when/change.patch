@@ -1,0 +1,57 @@
+From 5592862b3fe527484f2cd374657798e3371dd48a
+Subject: fixed: numpy_array from `HeifFile` when `stride` is present
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 14ee181..86c5076 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,11 @@
+ All notable changes to this project will be documented in this file.
+ 
++## [0.12.0 - 2023-0x-xx]
++
++## Fixed
++
++- (Heif) HeifFile class created with `from_bytes` function with `stride` argument correctly can be translated to numpy array.
++
+ ## [0.11.1 - 2023-05-10]
+ 
+ This release is fully compatible with `0.10.x` versions.
+diff --git a/pillow_heif/heif.py b/pillow_heif/heif.py
+index a725a4e..54f593b 100644
+--- a/pillow_heif/heif.py
++++ b/pillow_heif/heif.py
+@@ -78,10 +78,15 @@ class HeifImage:
+         """Numpy array interface support"""
+ 
+         self.load()
+-        shape: Tuple[Any, ...] = (self.size[1], self.size[0])
++        width = int(self.stride / MODE_INFO[self.mode][0])
++        if MODE_INFO[self.mode][1] <= 8:
++            typestr = "|u1"
++        else:
++            width = int(width / 2)
++            typestr = "<u2"
++        shape: Tuple[Any, ...] = (self.size[1], width)
+         if MODE_INFO[self.mode][0] > 1:
+             shape += (MODE_INFO[self.mode][0],)
+-        typestr = "|u1" if MODE_INFO[self.mode][1] <= 8 else "<u2"
+         return {"shape": shape, "typestr": typestr, "version": 3, "data": self.data}
+ 
+     @property
+diff --git a/tests/numpy_test.py b/tests/numpy_test.py
+index 6d94ccc..cb9817e 100644
+--- a/tests/numpy_test.py
++++ b/tests/numpy_test.py
+@@ -56,3 +56,11 @@ def test_numpy_array_invalid_ispe(im_path, bgr_mode):
+         im.load()
+         pil_array = np.asarray(im)
+         assert np.array_equal(pil_array, heif_array)
++
++
++def test_array_with_stride_data():
++    im_data = np.asarray(helpers.gradient_rgb())
++    im = pillow_heif.from_bytes("RGB", (128, 256), bytes(im_data), stride=256 * 3)
++    np.testing.assert_array_equal(im_data, im)
++    im_data = im_data[:, :128, :]
++    np.testing.assert_array_equal(im_data, im.to_pillow())

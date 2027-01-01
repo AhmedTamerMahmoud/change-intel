@@ -1,0 +1,562 @@
+From 3e7de811518eafed6893221e1465eec6781ef1f9
+Subject: fix: bs4 deprecation warnings (#1338)
+
+diff --git a/cyberdrop_dl/crawlers/_chevereto.py b/cyberdrop_dl/crawlers/_chevereto.py
+index 2eac1946..e7dc74cd 100644
+--- a/cyberdrop_dl/crawlers/_chevereto.py
++++ b/cyberdrop_dl/crawlers/_chevereto.py
+@@ -20,8 +20,8 @@ class Selector:
+     ITEM = "a[class='image-container --media']"
+     NEXT_PAGE = "a[data-pagination=next]"
+ 
+-    DATE_SINGLE_ITEM = f"{ITEM_DESCRIPTION}:contains('Uploaded') span"
+-    DATE_ALBUM_ITEM = f"{ITEM_DESCRIPTION}:contains('Added to') span"
++    DATE_SINGLE_ITEM = f"{ITEM_DESCRIPTION}:-soup-contains('Uploaded') span"
++    DATE_ALBUM_ITEM = f"{ITEM_DESCRIPTION}:-soup-contains('Added to') span"
+     DATE = css.CssAttributeSelector(f"{DATE_SINGLE_ITEM}, {DATE_ALBUM_ITEM}", "title")
+     MAIN_IMAGE = css.CssAttributeSelector("div#image-viewer img", "src")
+ 
+diff --git a/cyberdrop_dl/crawlers/_kvs.py b/cyberdrop_dl/crawlers/_kvs.py
+index 3aa54df1..a6fbd813 100644
+--- a/cyberdrop_dl/crawlers/_kvs.py
++++ b/cyberdrop_dl/crawlers/_kvs.py
+@@ -29,8 +29,8 @@ class KVSVideo:
+ 
+ 
+ class Selectors:
+-    UNAUTHORIZED = "div.video-holder:contains('This video is a private video')"
+-    FLASHVARS = "script:contains('video_title:')"
++    UNAUTHORIZED = "div.video-holder:-soup-contains('This video is a private video')"
++    FLASHVARS = "script:-soup-contains('video_title:')"
+     USER_NAME = "div.headline > h2"
+     ALBUM_NAME = "div.headline > h1"
+     ALBUM_PICTURES = "div.album-list > a"
+@@ -41,9 +41,9 @@ class Selectors:
+     COMMON_VIDEOS_TITLE = "div#list_videos_common_videos_list h1"
+     VIDEOS = "div#list_videos_common_videos_list_items a"
+     NEXT_PAGE = "li.pagination-next > a"
+-    ALBUM_ID = "script:contains('album_id')"
+-    DATE2 = "span:contains('Added:') + span"
+-    DATE1 = "div.info span:contains('Submitted:')"
++    ALBUM_ID = "script:-soup-contains('album_id')"
++    DATE2 = "span:-soup-contains('Added:') + span"
++    DATE1 = "div.info span:-soup-contains('Submitted:')"
+     DATE = f"{DATE1}, {DATE2}"
+ 
+ 
+diff --git a/cyberdrop_dl/crawlers/_yetishare.py b/cyberdrop_dl/crawlers/_yetishare.py
+index 05c64aaa..df858115 100644
+--- a/cyberdrop_dl/crawlers/_yetishare.py
++++ b/cyberdrop_dl/crawlers/_yetishare.py
+@@ -15,13 +15,13 @@ if TYPE_CHECKING:
+ 
+ 
+ class Selector:
+-    DOWNLOAD_BUTTON = ".btn-group.responsiveMobileMargin button:contains('Download')[onclick*='download_token']"
++    DOWNLOAD_BUTTON = ".btn-group.responsiveMobileMargin button:-soup-contains('Download')[onclick*='download_token']"
+     DROPDOWN_MENU = ".dropdown-menu.dropdown-info a[onclick*='download_token']"
+     FILE_NAME = ".image-name-title"
+-    FILE_UPLOAD_DATE = "td:contains('Uploaded:') + td"
+-    FILE_INFO = "script:contains('showFileInformation')"
++    FILE_UPLOAD_DATE = "td:-soup-contains('Uploaded:') + td"
++    FILE_INFO = "script:-soup-contains('showFileInformation')"
+ 
+-    LOAD_IMAGES = "div[class*='page-container'] script:contains('loadImages')"
++    LOAD_IMAGES = "div[class*='page-container'] script:-soup-contains('loadImages')"
+     FOLDER_ID = "#folderId"
+     _FOLDER_ITEM = "#fileListing [class*=fileItem]"
+     FILES = f"{_FOLDER_ITEM}[fileid]"
+diff --git a/cyberdrop_dl/crawlers/archivebate.py b/cyberdrop_dl/crawlers/archivebate.py
+index 53df8536..a2884b1e 100644
+--- a/cyberdrop_dl/crawlers/archivebate.py
++++ b/cyberdrop_dl/crawlers/archivebate.py
+@@ -14,7 +14,7 @@ if TYPE_CHECKING:
+ 
+ 
+ class Selectors:
+-    JS = "script:contains('MDCore.ref')"
++    JS = "script:-soup-contains('MDCore.ref')"
+     VIDEO = "iframe[src*=mixdrop]"
+     USER_NAME = "div.info a[href*='archivebate.store/profile/']"
+     SITE_NAME = f"{USER_NAME} + p"
+diff --git a/cyberdrop_dl/crawlers/ashemaletube.py b/cyberdrop_dl/crawlers/ashemaletube.py
+index cd7aeaf6..a397e9c8 100644
+--- a/cyberdrop_dl/crawlers/ashemaletube.py
++++ b/cyberdrop_dl/crawlers/ashemaletube.py
+@@ -21,9 +21,9 @@ class Selectors:
+     SEARCH_VIDEOS = "div.main-content div.media-item__inner > a[data-video-preview]"
+     USER_NAME = "h1.username"
+     PLAYLIST_VIDEOS = "a.playlist-video-item__thumbnail"
+-    VIDEO_PROPS_JS = "script:contains('uploadDate')"
+-    JS_PLAYER = "script:contains('var playerConfig =')"
+-    LOGIN_REQUIRED = "div.loginLinks:contains('To watch this video please')"
++    VIDEO_PROPS_JS = "script:-soup-contains('uploadDate')"
++    JS_PLAYER = "script:-soup-contains('var playerConfig =')"
++    LOGIN_REQUIRED = "div.loginLinks:-soup-contains('To watch this video please')"
+     IMAGE_ITEM = "div.imgItem"
+     ALBUM_IMAGES = "div.gallery-detail div.thumb"
+     ALBUM_TITLE = "div.prepositions-wrapper h1"
+diff --git a/cyberdrop_dl/crawlers/box_dot_com.py b/cyberdrop_dl/crawlers/box_dot_com.py
+index 30dc4bc0..88f12b19 100644
+--- a/cyberdrop_dl/crawlers/box_dot_com.py
++++ b/cyberdrop_dl/crawlers/box_dot_com.py
+@@ -41,7 +41,7 @@ class SharedFolder(AliasModel):
+ 
+ APP_DOMAIN = "app.box.com"
+ DOWNLOAD_URL_BASE = AbsoluteHttpURL("https://app.box.com/index.php?rm=box_download_shared_file")
+-JS_SELECTOR = "script:contains('Box.postStreamData')"
++JS_SELECTOR = "script:-soup-contains('Box.postStreamData')"
+ 
+ PRIMARY_URL = AbsoluteHttpURL("https://www.box.com")
+ 
+diff --git a/cyberdrop_dl/crawlers/bunkrr.py b/cyberdrop_dl/crawlers/bunkrr.py
+index 1227eda9..fb4050dc 100644
+--- a/cyberdrop_dl/crawlers/bunkrr.py
++++ b/cyberdrop_dl/crawlers/bunkrr.py
+@@ -72,8 +72,8 @@ class Selectors:
+     THUMBNAIL = 'img[alt="image"]'
+     IMAGE_PREVIEW = "img.max-h-full.w-auto.object-cover.relative"
+     VIDEO = "video > source"
+-    JS_SLUG = "script:contains('jsSlug')"
+-    NEXT_PAGE = "nav.pagination a[href]:contains('»')"
++    JS_SLUG = "script:-soup-contains('jsSlug')"
++    NEXT_PAGE = "nav.pagination a[href]:-soup-contains('»')"
+ 
+ 
+ _SELECTORS = Selectors()
+diff --git a/cyberdrop_dl/crawlers/doodstream.py b/cyberdrop_dl/crawlers/doodstream.py
+index fbb0f992..e86e209c 100644
+--- a/cyberdrop_dl/crawlers/doodstream.py
++++ b/cyberdrop_dl/crawlers/doodstream.py
+@@ -18,8 +18,8 @@ if TYPE_CHECKING:
+ 
+ class Selectors:
+     VIDEO = "div#video_player video"
+-    MD5_JS = "script:contains('/pass_md5/')"
+-    FILE_ID_JS = "script:contains('file_id')"
++    MD5_JS = "script:-soup-contains('/pass_md5/')"
++    FILE_ID_JS = "script:-soup-contains('file_id')"
+ 
+ 
+ _SELECTORS = Selectors()
+diff --git a/cyberdrop_dl/crawlers/efukt.py b/cyberdrop_dl/crawlers/efukt.py
+index 7a56d5f0..c6cd4761 100644
+--- a/cyberdrop_dl/crawlers/efukt.py
++++ b/cyberdrop_dl/crawlers/efukt.py
+@@ -17,7 +17,7 @@ PRIMARY_URL = AbsoluteHttpURL("https://efukt.com")
+ 
+ 
+ class Selectors:
+-    DATE = "div.videobox span.stat:contains('Uploaded')"
++    DATE = "div.videobox span.stat:-soup-contains('Uploaded')"
+     TITLE = "div.videobox > div.heading > h1"
+     VIDEO = "div.videoplayer source"
+     NEXT_PAGE = "a.next_page"
+diff --git a/cyberdrop_dl/crawlers/ehentai.py b/cyberdrop_dl/crawlers/ehentai.py
+index 97defd35..aa05295c 100644
+--- a/cyberdrop_dl/crawlers/ehentai.py
++++ b/cyberdrop_dl/crawlers/ehentai.py
+@@ -16,7 +16,7 @@ class Selectors:
+     ALBUM_IMAGES = "div#gdt.gt200 a"
+     DATE = "td[class=gdt2]"
+     TITLE = "h1[id=gn]"
+-    NEXT_PAGE = "td[onclick='document.location=this.firstChild.href']:contains('>') a"
++    NEXT_PAGE = "td[onclick='document.location=this.firstChild.href']:-soup-contains('>') a"
+ 
+ 
+ _SELECTORS = Selectors()
+diff --git a/cyberdrop_dl/crawlers/eporner.py b/cyberdrop_dl/crawlers/eporner.py
+index 19ac2c73..08724d89 100644
+--- a/cyberdrop_dl/crawlers/eporner.py
++++ b/cyberdrop_dl/crawlers/eporner.py
+@@ -27,7 +27,7 @@ class Selectors:
+     AV1 = "span.download-av1 > a"
+     PROFILE_GALLERY = "div[id^='pf'] a"
+     PROFILE_PLAYLIST = "div.streameventsday.showAll > div#pl > a"
+-    DATE_JS = "main script:contains('uploadDate')"
++    DATE_JS = "main script:-soup-contains('uploadDate')"
+     GALLERY_TITLE = "div#galleryheader > h1"
+ 
+ 
+diff --git a/cyberdrop_dl/crawlers/hianime.py b/cyberdrop_dl/crawlers/hianime.py
+index 3b853eea..2fc50df4 100644
+--- a/cyberdrop_dl/crawlers/hianime.py
++++ b/cyberdrop_dl/crawlers/hianime.py
+@@ -171,6 +171,6 @@ def _parse_episodes_resp(html: str):
+ def _parse_server_resp(html: str):
+     soup = bs4.BeautifulSoup(html, "html.parser")
+     for server_type in ("sub", "dub", "raw"):
+-        if server_tag := soup.select_one(f"div[data-type={server_type}]:contains('HD-1')"):
++        if server_tag := soup.select_one(f"div[data-type={server_type}]:-soup-contains('HD-1')"):
+             server_id = css.get_attr(server_tag, "data-id")
+             yield server_type, server_id
+diff --git a/cyberdrop_dl/crawlers/imagebam.py b/cyberdrop_dl/crawlers/imagebam.py
+index f1d5b489..524afe44 100644
+--- a/cyberdrop_dl/crawlers/imagebam.py
++++ b/cyberdrop_dl/crawlers/imagebam.py
+@@ -19,7 +19,7 @@ class Selectors:
+     THUMBNAILS = "ul.images a.thumbnail"
+     IMAGE = "img.main-image"
+     GALLERY_INFO = "div.view-navigation a:has(i.fas.fa-reply)"
+-    IS_GALLERY = ".card-header:contains('Share this gallery')"
++    IS_GALLERY = ".card-header:-soup-contains('Share this gallery')"
+     NEXT_PAGE = "a.page-link[rel=next]"
+ 
+ 
+diff --git a/cyberdrop_dl/crawlers/incestflix.py b/cyberdrop_dl/crawlers/incestflix.py
+index 600b0886..d7b61de1 100644
+--- a/cyberdrop_dl/crawlers/incestflix.py
++++ b/cyberdrop_dl/crawlers/incestflix.py
+@@ -14,7 +14,7 @@ if TYPE_CHECKING:
+ class Selectors:
+     TITLE = "div#incflix-videowrap > h2"
+     VIDEO = "div#incflix-videowrap source"
+-    NEXT = "table#incflix-pager a:contains('>')"
++    NEXT = "table#incflix-pager a:-soup-contains('>')"
+     VIDEO_THUMBS = "section#photos a"
+     TAG_TITLE = "span#replaceTag1"
+ 
+diff --git a/cyberdrop_dl/crawlers/leakedzone.py b/cyberdrop_dl/crawlers/leakedzone.py
+index 6dff0163..ab654512 100644
+--- a/cyberdrop_dl/crawlers/leakedzone.py
++++ b/cyberdrop_dl/crawlers/leakedzone.py
+@@ -23,7 +23,7 @@ class PostType(IntEnum):
+ 
+ 
+ class Selectors:
+-    JW_PLAYER = "script:contains('playerInstance.setup')"
++    JW_PLAYER = "script:-soup-contains('playerInstance.setup')"
+     MODEL_NAME_FROM_PROFILE = "div.actor-name > h1"
+     MODEL_NAME_FROM_VIDEO = "h2.actor-title-port"
+     MODEL_NAME = f"{MODEL_NAME_FROM_VIDEO}, {MODEL_NAME_FROM_PROFILE}"
+diff --git a/cyberdrop_dl/crawlers/mediafire.py b/cyberdrop_dl/crawlers/mediafire.py
+index e0b072e1..5f0d80f1 100644
+--- a/cyberdrop_dl/crawlers/mediafire.py
++++ b/cyberdrop_dl/crawlers/mediafire.py
+@@ -20,7 +20,7 @@ if TYPE_CHECKING:
+ 
+ class Selector:
+     DOWNLOAD_BUTTON = "a[id=downloadButton]"
+-    DATE = "ul[class=details] li:contains(Uploaded) span"
++    DATE = "ul[class=details] li:-soup-contains(Uploaded) span"
+ 
+ 
+ _PRIMARY_URL = AbsoluteHttpURL("https://www.mediafire.com/")
+diff --git a/cyberdrop_dl/crawlers/missav.py b/cyberdrop_dl/crawlers/missav.py
+index 780f5017..30f8889d 100644
+--- a/cyberdrop_dl/crawlers/missav.py
++++ b/cyberdrop_dl/crawlers/missav.py
+@@ -15,8 +15,8 @@ if TYPE_CHECKING:
+ 
+ M3U8_SERVER = AbsoluteHttpURL("https://surrit.com/")
+ PRIMARY_URL = AbsoluteHttpURL("https://missav.ws")
+-DATE_SELECTOR = "div > span:contains('Release date:') + time"
+-DVD_CODE_SELECTOR = "div > span:contains('Code:') + span"
++DATE_SELECTOR = "div > span:-soup-contains('Release date:') + time"
++DVD_CODE_SELECTOR = "div > span:-soup-contains('Code:') + span"
+ 
+ 
+ class MissAVCrawler(Crawler):
+@@ -57,7 +57,7 @@ class MissAVCrawler(Crawler):
+ 
+ 
+ def get_uuid(soup: BeautifulSoup) -> str:
+-    js_text = css.select_one_get_text(soup, "script:contains('m3u8|')")
++    js_text = css.select_one_get_text(soup, "script:-soup-contains('m3u8|')")
+     uuid_joined_parts = js_text.split("m3u8|", 1)[-1].split("|com|surrit", 1)[0]
+     uuid_parts = reversed(uuid_joined_parts.split("|"))
+     return "-".join(uuid_parts)
+diff --git a/cyberdrop_dl/crawlers/mixdrop.py b/cyberdrop_dl/crawlers/mixdrop.py
+index f8ea481d..652e546f 100644
+--- a/cyberdrop_dl/crawlers/mixdrop.py
++++ b/cyberdrop_dl/crawlers/mixdrop.py
+@@ -15,7 +15,7 @@ if TYPE_CHECKING:
+ 
+ 
+ class Selectors:
+-    JS = "script:contains('MDCore.ref')"
++    JS = "script:-soup-contains('MDCore.ref')"
+     FILE_NAME = "div.tbl-c.title b"
+ 
+ 
+diff --git a/cyberdrop_dl/crawlers/motherless.py b/cyberdrop_dl/crawlers/motherless.py
+index b8e59217..2d2c4466 100644
+--- a/cyberdrop_dl/crawlers/motherless.py
++++ b/cyberdrop_dl/crawlers/motherless.py
+@@ -15,7 +15,7 @@ if TYPE_CHECKING:
+ 
+ 
+ PRIMARY_URL = AbsoluteHttpURL("https://motherless.com")
+-MEDIA_INFO_JS_SELECTOR = "script:contains('__fileurl')"
++MEDIA_INFO_JS_SELECTOR = "script:-soup-contains('__fileurl')"
+ ITEM_SELECTOR = "div.thumb-container a.img-container"
+ ITEM_TITLE_SELECTOR = "div.media-meta-title"
+ GALLERY_TITLE_SELECTOR = "div.gallery-title > h2"
+diff --git a/cyberdrop_dl/crawlers/noodle_magazine.py b/cyberdrop_dl/crawlers/noodle_magazine.py
+index 1c9bb078..6b3ace54 100644
+--- a/cyberdrop_dl/crawlers/noodle_magazine.py
++++ b/cyberdrop_dl/crawlers/noodle_magazine.py
+@@ -15,7 +15,7 @@ if TYPE_CHECKING:
+     from cyberdrop_dl.data_structures.url_objects import ScrapeItem
+ 
+ 
+-PLAYLIST_SELECTOR = "script:contains('window.playlist')"
++PLAYLIST_SELECTOR = "script:-soup-contains('window.playlist')"
+ METADATA_SELECTOR = "script[type='application/ld+json']"
+ SEARCH_STRING_SELECTOR = "div.mh_line > h1.c_title"
+ VIDEOS_SELECTOR = "div#list_videos a.item_link"
+diff --git a/cyberdrop_dl/crawlers/odnoklassniki.py b/cyberdrop_dl/crawlers/odnoklassniki.py
+index 1bf625b6..758d2488 100644
+--- a/cyberdrop_dl/crawlers/odnoklassniki.py
++++ b/cyberdrop_dl/crawlers/odnoklassniki.py
+@@ -40,7 +40,7 @@ class VideoProvider:
+ 
+ class Selector:
+     CHANNEL_NAME = ".album-info_name"
+-    CHANNEL_HASH = "script:contains('gwtHash:')"
++    CHANNEL_HASH = "script:-soup-contains('gwtHash:')"
+ 
+     CHANNEL_LAST_ELEMENT = css.CssAttributeSelector("[data-last-element]", "data-last-element")
+     FLASHVARS = css.CssAttributeSelector("[data-options*='flashvars']", "data-options")
+diff --git a/cyberdrop_dl/crawlers/omegascans.py b/cyberdrop_dl/crawlers/omegascans.py
+index 3b48e7d4..484cf35b 100644
+--- a/cyberdrop_dl/crawlers/omegascans.py
++++ b/cyberdrop_dl/crawlers/omegascans.py
+@@ -15,8 +15,8 @@ if TYPE_CHECKING:
+ 
+ DATE_SELECTOR = 'h2[class="font-semibold font-sans text-muted-foreground text-xs"]'
+ API_ENTRYPOINT = AbsoluteHttpURL("https://api.omegascans.org/chapter/query")
+-JS_SELECTOR = "script:contains('series_id')"
+-DATE_JS_SELECTOR = "script:contains('created')"
++JS_SELECTOR = "script:-soup-contains('series_id')"
++DATE_JS_SELECTOR = "script:-soup-contains('created')"
+ IMAGE_SELECTOR = "p[class*=flex] img"
+ 
+ PRIMARY_URL = AbsoluteHttpURL("https://omegascans.org")
+diff --git a/cyberdrop_dl/crawlers/pimp_bunny.py b/cyberdrop_dl/crawlers/pimp_bunny.py
+index 94a8dbe9..0edda3ef 100644
+--- a/cyberdrop_dl/crawlers/pimp_bunny.py
++++ b/cyberdrop_dl/crawlers/pimp_bunny.py
+@@ -25,8 +25,8 @@ class KVSVideo:
+ 
+ 
+ class Selector:
+-    UNAUTHORIZED = "div.video-holder:contains('This video is a private video')"
+-    VIDEO_VARS = "script:contains('video_title:')"
++    UNAUTHORIZED = "div.video-holder:-soup-contains('This video is a private video')"
++    VIDEO_VARS = "script:-soup-contains('video_title:')"
+     VIDEOS = "div#list_videos_common_videos_list_items a"
+     MODEL_NAME = "div.pb-model-title .model-name"
+     ITEM = "a[href].pb-item-link"
+diff --git a/cyberdrop_dl/crawlers/pixeldrain.py b/cyberdrop_dl/crawlers/pixeldrain.py
+index 5db0fb62..a6dc0905 100644
+--- a/cyberdrop_dl/crawlers/pixeldrain.py
++++ b/cyberdrop_dl/crawlers/pixeldrain.py
+@@ -14,7 +14,7 @@ if TYPE_CHECKING:
+     from cyberdrop_dl.data_structures.url_objects import ScrapeItem
+ 
+ API_ENTRYPOINT = AbsoluteHttpURL("https://pixeldrain.com/api/")
+-JS_SELECTOR = 'script:contains("window.initial_node")'
++JS_SELECTOR = 'script:-soup-contains("window.initial_node")'
+ PRIMARY_URL = AbsoluteHttpURL("https://pixeldrain.com")
+ 
+ 
+diff --git a/cyberdrop_dl/crawlers/pkmncards.py b/cyberdrop_dl/crawlers/pkmncards.py
+index df7fa346..ae7578e4 100644
+--- a/cyberdrop_dl/crawlers/pkmncards.py
++++ b/cyberdrop_dl/crawlers/pkmncards.py
+@@ -32,7 +32,7 @@ class Selectors:
+     SET_NAME = "span[title='Set'] a"
+     SET_ABBR = "span[title='Set Abbreviation']"
+     SET_SERIES_CODE = "div.card-tabs span[title='Set Series Code']"
+-    SET_INFO = "script:contains('datePublished')"
++    SET_INFO = "script:-soup-contains('datePublished')"
+     NEXT_PAGE = "li[title='Next Page (Press →)'] a"
+ 
+ 
+diff --git a/cyberdrop_dl/crawlers/pornhub.py b/cyberdrop_dl/crawlers/pornhub.py
+index 54184a6b..118c523c 100644
+--- a/cyberdrop_dl/crawlers/pornhub.py
++++ b/cyberdrop_dl/crawlers/pornhub.py
+@@ -55,16 +55,16 @@ class Profile:
+ class Selectors:
+     ALBUM_FROM_PHOTO = "div#thumbSlider > h2 > a"
+     ALBUM_TITLE = "h1[class*=photoAlbumTitle]"
+-    DATE = "script:contains('uploadDate')"
++    DATE = "script:-soup-contains('uploadDate')"
+     GIF = "div#js-gifToWebm"
+-    JS_VIDEO_INFO = "script:contains('var flashvars_')"
++    JS_VIDEO_INFO = "script:-soup-contains('var flashvars_')"
+     NEXT_PAGE = "li.page_next a"
+     PHOTO = "div#photoImageSection img"
+     PLAYLIST_TITLE = "h1.playlistTitle"
+     PLAYLIST_VIDEOS = "ul#videoPlaylist a.linkVideoThumb"
+     TITLE = "div.title-container > h1.title"
+ 
+-    GEO_BLOCKED = ".geoBlocked > h1:contains('page is not available')"
++    GEO_BLOCKED = ".geoBlocked > h1:-soup-contains('page is not available')"
+     NO_VIDEO = "section.noVideo"
+     REMOVED = "div.removed"
+ 
+diff --git a/cyberdrop_dl/crawlers/porntrex.py b/cyberdrop_dl/crawlers/porntrex.py
+index 75c18a6c..d9a0b5ac 100644
+--- a/cyberdrop_dl/crawlers/porntrex.py
++++ b/cyberdrop_dl/crawlers/porntrex.py
+@@ -15,7 +15,7 @@ if TYPE_CHECKING:
+ 
+ 
+ class Selectors:
+-    VIDEO_JS = "div.video-holder script:contains('var flashvars')"
++    VIDEO_JS = "div.video-holder script:-soup-contains('var flashvars')"
+     NEXT_PAGE = "div#list_videos_videos_pagination li.next"
+     USER_NAME = "div.user-name"
+     VIDEOS_2 = "div#list_videos_common_videos_list_items a"
+diff --git a/cyberdrop_dl/crawlers/rule34video.py b/cyberdrop_dl/crawlers/rule34video.py
+index 7ba955c2..e9ae6eed 100644
+--- a/cyberdrop_dl/crawlers/rule34video.py
++++ b/cyberdrop_dl/crawlers/rule34video.py
+@@ -20,15 +20,15 @@ if TYPE_CHECKING:
+ 
+ PRIMARY_URL = AbsoluteHttpURL("https://rule34video.com/")
+ DOWNLOADS_SELECTOR = "div#tab_video_info div.row_spacer div.wrap > a.tag_item"
+-JS_SELECTOR = "head > script:contains('uploadDate')"
++JS_SELECTOR = "head > script:-soup-contains('uploadDate')"
+ VIDEO_TITLE_SELECTOR = "h1.title_video"
+ REQUIRED_FORMAT_STRINGS = "download=true", "download_filename="
+ 
+ PLAYLIST_ITEM_SELECTOR = "div.item.thumb > a.th"
+ PLAYLIST_NEXT_PAGE_SELECTOR = "div.item.pager.next > a"
+ PLAYLIST_TITLE_SELECTORS = {
+-    "tags": "h1.title:contains('Tagged with')",
+-    "search": "h1.title:contains('Videos for:')",
++    "tags": "h1.title:-soup-contains('Tagged with')",
++    "search": "h1.title:-soup-contains('Videos for:')",
+     "members": "div.channel_logo > h2.title",
+     "models": "div.brand_inform > div.title",
+ }
+diff --git a/cyberdrop_dl/crawlers/rule34xxx.py b/cyberdrop_dl/crawlers/rule34xxx.py
+index 800c3496..4ce26d15 100644
+--- a/cyberdrop_dl/crawlers/rule34xxx.py
++++ b/cyberdrop_dl/crawlers/rule34xxx.py
+@@ -17,7 +17,7 @@ class Selector:
+     CONTENT = "div[class=image-list] span a"
+     IMAGE = "img[id=image]"
+     VIDEO = "video source"
+-    DATE = "li:contains('Posted: ')"
++    DATE = "li:-soup-contains('Posted: ')"
+     IMAGE_OR_VIDEO = f"{IMAGE}, {VIDEO}"
+ 
+ 
+diff --git a/cyberdrop_dl/crawlers/saint.py b/cyberdrop_dl/crawlers/saint.py
+index 6180e4d2..a35d73a8 100644
+--- a/cyberdrop_dl/crawlers/saint.py
++++ b/cyberdrop_dl/crawlers/saint.py
+@@ -18,7 +18,7 @@ if TYPE_CHECKING:
+ class Selectors:
+     VIDEOS = "a.btn-primary.action.download"
+     EMBED_SRC = "video[id=main-video] source"
+-    DOWNLOAD_BUTTON = "a:contains('Download Video')"
++    DOWNLOAD_BUTTON = "a:-soup-contains('Download Video')"
+     NOT_FOUND_IMAGE = "video#video-container img[src*='assets/notfound.gif']"
+ 
+ 
+diff --git a/cyberdrop_dl/crawlers/spankbang.py b/cyberdrop_dl/crawlers/spankbang.py
+index 4c2cfc01..b3cb2a9d 100644
+--- a/cyberdrop_dl/crawlers/spankbang.py
++++ b/cyberdrop_dl/crawlers/spankbang.py
+@@ -22,8 +22,8 @@ RESOLUTIONS = ["4k", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p"]
+ VIDEO_REMOVED_SELECTOR = "[id='video_removed'], [class*='video_removed']"
+ VIDEOS_SELECTOR = "div.video-list > div.video-item > a"
+ 
+-JS_STREAM_DATA_SELECTOR = "main.main-container > script:contains('var stream_data')"
+-JS_VIDEO_INFO_SELECTOR = "main.main-container > script:contains('uploadDate')"
++JS_STREAM_DATA_SELECTOR = "main.main-container > script:-soup-contains('var stream_data')"
++JS_VIDEO_INFO_SELECTOR = "main.main-container > script:-soup-contains('uploadDate')"
+ 
+ 
+ @dataclass(frozen=True)
+diff --git a/cyberdrop_dl/crawlers/twpornstars.py b/cyberdrop_dl/crawlers/twpornstars.py
+index 550103ea..1715dad1 100644
+--- a/cyberdrop_dl/crawlers/twpornstars.py
++++ b/cyberdrop_dl/crawlers/twpornstars.py
+@@ -14,7 +14,7 @@ if TYPE_CHECKING:
+ 
+ 
+ class Selectors:
+-    NEXT = "li > a:contains('»')"
++    NEXT = "li > a:-soup-contains('»')"
+     VIDEO = "video.video-js > source"
+     PHOTO = "img.thumb__img"
+     TITLE = "h1.user-page"
+diff --git a/cyberdrop_dl/crawlers/xvideos.py b/cyberdrop_dl/crawlers/xvideos.py
+index 921aa0f6..97ab0203 100644
+--- a/cyberdrop_dl/crawlers/xvideos.py
++++ b/cyberdrop_dl/crawlers/xvideos.py
+@@ -34,12 +34,12 @@ _ACCOUNT_PATHS = (f"/{_escape(sorted(_EXTENDED_ACCOUNTS))}/<name>", "/<channel_n
+ 
+ 
+ class Selectors:
+-    ACCOUNT_INFO_JS = "script:contains('\"id_user\":')"
+-    HLS_VIDEO_JS = "script:contains('setVideoHLS(')"
++    ACCOUNT_INFO_JS = "script:-soup-contains('\"id_user\":')"
++    HLS_VIDEO_JS = "script:-soup-contains('setVideoHLS(')"
+     DELETED_VIDEO = "h1.inlineError"
+     GALLERY_IMG = "div[id*='galpic'] a.embed-responsive-item"
+     GALLERY_TITLE = "h4.bg-title"
+-    NEXT_PAGE = "a[href]:contains('Next')"
++    NEXT_PAGE = "a[href]:-soup-contains('Next')"
+ 
+ 
+ class XVideosCrawler(Crawler):
+diff --git a/cyberdrop_dl/crawlers/xxxbunker.py b/cyberdrop_dl/crawlers/xxxbunker.py
+index 1db7c5cf..67a41a2e 100644
+--- a/cyberdrop_dl/crawlers/xxxbunker.py
++++ b/cyberdrop_dl/crawlers/xxxbunker.py
+@@ -17,7 +17,7 @@ if TYPE_CHECKING:
+ class Selector:
+     VIDEOS = ".videolist a[data-anim]"
+     VIDEO_IFRAME = "div.player-frame iframe"
+-    NEXT_PAGE = "div.page-list a:contains('Next')"
++    NEXT_PAGE = "div.page-list a:-soup-contains('Next')"
+ 
+ 
+ class XXXBunkerCrawler(Crawler):
+diff --git a/cyberdrop_dl/crawlers/youjizz.py b/cyberdrop_dl/crawlers/youjizz.py
+index 5b50e346..447bdbcf 100644
+--- a/cyberdrop_dl/crawlers/youjizz.py
++++ b/cyberdrop_dl/crawlers/youjizz.py
+@@ -17,7 +17,7 @@ if TYPE_CHECKING:
+     from cyberdrop_dl.data_structures.url_objects import ScrapeItem
+ 
+ PRIMARY_URL = AbsoluteHttpURL("https://www.youjizz.com/")
+-JS_SELECTOR = "div#content > script:contains('var dataEncodings')"
++JS_SELECTOR = "div#content > script:-soup-contains('var dataEncodings')"
+ DATE_SELECTOR = "span.pretty-date"
+ 
+ 
+diff --git a/cyberdrop_dl/managers/client_manager.py b/cyberdrop_dl/managers/client_manager.py
+index 55d3851f..9c82e6b7 100644
+--- a/cyberdrop_dl/managers/client_manager.py
++++ b/cyberdrop_dl/managers/client_manager.py
+@@ -116,7 +116,7 @@ class CloudflareTurnstile:
+         "captchawrapper",
+         "cf-turnstile",
+         "script[src*='challenges.cloudflare.com/turnstile']",
+-        "script:contains('Dont open Developer Tools')",
++        "script:-soup-contains('Dont open Developer Tools')",
+     )
+     ALL_SELECTORS = ", ".join(SELECTORS)
+ 
+diff --git a/cyberdrop_dl/utils/css.py b/cyberdrop_dl/utils/css.py
+index c9a3e0f2..f934f8b5 100644
+--- a/cyberdrop_dl/utils/css.py
++++ b/cyberdrop_dl/utils/css.py
+@@ -151,7 +151,7 @@ def get_json_ld_date(soup: Tag) -> str:
+ def get_json_ld(soup: Tag, /, contains: str | None = None) -> dict[str, Any]:
+     selector = "script[type='application/ld+json']"
+     if contains:
+-        selector += f":contains('{contains}')"
++        selector += f":-soup-contains('{contains}')"
+ 
+     ld_json = json.loads(select_one_get_text(soup, selector)) or {}
+     if isinstance(ld_json, list):

@@ -1,0 +1,514 @@
+From 32e841a02106c2faa9f5c65ea25836c6d58d3965
+Subject: btf: decode from []byte
+
+diff --git a/btf/btf.go b/btf/btf.go
+index 52a7b50..41e1f8a 100644
+--- a/btf/btf.go
++++ b/btf/btf.go
+@@ -1,9 +1,7 @@
+ package btf
+ 
+ import (
+-	"bufio"
+ 	"debug/elf"
+-	"encoding/binary"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+@@ -69,11 +67,12 @@ func LoadSpec(file string) (*Spec, error) {
+ func LoadSpecFromReader(rd io.ReaderAt) (*Spec, error) {
+ 	file, err := internal.NewSafeELFFile(rd)
+ 	if err != nil {
+-		if bo := guessRawBTFByteOrder(rd); bo != nil {
+-			return loadRawSpec(io.NewSectionReader(rd, 0, math.MaxInt64), bo, nil)
++		raw, err := io.ReadAll(io.NewSectionReader(rd, 0, math.MaxInt64))
++		if err != nil {
++			return nil, fmt.Errorf("read raw BTF: %w", err)
+ 		}
+ 
+-		return nil, err
++		return loadRawSpec(raw, nil)
+ 	}
+ 
+ 	return loadSpecFromELF(file)
+@@ -170,15 +169,20 @@ func loadSpecFromELF(file *internal.SafeELFFile) (*Spec, error) {
+ 		return nil, err
+ 	}
+ 
+-	if btfSection.ReaderAt == nil {
+-		return nil, fmt.Errorf("compressed BTF is not supported")
++	rawBTF, err := btfSection.Data()
++	if err != nil {
++		return nil, fmt.Errorf("reading .BTF section: %w", err)
+ 	}
+ 
+-	spec, err := loadRawSpec(btfSection.ReaderAt, file.ByteOrder, nil)
++	spec, err := loadRawSpec(rawBTF, nil)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
++	if spec.decoder.byteOrder != file.ByteOrder {
++		return nil, fmt.Errorf("BTF byte order %s does not match ELF byte order %s", spec.decoder.byteOrder, file.ByteOrder)
++	}
++
+ 	spec.elf = &elfData{
+ 		sectionSizes,
+ 		offsets,
+@@ -188,7 +192,7 @@ func loadSpecFromELF(file *internal.SafeELFFile) (*Spec, error) {
+ 	return spec, nil
+ }
+ 
+-func loadRawSpec(btf io.ReaderAt, bo binary.ByteOrder, base *Spec) (*Spec, error) {
++func loadRawSpec(btf []byte, base *Spec) (*Spec, error) {
+ 	var (
+ 		baseDecoder *decoder
+ 		baseStrings *stringTable
+@@ -200,25 +204,32 @@ func loadRawSpec(btf io.ReaderAt, bo binary.ByteOrder, base *Spec) (*Spec, error
+ 		baseStrings = base.strings
+ 	}
+ 
+-	buf := internal.NewBufferedSectionReader(btf, 0, math.MaxInt64)
+-	header, err := parseBTFHeader(buf, bo)
++	header, bo, err := parseBTFHeader(btf)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("parsing .BTF header: %v", err)
+ 	}
+ 
+-	stringsSection := io.NewSectionReader(btf, header.stringStart(), int64(header.StringLen))
+-	rawStrings, err := readStringTable(stringsSection, baseStrings)
++	if header.HdrLen > uint32(len(btf)) {
++		return nil, fmt.Errorf("BTF header length is out of bounds")
++	}
++	btf = btf[header.HdrLen:]
++
++	if int(header.StringOff+header.StringLen) > len(btf) {
++		return nil, fmt.Errorf("string table is out of bounds")
++	}
++	stringsSection := btf[header.StringOff : header.StringOff+header.StringLen]
++
++	rawStrings, err := newStringTable(stringsSection, baseStrings)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read string section: %w", err)
+ 	}
+ 
+-	typesSection := io.NewSectionReader(btf, header.typeStart(), int64(header.TypeLen))
+-	rawTypes := make([]byte, header.TypeLen)
+-	if _, err := io.ReadFull(typesSection, rawTypes); err != nil {
+-		return nil, fmt.Errorf("read type section: %w", err)
++	if int(header.TypeOff+header.TypeLen) > len(btf) {
++		return nil, fmt.Errorf("types section is out of bounds")
+ 	}
++	typesSection := btf[header.TypeOff : header.TypeOff+header.TypeLen]
+ 
+-	decoder, err := newDecoder(rawTypes, bo, rawStrings, baseDecoder)
++	decoder, err := newDecoder(typesSection, bo, rawStrings, baseDecoder)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -226,21 +237,6 @@ func loadRawSpec(btf io.ReaderAt, bo binary.ByteOrder, base *Spec) (*Spec, error
+ 	return &Spec{decoder, nil}, nil
+ }
+ 
+-func guessRawBTFByteOrder(r io.ReaderAt) binary.ByteOrder {
+-	buf := new(bufio.Reader)
+-	for _, bo := range []binary.ByteOrder{
+-		binary.LittleEndian,
+-		binary.BigEndian,
+-	} {
+-		buf.Reset(io.NewSectionReader(r, 0, math.MaxInt64))
+-		if _, err := parseBTFHeader(buf, bo); err == nil {
+-			return bo
+-		}
+-	}
+-
+-	return nil
+-}
+-
+ // fixupDatasec attempts to patch up missing info in Datasecs and its members by
+ // supplementing them with information from the ELF headers and symbol table.
+ func (elf *elfData) fixupDatasec(typ Type) error {
+@@ -519,7 +515,12 @@ func LoadSplitSpec(file string, base *Spec) (*Spec, error) {
+ // Types from base are used to resolve references in the split BTF.
+ // The returned Spec only contains types from the split BTF, not from the base.
+ func LoadSplitSpecFromReader(r io.ReaderAt, base *Spec) (*Spec, error) {
+-	return loadRawSpec(r, internal.NativeEndian, base)
++	raw, err := io.ReadAll(io.NewSectionReader(r, 0, math.MaxInt64))
++	if err != nil {
++		return nil, fmt.Errorf("read raw BTF: %w", err)
++	}
++
++	return loadRawSpec(raw, base)
+ }
+ 
+ // All iterates over all types.
+diff --git a/btf/btf_test.go b/btf/btf_test.go
+index 696e298..ad1cce9 100644
+--- a/btf/btf_test.go
++++ b/btf/btf_test.go
+@@ -2,10 +2,8 @@ package btf
+ 
+ import (
+ 	"bytes"
+-	"encoding/binary"
+ 	"errors"
+ 	"fmt"
+-	"io"
+ 	"io/fs"
+ 	"os"
+ 	"runtime"
+@@ -46,7 +44,7 @@ var vmlinuxTestdata = sync.OnceValues(func() (specAndRawBTF, error) {
+ 		return specAndRawBTF{}, err
+ 	}
+ 
+-	spec, err := loadRawSpec(bytes.NewReader(b), binary.LittleEndian, nil)
++	spec, err := loadRawSpec(b, nil)
+ 	if err != nil {
+ 		return specAndRawBTF{}, err
+ 	}
+@@ -54,7 +52,7 @@ var vmlinuxTestdata = sync.OnceValues(func() (specAndRawBTF, error) {
+ 	return specAndRawBTF{b, spec}, nil
+ })
+ 
+-func vmlinuxTestdataReader(tb testing.TB) *bytes.Reader {
++func vmlinuxTestdataSpec(tb testing.TB) *Spec {
+ 	tb.Helper()
+ 
+ 	td, err := vmlinuxTestdata()
+@@ -62,10 +60,10 @@ func vmlinuxTestdataReader(tb testing.TB) *bytes.Reader {
+ 		tb.Fatal(err)
+ 	}
+ 
+-	return bytes.NewReader(td.raw)
++	return td.spec.Copy()
+ }
+ 
+-func vmlinuxTestdataSpec(tb testing.TB) *Spec {
++func vmlinuxTestdataBytes(tb testing.TB) []byte {
+ 	tb.Helper()
+ 
+ 	td, err := vmlinuxTestdata()
+@@ -73,7 +71,7 @@ func vmlinuxTestdataSpec(tb testing.TB) *Spec {
+ 		tb.Fatal(err)
+ 	}
+ 
+-	return td.spec.Copy()
++	return td.raw
+ }
+ 
+ func parseELFBTF(tb testing.TB, file string) *Spec {
+@@ -211,32 +209,24 @@ func TestTypeByName(t *testing.T) {
+ }
+ 
+ func BenchmarkParseVmlinux(b *testing.B) {
+-	rd := vmlinuxTestdataReader(b)
++	vmlinux := vmlinuxTestdataBytes(b)
+ 	b.ReportAllocs()
+ 	b.ResetTimer()
+ 
+ 	for n := 0; n < b.N; n++ {
+-		if _, err := rd.Seek(0, io.SeekStart); err != nil {
+-			b.Fatal(err)
+-		}
+-
+-		if _, err := loadRawSpec(rd, binary.LittleEndian, nil); err != nil {
++		if _, err := loadRawSpec(vmlinux, nil); err != nil {
+ 			b.Fatal("Can't load BTF:", err)
+ 		}
+ 	}
+ }
+ 
+ func BenchmarkIterateVmlinux(b *testing.B) {
+-	rd := vmlinuxTestdataReader(b)
++	vmlinux := vmlinuxTestdataBytes(b)
+ 	b.ReportAllocs()
+ 	b.ResetTimer()
+ 
+ 	for range b.N {
+-		if _, err := rd.Seek(0, io.SeekStart); err != nil {
+-			b.Fatal(err)
+-		}
+-
+-		spec, err := loadRawSpec(rd, binary.LittleEndian, nil)
++		spec, err := loadRawSpec(vmlinux, nil)
+ 		if err != nil {
+ 			b.Fatal("Can't load BTF:", err)
+ 		}
+@@ -325,13 +315,6 @@ func TestVerifierError(t *testing.T) {
+ 	}
+ }
+ 
+-func TestGuessBTFByteOrder(t *testing.T) {
+-	bo := guessRawBTFByteOrder(vmlinuxTestdataReader(t))
+-	if bo != binary.LittleEndian {
+-		t.Fatalf("Guessed %s instead of %s", bo, binary.LittleEndian)
+-	}
+-}
+-
+ func TestSpecCopy(t *testing.T) {
+ 	qt.Check(t, qt.IsNil((*Spec)(nil).Copy()))
+ 
+diff --git a/btf/btf_types.go b/btf/btf_types.go
+index d20a319..d227e41 100644
+--- a/btf/btf_types.go
++++ b/btf/btf_types.go
+@@ -4,10 +4,7 @@ import (
+ 	"encoding/binary"
+ 	"errors"
+ 	"fmt"
+-	"io"
+ 	"unsafe"
+-
+-	"github.com/cilium/ebpf/internal"
+ )
+ 
+ //go:generate go run golang.org/x/tools/cmd/stringer@latest -linecomment -output=btf_types_string.go -type=FuncLinkage,VarLinkage,btfKind
+@@ -87,47 +84,49 @@ type btfHeader struct {
+ 	StringLen uint32
+ }
+ 
+-// typeStart returns the offset from the beginning of the .BTF section
+-// to the start of its type entries.
+-func (h *btfHeader) typeStart() int64 {
+-	return int64(h.HdrLen + h.TypeOff)
+-}
+-
+-// stringStart returns the offset from the beginning of the .BTF section
+-// to the start of its string table.
+-func (h *btfHeader) stringStart() int64 {
+-	return int64(h.HdrLen + h.StringOff)
+-}
+-
+ // parseBTFHeader parses the header of the .BTF section.
+-func parseBTFHeader(r io.Reader, bo binary.ByteOrder) (*btfHeader, error) {
++func parseBTFHeader(buf []byte) (*btfHeader, binary.ByteOrder, error) {
+ 	var header btfHeader
+-	if err := binary.Read(r, bo, &header); err != nil {
+-		return nil, fmt.Errorf("can't read header: %v", err)
++	var bo binary.ByteOrder
++	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
++		n, err := binary.Decode(buf, order, &header)
++		if err != nil {
++			return nil, nil, fmt.Errorf("read header: %v", err)
++		}
++
++		if header.Magic != btfMagic {
++			continue
++		}
++
++		buf = buf[n:]
++		bo = order
++		break
+ 	}
+ 
+-	if header.Magic != btfMagic {
+-		return nil, fmt.Errorf("incorrect magic value %v", header.Magic)
++	if bo == nil {
++		return nil, nil, fmt.Errorf("no valid BTF header")
+ 	}
+ 
+ 	if header.Version != 1 {
+-		return nil, fmt.Errorf("unexpected version %v", header.Version)
++		return nil, nil, fmt.Errorf("unexpected version %v", header.Version)
+ 	}
+ 
+ 	if header.Flags != 0 {
+-		return nil, fmt.Errorf("unsupported flags %v", header.Flags)
++		return nil, nil, fmt.Errorf("unsupported flags %v", header.Flags)
+ 	}
+ 
+ 	remainder := int64(header.HdrLen) - int64(binary.Size(&header))
+ 	if remainder < 0 {
+-		return nil, errors.New("header length shorter than btfHeader size")
++		return nil, nil, errors.New("header length shorter than btfHeader size")
+ 	}
+ 
+-	if _, err := io.CopyN(internal.DiscardZeroes{}, r, remainder); err != nil {
+-		return nil, fmt.Errorf("header padding: %v", err)
++	for _, b := range buf[:remainder] {
++		if b != 0 {
++			return nil, nil, errors.New("header contains non-zero trailer")
++		}
+ 	}
+ 
+-	return &header, nil
++	return &header, bo, nil
+ }
+ 
+ // btfType is equivalent to struct btf_type in Documentation/bpf/btf.rst.
+diff --git a/btf/fuzz_test.go b/btf/fuzz_test.go
+index e98cdce..03c5296 100644
+--- a/btf/fuzz_test.go
++++ b/btf/fuzz_test.go
+@@ -20,7 +20,7 @@ func FuzzSpec(f *testing.F) {
+ 			t.Skip("data is too short")
+ 		}
+ 
+-		spec, err := loadRawSpec(bytes.NewReader(data), internal.NativeEndian, nil)
++		spec, err := loadRawSpec(data, nil)
+ 		if err != nil {
+ 			if spec != nil {
+ 				t.Fatal("spec is not nil")
+diff --git a/btf/handle.go b/btf/handle.go
+index 2e483e9..89e09a3 100644
+--- a/btf/handle.go
++++ b/btf/handle.go
+@@ -1,7 +1,6 @@
+ package btf
+ 
+ import (
+-	"bytes"
+ 	"errors"
+ 	"fmt"
+ 	"math"
+@@ -153,7 +152,7 @@ func (h *Handle) Spec(base *Spec) (*Spec, error) {
+ 		return nil, fmt.Errorf("missing base types")
+ 	}
+ 
+-	return loadRawSpec(bytes.NewReader(btfBuffer), internal.NativeEndian, base)
++	return loadRawSpec(btfBuffer, base)
+ }
+ 
+ // Close destroys the handle.
+diff --git a/btf/kernel.go b/btf/kernel.go
+index fcbe650..9e47e23 100644
+--- a/btf/kernel.go
++++ b/btf/kernel.go
+@@ -119,7 +119,7 @@ func loadKernelSpec() (_ *Spec, _ error) {
+ 	if err == nil {
+ 		defer fh.Close()
+ 
+-		spec, err := loadRawSpec(fh, internal.NativeEndian, nil)
++		spec, err := LoadSplitSpecFromReader(fh, nil)
+ 		return spec, err
+ 	}
+ 
+@@ -149,7 +149,7 @@ func loadKernelModuleSpec(module string, base *Spec) (*Spec, error) {
+ 	}
+ 	defer fh.Close()
+ 
+-	return loadRawSpec(fh, internal.NativeEndian, base)
++	return LoadSplitSpecFromReader(fh, base)
+ }
+ 
+ // findVMLinux scans multiple well-known paths for vmlinux kernel images.
+diff --git a/btf/marshal_test.go b/btf/marshal_test.go
+index 5b45ab9..ad12ccd 100644
+--- a/btf/marshal_test.go
++++ b/btf/marshal_test.go
+@@ -1,8 +1,6 @@
+ package btf
+ 
+ import (
+-	"bytes"
+-	"encoding/binary"
+ 	"math"
+ 	"testing"
+ 
+@@ -35,7 +33,7 @@ func TestBuilderMarshal(t *testing.T) {
+ 	qt.Assert(t, qt.IsNil(err))
+ 	qt.Assert(t, qt.CmpEquals(b, &cpy, cmp.AllowUnexported(*b)), qt.Commentf("Marshaling should not change Builder state"))
+ 
+-	have, err := loadRawSpec(bytes.NewReader(buf), internal.NativeEndian, nil)
++	have, err := loadRawSpec(buf, nil)
+ 	qt.Assert(t, qt.IsNil(err), qt.Commentf("Couldn't parse BTF"))
+ 	qt.Assert(t, qt.DeepEquals(typesFromSpec(t, have), want))
+ }
+@@ -98,7 +96,7 @@ limitTypes:
+ 	buf, err := b.Marshal(nil, KernelMarshalOptions())
+ 	qt.Assert(t, qt.IsNil(err))
+ 
+-	rebuilt, err := loadRawSpec(bytes.NewReader(buf), binary.LittleEndian, nil)
++	rebuilt, err := loadRawSpec(buf, nil)
+ 	qt.Assert(t, qt.IsNil(err), qt.Commentf("round tripping BTF failed"))
+ 
+ 	if n := len(rebuilt.offsets); n > math.MaxUint16 {
+@@ -130,7 +128,7 @@ func TestMarshalEnum64(t *testing.T) {
+ 	})
+ 	qt.Assert(t, qt.IsNil(err))
+ 
+-	spec, err := loadRawSpec(bytes.NewReader(buf), internal.NativeEndian, nil)
++	spec, err := loadRawSpec(buf, nil)
+ 	qt.Assert(t, qt.IsNil(err))
+ 
+ 	var have *Union
+@@ -166,7 +164,7 @@ func TestMarshalDeclTags(t *testing.T) {
+ 	})
+ 	qt.Assert(t, qt.IsNil(err))
+ 
+-	spec, err := loadRawSpec(bytes.NewReader(buf), internal.NativeEndian, nil)
++	spec, err := loadRawSpec(buf, nil)
+ 	qt.Assert(t, qt.IsNil(err))
+ 
+ 	var td *Typedef
+@@ -197,7 +195,7 @@ func TestMarshalTypeTags(t *testing.T) {
+ 	})
+ 	qt.Assert(t, qt.IsNil(err))
+ 
+-	spec, err := loadRawSpec(bytes.NewReader(buf), internal.NativeEndian, nil)
++	spec, err := loadRawSpec(buf, nil)
+ 	qt.Assert(t, qt.IsNil(err))
+ 
+ 	var td *Typedef
+@@ -252,7 +250,7 @@ func specFromTypes(tb testing.TB, types []Type) *Spec {
+ 	tb.Helper()
+ 
+ 	btf := marshalNativeEndian(tb, types)
+-	spec, err := loadRawSpec(bytes.NewReader(btf), internal.NativeEndian, nil)
++	spec, err := loadRawSpec(btf, nil)
+ 	qt.Assert(tb, qt.IsNil(err))
+ 
+ 	return spec
+diff --git a/btf/strings.go b/btf/strings.go
+index d09151c..7690872 100644
+--- a/btf/strings.go
++++ b/btf/strings.go
+@@ -28,6 +28,15 @@ type sizedReader interface {
+ }
+ 
+ func readStringTable(r sizedReader, base *stringTable) (*stringTable, error) {
++	bytes := make([]byte, r.Size())
++	if _, err := io.ReadFull(r, bytes); err != nil {
++		return nil, err
++	}
++
++	return newStringTable(bytes, base)
++}
++
++func newStringTable(bytes []byte, base *stringTable) (*stringTable, error) {
+ 	// When parsing split BTF's string table, the first entry offset is derived
+ 	// from the last entry offset of the base BTF.
+ 	firstStringOffset := uint32(0)
+@@ -35,11 +44,6 @@ func readStringTable(r sizedReader, base *stringTable) (*stringTable, error) {
+ 		firstStringOffset = uint32(len(base.bytes))
+ 	}
+ 
+-	bytes := make([]byte, r.Size())
+-	if _, err := io.ReadFull(r, bytes); err != nil {
+-		return nil, err
+-	}
+-
+ 	if len(bytes) == 0 {
+ 		return nil, errors.New("string table is empty")
+ 	}
+diff --git a/btf/types_test.go b/btf/types_test.go
+index 3d6ef2d..ecc432c 100644
+--- a/btf/types_test.go
++++ b/btf/types_test.go
+@@ -1,7 +1,6 @@
+ package btf
+ 
+ import (
+-	"bytes"
+ 	"encoding/binary"
+ 	"fmt"
+ 	"reflect"
+@@ -444,7 +443,7 @@ func TestInflateLegacyBitfield(t *testing.T) {
+ 		{"struct after int", after},
+ 	} {
+ 		t.Run(test.name, func(t *testing.T) {
+-			spec, err := loadRawSpec(bytes.NewReader(test.buf), binary.LittleEndian, nil)
++			spec, err := loadRawSpec(test.buf, nil)
+ 			qt.Assert(t, qt.IsNil(err))
+ 
+ 			for _, typ := range typesFromSpec(t, spec) {

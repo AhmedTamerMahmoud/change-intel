@@ -1,0 +1,264 @@
+From f3d2883b7482311c018da764d8c4c382a8b3ddd7
+Subject: Add support for unique jobs
+
+diff --git a/src/Command/JobCommand.php b/src/Command/JobCommand.php
+index 5c7f260..d845ac2 100644
+--- a/src/Command/JobCommand.php
++++ b/src/Command/JobCommand.php
+@@ -17,6 +17,7 @@ declare(strict_types=1);
+ namespace Cake\Queue\Command;
+ 
+ use Bake\Command\SimpleBakeCommand;
++use Cake\Console\Arguments;
+ use Cake\Console\ConsoleOptionParser;
+ 
+ class JobCommand extends SimpleBakeCommand
+@@ -47,6 +48,20 @@ class JobCommand extends SimpleBakeCommand
+         return 'Cake/Queue.job';
+     }
+ 
++    /**
++     * @inheritDoc
++     */
++    public function templateData(Arguments $arguments): array
++    {
++        $parentData = parent::templateData($arguments);
++
++        $data = [
++            'isUnique' => $arguments->getOption('unique'),
++        ];
++
++        return array_merge($parentData, $data);
++    }
++
+     /**
+      * Gets the option parser instance and configures it.
+      *
+@@ -61,6 +76,11 @@ class JobCommand extends SimpleBakeCommand
+             ->setDescription('Bake a queue job class.')
+             ->addArgument('name', [
+                 'help' => 'The name of the queue job class to create.',
++            ])
++            ->addOption('unique', [
++                'help' => 'Whether there should be only one instance of a job on the queue at a time.',
++                'boolean' => true,
++                'default' => false,
+             ]);
+     }
+ }
+diff --git a/src/Command/WorkerCommand.php b/src/Command/WorkerCommand.php
+index ed335ff..7141802 100644
+--- a/src/Command/WorkerCommand.php
++++ b/src/Command/WorkerCommand.php
+@@ -24,6 +24,7 @@ use Cake\Core\Configure;
+ use Cake\Log\Log;
+ use Cake\Queue\Consumption\LimitAttemptsExtension;
+ use Cake\Queue\Consumption\LimitConsumedMessagesExtension;
++use Cake\Queue\Consumption\RemoveUniqueJobIdFromCacheExtension;
+ use Cake\Queue\Listener\FailedJobsListener;
+ use Cake\Queue\Queue\Processor;
+ use Cake\Queue\QueueManager;
+@@ -117,6 +118,7 @@ class WorkerCommand extends Command
+         $extensions = [
+             new LoggerExtension($logger),
+             $limitAttempsExtension,
++            new RemoveUniqueJobIdFromCacheExtension('Cake/Queue.queueUnique'),
+         ];
+ 
+         if (!is_null($args->getOption('max-jobs'))) {
+diff --git a/src/Consumption/RemoveUniqueJobIdFromCacheExtension.php b/src/Consumption/RemoveUniqueJobIdFromCacheExtension.php
+new file mode 100644
+index 0000000..4f4fd1b
+--- /dev/null
++++ b/src/Consumption/RemoveUniqueJobIdFromCacheExtension.php
+@@ -0,0 +1,53 @@
++<?php
++declare(strict_types=1);
++
++namespace Cake\Queue\Consumption;
++
++use Cake\Cache\Cache;
++use Cake\Queue\Job\Message;
++use Cake\Queue\QueueManager;
++use Enqueue\Consumption\Context\MessageResult;
++use Enqueue\Consumption\MessageResultExtensionInterface;
++
++class RemoveUniqueJobIdFromCacheExtension implements MessageResultExtensionInterface
++{
++    /**
++     * Cache engine name.
++     *
++     * @var string
++     */
++    protected $cache;
++
++    /**
++     * @param string $cache Cache engine name.
++     * @return void
++     */
++    public function __construct(string $cache)
++    {
++        $this->cache = $cache;
++    }
++
++    /**
++     * @param \Enqueue\Consumption\Context\MessageResult $context The result of the message after it was processed.
++     * @return void
++     */
++    public function onResult(MessageResult $context): void
++    {
++        $message = $context->getMessage();
++
++        $jobMessage = new Message($message, $context->getContext());
++
++        /** @psalm-var class-string $class */
++        [$class, $method] = $jobMessage->getTarget();
++
++        if (empty($class::$shouldBeUnique)) {
++            return;
++        }
++
++        $data = $jobMessage->getArgument();
++
++        $uniqueId = QueueManager::getUniqueId($class, $method, $data);
++
++        Cache::delete($uniqueId, $this->cache);
++    }
++}
+diff --git a/src/Job/Message.php b/src/Job/Message.php
+index de73f81..7984e28 100644
+--- a/src/Job/Message.php
++++ b/src/Job/Message.php
+@@ -104,7 +104,8 @@ class Message implements JsonSerializable
+     /**
+      * Get the target class and method.
+      *
+-     * @return array
++     * @return array{string, string}
++     * @psalm-return array{class-string, string}
+      */
+     public function getTarget(): array
+     {
+@@ -150,6 +151,7 @@ class Message implements JsonSerializable
+     {
+         $target = $this->getTarget();
+ 
++        /** @psalm-var class-string $class */
+         $class = $target[0];
+ 
+         return $class::$maxAttempts ?? null;
+diff --git a/src/QueueManager.php b/src/QueueManager.php
+index 8f9de11..edd0660 100644
+--- a/src/QueueManager.php
++++ b/src/QueueManager.php
+@@ -17,6 +17,7 @@ declare(strict_types=1);
+ namespace Cake\Queue;
+ 
+ use BadMethodCallException;
++use Cake\Cache\Cache;
+ use Cake\Core\App;
+ use Cake\Log\Log;
+ use Enqueue\Client\Message as ClientMessage;
+@@ -119,6 +120,16 @@ class QueueManager
+             }
+         }
+ 
++        if (!empty($config['uniqueCache'])) {
++            $cacheDefaults = [
++                'duration' => '+24 hours',
++            ];
++
++            $cacheConfig = array_merge($cacheDefaults, $config['uniqueCache']);
++
++            Cache::setConfig('Cake/Queue.queueUnique', $cacheConfig);
++        }
++
+         /** @psalm-suppress InvalidPropertyAssignmentValue */
+         static::$_config[$key] = $config;
+     }
+@@ -209,7 +220,33 @@ class QueueManager
+ 
+         $name = $options['config'] ?? 'default';
+ 
+-        $config = static::getConfig($name);
++        $config = static::getConfig($name) + [
++            'logger' => null,
++        ];
++
++        $logger = $config['logger'] ? Log::engine($config['logger']) : null;
++
++        /** @psalm-suppress InvalidPropertyFetch */
++        if (!empty($class::$shouldBeUnique)) {
++            if (!Cache::getConfig('Cake/Queue.queueUnique')) {
++                throw new InvalidArgumentException(
++                    "$class::\$shouldBeUnique is set to `true` but `uniqueCache` configuration is missing."
++                );
++            }
++
++            $uniqueId = static::getUniqueId($class, $method, $data);
++
++            if (Cache::read($uniqueId, 'Cake/Queue.queueUnique')) {
++                if ($logger) {
++                    $logger->debug(
++                        "An identical instance of $class already exists on the queue. This push will be ignored."
++                    );
++                }
++
++                return;
++            }
++        }
++
+         $queue = $options['queue'] ?? $config['queue'] ?? 'default';
+ 
+         $message = new ClientMessage([
+@@ -237,5 +274,30 @@ class QueueManager
+ 
+         $client = static::engine($name);
+         $client->sendEvent($queue, $message);
++
++        if (!empty($class::$shouldBeUnique)) {
++            $uniqueId = static::getUniqueId($class, $method, $data);
++
++            Cache::add($uniqueId, true, 'Cake/Queue.queueUnique');
++        }
++    }
++
++    /**
++     * @param string $class Class name
++     * @param string $method Method name
++     * @param array $data Message data
++     * @return string
++     */
++    public static function getUniqueId(string $class, string $method, array $data): string
++    {
++        sort($data);
++
++        $hashInput = implode([
++            $class,
++            $method,
++            json_encode($data),
++        ]);
++
++        return hash('md5', $hashInput);
+     }
+ }
+diff --git a/templates/bake/job.twig b/templates/bake/job.twig
+index 9c2e888..684fcfb 100644
+--- a/templates/bake/job.twig
++++ b/templates/bake/job.twig
+@@ -34,6 +34,15 @@ class {{ name }}Job implements JobInterface
+      */
+     public static $maxAttempts = 3;
+ 
++{% if isUnique %}
++    /**
++     * Whether there should be only one instance of a job on the queue at a time. (optional property)
++     * 
++     * @var bool
++     */
++    public static $shouldBeUnique = true;
++
++{% endif %}
+     /**
+      * Executes logic for {{ name }}Job
+      *

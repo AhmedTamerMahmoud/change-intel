@@ -1,0 +1,62 @@
+From 7d3d1cd9404d42f5a5a35d3f0b188e740190a9d6
+Subject: add regen task
+
+diff --git a/classes/Controller.php b/classes/Controller.php
+index 5ffa4b8..9c9f828 100644
+--- a/classes/Controller.php
++++ b/classes/Controller.php
+@@ -429,6 +429,42 @@ class Controller
+         return true;
+     }
+ 
++    /**
++     * @param null $secret
++     * @return bool
++     */
++    public function taskRegenerate2FASecret()
++    {
++        try {
++            /** @var User $user */
++            $user = $this->grav['user'];
++
++            if ($user->exists()) {
++                /** @var TwoFactorAuth $twoFa */
++                $twoFa = $this->grav['login']->twoFactorAuth();
++                $secret = $twoFa->createSecret();
++                $image = $twoFa->getQrImageData($user->username, $secret);
++
++                // Change secret in the session.
++                $user->twofa_secret = $secret;
++
++                // Save secret into the user file.
++                $user->save();
++
++                $json_response = ['status' => 'success', 'image' => $image, 'secret' => preg_replace('|(\w{4})|', '\\1 ', $secret)];
++            } else {
++                $json_response = ['status' => 'error', 'message' => 'user does not exist'];
++            }
++        } catch (\Exception $e) {
++            $json_response = ['status' => 'error', 'message' => $e->getMessage()];
++        }
++
++        // Return JSON
++        header('Content-Type: application/json');
++        echo json_encode($json_response);
++        exit;
++    }
++
+     /**
+      * Redirects an action
+      */
+diff --git a/login.php b/login.php
+index a0ab6fc..0aa5aba 100755
+--- a/login.php
++++ b/login.php
+@@ -67,6 +67,7 @@ class LoginPlugin extends Plugin
+             'onTask.login.forgot'       => ['loginController', 0],
+             'onTask.login.logout'       => ['loginController', 0],
+             'onTask.login.reset'        => ['loginController', 0],
++            'onTask.login.regenerate2FASecret' => ['loginController', 0],
+             'onPagesInitialized'        => [['storeReferrerPage', 0], ['pageVisibility', 0]],
+             'onPageInitialized'         => ['authorizePage', 0],
+             'onPageFallBackUrl'         => ['authorizeFallBackUrl', 0],
