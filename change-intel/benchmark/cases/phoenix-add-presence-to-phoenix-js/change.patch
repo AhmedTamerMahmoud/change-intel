@@ -1,0 +1,166 @@
+From 2270aaf21bd02c6a6a1022820564efb605a97655
+Subject: Add Presence to phoenix.js
+
+diff --git a/.babelrc b/.babelrc
+new file mode 100644
+index 00000000..9d8d5165
+--- /dev/null
++++ b/.babelrc
+@@ -0,0 +1 @@
++{ "presets": ["es2015"] }
+diff --git a/package.json b/package.json
+index e44e621b..6d4ca7ce 100644
+--- a/package.json
++++ b/package.json
+@@ -6,8 +6,12 @@
+   },
+   "devDependencies": {
+     "brunch": "^2.1.1",
++    "mocha": "^2.4.4",
+     "babel-brunch": "^6.0.0",
+     "uglify-js-brunch": ">= 1.0 < 1.8"
+   },
+-  "files": ["LICENSE.md", "package.json", "priv/static/phoenix.js"]
++  "files": ["LICENSE.md", "package.json", "priv/static/phoenix.js"],
++  "scripts": {
++    "test": "./node_modules/.bin/mocha ./web/static/test/**/*.js --compilers js:babel-register"
++  }
+ }
+diff --git a/web/static/js/phoenix.js b/web/static/js/phoenix.js
+index a75bea73..806a4f10 100644
+--- a/web/static/js/phoenix.js
++++ b/web/static/js/phoenix.js
+@@ -692,6 +692,74 @@ export class Ajax {
+ Ajax.states = {complete: 4}
+ 
+ 
++
++export var Presence = {
++
++  syncState(state, newState, onJoin, onLeave){
++    if(!onJoin){ onJoin = function(){} }
++    if(!onLeave){ onLeave = function(){} }
++
++    this.map(state, (key, presence) => {
++      let currentPresence = state[key]
++      if(!newState[key]){
++        currentPresence.metas = [] // dup
++        onLeave(key, currentPresence, presence)
++        delete state[key]
++      }
++    })
++    this.map(newState, (key, newPresence) => {
++      let currentPresence = state[key]
++      state[key] = newPresence
++      // filter metas, call onLeave if removed, onJoin if added
++      if(!currentPresence){
++        // get metas in currentPresence
++        onJoin(key, currentPresence, newPresence)
++      }
++    })
++  },
++
++  syncDiff(state, {joins, leaves}, onJoin, onLeave){
++    if(!onJoin){ onJoin = function(){} }
++    if(!onLeave){ onLeave = function(){} }
++
++    this.map(joins, (key, newPresence) => {
++      let currentPresence = state[key]
++      state[key] = newPresence
++      if(currentPresence){
++        state[key].metas.unshift(...currentPresence.metas)
++      }
++      onJoin(key, currentPresence, newPresence)
++    })
++    this.map(leaves, (key, leftPresence) => {
++      let currentPresence = state[key]
++      if(!currentPresence){ return }
++      let refsToRemove = leftPresence.metas.map(m => m.phx_ref)
++      currentPresence.metas = currentPresence.metas.filter(p => {
++        return refsToRemove.indexOf(p.phx_ref) < 0
++      })
++      onLeave(key, currentPresence, leftPresence)
++      if(currentPresence.metas.length === 0){
++        delete state[key]
++      }
++    })
++  },
++
++  list(presences, chooser){
++    if(!chooser){ chooser = function(key, pres){ return pres } }
++
++    return this.map(presences, (key, presence) => {
++      return chooser(key, presence)
++    })
++  },
++
++  // private
++
++  map(obj, func){
++    return Object.getOwnPropertyNames(obj).map(key => func(key, obj[key]))
++  }
++}
++
++
+ // Creates a timer that accepts a `timerCalc` function to perform
+ // calculated timeout retries, such as exponential backoff.
+ //
+diff --git a/web/static/test/presence_test.js b/web/static/test/presence_test.js
+new file mode 100644
+index 00000000..a27b897f
+--- /dev/null
++++ b/web/static/test/presence_test.js
+@@ -0,0 +1,53 @@
++import assert from "assert"
++
++import {Presence} from "../js/phoenix"
++
++let fixtures = {
++  joins(){
++    return {u1: {metas: [{id: 1, phx_ref: "1.2"}]}}
++  },
++  leaves(){
++    return {u2: {metas: [{id: 2, phx_ref: "2"}]}}
++  },
++  state(){
++    return {
++      u1: {metas: [{id: 1, phx_ref: "1"}]},
++      u2: {metas: [{id: 2, phx_ref: "2"}]},
++      u3: {metas: [{id: 3, phx_ref: "3"}]}
++    }
++  }
++}
++
++describe("syncDiff", () => {
++  it("syncs empty state", () => {
++    let joins = {u1: {metas: [{id: 1, phx_ref: "1"}]}}
++    let state = {}
++    Presence.syncDiff(state, {
++      joins: joins,
++      leaves: {}
++    })
++    assert.deepEqual(state, joins)
++  })
++
++  it("removes presence when meta is empty and adds additional meta", () => {
++    let state = fixtures.state()
++    Presence.syncDiff(state, {joins: fixtures.joins(), leaves: fixtures.leaves()})
++
++    assert.deepEqual(state, {
++      u1: {metas: [{id: 1, phx_ref: "1"}, {id: 1, phx_ref: "1.2"}]},
++      u3: {metas: [{id: 3, phx_ref: "3"}]}
++    })
++  })
++
++  it("removes meta while leaving key if other metas exist", () => {
++    let state = {
++      u1: {metas: [{id: 1, phx_ref: "1"}, {id: 1, phx_ref: "1.2"}]}
++    }
++    Presence.syncDiff(state, {joins: {}, leaves: {u1: {metas: [{id: 1, phx_ref: "1"}]}}})
++
++    assert.deepEqual(state, {
++      u1: {metas: [{id: 1, phx_ref: "1.2"}]},
++    })
++  })
++
++})

@@ -51,7 +51,7 @@ def test_clean_merge_needs_no_review(tmp_path):
     rc, r, section, gh = run(tmp_path, {}, "pr-12=refs/remotes/pr/12")
     assert rc == 0 and r["review_required"] is False and gh.strip() == "review_required=false"
     assert [p["label"] for p in r["pairs"]] == ["base branch now", "pr-12"]
-    assert "no logic conflict found" in section
+    assert "no hidden conflict found" in section
 
 
 def test_medium_finding_requires_review_low_does_not(tmp_path):
@@ -85,7 +85,7 @@ def test_finding_against_another_open_pr_requires_review(tmp_path):
 
 def test_textual_conflict_is_listed_not_a_reason(tmp_path):
     _, r, section, _ = run(tmp_path, {"refs/remotes/pr/9": "conflict"}, "pr-9=refs/remotes/pr/9")
-    assert r["review_required"] is False and "textual conflicts" in section
+    assert r["review_required"] is False and "both change the same lines" in section
 
 
 def test_bad_other_labels_are_ignored(tmp_path, capsys):
@@ -97,3 +97,11 @@ def test_bad_other_labels_are_ignored(tmp_path, capsys):
 def test_untrusted_text_is_inert_in_the_section(tmp_path):
     _, _, section, _ = run(tmp_path, {"base": "high"})
     assert "<img" not in section and "@team" not in section and "&lt;img" in section
+
+
+def test_findings_name_the_sides_and_leave_code_alone():
+    import plain_words as p
+    assert p.merge_reason("pr-7: [high] control_gap: New route `A` on B lacks `@on A`, which A added to the existing routes") == \
+        "With pull request 7, high risk, missing protection: New route `A` on this pull request lacks `@on A`, " \
+        "which pull request 7 added to the existing routes"
+    assert p.merge_reason("the merge check did not complete") == "the merge check did not complete"

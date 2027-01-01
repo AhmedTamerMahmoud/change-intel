@@ -177,6 +177,97 @@ def js_uses(src: str, package: str) -> list[dict]:
     return uses
 
 
+# --------------------------------------------------------------------------- places a name match does not see (step 26.5)
+
+TEMPLATE_EXT = (".html", ".htm", ".j2", ".jinja", ".jinja2", ".tmpl", ".tpl", ".xml", ".txt", ".md", ".yml", ".yaml", ".conf", ".cfg", ".sql")
+_FILTER = re.compile(r"\|\s*([A-Za-z_]\w*)")
+_TAG = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.S)
+_FILTER_BLOCK = re.compile(r"\{%-?\s*filter\s+([A-Za-z_]\w*)")
+JINJA_APPS = re.compile(r"^\s*(?:from|import)\s+(jinja2|flask|quart|starlette|fastapi|sanic_jinja2|sanic_ext|aiohttp_jinja2|bottle|"
+                        r"litestar|cookiecutter)\b", re.M)
+# a template whose text is not in the repository can use any filter
+DYNAMIC_TEMPLATE = re.compile(r"\b(from_string|render_template_string|Template|DictLoader|FunctionLoader|BaseLoader|PackageLoader|"
+                              r"ModuleLoader|ChoiceLoader|PrefixLoader|compile_expression|NativeTemplate|compile)\s*\(")
+
+
+def template_uses(root: Path, files: list[str]) -> list[dict]:
+    """The filters each Jinja template of the project uses, as uses of `jinja2.filters.do_<name>`; [] when no source file
+    imports Jinja or a framework that renders with it (Django templates look the same)."""
+    def read(rel: str) -> str:
+        try:
+            p = root / rel
+            return "" if p.is_symlink() or p.stat().st_size > MAX_FILE else p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+    mine = [f for f in files if not set(PurePosixPath(f).parts) & PY_SKIP_DIRS]
+    if not any(JINJA_APPS.search(read(f)) for f in mine if f.endswith(".py")):
+        return []
+    out: list[dict] = []
+    for rel in mine:
+        if not rel.lower().endswith((*TEMPLATE_EXT, ".py")):
+            continue
+        text = read(rel)
+        if "{{" not in text and "{%" not in text:
+            continue
+        lines = text.splitlines()
+        for tag in _TAG.finditer(text):
+            for m in [*_FILTER.finditer(tag[0]), *_FILTER_BLOCK.finditer(tag[0])]:
+                no = text.count("\n", 0, tag.start() + m.start()) + 1
+                out.append({"api": f"jinja2.filters.do_{m[1]}", "line": no, "call": True, "file": rel, "test": bool(TEST_PATH.search(rel)),
+                            "text": lines[no - 1].strip()[:160] if no <= len(lines) else "", "template": True})
+    return out
+
+
+def _dynamic_templates(root: Path, files: list[str]) -> bool:
+    for rel in files:
+        if rel.endswith(".py") and not set(PurePosixPath(rel).parts) & PY_SKIP_DIRS and not TEST_PATH.search(rel):
+            try:
+                if DYNAMIC_TEMPLATE.search((root / rel).read_text(encoding="utf-8", errors="replace").replace("re.compile(", "")):
+                    return True
+            except OSError:
+                return True
+    return False
+
+
+# Express hands its request and response to the handlers: `res.redirect(...)` never names the package. Only its own
+# parameter names count, and only in a file that imports Express.
+_EXPRESS = {"res": "response", "response": "response", "req": "request", "request": "request"}
+_EXPRESS_CHAIN = re.compile(r"(?<![\w$.])(res|response|req|request)((?:\s*\.\s*[\w$]+(?:\([^()]*\))?)+\s*\(?)")
+
+
+def express_uses(src: str) -> list[dict]:
+    """`res.status(302).redirect(url)` -> express.response.status, express.response.redirect."""
+    out = []
+    for no, ln in enumerate(src.splitlines(), 1):
+        if ln.lstrip().startswith(("//", "*")):
+            continue
+        for m in _EXPRESS_CHAIN.finditer(ln):
+            for name in re.findall(r"\.\s*([\w$]+)\s*\(", re.sub(r"\([^()]*\)", "()", m[2])):
+                out.append({"api": f"express.{_EXPRESS[m[1]]}.{name}", "line": no, "call": True})
+    return out
+
+
+def named_modules(root: Path, files: list[str], modules: list[str]) -> list[dict]:
+    """Dotted names under the package written anywhere in the project's text files (settings, strings, `import_string`):
+    each may be a module the project loads."""
+    rx = re.compile(r"(?<![\w.])(?:" + "|".join(re.escape(m.split(".")[0]) for m in modules) + r")(?:\.\w+)+")
+    out: list[dict] = []
+    for rel in files:
+        if set(PurePosixPath(rel).parts) & PY_SKIP_DIRS or not rel.endswith((".py", ".toml", ".cfg", ".ini", ".yml", ".yaml", ".json", ".env")):
+            continue
+        try:
+            text = "" if (root / rel).stat().st_size > MAX_FILE else (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        out += [{"api": n, "import": True, "test": bool(TEST_PATH.search(rel))} for n in set(rx.findall(text))]
+    return out
+
+
+def _loads(uses: list[dict]) -> set[str]:
+    """Modules the project's own imports name (`from a.b import c` may be the module a.b.c)."""
+    return {u["api"] for u in uses if u.get("import")} | {u["api"].rpartition(".")[0] for u in uses if u.get("import")}
+
+
 def project_uses(root: Path, files: list[str], package: str, ecosystem: str) -> list[dict]:
     """Every use of the package in the project's own source files: {api, file, line, call, test, text}."""
     mods = import_names(package, ecosystem)
@@ -196,12 +287,14 @@ def project_uses(root: Path, files: list[str], package: str, ecosystem: str) -> 
         except OSError:
             continue
         found = python_uses(src, mods) if is_py else js_uses(src, package)
+        if package == "express" and found and not is_py:
+            found += express_uses(src)
         lines = src.splitlines()
         for u in found:
             u.update({"file": rel, "test": bool(TEST_PATH.search(rel)),
                       "text": lines[u["line"] - 1].strip()[:160] if 0 < u["line"] <= len(lines) else ""})
             out.append(u)
-    return out
+    return out + (template_uses(root, files) if ecosystem == "pypi" and norm(package) == "jinja2" else [])
 
 
 # =========================================================================== which APIs are vulnerable
@@ -346,9 +439,12 @@ def _fix_match(api: str, names: set[str], modules: list[str]) -> bool:
 
 
 def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=None,
-                    min_confidence: float = 0.6, fix=None, model_adds_only: bool = False) -> dict:
+                    min_confidence: float = 0.6, fix=None, model_adds_only: bool = False, dynamic_templates: bool = True,
+                    named: list[dict] | None = None) -> dict:
     """`fix`: a fixsym.FixResult for this advisory's alias group (plan step 3.3), or None. `model_adds_only`: the
     model may add vulnerable APIs (towards `reachable`) but its reading never makes an advisory "not affected"."""
+    # a filter in a template says something about that filter only (see _ruled_out)
+    templates, uses = [u for u in uses if u.get("template")], [u for u in uses if not u.get("template")]
     code_uses = [u for u in uses if not u.get("import")]
     apis = sorted({u["api"] for u in code_uses})
     names = set(adv["symbols"])
@@ -386,7 +482,12 @@ def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=No
         names |= set(m_names)
     sites = [u for u in code_uses if u["api"] in vuln]
     prod = [u for u in sites if not u["test"]]
-    if not uses:
+    ruled_out = None if adv["symbols"] else _ruled_out(fix, uses, templates, sites, dynamic_templates, named)
+    if ruled_out:
+        verdict, note, sites, prod = ruled_out
+        vuln, source = {u["api"] for u in sites}, "fix commit"
+        firm = set(vuln)
+    elif not uses:
         verdict = "not_imported"
     elif prod:
         verdict = "reachable"
@@ -405,6 +506,33 @@ def assess_advisory(adv: dict, uses: list[dict], modules: list[str], provider=No
             "sites": [{k: u[k] for k in ("file", "line", "api", "call", "text")}
                                                    for u in sorted(prod or sites, key=lambda u: (u["file"], u["line"]))][:30],
             "note": note}
+
+
+def _ruled_out(fix, uses: list[dict], templates: list[dict], sites: list[dict], dynamic_templates: bool, named: list[dict] | None):
+    """Two proofs that the code an advisory's fix changed cannot run from the project's own code (plan step 26.5):
+    it is a Jinja filter no template uses, or it sits in modules none of the project's imports loads. None: no proof."""
+    if fix is None or not fix.files or not (uses or templates):
+        return None
+    if fix.filters:
+        used = [u for u in templates if u["api"].rpartition("do_")[2] in fix.filters]
+        prod = [u for u in used if not u["test"]]
+        names = ", ".join(f"|{f}" for f in sorted(fix.filters))
+        if prod:
+            return "reachable", f"the vulnerable template filter is used ({names})", used, prod
+        if not dynamic_templates and uses:
+            return ("test_only" if used else "imported_not_affected"), f"only the template filter {names} is vulnerable, and no " \
+                "template of the project uses it", used, []
+        return None
+    from .fixsym import loaded
+    if named is None or not any(u.get("import") for u in uses):
+        return None
+    now = loaded(fix.imports, _loads([u for u in [*uses, *named] if not u["test"]]))
+    if set(fix.files) & now:
+        return None
+    where = ", ".join(fix.files[:3])
+    if set(fix.files) & loaded(fix.imports, _loads([*uses, *named])):
+        return "test_only", f"the fix changed only {where}, which only the project's tests load", [u for u in sites if u["test"]], []
+    return "imported_not_affected", f"the fix changed only {where}, which nothing the project imports loads", [], []
 
 
 def analyze(repo: str | Path, package: str, *, ecosystem: str | None = None, version: str | None = None,
@@ -442,8 +570,10 @@ def analyze(repo: str | Path, package: str, *, ecosystem: str | None = None, ver
             return rep
     mods = import_names(package, eco)
     fixes = _fix_results(advisories, package, eco, mods, fix_cache, version) if fix_commits and uses else {}
-    rep["advisories"] = [assess_advisory(a, uses, mods, provider, fix=fixes.get(a["id"]),
-                                         model_adds_only=model_adds_only) for a in advisories]
+    named = named_modules(root, files, mods) if eco != "npm" and any(f.files for f in fixes.values()) else None
+    dynamic = _dynamic_templates(root, files) if any(f.filters for f in fixes.values()) else True
+    rep["advisories"] = [assess_advisory(a, uses, mods, provider, fix=fixes.get(a["id"]), model_adds_only=model_adds_only,
+                                         dynamic_templates=dynamic, named=named) for a in advisories]
     rep["advisories"].sort(key=lambda a: VERDICTS.index(a["verdict"]))
     rep["verdict"] = rep["advisories"][0]["verdict"] if rep["advisories"] else "no_advisories"
     if rep["verdict"] == "not_imported":

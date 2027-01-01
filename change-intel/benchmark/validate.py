@@ -145,12 +145,12 @@ def validate_case(case_dir: Path, known_tests: set[str] | None = None) -> tuple[
 
 
 def pentest_errors(case, patch_files: set[str] | None) -> list[str]:
-    """Plan steps 17.1 and 17.5: every dev and holdout5 case says whether it needs a manual penetration test, by
+    """Plan steps 17.1, 17.5 and 23.2: every dev, holdout5 and holdout6 case says whether it needs a manual penetration test, by
     which rule and in which files (benchmark/README.md). Other splits may carry the label; patch_files None = the patch did not parse."""
     p, name = case.pentest, case.id
     if p is None:
         return ([f"{name}: {case.split} cases need a [labels.pentest] table (plan step 17.1)"]
-                if case.split in ("dev", "holdout5") else [])
+                if case.split in ("dev", "holdout5", "holdout6") else [])
     if not isinstance(p, dict):
         return [f"{name}: labels.pentest must be a table"]
     errors = []
@@ -185,9 +185,9 @@ def check_split(infos: list[dict], low: float = HOLDOUT_RANGE[0], high: float = 
     errors = []
     # plan step 7.1's cases (live suite commits, `added_by = "7.1"`) are split by project into dev / holdout2 on their own
     # plan step 12.1's sealed holdout3 is all new projects, held out as a whole
-    # plan step 17.5's sealed holdout5 is all new projects, held out as a whole
+    # plan step 17.5's sealed holdout5 is all new projects, held out as a whole; so is step 23.2's holdout6
     # plan step 13.2's cases are split by project into dev / sealed holdout4 on their own
-    infos = [i for i in infos if i.get("split") not in ("holdout2", "holdout3", "holdout4", "holdout5")
+    infos = [i for i in infos if i.get("split") not in ("holdout2", "holdout3", "holdout4", "holdout5", "holdout6")
              and i.get("added_by") not in ("7.1", "13.2")]
     total = len(infos)
     if not total:

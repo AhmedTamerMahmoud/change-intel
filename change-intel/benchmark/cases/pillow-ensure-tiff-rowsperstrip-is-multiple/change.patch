@@ -1,0 +1,17 @@
+From 01e423da00c7039e447a477c21a7414a2ccae5e1
+Subject: Ensure TIFF RowsPerStrip is multiple of 8 for JPEG compression
+
+diff --git a/src/PIL/TiffImagePlugin.py b/src/PIL/TiffImagePlugin.py
+index a5e2bb53d..3f34cc9ac 100644
+--- a/src/PIL/TiffImagePlugin.py
++++ b/src/PIL/TiffImagePlugin.py
+@@ -1577,6 +1577,9 @@ def _save(im, fp, filename):
+     # aim for 64 KB strips when using libtiff writer
+     if libtiff:
+         rows_per_strip = min((2 ** 16 + stride - 1) // stride, im.size[1])
++        # JPEG encoder expects multiple of 8 rows
++        if compression == "jpeg":
++            rows_per_strip = min(((rows_per_strip + 7) // 8) * 8, im.size[1])
+     else:
+         rows_per_strip = im.size[1]
+     strip_byte_counts = stride * rows_per_strip

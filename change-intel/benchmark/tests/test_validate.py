@@ -44,9 +44,9 @@ def test_case_enums_and_patch(case):
 
 def test_split_about_30_percent_per_kind():
     """On the original cases; plan step 7.1's cases are split by project into dev / holdout2, and plan step 12.1's
-    sealed holdout3 is held out as a whole."""
+    sealed holdout3 is held out as a whole, like those of 17.5 and 23.2."""
     for kind in KINDS:
-        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") not in ("7.1", "12.1", "13.2", "17.5")]
+        items = [c for c in CASES if c.kind == kind and c.extra.get("added_by") not in ("7.1", "12.1", "13.2", "17.5", "23.2")]
         share = sum(c.split == "holdout" for c in items) / len(items)
         assert 0.2 <= share <= 0.4, (kind, share)
 
@@ -60,8 +60,8 @@ def test_real_cases_have_provenance():
 
 
 def test_every_dev_case_has_a_pentest_label():
-    """Plan step 17.1; holdout5 since 17.5."""
-    for split in ("dev", "holdout5"):
+    """Plan step 17.1; holdout5 since 17.5, holdout6 since 23.2."""
+    for split in ("dev", "holdout5", "holdout6"):
         cases = [c for c in CASES if c.split == split]
         assert cases and all(isinstance(c.pentest, dict) and "level" in c.pentest for c in cases)
 
@@ -315,3 +315,18 @@ def test_holdout5_projects_appear_nowhere_else():
     assert not [p for p in h5 if f"github.com/{p}/" in live]
     kinds = [c.kind for c in CASES if c.split == "holdout5"]
     assert len(kinds) >= 40 and sum(k in ("benign", "decoy") for k in kinds) >= 10
+
+
+def test_holdout6_projects_appear_nowhere_else():
+    """Plan step 23.2: holdout6 is a sealed set of new projects; none of its projects is in another split or the live suite."""
+    sel = json.loads((Path(__file__).resolve().parents[1] / "holdout6_selection.json").read_text(encoding="utf-8"))
+    h6 = {c.project.lower() for c in CASES if c.split == "holdout6"}
+    assert h6 == {p.lower() for p in sel["projects"]}
+    assert {c.id for c in CASES if c.split == "holdout6"} == set(sel["cases"])
+    assert not {c.project.lower() for c in CASES if c.split != "holdout6"} & h6
+    live = (Path(__file__).resolve().parents[2] / "live_suite" / "cases.toml").read_text(encoding="utf-8").lower()
+    assert not [p for p in h6 if f"github.com/{p}/" in live]
+    cases = [c for c in CASES if c.split == "holdout6"]
+    opened = [c for c in cases if c.kind == "cve_fix"]
+    assert len(opened) == 40 and all(c.direction == "introduce" for c in opened)
+    assert sum(c.kind in ("benign", "decoy") for c in cases) == 36

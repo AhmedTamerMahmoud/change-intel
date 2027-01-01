@@ -1,0 +1,457 @@
+From 2566f3c54645e050fb4dc3f276965abad3bd8fad
+Subject: feat(tools): add js_execution tool — model-provided JavaScript via local Node
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 153aef9f0..43690fb6c 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -39,6 +39,20 @@ real world uses."
+ 
+ ### Added
+ 
++- **`js_execution` tool — execute model-provided JavaScript via a
++  local Node.js runtime.** Mirrors `code_execution` (Python) so
++  the model has a single consistent surface for "run this snippet
++  locally and tell me what it printed" across both interpreters.
++  Same tempfile-spawn pattern, same 120-second timeout, same
++  stdout/stderr/return_code result shape — so prompt-cache
++  layouts that cover one tool also cover the other. Registration
++  is gated on `crate::dependencies::resolve_node()`: when Node is
++  missing the tool is simply not advertised, so the model never
++  sees a runtime it can't actually use. `deepseek doctor` reports
++  Node availability under "Tool Dependencies" with platform-aware
++  install hints (`brew install node` / `apt install nodejs` /
++  `winget install OpenJS.NodeJS`). Approval routes through the
++  same Suggest tier as `code_execution`.
+ - **`/translate` opt-in: respond in the user's UI locale, with a
+   post-hoc fallback for English that leaks through** (harvested
+   from PR #1462 by **@YaYII**). Two-layer design: when the user
+diff --git a/crates/tui/src/core/engine.rs b/crates/tui/src/core/engine.rs
+index d99d61920..fd3414da9 100644
+--- a/crates/tui/src/core/engine.rs
++++ b/crates/tui/src/core/engine.rs
+@@ -2068,10 +2068,11 @@ use self::streaming::{
+     should_transparently_retry_stream, stream_chunk_timeout_secs,
+ };
+ use self::tool_catalog::{
+-    CODE_EXECUTION_TOOL_NAME, MULTI_TOOL_PARALLEL_NAME, REQUEST_USER_INPUT_NAME,
+-    active_tools_for_step, build_model_tool_catalog, ensure_advanced_tooling,
+-    execute_code_execution_tool, execute_tool_search, initial_active_tools, is_tool_search_tool,
+-    maybe_hydrate_requested_deferred_tool, missing_tool_error_message,
++    CODE_EXECUTION_TOOL_NAME, JS_EXECUTION_TOOL_NAME, MULTI_TOOL_PARALLEL_NAME,
++    REQUEST_USER_INPUT_NAME, active_tools_for_step, build_model_tool_catalog,
++    ensure_advanced_tooling, execute_code_execution_tool, execute_tool_search,
++    initial_active_tools, is_tool_search_tool, maybe_hydrate_requested_deferred_tool,
++    missing_tool_error_message,
+ };
+ #[cfg(test)]
+ use self::tool_catalog::{
+@@ -2079,6 +2080,7 @@ use self::tool_catalog::{
+ };
+ use self::tool_execution::emit_tool_audit;
+ use self::tool_setup::sandbox_policy_for_mode;
++use crate::tools::js_execution::execute_js_execution_tool;
+ 
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/tui/src/core/engine/tool_catalog.rs b/crates/tui/src/core/engine/tool_catalog.rs
+index 06c72530e..25530993c 100644
+--- a/crates/tui/src/core/engine/tool_catalog.rs
++++ b/crates/tui/src/core/engine/tool_catalog.rs
+@@ -19,6 +19,7 @@ pub(super) const MULTI_TOOL_PARALLEL_NAME: &str = "multi_tool_use.parallel";
+ pub(super) const REQUEST_USER_INPUT_NAME: &str = "request_user_input";
+ pub(super) const CODE_EXECUTION_TOOL_NAME: &str = "code_execution";
+ const CODE_EXECUTION_TOOL_TYPE: &str = "code_execution_20250825";
++pub(super) use crate::tools::js_execution::JS_EXECUTION_TOOL_NAME;
+ const TOOL_SEARCH_REGEX_NAME: &str = "tool_search_tool_regex";
+ const TOOL_SEARCH_REGEX_TYPE: &str = "tool_search_tool_regex_20251119";
+ pub(super) const TOOL_SEARCH_BM25_NAME: &str = "tool_search_tool_bm25";
+@@ -150,6 +151,18 @@ pub(super) fn ensure_advanced_tooling(catalog: &mut Vec<Tool>, mode: AppMode) {
+         });
+     }
+ 
++    // js_execution mirrors code_execution: gate on Node.js being
++    // present locally so the model never sees a runtime it can't
++    // actually use. Plan mode hides shell/exec surfaces (including
++    // both interpreter tools) by construction; Agent / YOLO advertise
++    // the tool only when `resolve_node()` succeeds.
++    if mode != AppMode::Plan
++        && !catalog.iter().any(|t| t.name == JS_EXECUTION_TOOL_NAME)
++        && crate::dependencies::resolve_node().is_some()
++    {
++        catalog.push(crate::tools::js_execution::js_execution_tool_definition());
++    }
++
+     if !catalog.iter().any(|t| t.name == TOOL_SEARCH_REGEX_NAME) {
+         catalog.push(Tool {
+             tool_type: Some(TOOL_SEARCH_REGEX_TYPE.to_string()),
+diff --git a/crates/tui/src/core/engine/turn_loop.rs b/crates/tui/src/core/engine/turn_loop.rs
+index 40518195b..f7b767c8a 100644
+--- a/crates/tui/src/core/engine/turn_loop.rs
++++ b/crates/tui/src/core/engine/turn_loop.rs
+@@ -1058,6 +1058,7 @@ impl Engine {
+                             | "exec_wait"
+                             | "exec_interact"
+                             | CODE_EXECUTION_TOOL_NAME
++                            | JS_EXECUTION_TOOL_NAME
+                     )
+                 {
+                     blocked_error = Some(ToolError::permission_denied(format!(
+@@ -1098,6 +1099,7 @@ impl Engine {
+                     && tool_def.is_none()
+                     && !McpPool::is_mcp_tool(&tool_name)
+                     && tool_name != CODE_EXECUTION_TOOL_NAME
++                    && tool_name != JS_EXECUTION_TOOL_NAME
+                     && !is_tool_search_tool(&tool_name)
+                 {
+                     blocked_error = Some(ToolError::not_available(missing_tool_error_message(
+@@ -1124,6 +1126,13 @@ impl Engine {
+                         "Run model-provided Python code in local execution sandbox".to_string();
+                     supports_parallel = false;
+                     read_only = false;
++                } else if tool_name == JS_EXECUTION_TOOL_NAME {
++                    approval_required = true;
++                    approval_description =
++                        "Run model-provided JavaScript code in local Node.js execution sandbox"
++                            .to_string();
++                    supports_parallel = false;
++                    read_only = false;
+                 } else if is_tool_search_tool(&tool_name) {
+                     approval_required = false;
+                     approval_description = "Search tool catalog".to_string();
+@@ -1409,6 +1418,31 @@ impl Engine {
+                         continue;
+                     }
+ 
++                    if tool_name == JS_EXECUTION_TOOL_NAME {
++                        let started_at = Instant::now();
++                        let result =
++                            execute_js_execution_tool(&tool_input, &self.session.workspace).await;
++
++                        let _ = self
++                            .tx_event
++                            .send(Event::ToolCallComplete {
++                                id: tool_id.clone(),
++                                name: tool_name.clone(),
++                                result: result.clone(),
++                            })
++                            .await;
++
++                        outcomes[plan.index] = Some(ToolExecOutcome {
++                            index: plan.index,
++                            id: tool_id,
++                            name: tool_name,
++                            input: tool_input,
++                            started_at,
++                            result,
++                        });
++                        continue;
++                    }
++
+                     if is_tool_search_tool(&tool_name) {
+                         let started_at = Instant::now();
+                         let result = execute_tool_search(
+diff --git a/crates/tui/src/dependencies.rs b/crates/tui/src/dependencies.rs
+index aaec707a0..3b2ad607d 100644
+--- a/crates/tui/src/dependencies.rs
++++ b/crates/tui/src/dependencies.rs
+@@ -117,6 +117,33 @@ pub fn resolve_pdftotext() -> Option<String> {
+         .clone()
+ }
+ 
++/// Resolve the Node.js runtime once per process. Used by the
++/// `js_execution` tool to decide whether to advertise itself in
++/// the catalog. Unlike Python, the executable name `node` is the
++/// same across every platform we ship to — there's no `node3` or
++/// `node.exe` variant to fall through to — so this is a single
++/// probe rather than a candidate ladder.
++pub fn resolve_node() -> Option<String> {
++    static CACHE: OnceLock<Option<String>> = OnceLock::new();
++    CACHE
++        .get_or_init(|| {
++            if probe_executable("node") {
++                tracing::info!(
++                    target: "tool_dependencies",
++                    "Resolved Node.js runtime for js_execution",
++                );
++                Some("node".to_string())
++            } else {
++                tracing::warn!(
++                    target: "tool_dependencies",
++                    "Node.js runtime not found; js_execution tool will not be advertised",
++                );
++                None
++            }
++        })
++        .clone()
++}
++
+ /// Split an interpreter spec like `"py -3"` into the program name
+ /// and any initial arguments. Returns `("py", vec!["-3"])` for the
+ /// example; returns `("python3", vec![])` for a bare name.
+diff --git a/crates/tui/src/main.rs b/crates/tui/src/main.rs
+index 3613fa797..d4dee0eac 100644
+--- a/crates/tui/src/main.rs
++++ b/crates/tui/src/main.rs
+@@ -2132,6 +2132,31 @@ async fn run_doctor(config: &Config, workspace: &Path, config_path_override: Opt
+         }
+     }
+ 
++    match crate::dependencies::resolve_node() {
++        Some(_) => println!(
++            "  {} Node.js: present → js_execution tool registered",
++            "✓".truecolor(aqua_r, aqua_g, aqua_b),
++        ),
++        None => {
++            println!(
++                "  {} Node.js: not found (tried `node`)",
++                "✗".truecolor(red_r, red_g, red_b),
++            );
++            println!("    js_execution tool is NOT advertised to the model on this install.");
++            println!("    Install Node 18+ and ensure `node` is on PATH:");
++            match std::env::consts::OS {
++                "macos" => println!("      brew install node   (or download from nodejs.org)"),
++                "linux" => println!(
++                    "      sudo apt install nodejs    (Debian/Ubuntu) — or your distro's equivalent"
++                ),
++                "windows" => {
++                    println!("      winget install OpenJS.NodeJS   (or download from nodejs.org)")
++                }
++                other => println!("      install Node.js for {other} from nodejs.org"),
++            }
++        }
++    }
++
+     // PDF reader: pure-Rust `pdf-extract` is the v0.8.32 default, so
+     // `pdftotext` is no longer required for `read_file` to handle PDFs.
+     // We still surface its presence (a) so users with column-heavy PDFs
+diff --git a/crates/tui/src/tools/js_execution.rs b/crates/tui/src/tools/js_execution.rs
+new file mode 100644
+index 000000000..63e3dbf55
+--- /dev/null
++++ b/crates/tui/src/tools/js_execution.rs
+@@ -0,0 +1,212 @@
++//! `js_execution` tool — execute model-provided JavaScript via a local
++//! Node.js runtime, returning stdout / stderr / exit code as JSON.
++//!
++//! Mirrors the shape of `code_execution` (Python) so the model sees a
++//! single consistent surface for "run this snippet locally and tell me
++//! what it printed." The split into a dedicated module (rather than
++//! living inline in `core::engine::tool_catalog` next to
++//! `execute_code_execution_tool`) keeps the dependency-probe and
++//! tempfile-spawn logic isolated for the test pin.
++//!
++//! Registration is gated by [`crate::dependencies::resolve_node`]:
++//! when Node is missing the tool is simply not advertised, so the
++//! model never sees a runtime it can't actually use. See
++//! `core::engine::tool_catalog::ensure_advanced_tooling` for the
++//! catalog-side dispatch.
++
++use std::path::Path;
++use std::time::Duration;
++
++use serde_json::{Value, json};
++
++use crate::models::Tool;
++use crate::tools::spec::{ToolError, ToolResult, required_str};
++
++/// Tool name surfaced to the model. Held alongside `code_execution`
++/// in the deferred-tool dispatcher.
++pub const JS_EXECUTION_TOOL_NAME: &str = "js_execution";
++/// Tool-type tag — uses the same `code_execution_*` family the
++/// Anthropic message API expects so the wire shape stays stable
++/// across the two interpreters.
++const JS_EXECUTION_TOOL_TYPE: &str = "code_execution_20250825";
++
++/// Build the `Tool` definition the catalog should advertise when
++/// Node.js is present on the host. Kept as a constructor (rather
++/// than a `static`) so the input schema can stay declarative
++/// without a `lazy_static!`-style indirection.
++#[must_use]
++pub fn js_execution_tool_definition() -> Tool {
++    Tool {
++        tool_type: Some(JS_EXECUTION_TOOL_TYPE.to_string()),
++        name: JS_EXECUTION_TOOL_NAME.to_string(),
++        description:
++            "Execute JavaScript code in a local sandboxed Node.js runtime and return stdout/stderr/return_code as JSON."
++                .to_string(),
++        input_schema: json!({
++            "type": "object",
++            "properties": {
++                "code": { "type": "string", "description": "JavaScript source code to execute." }
++            },
++            "required": ["code"]
++        }),
++        allowed_callers: Some(vec!["direct".to_string()]),
++        defer_loading: Some(false),
++        input_examples: None,
++        strict: None,
++        cache_control: None,
++    }
++}
++
++/// Run the model-provided JavaScript and return the captured
++/// stdout / stderr / return_code payload. Mirrors
++/// `execute_code_execution_tool` exactly — same tempfile pattern,
++/// same 120-second timeout, same error shape — so the surfaces
++/// stay interchangeable from the model's point of view.
++///
++/// Tempfile lives only for the duration of this execution; `Drop`
++/// removes it. We use the `.js` extension so any source-map /
++/// shebang / encoding-sniffer logic in the interpreter behaves
++/// normally.
++pub async fn execute_js_execution_tool(
++    input: &Value,
++    workspace: &Path,
++) -> Result<ToolResult, ToolError> {
++    let code = required_str(input, "code")?;
++
++    // Resolve the Node runtime we cached at catalog-build time. If
++    // it's absent now (somehow registered but disappeared between
++    // startup and this call — concurrent uninstall, PATH change)
++    // fail fast with a clear message rather than dropping into
++    // `tokio::process::Command::new("node")` and surfacing the
++    // generic "program not found" error.
++    let node = crate::dependencies::resolve_node().ok_or_else(|| {
++        ToolError::execution_failed(
++            "js_execution: no Node.js runtime found on PATH (tried `node`). \
++             Install Node 18+ and ensure `node` is on PATH, then restart \
++             deepseek-tui."
++                .to_string(),
++        )
++    })?;
++
++    let temp_dir = tempfile::tempdir()
++        .map_err(|e| ToolError::execution_failed(format!("tempdir failed: {e}")))?;
++    let script_path = temp_dir.path().join("js_execution.js");
++    tokio::fs::write(&script_path, code)
++        .await
++        .map_err(|e| ToolError::execution_failed(format!("tempfile write failed: {e}")))?;
++
++    let mut cmd = tokio::process::Command::new(&node);
++    cmd.arg(&script_path);
++    cmd.current_dir(workspace);
++
++    let output = tokio::time::timeout(Duration::from_secs(120), cmd.output())
++        .await
++        .map_err(|_| ToolError::Timeout { seconds: 120 })
++        .and_then(|res| res.map_err(|e| ToolError::execution_failed(e.to_string())))?;
++
++    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
++    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
++    let return_code = output.status.code().unwrap_or(-1);
++    let success = output.status.success();
++    let payload = json!({
++        "type": "code_execution_result",
++        "stdout": stdout,
++        "stderr": stderr,
++        "return_code": return_code,
++        "content": [],
++    });
++
++    Ok(ToolResult {
++        content: serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string()),
++        success,
++        metadata: Some(payload),
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use tempfile::tempdir;
++
++    /// Skip helper — `js_execution` is a no-op on hosts without Node.
++    /// The tool simply isn't advertised in that case, so happy-path
++    /// tests don't fail; they just don't exercise the spawn path.
++    fn node_present() -> bool {
++        crate::dependencies::resolve_node().is_some()
++    }
++
++    #[test]
++    fn tool_definition_advertises_js_execution_name_and_required_code_field() {
++        let tool = js_execution_tool_definition();
++        assert_eq!(tool.name, JS_EXECUTION_TOOL_NAME);
++        assert_eq!(tool.tool_type.as_deref(), Some(JS_EXECUTION_TOOL_TYPE));
++        let required = tool
++            .input_schema
++            .get("required")
++            .and_then(|v| v.as_array())
++            .expect("schema must declare a `required` array");
++        assert!(
++            required.iter().any(|v| v.as_str() == Some("code")),
++            "input_schema must require `code`",
++        );
++    }
++
++    #[tokio::test]
++    async fn execute_js_runs_node_and_returns_stdout_payload() {
++        if !node_present() {
++            // Catalog-build skips the tool entirely on hosts without
++            // Node — match that behaviour in the test rather than
++            // failing the suite for users without Node installed.
++            return;
++        }
++        let tmp = tempdir().expect("tempdir");
++        let result = execute_js_execution_tool(
++            &json!({ "code": "process.stdout.write('hello from node')" }),
++            tmp.path(),
++        )
++        .await
++        .expect("execute");
++        assert!(result.success, "successful node run must report success");
++        assert!(
++            result.content.contains("hello from node"),
++            "stdout payload must surface the printed text; got {}",
++            result.content
++        );
++    }
++
++    #[tokio::test]
++    async fn execute_js_surfaces_runtime_error_with_nonzero_exit() {
++        if !node_present() {
++            return;
++        }
++        let tmp = tempdir().expect("tempdir");
++        let result = execute_js_execution_tool(
++            &json!({ "code": "throw new Error('intentional fail')" }),
++            tmp.path(),
++        )
++        .await
++        .expect("execute should not Err — runtime errors land in stderr/exit code");
++        assert!(
++            !result.success,
++            "non-zero exit must report success=false in the result payload"
++        );
++        assert!(
++            result.content.contains("intentional fail"),
++            "stderr payload must surface the error message; got {}",
++            result.content
++        );
++    }
++
++    #[tokio::test]
++    async fn execute_js_rejects_input_without_code_field() {
++        let tmp = tempdir().expect("tempdir");
++        let err = execute_js_execution_tool(&json!({}), tmp.path())
++            .await
++            .expect_err("missing `code` must reject before any node spawn");
++        let msg = err.to_string();
++        assert!(
++            msg.contains("code"),
++            "error must name the missing `code` field; got {msg}"
++        );
++    }
++}
+diff --git a/crates/tui/src/tools/mod.rs b/crates/tui/src/tools/mod.rs
+index 851743ecf..dad1fab55 100644
+--- a/crates/tui/src/tools/mod.rs
++++ b/crates/tui/src/tools/mod.rs
+@@ -23,6 +23,7 @@ pub mod fim;
+ pub mod git;
+ pub mod git_history;
+ pub mod github;
++pub mod js_execution;
+ pub mod large_output_router;
+ pub mod notify;
+ pub mod parallel;

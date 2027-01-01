@@ -82,26 +82,25 @@ def test_early_comment_shows_decision_and_waits_for_gate(tmp_path):
     a, needs, checks = setup_run(tmp_path, load_fixture("high.json"))
     text = run(tmp_path, a, needs, checks)
     assert text.startswith(client_comment.MARKER)
-    assert "**HIGH** risk · human review required" in text
-    assert "⏳ waiting for the security jobs and a reviewer" in text
+    assert "High risk: someone must approve this change before it merges" in text
+    assert "waiting for the security checks and an approval" in text
     assert "| `gitleaks` | baseline |" in text and "| `zap` | optional |" in text
     assert "### Merge check" in text and "### Dependencies" in text
-    assert "### Gate" not in text                           # the gate has not run yet
+    assert "Result of every check" not in text                           # the gate has not run yet
     assert "[workflow run](https://github.com/o/r/actions/runs/1)" in text
 
 
 def test_final_comment_has_the_gate_table_and_result(tmp_path):
     a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), gate="success")
     text = run(tmp_path, a, needs, checks)
-    assert "**Gate:** ✅ **passed**" in text
-    assert "### Gate" in text and "| `gitleaks` | baseline | passed | 0 | ✅ |" in text
-    assert "all required checks passed" in text
+    assert "✅ **Passed:** every security check this change needs is green." in text
+    assert "Result of every check" in text and "| `gitleaks` | baseline | passed | 0 | ✅ |" in text
 
 
 def test_final_comment_reports_a_failed_gate(tmp_path):
     a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), gate="failure", sarif_n=2)
     text = run(tmp_path, a, needs, checks)
-    assert "**Gate:** ❌ **failed**" in text
+    assert "❌ **Not ready to merge.** To fix:" in text and "`gitleaks` found 2 problems" in text
     assert "| `gitleaks` | baseline | findings | 2 | ❌ |" in text
 
 
@@ -113,7 +112,7 @@ def test_a_replaced_assessment_is_never_shown(tmp_path):
     text = run(tmp_path, a, needs, checks)
     assert "FORGED" not in text
     assert "not the file decide wrote" in text
-    assert "**CRITICAL** risk · human review required" in text   # no trusted assessment: fail safe
+    assert "Critical risk: someone must approve this change before it merges" in text   # no trusted assessment: fail safe
 
 
 def test_a_replaced_check_report_is_not_shown(tmp_path):
@@ -138,7 +137,7 @@ def test_check_reports_render_like_our_pipeline(tmp_path):
     a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), merge=merge, deps=deps)
     text = run(tmp_path, a, needs, checks)
     assert "auth removed" in text and "`app.py:3`" in text
-    assert "| pyyaml | 5.3.1 | yes | 2 | reachable |" in text
+    assert "| pyyaml | 5.3.1 | yes | 2 | yes |" in text
 
 
 def test_hostile_text_is_inert(tmp_path):
@@ -166,7 +165,7 @@ def test_skipped_checks_are_left_out(tmp_path):
 def test_the_example_catalogue_renders(tmp_path):
     a, needs, checks = setup_run(tmp_path, load_fixture("medium.json"))
     text = run(tmp_path, a, needs, checks, catalogue=EXAMPLE.read_text(encoding="utf-8"))
-    assert "### Security jobs" in text
+    assert "### Security checks" in text
 
 
 def test_mode_line_follows_the_decision(tmp_path, monkeypatch):
@@ -186,8 +185,8 @@ def test_enforce_mode_lists_skipped_jobs(tmp_path):
     text = run(tmp_path, a, needs, checks,
                catalogue=GOOD + '[jobs.snyk]\nresults = "snyk.sarif"\ncategories = ["dependencies"]\n')
     assert "Mode **enforce**" in text and "every job in the catalogue runs" not in text
-    assert "| `snyk` | optional | skipped: not chosen for this change |" in text
-    assert "| `zap` | optional | always: no categories" in text          # nothing to choose it by: it runs
+    assert "| `snyk` | optional | Not chosen: nothing in this change calls for it |" in text
+    assert "| `zap` | optional | The catalogue does not say when it is needed, so it always runs |" in text          # nothing to choose it by: it runs
 
 
 def _post_step(job: str) -> str:
@@ -230,7 +229,7 @@ def test_post_step_finds_its_comment_without_sigpipe(tmp_path, job, ids, want):
 def test_ast_rules_not_run_is_noted(tmp_path):
     a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "ast_rules": "not installed"})
     text = run(tmp_path, a, needs, checks)
-    assert "The AST rules (Semgrep) did not run (not installed)" in text
+    assert "Semgrep's code rules did not run (not installed)" in text
 
 
 @pytest.mark.parametrize("state", ["ran", "off", None])
@@ -239,7 +238,7 @@ def test_ast_rules_ran_or_off_adds_no_note(tmp_path, state):
     if state:
         fixture["ast_rules"] = state
     a, needs, checks = setup_run(tmp_path, fixture)
-    assert "AST rules" not in run(tmp_path, a, needs, checks)
+    assert "code rules did not run" not in run(tmp_path, a, needs, checks)
 
 
 def test_manual_pentest_section(tmp_path):
@@ -248,8 +247,8 @@ def test_manual_pentest_section(tmp_path):
                         "why": "w", "what_to_try": ["another user's order by id"], "rule": "authz-logic"}]}
     a, needs, checks = setup_run(tmp_path, {**load_fixture("high.json"), "manual_pentest": mp})
     text = run(tmp_path, a, needs, checks)
-    assert "### Manual penetration test" in text and "🎯 **Required**" in text
-    assert "| shop/app.py:43 | `get_order` | authorization | another user's order by id |" in text
+    assert "### Manual penetration test" in text and "Yes, a security tester should try to break this" in text
+    assert "**In `get_order`** <sub>(shop/app.py:43)</sub>, try:\n\n- Another user's order by id" in text
 
 
 def test_no_pentest_section_when_none(tmp_path):
@@ -339,7 +338,7 @@ def test_manual_qa_story_text_is_inert(tmp_path):
     mq = {**QA, "story": {k: bad if isinstance(v, str) else [bad] if k == "questions" else v for k, v in STORY.items()}}
     a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"), "manual_qa": mq})
     text = run(tmp_path, a, needs, checks)
-    text = text[text.index("### Manual QA"):text.index("### Security jobs")]
+    text = text[text.index("### Manual QA"):text.index("### Security checks")]
     assert "<img" not in text and "](http" not in text and "@team" not in text and "`<script>`" in text
 
 
@@ -347,3 +346,54 @@ def test_no_manual_qa_section_when_none_or_missing(tmp_path):
     a, needs, checks = setup_run(tmp_path, {**load_fixture("none.json"),
                                              "manual_qa": {"level": "none", "reasons": [], "hotspots": []}})
     assert "Manual QA" not in run(tmp_path, a, needs, checks)
+
+
+def test_a_review_asked_by_the_dependency_check_is_in_the_title_and_said_plainly(tmp_path):
+    deps = {"review_required": True, "reasons": ["pyyaml 5.3.1 (pypi): added or changed here, 2 known advisories, reachable"],
+            "report": {"status": "ok", "checked": 1, "packages": []}}
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), deps=deps)
+    text = run(tmp_path, a, needs, checks)
+    assert "No security risk seen: someone must approve this change before it merges" in text
+    assert text.count("brings in pyyaml 5.3.1, which has 2 known vulnerabilities, and your code uses the vulnerable part") == 2
+    assert "waiting for the security checks and an approval" in text
+
+
+def test_quiet_checks_are_one_line_and_their_detail_is_folded(tmp_path):
+    pair = {"label": "base branch now", "required": True, "error": None, "report": {"findings": [], "clean_merge": True}}
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), merge={"review_required": False, "reasons": [], "pairs": [pair]},
+                                 deps={"review_required": False, "reasons": [], "report": {"status": "ok", "checked": 3, "packages": []}})
+    text = run(tmp_path, a, needs, checks)
+    assert "✅ No hidden conflict with the main branch as it is now." in text and "✅ This change brings in no package" in text
+    assert text.index("<details><summary>What was compared") < text.index("**With the main branch**")
+
+
+def test_a_comparison_that_failed_is_never_called_clean(tmp_path):
+    pair = {"label": "pr-9", "required": False, "error": "timeout", "report": None}
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"), merge={"review_required": False, "reasons": [], "pairs": [pair]},
+                                 deps={"review_required": False, "reasons": [], "report": None, "error": "no network"})
+    text = run(tmp_path, a, needs, checks)
+    assert "No hidden conflict" not in text and "1 of 1 comparisons could not be made" in text
+    assert "The dependency check did not complete: no network" in text and "brings in no package" not in text
+
+
+def test_a_failed_vulnerability_lookup_is_never_a_green_tick(tmp_path):
+    rep = {"status": "lookup_failed", "checked": 3, "packages": [], "notes": ["OSV did not answer"]}
+    a, needs, checks = setup_run(tmp_path, load_fixture("none.json"),
+                                 deps={"review_required": False, "reasons": [], "report": rep, "error": None})
+    text = run(tmp_path, a, needs, checks)
+    assert "did not complete: lookup failed" in text and "OSV did not answer" in text and "brings in no package" not in text
+
+
+def test_unknown_wording_comes_through_unchanged():
+    import plain_words as p
+    assert p.problem("something new") == "something new" and p.dependency_reason("odd") == "odd" and p.area("new_area") == "new area"
+    assert p.review_reasons(["the assessment requires human review"]) == ["The assessment asks for it."]
+    assert p.job_reason("policy: input_handling, authentication at risk high") == \
+        "The change touches handling of user input and login and sessions (high risk)"
+
+
+def test_a_cut_comment_never_hides_the_notice_in_a_folded_part(tmp_path, monkeypatch):
+    monkeypatch.setattr(client_comment, "MAX_CHARS", 1400)
+    a, needs, checks = setup_run(tmp_path, load_fixture("high.json"), gate="success")
+    text = run(tmp_path, a, needs, checks)
+    assert "truncated" in text and text.count("<details>") == text.count("</details>")

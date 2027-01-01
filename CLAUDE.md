@@ -67,6 +67,7 @@ change-intel/
     effect.py                 proof in code that a change alters only the form of a refusal (plan step 22.3)
     engine.py, cli.py         library API and `change-intel assess | merge-check | depfix | check`
     merge_check.py            M3: logic bugs that appear only when two branches are merged
+    merge_django.py           Django views, their paths and controls for the merge check (plan step 26.4)
     merge_js.py               JS / TS routes, controls and signatures for the merge check (plan step 3.1)
     fixsym.py                 vulnerable functions from advisories' fix commits, for `reach` (plan step 3.3)
     lockfiles.py              dependencies of dependencies from npm / yarn / pnpm / poetry / uv / Pipfile lockfiles (3.4)
@@ -1049,6 +1050,31 @@ the team reads 10 comments (25.3), then 25.4 (new practice cases and a sealed se
 checks both drafts against the code and writes the final answer, which replaces "both models must agree" for raising to
 `consider`. 3 passes, means: macro F1 0.702, file hit@3 85.7%, any level on `none` 35.4%, about $0.0055 per change: better than
 #167, still slightly below step 21.2 (0.715 / 88.1% / 34.4%); 25.5's bar is not met.
+
+**Plan step 26 agreed, 26.9 first part (31 Dec, $0):** step 26 improves every feature, weakest first, for at most $8. The client PR
+comment is rewritten for people: risk and what to do now first, plain words (`ci/plain_words.py`), details folded, failures always
+shown; decisions and the gate are unchanged. In pipelines from the next release.
+
+**Plan step 26.4, the merge check reads Django (31 Dec, rules only, $0; Abdelrahman to review):** 5 of 5 planted gaps found (0 before),
+0 of 6 clean pairs and 0 of the 66 real pairs flagged; 159 long history windows of 6 Django projects: 0 findings; a login check
+removed from 30 real views: noticed 30 times. Needs the next release.
+
+**Plan step 26.5, the dependency check reads templates and loaded modules (31 Dec, rules only, $0; Abdelrahman to review):** a Flask app
+with a vulnerable filter in a template was called `not_imported`; now `reachable` at the template's line. "Not affected" also when the
+fix changed only modules the project never loads, or a template filter no template uses. M3 reach: the 15 old projects still 14 right,
+the 5 new ones 4 (2 before); 0 reachable projects called safe. Needs the next release.
+
+**Plan step 26.9, second part (31 Dec, $0):** the merge check, dependency check, decide, gate and nightly summaries use the same plain words
+as the PR comment, verdict first; a failed vulnerability lookup is no longer shown as "no known vulnerability". Needs the next release.
+
+**Plan step 23.2, sealed `holdout6` (31 Dec, $0):** 76 cases from 34 new projects: 40 real commits that opened a hole, 36 harmless.
+Labelled by three separate Claude sessions (the second blind, from the diff alone: it saw 23 of the 40); a check by people is open
+(23.5). Never open or tune on it; plan step 26.8 scores it once.
+
+**Plan steps 25.5 / 25.8, manual QA scores first (1 Jan 2027, $4.3):** three small models score the change (0-100), fixed cut-offs give
+the level, the text is written only when a test is needed; the model may now say `required`. 119 new practice cases with cut-offs fixed
+before: macro F1 0.70-0.80 (`main` 0.60-0.61), any level on `none` 4-8% (27%), `required` right 74 of 79. Whole engine, 60 cases, 1 pass:
+0.819 (`main` 0.61-0.63), file hit@3 92%. Used only with the default pair. Next: `qa_holdout3` once (25.7). Needs the next release.
 
 ## 7. Milestones
 

@@ -39,8 +39,10 @@ the finding is kept but downgraded to `medium` and says so. Python: only decorat
 style `@app.route` / `@router.get` routes). JS / TS: a route needs a literal path and a handler (client calls such as
 `axios.get(url, { params })` are not routes); scope is the file's folder, or the `app/api` / `pages/api` root for
 Next.js; Next.js `middleware.ts` matchers, `app.route("/x").get(...)` chains and routers mounted from other files are
-not followed. Django routes (`path(...)` in `urls.py`) are not routes for `control_gap` (only decorator-style
-Python routes are). Until 20 Nov a control was ignored for a new route that shared no HTTP method with the protected ones;
+not followed. Django (plan step 26.4, `merge_django.py`): a view named in a `urls.py` is a route, and its controls are read from
+decorators, mixins, `@method_decorator`, `permission_classes` and wrappers in `urls.py`. A view that extends the project's own
+base class, checks the user in its body or opts out on purpose is never flagged; the present-state check does not read Django.
+Until 20 Nov a control was ignored for a new route that shared no HTTP method with the protected ones;
 that also hid a login check added to GET routes and a new DELETE route without it (M3 pairs MP02 / MP03). Now only the
 write-only-control / read-only-route case is exempt. With `--model`, the merge-result assessment calls the model three
 times (A, B, merged).
@@ -112,6 +114,13 @@ the version in the manifest (only the package name and version are sent to OSV):
    its `import` / `require` lines and `alias.member` / direct calls. Test files are marked.
 3. **Verdict per advisory**, worst first: `reachable` (file:line given), `unknown` (used, but nothing firm says which
    API is vulnerable: assume reachable), `test_only`, `imported_not_affected`, `not_imported`.
+
+   Two proofs come before the name match (plan step 26.5), only when every file the fix changed is known: the changed code sits in
+   modules that nothing the project imports loads (every import, module name in a string and computed import of the package
+   counts as loading), or it is a Jinja filter that no template of the project uses. A template that uses such a filter is
+   `reachable` at its own line, also in a Flask app that never imports `jinja2` itself. A template whose text is not in the
+   repository (`from_string`, a dict or function loader) can use any filter, so it proves nothing. In files that import Express,
+   calls on `req` / `res` count as uses. Limit: another dependency of the project may load the module by itself.
 
 **Safety rule:** names guessed from the advisory text can prove `reachable`, never "safe". `imported_not_affected`
 needs OSV's structured symbols, a complete fix-commit analysis, or the model's reading (not with `--model-adds-only`,

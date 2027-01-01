@@ -1,0 +1,305 @@
+From 546aa01d9f5d5f448968f11833f8642d3121ac28
+Subject: eexclude arrays also
+
+diff --git a/src/deepEqual.ts b/src/deepEqual.ts
+new file mode 100644
+index 0000000..b023499
+--- /dev/null
++++ b/src/deepEqual.ts
+@@ -0,0 +1,81 @@
++import deepCopy from './deepCopy'
++
++const deepEqual = (a: any, b: any): boolean => {
++  const typeA = typeof a
++  const typeB = typeof b
++  if (a === b) return true
++  if (typeA !== typeB) return false
++  if (a === null || b === null) return false
++  if (typeA !== 'object') {
++    if (typeA === 'function') {
++      if (a.toString() !== b.toString()) {
++        return false
++      }
++    } else if (a !== b) {
++      return false
++    }
++  } else {
++    if (Array.isArray(a)) {
++      if (Array.isArray(b)) {
++        const len = a.length
++        if (len !== b.length) {
++          return false
++        }
++        for (let i = 0; i < len; i++) {
++          const t = typeof a[i]
++          // eslint-disable-next-line
++          if (typeof b[i] !== t) {
++            return false
++          } else if (t === 'object') {
++            if (deepEqual(a[i], b[i])) {
++              return false
++            }
++          }
++        }
++      } else {
++        return false
++      }
++    }
++
++    // maybe not this ?
++    if (a.checksum || b.checksum) {
++      if (a.checksum !== b.checksum) {
++        return false
++      } else {
++        return true
++      }
++    }
++
++    let cnt = 0
++    for (let key in a) {
++      if (key[0] === '_') continue
++      if (!a.hasOwnProperty(key)) continue
++      if (!b.hasOwnProperty(key)) return false
++      const k = b[key]
++      if (k === void 0) return false
++      const t = typeof k
++      const k1 = a[key]
++      // eslint-disable-next-line
++      if (t !== typeof k1) {
++        return false
++      } else if (k && t === 'object') {
++        if (deepEqual(k1, k)) {
++          return false
++        }
++      } else if (k !== k1) {
++        return false
++      }
++      cnt++
++    }
++    // eslint-disable-next-line
++    for (const _key in b) {
++      cnt--
++      if (cnt < 0) {
++        return false
++      }
++    }
++  }
++  return true
++}
++
++export default deepEqual
+diff --git a/src/deepMerge.ts b/src/deepMerge.ts
+new file mode 100644
+index 0000000..2f5a553
+--- /dev/null
++++ b/src/deepMerge.ts
+@@ -0,0 +1,106 @@
++const merge = (target: any, source: any) => {
++  if (
++    target &&
++    typeof target === 'object' &&
++    source &&
++    typeof source === 'object'
++  ) {
++    if (source.constructor === Array) {
++      for (let i = 0; i < source.length; i++) {
++        if (i in target) {
++          if (
++            target[i] &&
++            typeof target[i] === 'object' &&
++            source[i] &&
++            typeof source[i] === 'object'
++          ) {
++            merge(target[i], source[i])
++          } else {
++            target[i] = source[i]
++          }
++        } else {
++          target[i] = source[i]
++        }
++      }
++    } else {
++      for (const i in source) {
++        if (i in target) {
++          if (
++            target[i] &&
++            typeof target[i] === 'object' &&
++            source[i] &&
++            typeof source[i] === 'object'
++          ) {
++            merge(target[i], source[i])
++          } else {
++            target[i] = source[i]
++          }
++        } else {
++          target[i] = source[i]
++        }
++      }
++    }
++  }
++}
++
++export function deepMergeArrays(target: any, ...sources: any[]): any {
++  if (!sources.length) return target
++  if (sources.length === 1) {
++    merge(target, sources[0])
++    return target
++  }
++  for (let i = 0; i < sources.length; i++) {
++    merge(target, sources[i])
++  }
++  return target
++}
++
++const mergeExcludeArray = (target: any, source: any): any => {
++  if (
++    target &&
++    typeof target === 'object' &&
++    source &&
++    typeof source === 'object'
++  ) {
++    if (source.constructor === Array || target.constructor === Array) {
++      return source
++    } else {
++      for (const i in source) {
++        if (i in target) {
++          if (
++            target[i] &&
++            source[i] &&
++            typeof target[i] === 'object' &&
++            target[i].constructor !== Array &&
++            typeof source[i] === 'object' &&
++            source[i].constructor !== Array
++          ) {
++            const a = mergeExcludeArray(target[i], source[i])
++            if (a !== target[i]) {
++              target[i] = a
++            }
++          } else {
++            target[i] = source[i]
++          }
++        } else {
++          target[i] = source[i]
++        }
++      }
++    }
++  }
++  return target
++}
++
++export function deepMerge(target: any, ...sources: any[]): any {
++  if (!sources.length) return target
++  if (sources.length === 1) {
++    return mergeExcludeArray(target, sources[0])
++  }
++  for (let i = 0; i < sources.length; i++) {
++    const a = mergeExcludeArray(target, sources[i])
++    if (a !== target) {
++      target = a
++    }
++  }
++  return target
++}
+diff --git a/src/index.ts b/src/index.ts
+index fbad90b..41be5ac 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -2,4 +2,8 @@ import deepCopy from './deepCopy'
+ 
+ export * from './hash'
+ 
+-export { deepCopy }
++export * from './deepMerge'
++
++import isObject from './isObject'
++
++export { deepCopy, isObject }
+diff --git a/src/isObject.ts b/src/isObject.ts
+new file mode 100644
+index 0000000..c7e3faf
+--- /dev/null
++++ b/src/isObject.ts
+@@ -0,0 +1,3 @@
++export default function isObject(item: any): boolean {
++  return item && typeof item === 'object' && item.constructor !== Array
++}
+diff --git a/test/index.ts b/test/index.ts
+index ee7df8c..f72c0c8 100644
+--- a/test/index.ts
++++ b/test/index.ts
+@@ -1,5 +1,12 @@
+ import test from 'ava'
+-import { hash, deepCopy, hashObject, hashObjectIgnoreKeyOrder } from '../src'
++import {
++  hash,
++  deepCopy,
++  hashObject,
++  hashObjectIgnoreKeyOrder,
++  deepMerge,
++  deepMergeArrays
++} from '../src'
+ 
+ test('hash', async t => {
+   const a = { x: true }
+@@ -339,3 +346,61 @@ test('hash test equality 7', async t => {
+   t.true(hashA1 !== hashB1)
+   t.true(hashA !== hashB)
+ })
++
++test('deepMerge', async t => {
++  const a = {
++    b: {
++      a: 'a!',
++      c: [
++        { x: true, y: false },
++        { x: false, y: true }
++      ],
++      d: { x: {} }
++    }
++  }
++
++  const b = {
++    b: {
++      b: 'its b!',
++      c: [{ x: true, y: true }],
++      d: { x: { flap: true } }
++    }
++  }
++
++  const r = deepCopy(a)
++
++  deepMergeArrays(r, deepCopy(b))
++
++  t.deepEqual(
++    r,
++    {
++      b: {
++        a: 'a!',
++        c: [
++          { x: true, y: true },
++          { x: false, y: true }
++        ],
++        d: { x: { flap: true } },
++        b: 'its b!'
++      }
++    },
++    'deep merge include arrays'
++  )
++
++  const r2 = deepCopy(a)
++
++  deepMerge(r2, deepCopy(b))
++
++  t.deepEqual(
++    r2,
++    {
++      b: {
++        a: 'a!',
++        c: [{ x: true, y: true }],
++        d: { x: { flap: true } },
++        b: 'its b!'
++      }
++    },
++    'deep merge exclude arrays'
++  )
++})

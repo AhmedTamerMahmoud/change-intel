@@ -1,0 +1,108 @@
+From 7acf9c5da411c511e8c1ea5330d9668184b0cebe
+Subject: Resolve warning: macro-expanded 'macro_export' macros from the current crate cannot be referred to by absolute paths (#592)
+
+diff --git a/russh/src/client/encrypted.rs b/russh/src/client/encrypted.rs
+index 5e9fbc6..cd2e2c6 100644
+--- a/russh/src/client/encrypted.rs
++++ b/russh/src/client/encrypted.rs
+@@ -26,12 +26,12 @@ use super::IncomingSshPacket;
+ use crate::auth::AuthRequest;
+ use crate::cert::PublicKeyOrCertificate;
+ use crate::client::{Handler, Msg, Prompt, Reply, Session};
+-use crate::helpers::{map_err, sign_with_hash_alg, AlgorithmExt, EncodedExt, NameList};
++use crate::helpers::{sign_with_hash_alg, AlgorithmExt, EncodedExt, NameList};
+ use crate::keys::key::parse_public_key;
+ use crate::parsing::{ChannelOpenConfirmation, ChannelType, OpenChannelMessage};
+ use crate::session::{Encrypted, EncryptedState, GlobalRequestResponse};
+ use crate::{
+-    auth, msg, Channel, ChannelId, ChannelMsg, ChannelOpenFailure, ChannelParams, CryptoVec, Error,
++    auth, map_err, msg, Channel, ChannelId, ChannelMsg, ChannelOpenFailure, ChannelParams, CryptoVec, Error,
+     MethodSet, Sig,
+ };
+ 
+diff --git a/russh/src/helpers.rs b/russh/src/helpers.rs
+index f8cc7be..208d2cf 100644
+--- a/russh/src/helpers.rs
++++ b/russh/src/helpers.rs
+@@ -52,16 +52,19 @@ impl Decode for NameList {
+     type Error = ssh_encoding::Error;
+ }
+ 
+-#[macro_export]
+-#[doc(hidden)]
+-#[allow(clippy::crate_in_macro_def)]
+-macro_rules! map_err {
+-    ($result:expr) => {
+-        $result.map_err(|e| crate::Error::from(e))
+-    };
++pub(crate) mod macros {
++    #[allow(clippy::crate_in_macro_def)]
++    macro_rules! map_err {
++        ($result:expr) => {
++            $result.map_err(|e| crate::Error::from(e))
++        };
++    }
++
++    pub(crate) use map_err;
+ }
+ 
+-pub use map_err;
++#[cfg(any(feature = "ring", feature = "aws-lc-rs"))]
++pub(crate) use macros::map_err;
+ 
+ #[doc(hidden)]
+ pub fn sign_with_hash_alg(key: &PrivateKeyWithHashAlg, data: &[u8]) -> ssh_key::Result<Vec<u8>> {
+diff --git a/russh/src/lib.rs b/russh/src/lib.rs
+index bba28ac..e7667e5 100644
+--- a/russh/src/lib.rs
++++ b/russh/src/lib.rs
+@@ -83,7 +83,7 @@
+ //! to them by calling the provided `Handler`, which fills some
+ //! buffers. If the buffers are non-empty, the event loop then sends
+ //! them to the socket, flushes the socket, empties the buffers and
+-//! starts again. In the special case of the server, unsollicited
++//! starts again. In the special case of the server, unsolicited
+ //! messages sent through a `server::Handle` are processed when there
+ //! is no incoming packet to read.
+ 
+diff --git a/russh/src/lib_inner.rs b/russh/src/lib_inner.rs
+index 5d602bf..0639a13 100644
+--- a/russh/src/lib_inner.rs
++++ b/russh/src/lib_inner.rs
+@@ -40,6 +40,8 @@ pub use sshbuffer::SshId;
+ 
+ mod helpers;
+ 
++pub(crate) use helpers::map_err;
++
+ macro_rules! push_packet {
+     ( $buffer:expr, $x:expr ) => {{
+         use byteorder::{BigEndian, ByteOrder};
+diff --git a/russh/src/parsing.rs b/russh/src/parsing.rs
+index 50861cd..f5f6c53 100644
+--- a/russh/src/parsing.rs
++++ b/russh/src/parsing.rs
+@@ -1,8 +1,9 @@
+ use ssh_encoding::{Decode, Encode, Reader};
+ 
+-use crate::helpers::map_err;
+ use crate::{msg, CryptoVec};
+ 
++use crate::map_err;
++
+ #[derive(Debug)]
+ pub struct OpenChannelMessage {
+     pub typ: ChannelType,
+diff --git a/russh/src/server/mod.rs b/russh/src/server/mod.rs
+index 87b0031..b6a1a2d 100644
+--- a/russh/src/server/mod.rs
++++ b/russh/src/server/mod.rs
+@@ -54,7 +54,7 @@ use crate::kex::{KexProgress, SessionKexState};
+ use crate::session::*;
+ use crate::ssh_read::*;
+ use crate::sshbuffer::*;
+-use crate::{map_err, *};
++use crate::{*};
+ 
+ mod kex;
+ mod session;

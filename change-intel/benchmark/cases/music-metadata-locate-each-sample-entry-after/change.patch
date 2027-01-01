@@ -1,0 +1,94 @@
+From d2a7d6f3e497cc485a7c8ecac08028cbd108bdba
+Subject: fix(mp4): locate each sample entry after the first correctly
+
+diff --git a/lib/mp4/AtomToken.ts b/lib/mp4/AtomToken.ts
+index c639865..21aeb1a 100644
+--- a/lib/mp4/AtomToken.ts
++++ b/lib/mp4/AtomToken.ts
+@@ -629,7 +629,8 @@ export class StsdAtom implements IGetToken<IAtomStsd> {
+       const size = Token.UINT32_BE.get(buf, off); // Sample description size
+       off += Token.UINT32_BE.len;
+       table.push(new SampleDescriptionTable(size - Token.UINT32_BE.len).get(buf, off));
+-      off += size;
++      // A SampleEntry extends Box, so its size covers the size field already stepped over
++      off += size - Token.UINT32_BE.len;
+     }
+ 
+     return {
+diff --git a/test/test-file-mp4.ts b/test/test-file-mp4.ts
+index 4a51ea7..905ab2b 100644
+--- a/test/test-file-mp4.ts
++++ b/test/test-file-mp4.ts
+@@ -5,7 +5,7 @@ import fs from 'node:fs';
+ import * as mm from '../lib/index.js';
+ import { Parsers } from './metadata-parsers.js';
+ import { samplePath } from './util.js';
+-import { TrackHeaderAtom } from '../lib/mp4/AtomToken.js';
++import { StsdAtom, TrackHeaderAtom } from '../lib/mp4/AtomToken.js';
+ 
+ const mp4Samples = path.join(samplePath, 'mp4');
+ 
+@@ -605,6 +605,63 @@ describe('Parse MPEG-4 files with iTunes metadata', () => {
+ 
+ });
+ 
++describe('Sample Description (stsd) atom: entry table', () => {
++
++  const textEncoder = new TextEncoder();
++
++  /**
++   * A sample entry: 32-bit size, 4-character data format, 6 reserved bytes and the data reference index.
++   * A SampleEntry extends Box, so the size covers the size field itself.
++   *
++   * Ref: ISO/IEC 14496-12, 8.5.2
++   */
++  function sampleEntry(dataFormat: string, size: number, dataReferenceIndex: number): Uint8Array {
++    const entry = new Uint8Array(size);
++    const view = new DataView(entry.buffer);
++    view.setUint32(0, size);
++    entry.set(textEncoder.encode(dataFormat), 4);
++    view.setUint16(14, dataReferenceIndex);
++    return entry;
++  }
++
++  function sampleDescription(...entries: Uint8Array[]): Uint8Array {
++    const buf = new Uint8Array(8 + entries.reduce((total, entry) => total + entry.length, 0));
++    new DataView(buf.buffer).setUint32(4, entries.length); // entry_count
++    let offset = 8;
++    for (const entry of entries) {
++      buf.set(entry, offset);
++      offset += entry.length;
++    }
++    return buf;
++  }
++
++  it('reads a single sample entry', () => {
++    const buf = sampleDescription(sampleEntry('mp4a', 36, 1));
++
++    const {header, table} = new StsdAtom(buf.length).get(buf, 0);
++
++    assert.strictEqual(header.numberOfEntries, 1, 'numberOfEntries');
++    assert.deepEqual(table.map(entry => entry.dataFormat), ['mp4a'], 'dataFormat');
++  });
++
++  // Each entry is located from the size of the one before it, so an error in that arithmetic
++  // only shows up from the second entry onwards
++  it('reads every entry of a table holding more than one, of differing sizes', () => {
++    const buf = sampleDescription(
++      sampleEntry('mp4a', 36, 1),
++      sampleEntry('ac-3', 48, 2),
++      sampleEntry('alac', 20, 3)
++    );
++
++    const {header, table} = new StsdAtom(buf.length).get(buf, 0);
++
++    assert.strictEqual(header.numberOfEntries, 3, 'numberOfEntries');
++    assert.deepEqual(table.map(entry => entry.dataFormat), ['mp4a', 'ac-3', 'alac'], 'dataFormat');
++    assert.deepEqual(table.map(entry => entry.dataReferenceIndex), [1, 2, 3], 'dataReferenceIndex');
++  });
++
++});
++
+ describe('Track Header (tkhd) atom', () => {
+ 
+   const MAC_EPOCH_OFFSET = 2082844800; // seconds between 1904-01-01 and 1970-01-01
