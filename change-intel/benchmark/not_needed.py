@@ -145,7 +145,7 @@ def write(case, tests: list[str]) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--split", default="dev", choices=["dev", "holdout", "holdout2", "holdout3", "holdout4", "holdout5", "holdout6", "holdout7",
-                                                              "holdout8", "dev_open", "dev_open2", "all"])
+                                                              "holdout8", "holdout9", "dev_open", "dev_open2", "all"])
     ap.add_argument("--case", action="append", default=[])
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--quiet", action="store_true")

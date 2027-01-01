@@ -26,10 +26,10 @@ RISK_LEVELS = ("none", "low", "medium", "high", "critical")
 KINDS = ("cve_fix", "planted", "benign", "decoy")
 SPLITS = ("dev", "holdout", "holdout2", "holdout3", "holdout4",
           "holdout5", "holdout6",   # holdout2-7: sealed fresh sets of plan steps 7, 12, 13, 17, 23, 27
-          "holdout7", "holdout8", "dev_open", "dev_open2")
-SEALED = ("holdout2", "holdout3", "holdout4", "holdout5", "holdout6", "holdout7", "holdout8")   # scored once each (--open-sealed); never in "all"
+          "holdout7", "holdout8", "holdout9", "dev_open", "dev_open2")
+SEALED = ("holdout2", "holdout3", "holdout4", "holdout5", "holdout6", "holdout7", "holdout8", "holdout9")   # scored once each (--open-sealed); never in "all"
 PRACTICE = ("dev_open", "dev_open2")   # practice cases, real commits that opened a hole (27.1, 29.1); never in "all"
-PENTEST_SPLITS = ("dev", *PRACTICE, "holdout5", "holdout6", "holdout7", "holdout8")   # every case carries the pentest label
+PENTEST_SPLITS = ("dev", *PRACTICE, "holdout5", "holdout6", "holdout7", "holdout8", "holdout9")   # every case carries the pentest label
 DIRECTIONS = ("fix", "introduce")
 PENTEST_LEVELS = ("none", "consider", "required")   # manual penetration test (plan step 17.1)
 PENTEST_RULES = {"required": ("R1", "R2", "R3", "R4", "R5", "R6"), "consider": ("C1", "C2", "C3", "C4", "C5")}

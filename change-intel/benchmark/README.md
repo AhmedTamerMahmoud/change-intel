@@ -75,7 +75,7 @@ a guard failure.
 
 Plus the later sets, which are not in this table: 69 cases of plan step 7.1 (39 dev, 30 `holdout2`), `holdout3` (76, step
 12.1), 128 of step 13.2 (66 dev, 62 `holdout4`), `holdout5` (56, step 17.5) and `holdout6` (76, step 23.2: real commits that opened a hole, with harmless ones from the same files; `holdout6_selection.json`), `holdout7` (56) and the practice split `dev_open` (53), both of step 27.1, the practice split `dev_open2` (48, step 29.1; `dev_open2_selection.json`), and `holdout8` (45, step 29.1)
-and of the same kind. `holdout2` to `holdout8` are sealed: each
+and of the same kind. `holdout2` to `holdout9` are sealed: each
 is scored once, in its own plan step, and never used for tuning. How `holdout5` was chosen: `holdout5_selection.json`.
 
 | kind | n | holdout | what |
