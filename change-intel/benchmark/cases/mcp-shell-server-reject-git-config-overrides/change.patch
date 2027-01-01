@@ -1,0 +1,108 @@
+From f622ad879d2c742ac1bf0e740fb6914dd309445a
+Subject: Apply: reject-git-config-overrides
+
+diff --git a/README.md b/README.md
+index 177f248..435a567 100644
+--- a/README.md
++++ b/README.md
+@@ -113,7 +113,7 @@ ALLOW_COMMANDS="ls,  cat  , echo"     # Multiple spaces
+ ALLOW_PATTERNS="python[0-9.]*,node"    # Command-name patterns only
+ ```
+ 
+-Allowlisting a command name is not a sandbox for that program's own argument-level execution features. The server applies default argument hardening even when the binary is allowed: known exec-capable vectors such as `find -exec`, shell/interpreter launchers, `awk system()`, `tar --checkpoint-action=exec`, `env`, `xargs`, and git alias external commands are rejected before subprocess creation. For example, `ALLOW_COMMANDS="git"` does not permit `git -c alias.pwn=!sh -c "touch marker" pwn`; the git `alias.<name>=!<cmd>` exec form is rejected by default.
++Allowlisting a command name is not a sandbox for that program's own argument-level execution features. The server applies default argument hardening even when the binary is allowed: known exec-capable vectors such as `find -exec`, shell/interpreter launchers, `awk system()`, `tar --checkpoint-action=exec`, `env`, `xargs`, and all Git command-scoped configuration overrides are rejected before subprocess creation. For example, `ALLOW_COMMANDS="git"` does not permit `git -c user.name=Example status` or `git -c alias.pwn=!sh -c "touch marker" pwn`; every global `git -c <name=value>` and `git -c<name=value>` override is rejected regardless of its key or value.
+ 
+ ### Child process environment
+ 
+@@ -215,7 +215,7 @@ Error response:
+ The server implements several security measures, but it is not an OS sandbox. A command-name allowlist reduces accidental exposure, but allowed binaries may still read accessible files, consume CPU, or perform behavior allowed by the operating system. For hostile workloads, run the server inside an external sandbox such as a container, VM, or OS policy boundary.
+ 
+ 1. **Command Whitelisting**: Only explicitly allowed command names or full-matching `ALLOW_PATTERNS` entries can be executed.
+-2. **Default Argument Hardening**: Known exec-capable vectors such as shells/interpreters, `env`, `xargs`, `find -exec`, `awk system()`, `tar --checkpoint-action=exec`, and git external aliases are rejected by default even when the command name is allowlisted.
++2. **Default Argument Hardening**: Known exec-capable vectors such as shells/interpreters, `env`, `xargs`, `find -exec`, `awk system()`, `tar --checkpoint-action=exec`, Git external-program options, and every global `git -c <name=value>` or `git -c<name=value>` configuration override are rejected by default even when the command name is allowlisted.
+ 3. **No Shell-String Execution**: Normal commands and pipelines are executed with `asyncio.create_subprocess_exec(*argv)`; user-controlled strings are not passed to a shell.
+ 4. **Contained Redirection**: Redirection paths must be relative to `directory`; absolute paths, `..` traversal, and symlink escapes are rejected before files are opened.
+ 5. **Environment Isolation**: Children receive a minimal environment plus names listed in `MCP_SHELL_CHILD_ENV_ALLOWLIST`. Parent secrets such as tokens are not inherited by default. Per-call `envs` values are only accepted for explicitly allowlisted names.
+diff --git a/src/mcp_shell_server/command_validator.py b/src/mcp_shell_server/command_validator.py
+index a43fd1a..8a3fd2d 100644
+--- a/src/mcp_shell_server/command_validator.py
++++ b/src/mcp_shell_server/command_validator.py
+@@ -100,6 +100,29 @@ class CommandValidator:
+     def _has_short_option_prefix(self, args: List[str], option: str) -> bool:
+         return any(arg == option or arg.startswith(option) for arg in args)
+ 
++    def _git_subcommand_index(self, args: List[str]) -> int | None:
++        options_with_value = {
++            "-C",
++            "--config-env",
++            "--git-dir",
++            "--namespace",
++            "--super-prefix",
++            "--work-tree",
++        }
++        index = 0
++        while index < len(args):
++            arg = args[index]
++            if arg == "--":
++                return None
++            if arg == "-c" or arg.startswith("-c"):
++                raise ValueError(
++                    "Command rejected by default security policy: git command-scoped config"
++                )
++            if not arg.startswith("-"):
++                return index
++            index += 2 if arg in options_with_value else 1
++        return None
++
+     def _validate_default_argument_policy(self, command: List[str]) -> None:
+         cmd = os.path.basename(self._validate_command_name_form(command[0]))
+         args = command[1:]
+@@ -131,13 +154,19 @@ class CommandValidator:
+             )
+ 
+         if cmd == "git":
+-            if any(arg == "-c" or arg.startswith("-c") for arg in args):
+-                raise ValueError(
+-                    "Command rejected by default security policy: git command-scoped config"
++            subcommand_index = self._git_subcommand_index(args)
++            git_args = args if subcommand_index is None else args[subcommand_index:]
++            if (
++                self._has_any_option(
++                    args, {"--upload-pack", "--receive-pack", "--exec"}
++                )
++                or (
++                    git_args
++                    and git_args[0] == "clone"
++                    and self._has_short_option_prefix(git_args[1:], "-u")
+                 )
+-            if self._has_any_option(
+-                args, {"--upload-pack", "--receive-pack", "--exec"}
+-            ) or any(arg.startswith("ext::") for arg in args):
++                or any(arg.startswith("ext::") for arg in args)
++            ):
+                 raise ValueError(
+                     "Command rejected by default security policy: git external program"
+                 )
+diff --git a/tests/test_command_validator.py b/tests/test_command_validator.py
+index 08d7275..6a6f038 100644
+--- a/tests/test_command_validator.py
++++ b/tests/test_command_validator.py
+@@ -200,6 +200,7 @@ def test_git_command_scoped_configs_are_rejected(validator, monkeypatch, command
+     "command",
+     [
+         ["git", "--upload-pack=sh", "fetch"],
++        ["git", "clone", "-u", "sh", "repo"],
+         ["git", "clone", "ext::sh -c id"],
+     ],
+ )
+@@ -216,3 +217,10 @@ def test_git_status_is_allowed(validator, monkeypatch):
+     monkeypatch.setenv("ALLOW_COMMANDS", "git")
+ 
+     validator.validate_command(["git", "status"])
++
++
++def test_git_subcommand_c_option_is_allowed(validator, monkeypatch):
++    clear_env(monkeypatch)
++    monkeypatch.setenv("ALLOW_COMMANDS", "git")
++
++    validator.validate_command(["git", "commit", "-c", "HEAD", "--dry-run"])

@@ -1,0 +1,34 @@
+From bd9122d92c52f8499d7ad56b31fb73f9b3a98571
+Subject: storage/sql: Fix BodyParsed error being ignored.
+
+diff --git a/internal/storage/sql/sql.go b/internal/storage/sql/sql.go
+index 53a04dc..a917080 100644
+--- a/internal/storage/sql/sql.go
++++ b/internal/storage/sql/sql.go
+@@ -140,18 +140,16 @@ func (d *delivery) Body(ctx context.Context, header textproto.Header, body buffe
+ 	header = header.Copy()
+ 	header.Add("Return-Path", "<"+target.SanitizeForHeader(d.mailFrom)+">")
+ 	err := d.d.BodyParsed(header, body.Len(), body)
+-	if err != nil {
+-		if _, ok := err.(imapsql.SerializationError); ok {
+-			return &exterrors.SMTPError{
+-				Code:         453,
+-				EnhancedCode: exterrors.EnhancedCode{4, 3, 2},
+-				Message:      "Storage access serialiation problem, try again later",
+-				TargetName:   "sql",
+-				Err:          err,
+-			}
++	if _, ok := err.(imapsql.SerializationError); ok {
++		return &exterrors.SMTPError{
++			Code:         453,
++			EnhancedCode: exterrors.EnhancedCode{4, 3, 2},
++			Message:      "Storage access serialiation problem, try again later",
++			TargetName:   "sql",
++			Err:          err,
+ 		}
+ 	}
+-	return nil
++	return err
+ }
+ 
+ func (d *delivery) Abort(ctx context.Context) error {

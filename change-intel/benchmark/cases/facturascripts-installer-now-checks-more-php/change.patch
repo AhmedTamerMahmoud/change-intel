@@ -1,0 +1,53 @@
+From 966ba638a473ec9881cf6a26ad39420202854c4a
+Subject: Installer now checks more php extensiones: curl and bcmath.
+
+diff --git a/Core/App/AppInstaller.php b/Core/App/AppInstaller.php
+index 1637c020e..c4b9a3ab1 100644
+--- a/Core/App/AppInstaller.php
++++ b/Core/App/AppInstaller.php
+@@ -295,19 +295,11 @@ class AppInstaller
+             $errors = true;
+         }
+ 
+-        if (!extension_loaded('simplexml')) {
+-            $this->miniLog->critical($this->i18n->trans('simplexml-not-found'));
+-            $errors = true;
+-        }
+-
+-        if (!extension_loaded('openssl')) {
+-            $this->miniLog->critical($this->i18n->trans('openssl-not-found'));
+-            $errors = true;
+-        }
+-
+-        if (!extension_loaded('zip')) {
+-            $this->miniLog->critical($this->i18n->trans('ziparchive-not-found'));
+-            $errors = true;
++        foreach (['bcmath', 'curl', 'simplexml', 'openssl', 'zip'] as $extension) {
++            if (!extension_loaded($extension)) {
++                $this->miniLog->critical($this->i18n->trans('php-extension-not-found', ['%enxtension%' => $extension]));
++                $errors = true;
++            }
+         }
+ 
+         if (!is_writable(FS_FOLDER)) {
+diff --git a/Core/Translation/en_EN.json b/Core/Translation/en_EN.json
+index f5b4fb693..d09dd60e8 100644
+--- a/Core/Translation/en_EN.json
++++ b/Core/Translation/en_EN.json
+@@ -370,7 +370,7 @@
+     "postal-code": "Zip Code",
+     "phone": "Phone",
+     "phone2": "Teléfono 2",
+-    "php-mysql-not-found": "You don't have the PHP extension for MySQL installed.",
++    "php-extension-not-found": "You don't have the %extension% PHP extension installed.",
+     "physical-stock": "Physical stock",
+     "plan": "Plan",
+     "please-enter-value": "Please, enter a value",
+@@ -440,7 +440,6 @@
+     "shipping-address": "Shipping address",
+     "short": "Short",
+     "short-name": "Short name",
+-    "simplexml-not-found": "The simplexml extension can't be found in your PHP installation. You must install or activate it.",
+     "smaller-than": "Smaller than",
+     "social-security-number": "Social Security number",
+     "special-account-id": "ID special account",

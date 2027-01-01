@@ -60,8 +60,8 @@ def test_real_cases_have_provenance():
 
 
 def test_every_dev_case_has_a_pentest_label():
-    """Plan step 17.1; holdout5 since 17.5, holdout6 since 23.2."""
-    for split in ("dev", "holdout5", "holdout6"):
+    """Plan step 17.1; holdout5 since 17.5, holdout6 since 23.2, holdout7 since 27.1."""
+    for split in ("dev", "holdout5", "holdout6", "holdout7"):
         cases = [c for c in CASES if c.split == split]
         assert cases and all(isinstance(c.pentest, dict) and "level" in c.pentest for c in cases)
 
@@ -342,3 +342,18 @@ def test_dev_open_projects_are_in_no_holdout():
     opened = [c for c in cases if c.kind == "cve_fix"]
     assert len(opened) == sel["counts"]["introduce"] and all(c.direction == "introduce" for c in opened)
     assert all(sum(c.project.lower() == p for c in opened) <= 2 for p in projects)
+
+
+def test_holdout7_projects_appear_nowhere_else():
+    """Plan step 27.1: holdout7 is a sealed set of new projects; none of its projects is in another split or the live suite."""
+    sel = json.loads((Path(__file__).resolve().parents[1] / "holdout7_selection.json").read_text(encoding="utf-8"))
+    h7 = {c.project.lower() for c in CASES if c.split == "holdout7"}
+    assert h7 == {p.lower() for p in sel["projects"]}
+    assert {c.id for c in CASES if c.split == "holdout7"} == set(sel["cases"])
+    assert not {c.project.lower() for c in CASES if c.split != "holdout7"} & h7
+    live = (Path(__file__).resolve().parents[2] / "live_suite" / "cases.toml").read_text(encoding="utf-8").lower()
+    assert not [p for p in h7 if f"github.com/{p}/" in live]
+    cases = [c for c in CASES if c.split == "holdout7"]
+    opened = [c for c in cases if c.kind == "cve_fix"]
+    assert len(opened) == 30 and all(c.direction == "introduce" for c in opened)
+    assert sum(c.kind in ("benign", "decoy") for c in cases) == 26
