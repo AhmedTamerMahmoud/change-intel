@@ -1,0 +1,425 @@
+From dca6e21a02df4cc1a83ed1b5baa4d82df134170a
+Subject: [New] add types
+
+diff --git a/eslint.config.mjs b/eslint.config.mjs
+index ef11abb..7504874 100644
+--- a/eslint.config.mjs
++++ b/eslint.config.mjs
+@@ -12,6 +12,7 @@ export default [
+ 			'max-lines-per-function': 'off',
+ 			'max-statements': 'off',
+ 			'multiline-comment-style': 'off',
++			'no-extra-parens': 'off',
+ 			'no-lonely-if': 'warn',
+ 			'no-negated-condition': 'warn',
+ 			'no-param-reassign': 'warn',
+diff --git a/index.d.ts b/index.d.ts
+new file mode 100644
+index 0000000..6a99c6d
+--- /dev/null
++++ b/index.d.ts
+@@ -0,0 +1,28 @@
++import quote = require('./quote');
++import parse = require('./parse');
++
++export { quote, parse };
++
++export type ControlOperator = parse.ControlOperator;
++export type GlobPattern = parse.GlobPattern;
++export type Comment = parse.Comment;
++export type ParseEntry = parse.ParseEntry;
++export type ParseOptions = parse.ParseOptions;
++
++type Join<T extends readonly string[], D extends string> = T extends readonly []
++	? ''
++	: T extends readonly [infer F extends string]
++		? F
++		: T extends readonly [infer F extends string, ...infer R extends string[]]
++			? `${F}${D}${Join<R, D>}`
++			: string;
++
++declare global {
++	interface ReadonlyArray<T> {
++		join<This extends readonly string[], D extends string = ','>(this: This, separator?: D): Join<This, D>;
++	}
++
++	interface Array<T> {
++		join<This extends readonly string[], D extends string = ','>(this: This, separator?: D): Join<This, D>;
++	}
++}
+diff --git a/package.json b/package.json
+index cd91fbe..445b481 100644
+--- a/package.json
++++ b/package.json
+@@ -11,18 +11,6 @@
+ 		"url": "https://github.com/sponsors/ljharb"
+ 	},
+ 	"bugs": "https://github.com/ljharb/shell-quote/issues",
+-	"devDependencies": {
+-		"@ljharb/eslint-config": "^22.2.3",
+-		"auto-changelog": "^2.6.0",
+-		"eslint": "^10.5.0",
+-		"evalmd": "^0.0.19",
+-		"in-publish": "^2.0.1",
+-		"jiti": "^0.0.0",
+-		"npmignore": "^0.3.5",
+-		"nyc": "^10.3.2",
+-		"safe-publish-latest": "^2.0.0",
+-		"tape": "^5.10.2"
+-	},
+ 	"homepage": "https://github.com/ljharb/shell-quote",
+ 	"keywords": [
+ 		"command",
+@@ -32,6 +20,7 @@
+ 	],
+ 	"license": "MIT",
+ 	"main": "index.js",
++	"types": "index.d.ts",
+ 	"repository": {
+ 		"type": "git",
+ 		"url": "http://github.com/ljharb/shell-quote.git"
+@@ -41,7 +30,8 @@
+ 		"prepublish": "not-in-publish || npm run prepublishOnly",
+ 		"prepublishOnly": "safe-publish-latest",
+ 		"prelint": "evalmd README.md",
+-		"lint": "eslint .",
++		"lint": "eslint --ext=js,mjs .",
++		"postlint": "tsc -p . && attw -P",
+ 		"pretest": "npm run lint",
+ 		"tests-only": "nyc tape 'test/**/*.js'",
+ 		"test": "npm run tests-only",
+@@ -49,6 +39,21 @@
+ 		"version": "auto-changelog && git add CHANGELOG.md",
+ 		"postversion": "auto-changelog && git add CHANGELOG.md && git commit --no-edit --amend && git tag -f \"v$(node -e \"console.log(require('./package.json').version)\")\""
+ 	},
++	"devDependencies": {
++		"@arethetypeswrong/cli": "^0.18.2",
++		"@ljharb/eslint-config": "^22.2.3",
++		"@ljharb/tsconfig": "^0.3.2",
++		"auto-changelog": "^2.6.0",
++		"eslint": "^10.5.0",
++		"evalmd": "^0.0.19",
++		"in-publish": "^2.0.1",
++		"jiti": "^0.0.0",
++		"npmignore": "^0.3.5",
++		"nyc": "^10.3.2",
++		"safe-publish-latest": "^2.0.0",
++		"tape": "^5.10.2",
++		"typescript": "next"
++	},
+ 	"auto-changelog": {
+ 		"output": "CHANGELOG.md",
+ 		"template": "keepachangelog",
+diff --git a/parse.d.ts b/parse.d.ts
+new file mode 100644
+index 0000000..7f84b4a
+--- /dev/null
++++ b/parse.d.ts
+@@ -0,0 +1,46 @@
++declare namespace parse {
++	/** A shell control operator. */
++	export interface ControlOperator {
++		op: '||' | '&&' | ';;' | '|&' | '<(' | '<<<' | '>>' | '>&' | '<&' | '&' | ';' | '(' | ')' | '|' | '<' | '>';
++	}
++
++	/** A glob pattern parsed from the shell command. */
++	export interface GlobPattern {
++		op: 'glob';
++		pattern: string;
++	}
++
++	/** A shell comment. */
++	export interface Comment {
++		comment: string;
++	}
++
++	/** A parsed token returned by {@link parse}. */
++	export type ParseEntry = string | ControlOperator | GlobPattern | Comment;
++
++	/** Options for the {@link parse} function. */
++	export interface ParseOptions {
++		/** Custom escape character. Defaults to `\\`. */
++		escape?: string;
++	}
++
++	export type Env =
++		| Record<string, string | undefined>
++		| ((key: string) => string | object | undefined);
++}
++
++/**
++ * Parses a shell command string into an array of tokens.
++ *
++ * @param s - The shell command string to parse.
++ * @param env - Optional environment variables for expansion, either as an object of string values or a lookup function. When the lookup function returns an object, that object is inserted into the result verbatim.
++ * @param opts - Optional parsing options.
++ * @returns An array of parsed tokens, including any objects returned by an `env` lookup function.
++ */
++declare function parse<T extends string | object = never>(
++	s: string,
++	env?: parse.Env,
++	opts?: parse.ParseOptions,
++): (parse.ParseEntry | T)[];
++
++export = parse;
+diff --git a/parse.js b/parse.js
+index 71d2eea..965a41a 100644
+--- a/parse.js
++++ b/parse.js
+@@ -1,8 +1,16 @@
+ 'use strict';
+ 
++/**
++ * @import {
++ * 	ControlOperator,
++ * 	Env,
++ * 	GlobPattern,
++ * 	ParseEntry,
++ * } from './parse' */
++
+ // '<(' is process substitution operator and
+ // can be parsed the same as control operator
+-var CONTROL = '(?:' + [
++var CONTROL = /** @type {const} */ ('(?:') + /** @type {const} */ ([
+ 	'\\|\\|',
+ 	'\\&\\&',
+ 	';;',
+@@ -13,24 +21,28 @@ var CONTROL = '(?:' + [
+ 	'>\\&',
+ 	'<\\&',
+ 	'[&;()|<>]'
+-].join('|') + ')';
++]).join(/** @type {const} */ ('|')) + /** @type {const} */ (')');
+ var controlRE = new RegExp('^' + CONTROL + '$');
+-var META = '|&;()<> \\t';
+-var SINGLE_QUOTE = '"((\\\\"|[^"])*?)"';
+-var DOUBLE_QUOTE = '\'((\\\\\'|[^\'])*?)\'';
++var META = /** @type {const} */ ('|&;()<> \\t');
++var SINGLE_QUOTE = /** @type {const} */ ('"((\\\\"|[^"])*?)"');
++var DOUBLE_QUOTE = /** @type {const} */ ('\'((\\\\\'|[^\'])*?)\'');
+ var hash = /^#$/;
+ 
+-var SQ = "'";
+-var DQ = '"';
+-var DS = '$';
++var SQ = /** @type {const} */ ("'");
++var DQ = /** @type {const} */ ('"');
++var DS = /** @type {const} */ ('$');
+ 
+ var TOKEN = '';
+-var mult = 0x100000000; // Math.pow(16, 8);
++var mult = /** @type {const} */ (0x100000000); // Math.pow(16, 8);
+ for (var i = 0; i < 4; i++) {
+ 	TOKEN += (mult * Math.random()).toString(16);
+ }
+ var startsWithToken = new RegExp('^' + TOKEN);
+ 
++/**
++ * @param {string} s
++ * @param {RegExp} r
++ */
+ function matchAll(s, r) {
+ 	var origIndex = r.lastIndex;
+ 
+@@ -49,6 +61,11 @@ function matchAll(s, r) {
+ 	return matches;
+ }
+ 
++/**
++ * @param {Env} env
++ * @param {string} pre
++ * @param {string} key
++ */
+ function getVar(env, pre, key) {
+ 	var r = typeof env === 'function' ? env(key) : env[key];
+ 	if (typeof r === 'undefined' && key != '') {
+@@ -63,6 +80,12 @@ function getVar(env, pre, key) {
+ 	return pre + r;
+ }
+ 
++/**
++ * @param {string} string
++ * @param {Env} [env]
++ * @param {{ escape?: string }} [opts]
++ * @returns {ParseEntry[]}
++ */
+ function parseInternal(string, env, opts) {
+ 	if (!opts) {
+ 		opts = {};
+@@ -92,7 +115,7 @@ function parseInternal(string, env, opts) {
+ 			return void undefined;
+ 		}
+ 		if (controlRE.test(s)) {
+-			return { op: s };
++			return /** @type {ControlOperator} */ ({ op: s });
+ 		}
+ 
+ 		// Hand-written scanner/parser for Bash quoting rules:
+@@ -106,15 +129,19 @@ function parseInternal(string, env, opts) {
+ 		// 4. quote context can switch mid-token if there is no whitespace
+ 		//     between the two quote contexts (e.g. all'one'"token" parses as
+ 		//     "allonetoken")
++		/** @type {string | boolean} */
+ 		var quote = false;
+ 		var esc = false;
+ 		var out = '';
+ 		var isGlob = false;
++		/** @type {number} */
+ 		var i;
+ 
+ 		function parseEnvVar() {
+ 			i += 1;
++			/** @type {number | RegExpMatchArray | null} */
+ 			var varend;
++			/** @type {string} */
+ 			var varname;
+ 			var char = s.charAt(i);
+ 
+@@ -140,10 +167,10 @@ function parseInternal(string, env, opts) {
+ 					i = s.length;
+ 				} else {
+ 					varname = slicedFromI.slice(0, varend.index);
+-					i += varend.index - 1;
++					i += /** @type {number} */ (varend.index) - 1;
+ 				}
+ 			}
+-			return getVar(env, '', varname);
++			return getVar(/** @type {NonNullable<typeof env>} */ (env), '', varname);
+ 		}
+ 
+ 		for (i = 0; i < s.length; i++) {
+@@ -175,14 +202,14 @@ function parseInternal(string, env, opts) {
+ 			} else if (c === DQ || c === SQ) {
+ 				quote = c;
+ 			} else if (controlRE.test(c)) {
+-				return { op: s };
++				return /** @type {ControlOperator} */ ({ op: s });
+ 			} else if (hash.test(c)) {
+ 				commented = true;
+ 				var commentObj = { comment: string.slice(match.index + i + 1) };
+ 				if (out.length) {
+-					return [out, commentObj];
++					return /** @type {const} */ ([out, commentObj]);
+ 				}
+-				return [commentObj];
++				return /** @type {const} */ ([commentObj]);
+ 			} else if (c === BS) {
+ 				esc = true;
+ 			} else if (c === DS) {
+@@ -193,16 +220,17 @@ function parseInternal(string, env, opts) {
+ 		}
+ 
+ 		if (isGlob) {
+-			return { op: 'glob', pattern: out };
++			return /** @type {GlobPattern} */ ({ op: 'glob', pattern: out });
+ 		}
+ 
+ 		return out;
+ 	}).reduce(function (prev, arg) { // finalize parsed arguments
+ 		// TODO: replace this whole reduce with a concat
+ 		return typeof arg === 'undefined' ? prev : prev.concat(arg);
+-	}, []);
++	}, /** @type {ParseEntry[]} */ ([]));
+ }
+ 
++/** @type {import('./parse')} */
+ module.exports = function parse(s, env, opts) {
+ 	var mapped = parseInternal(s, env, opts);
+ 	if (typeof env !== 'function') {
+@@ -222,5 +250,5 @@ module.exports = function parse(s, env, opts) {
+ 			}
+ 			return x;
+ 		}));
+-	}, []);
++	}, /** @type {ParseEntry[]} */ ([]));
+ };
+diff --git a/quote.d.ts b/quote.d.ts
+new file mode 100644
+index 0000000..fecf2bd
+--- /dev/null
++++ b/quote.d.ts
+@@ -0,0 +1,15 @@
++import parse = require('./parse');
++
++/**
++ * Quotes an array of tokens into a shell-safe string.
++ *
++ * Accepts strings and the object shapes that {@link parse} emits. Throws a
++ * `TypeError` for unrecognized object shapes, `op` values outside the
++ * allowlist, or `pattern`/`comment` values containing line terminators.
++ *
++ * @param args - Array of tokens to quote.
++ * @returns A shell-safe quoted string.
++ */
++declare function quote(args: readonly parse.ParseEntry[]): string;
++
++export = quote;
+diff --git a/quote.js b/quote.js
+index 1262eb2..5651844 100644
+--- a/quote.js
++++ b/quote.js
+@@ -1,6 +1,9 @@
+ 'use strict';
+ 
+-var OPS = [
++/** @import { ControlOperator } from './parse' */
++
++/** @type {ControlOperator['op'][]} */
++var OPS = /** @type {const} */ ([
+ 	'||',
+ 	'&&',
+ 	';;',
+@@ -17,17 +20,18 @@ var OPS = [
+ 	'|',
+ 	'<',
+ 	'>'
+-];
++]);
+ var LINE_TERMINATORS = /[\n\r\u2028\u2029]/;
+ var GLOB_SHELL_SPECIAL = /[\s#!"$&'():;<=>@\\^`|]/g;
+ 
++/** @type {import('./quote')} */
+ module.exports = function quote(xs) {
+ 	return xs.map(function (s) {
+ 		if (s === '') {
+-			return '\'\'';
++			return /** @type {const} */ ('\'\'');
+ 		}
+ 		if (s && typeof s === 'object') {
+-			if (s.op === 'glob') {
++			if ('op' in s && s.op === 'glob') {
+ 				if (typeof s.pattern !== 'string') {
+ 					throw new TypeError('glob token requires a string `pattern`');
+ 				}
+@@ -36,13 +40,13 @@ module.exports = function quote(xs) {
+ 				}
+ 				return s.pattern.replace(GLOB_SHELL_SPECIAL, '\\$&');
+ 			}
+-			if (typeof s.op === 'string') {
++			if ('op' in s && typeof s.op === 'string') {
+ 				if (OPS.indexOf(s.op) < 0) {
+ 					throw new TypeError('invalid `op` value: ' + JSON.stringify(s.op));
+ 				}
+ 				return s.op.replace(/[\s\S]/g, '\\$&');
+ 			}
+-			if (typeof s.comment === 'string') {
++			if ('comment' in s && typeof s.comment === 'string') {
+ 				if (LINE_TERMINATORS.test(s.comment)) {
+ 					throw new TypeError('`comment` must not contain line terminators');
+ 				}
+diff --git a/tsconfig.json b/tsconfig.json
+new file mode 100644
+index 0000000..e4f05f8
+--- /dev/null
++++ b/tsconfig.json
+@@ -0,0 +1,10 @@
++{
++	"extends": "@ljharb/tsconfig",
++	"compilerOptions": {
++		"target": "ES2021"
++	},
++	"exclude": [
++		"coverage",
++		"test"
++	]
++}

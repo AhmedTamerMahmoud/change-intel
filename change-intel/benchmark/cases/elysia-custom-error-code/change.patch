@@ -1,0 +1,461 @@
+From 734fad70fec21ba0ecb57d45ca5eb244623a813d
+Subject: feat: add custom error code
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 78f6ad1..5389c02 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,9 +1,10 @@
+ # 0.6.0-alpha.0
+ Feature:
+ - Add Dynamic mode for Cloudflare Worker
++- Add support for registering custom error code
+ 
+ Breaking Change:
+-- (Internal) remove Elysia Symbol
++- Remove Elysia Symbol (Internal)
+ 
+ # 0.5.20 - 23 Jun 2023
+ Bug fix:
+diff --git a/example/a.ts b/example/a.ts
+index 2be5376..9be7eae 100644
+--- a/example/a.ts
++++ b/example/a.ts
+@@ -1,15 +1,30 @@
+ import { Elysia, t } from '../src'
+ 
+-const res = new Elysia({
+-	aot: false
+-})
+-	.get('/', () => 'Hi')
+-	.onError(({ code }) => {
+-		if (code === 'NOT_FOUND')
+-			return new Response("I'm a teapot", {
+-				status: 418
+-			})
++class Teapot extends Error {}
++
++const knownError = (app: Elysia) =>
++	app
++		.onError<{
++			IM_TEAPOT: Teapot
++		}>()
++		.onError<{
++			UH_NO: Error
++			TAROMARU: Error
++		}>(({ code, error }) => {
++			if (code === 'IM_TEAPOT')
++				return new Response("I'm a teapot", {
++					status: 418
++				})
++		})
++
++const app = new Elysia()
++	.use(knownError)
++	.onError(({ code, error, set }) => {
++		switch (code) {
++			case 'IM_TEAPOT':
++				set.status = 400
++
++				return error.message
++		}
+ 	})
+ 	.listen(3000)
+-
+-console.log('Running a.ts')
+diff --git a/src/index.ts b/src/index.ts
+index cb79cf0..156bc5a 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -111,7 +111,9 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 	}
+ 
+ 	server: Server | null = null
++
+ 	private $schema: SchemaValidator | null = null
++	private error: Instance['error'] = {}
+ 
+ 	private router = new Memoirist<ComposedHandler>()
+ 	private routes: InternalRoute<Instance>[] = []
+@@ -131,7 +133,6 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 	wsRouter: Memoirist<any> | undefined
+ 
+ 	private dynamicRouter = new Memoirist<DynamicHandler>()
+-
+ 	private lazyLoadModules: Promise<Elysia<any>>[] = []
+ 
+ 	constructor(config?: Partial<ElysiaConfig>) {
+@@ -429,10 +430,26 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 	 *     })
+ 	 * ```
+ 	 */
+-	onError(errorHandler: ErrorHandler) {
+-		this.event.error.push(errorHandler)
++	onError<Errors extends Record<string, Error> = Instance['error']>(
++		handler?: ErrorHandler<
++			{
++				[K in NonNullable<keyof Errors>]: Errors[K]
++			} & {
++				[K in NonNullable<keyof Instance['error']>]: Errors[K]
++			}
++		>
++	): Elysia<{
++		store: Instance['store']
++		error: Instance['error'] & {
++			[K in NonNullable<keyof Errors>]: Errors[K]
++		}
++		request: Instance['request']
++		schema: Instance['schema']
++		meta: Instance['meta']
++	}> {
++		if (handler) this.event.error.push(handler)
+ 
+-		return this
++		return this as any
+ 	}
+ 
+ 	/**
+@@ -520,6 +537,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		prefix: Prefix,
+ 		run: (
+ 			group: Elysia<{
++				error: Instance['error']
+ 				request: Instance['request']
+ 				store: Omit<Instance['store'], 'schema'> &
+ 					ElysiaInstance['store']
+@@ -529,6 +547,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		) => NewElysia
+ 	): NewElysia extends Elysia<infer NewInstance>
+ 		? Elysia<{
++				error: Instance['error']
+ 				request: Instance['request']
+ 				schema: Instance['schema']
+ 				store: Instance['store']
+@@ -556,6 +575,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		schema: LocalHook<Schema, Instance>,
+ 		run: (
+ 			group: Elysia<{
++				error: Instance['error']
+ 				request: Instance['request']
+ 				store: Omit<Instance['store'], 'schema'> &
+ 					ElysiaInstance['store']
+@@ -565,6 +585,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		) => NewElysia
+ 	): NewElysia extends Elysia<infer NewInstance>
+ 		? Elysia<{
++				error: Instance['error']
+ 				request: Instance['request']
+ 				schema: Instance['schema']
+ 				store: Instance['store']
+@@ -598,6 +619,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 	group<
+ 		Executor extends (
+ 			group: Elysia<{
++				error: Instance['error']
+ 				request: Instance['request']
+ 				store: Omit<Instance['store'], 'schema'> &
+ 					ElysiaInstance['store']
+@@ -616,6 +638,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		run?: Executor
+ 	): NewElysia extends Elysia<infer NewInstance>
+ 		? Elysia<{
++				error: Instance['error']
+ 				request: Instance['request']
+ 				schema: Instance['schema']
+ 				store: Instance['store']
+@@ -754,6 +777,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		hook: LocalHook<Schema, Instance>,
+ 		run: (
+ 			group: Elysia<{
++				error: Instance['error']
+ 				request: Instance['request']
+ 				store: Instance['store']
+ 				schema: Schema & Instance['schema']
+@@ -762,6 +786,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		) => NewElysia
+ 	): NewElysia extends Elysia<infer NewInstance>
+ 		? Elysia<{
++				error: Instance['error']
+ 				request: Instance['request']
+ 				store: Instance['store']
+ 				schema: Instance['schema'] & NewInstance['schema']
+@@ -862,6 +887,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 			  }>
+ 	): IsNever<LazyLoadElysia> extends false
+ 		? Elysia<{
++				error: Instance['error'] & LazyLoadElysia['error']
+ 				request: Instance['request'] & LazyLoadElysia['request']
+ 				store: Instance['store'] & LazyLoadElysia['store']
+ 				schema: Instance['schema'] & LazyLoadElysia['schema']
+@@ -871,6 +897,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		? IsNever<NewInstance> extends true
+ 			? Elysia<Instance>
+ 			: Elysia<{
++					error: Instance['error'] & NewInstance['error']
+ 					request: Instance['request'] & NewInstance['request']
+ 					store: Instance['store'] & NewInstance['store']
+ 					schema: Instance['schema'] & NewInstance['schema']
+@@ -878,6 +905,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 			  }>
+ 		: NewElysia extends Promise<Elysia<infer NewInstance>>
+ 		? Elysia<{
++				error: Instance['error'] & NewInstance['error']
+ 				request: Instance['request'] & NewInstance['request']
+ 				store: Instance['store'] & NewInstance['store']
+ 				schema: Instance['schema'] & NewInstance['schema']
+@@ -937,6 +965,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 			  }>
+ 	): IsNever<LazyLoadElysia> extends false
+ 		? Elysia<{
++				error: Instance['error']
+ 				request: Instance['request'] & LazyLoadElysia['request']
+ 				store: Instance['store'] & LazyLoadElysia['store']
+ 				schema: Instance['schema'] & LazyLoadElysia['schema']
+@@ -946,6 +975,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		? IsNever<NewInstance> extends true
+ 			? Elysia<Instance>
+ 			: Elysia<{
++					error: Instance['error']
+ 					request: Instance['request'] & NewInstance['request']
+ 					store: Instance['store'] & NewInstance['store']
+ 					schema: Instance['schema'] & NewInstance['schema']
+@@ -953,6 +983,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 			  }>
+ 		: NewElysia extends Promise<Elysia<infer NewInstance>>
+ 		? Elysia<{
++				error: Instance['error']
+ 				request: Instance['request'] & NewInstance['request']
+ 				store: Instance['store'] & NewInstance['store']
+ 				schema: Instance['schema'] & NewInstance['schema']
+@@ -996,6 +1027,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: {
+ 			defs: Instance['meta']['defs']
+ 			exposed: Instance['meta']['exposed']
+@@ -1104,6 +1136,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -1225,6 +1258,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -1346,6 +1380,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -1467,6 +1502,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -1588,6 +1624,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -1704,6 +1741,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -1825,6 +1863,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -1946,6 +1985,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -2067,6 +2107,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -2193,6 +2234,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Instance['meta'] &
+ 			Record<
+ 				'schema',
+@@ -2316,6 +2358,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		request: Instance['request']
+ 		store: Instance['store']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Record<'defs', Instance['meta']['defs']> &
+ 			Record<'exposed', Instance['meta']['exposed']> &
+ 			Record<
+@@ -2412,6 +2455,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		store: Instance['store'] & {
+ 			[key in Key]: Value
+ 		}
++		error: Instance['error']
+ 		request: Instance['request']
+ 		schema: Instance['schema']
+ 		meta: Instance['meta']
+@@ -2433,6 +2477,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		store: NewStore
+ 	): Elysia<{
+ 		store: Instance['store'] & DeepWritable<NewStore>
++		error: Instance['error']
+ 		request: Instance['request']
+ 		schema: Instance['schema']
+ 		meta: Instance['meta']
+@@ -2485,6 +2530,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		value: Value
+ 	): Elysia<{
+ 		store: Instance['store']
++		error: Instance['error']
+ 		request: Instance['request'] & { [key in Name]: Value }
+ 		schema: Instance['schema']
+ 		meta: Instance['meta']
+@@ -2506,6 +2552,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		name: Decorators
+ 	): Elysia<{
+ 		store: Instance['store']
++		error: Instance['error']
+ 		request: Instance['request'] & DeepWritable<Decorators>
+ 		schema: Instance['schema']
+ 		meta: Instance['meta']
+@@ -2564,6 +2611,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		) => MaybePromise<Returned> extends { store: any } ? never : Returned
+ 	): Elysia<{
+ 		store: Instance['store']
++		error: Instance['error']
+ 		request: Instance['request'] & Awaited<Returned>
+ 		schema: Instance['schema']
+ 		meta: Instance['meta']
+@@ -2636,6 +2684,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		? Elysia<{
+ 				store: Instance['store']
+ 				request: Instance['request']
++				error: Instance['error']
+ 				schema: Instance['schema']
+ 				meta: Record<'defs', Instance['meta']['defs']> &
+ 					Record<
+@@ -2691,6 +2740,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		NewInstance = Elysia<{
+ 			request: Instance['request']
+ 			store: Instance['store']
++			error: Instance['error']
+ 			schema: MergeSchema<Schema, Instance['schema']>
+ 			meta: Instance['meta']
+ 		}>
+@@ -2873,6 +2923,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		store: Instance['store']
+ 		request: Instance['request']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Instance['meta'] &
+ 			Record<
+ 				'defs',
+@@ -2888,6 +2939,7 @@ export default class Elysia<Instance extends ElysiaInstance = ElysiaInstance> {
+ 		store: Instance['store']
+ 		request: Instance['request']
+ 		schema: Instance['schema']
++		error: Instance['error']
+ 		meta: Instance['meta'] &
+ 			Record<
+ 				'defs',
+diff --git a/src/types.ts b/src/types.ts
+index 5781d5e..d41c21b 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -39,6 +39,7 @@ export type ElysiaInstance<
+ 	Instance extends {
+ 		store?: Record<string, unknown>
+ 		request?: Record<string, unknown>
++		error?: Record<string, Error>
+ 		schema?: {
+ 			body?: TSchema
+ 			headers?: TObject
+@@ -51,6 +52,7 @@ export type ElysiaInstance<
+ 		store: {}
+ 		request: {}
+ 		schema: {}
++		error: {}
+ 		meta: {
+ 			schema: {}
+ 			defs: {}
+@@ -58,6 +60,7 @@ export type ElysiaInstance<
+ 		}
+ 	}
+ > = {
++	error: Instance['error']
+ 	request: Instance['request']
+ 	store: Instance['store']
+ 	schema: Instance['schema']
+@@ -500,9 +503,9 @@ export interface ElysiaConfig {
+ 	forceErrorEncapsulation?: boolean
+ 	/**
+ 	 * Disable Ahead of Time compliation
+-	 * 
++	 *
+ 	 * Reduced performance but faster startup time
+-	 * 
++	 *
+ 	 * @default !isCloudflareWorker (false if not Cloudflare worker)
+ 	 */
+ 	aot: boolean
+@@ -575,7 +578,7 @@ export type ErrorCode =
+ 	// ? Error that's not in defined list
+ 	| 'UNKNOWN'
+ 
+-export type ErrorHandler = (
++export type ErrorHandler<T extends Record<string, Error> = {}> = (
+ 	params:
+ 		| {
+ 				request: Request
+@@ -607,6 +610,14 @@ export type ErrorHandler = (
+ 				error: Readonly<InternalServerError>
+ 				set: Context['set']
+ 		  }
++		| {
++				[K in keyof T]: {
++					request: Request
++					code: K
++					error: Readonly<T[K]>
++					set: Context['set']
++				}
++		  }[keyof T]
+ ) => any | Promise<any>
+ 
+ export type DeepWritable<T> = { -readonly [P in keyof T]: DeepWritable<T[P]> }

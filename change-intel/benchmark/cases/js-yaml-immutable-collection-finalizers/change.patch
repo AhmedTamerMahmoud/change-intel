@@ -1,0 +1,572 @@
+From 0532e7d23fff763f07ce166bef0f3b0906f26597
+Subject: Add finalizers for immutable collection tags
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6c61f23..1f9c3ab 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
+ 
++## [Unreleased]
++### Added
++- Collection tags can finalize an incrementally populated carrier into a
++  different result value.
++
++
+ ## [5.0.0] - 2026-06-20
+ ### Added
+ - Added named exports for schemas, tags, parser events and AST utilities.
+diff --git a/docs/migrate_v4_to_v5.md b/docs/migrate_v4_to_v5.md
+index 1fa017a..7d6524d 100644
+--- a/docs/migrate_v4_to_v5.md
++++ b/docs/migrate_v4_to_v5.md
+@@ -195,5 +195,23 @@ const pointTag = defineSequenceTag('!point', {
+ })
+ ```
+ 
+-This only sketches the shape. For the full method set (mapping `addPair`, scalar
+-`resolve`, styling, etc.) see [examples/custom_tags.mjs](../examples/custom_tags.mjs).
++If the result cannot be populated incrementally, collect its contents in a
++temporary carrier and add `finalize`:
++
++```js
++const pointTag = defineSequenceTag('!point', {
++  create: () => [],
++  addItem: (items, value) => { items.push(value) },
++  finalize: items => new ImmutablePoint(...items),
++  identify: value => value instanceof ImmutablePoint,
++  represent: point => [point.x, point.y]
++})
++```
++
++An anchored tag with a temporary carrier cannot recursively alias itself,
++because its result does not exist until `finalize` returns. Such input throws.
++
++This only sketches the shape. See
++[examples/custom_tags.mjs](../examples/custom_tags.mjs) for the full method set
++and [examples/custom_tags_immutable.mjs](../examples/custom_tags_immutable.mjs)
++for carrier finalization and its recursive-alias limitation.
+diff --git a/examples/custom_tags_immutable.mjs b/examples/custom_tags_immutable.mjs
+new file mode 100644
+index 0000000..c471a41
+--- /dev/null
++++ b/examples/custom_tags_immutable.mjs
+@@ -0,0 +1,44 @@
++import assert from 'node:assert/strict'
++import { CORE_SCHEMA, defineSequenceTag, dump, load } from 'js-yaml'
++
++// Immutable values cannot be populated item by item. Build a mutable carrier
++// first, then turn the completed carrier into the final value.
++class ImmutablePoint {
++  constructor (coordinates) {
++    this.coordinates = Object.freeze([...coordinates])
++    Object.freeze(this)
++  }
++}
++
++const schema = CORE_SCHEMA.withTags(defineSequenceTag('!point', {
++  create: () => [],
++  addItem: (carrier, item) => { carrier.push(item) },
++  finalize: carrier => {
++    if (carrier.length !== 2) throw new Error('!point expects exactly 2 coordinates')
++    return new ImmutablePoint(carrier)
++  },
++  identify: value => value instanceof ImmutablePoint,
++  represent: point => point.coordinates
++}))
++
++const source = `
++point: &point !point [10, 20]
++samePoint: *point
++`
++
++const value = load(source, { schema })
++
++assert.deepStrictEqual(value.point, new ImmutablePoint([10, 20]))
++assert.strictEqual(value.samePoint, value.point)
++assert.equal(dump(value.point, { schema }), '!point\n- 10\n- 20\n')
++assert.throws(
++  () => load('!point [10]', { schema }),
++  /!point expects exactly 2 coordinates/
++)
++
++// A recursive alias needs the final object before finalize() can create it, so
++// recursive aliases are intentionally rejected for tags that use finalize().
++assert.throws(
++  () => load('&point !point [*point]', { schema }),
++  /recursive alias "point" is not supported for tag !point because it uses finalize\(\)/
++)
+diff --git a/src/parser/constructor.ts b/src/parser/constructor.ts
+index f9c805a..5056bec 100644
+--- a/src/parser/constructor.ts
++++ b/src/parser/constructor.ts
+@@ -21,7 +21,7 @@ import {
+   type ScalarTagDefinition,
+   type SequenceTagDefinition
+ } from '../tag.ts'
+-import { throwErrorAt } from '../common/exception.ts'
++import { YAMLException, throwErrorAt } from '../common/exception.ts'
+ import { tagNameFull } from '../common/tagname.ts'
+ 
+ const NO_RANGE = -1
+@@ -37,7 +37,8 @@ interface SequenceFrame {
+   kind: 'sequence'
+   position: number
+   value: any
+-  tag: SequenceTagDefinition<any>
++  tag: SequenceTagDefinition<any, any>
++  anchor: Anchor | null
+   index: number
+   // True when this sequence is the source list of a `<<` merge (`<<: [...]`).
+   // Each element is validated as a mapping on arrival; the materialized list is
+@@ -49,7 +50,8 @@ interface MappingFrame {
+   kind: 'mapping'
+   position: number
+   value: any
+-  tag: MappingTagDefinition<any>
++  tag: MappingTagDefinition<any, any>
++  anchor: Anchor | null
+   key: unknown
+   keyPosition: number
+   hasKey: boolean
+@@ -60,11 +62,17 @@ interface MappingFrame {
+ 
+ type Frame = DocumentFrame | SequenceFrame | MappingFrame
+ 
+-type AnyTag = ScalarTagDefinition | SequenceTagDefinition | MappingTagDefinition
++type AnyTag = ScalarTagDefinition | SequenceTagDefinition<any, any> | MappingTagDefinition<any, any>
++
++interface ValueAndTag {
++  value: unknown
++  tag: AnyTag
++}
+ 
+ interface Anchor {
+   value: unknown
+   tag: AnyTag
++  isValueFinal: boolean
+ }
+ 
+ interface ConstructorOptions {
+@@ -105,6 +113,25 @@ function throwError (state: ConstructorState, message: string): never {
+   throwErrorAt(state.source, state.position, message, state.filename)
+ }
+ 
++function finalizeCollection (
++  state: ConstructorState,
++  position: number,
++  tag: SequenceTagDefinition<any, any> | MappingTagDefinition<any, any>,
++  carrier: unknown
++) {
++  try {
++    return tag.finalize(carrier)
++  } catch (error) {
++    if (error instanceof YAMLException) throw error
++    throwErrorAt(
++      state.source,
++      position,
++      error instanceof Error ? error.message : String(error),
++      state.filename
++    )
++  }
++}
++
+ function lookupTag<T extends ScalarTagDefinition | SequenceTagDefinition | MappingTagDefinition> (
+   exact: Record<string, T>,
+   prefix: readonly T[],
+@@ -136,7 +163,7 @@ function findExplicitTag<T extends ScalarTagDefinition | SequenceTagDefinition |
+ function constructScalar (
+   state: ConstructorState,
+   event: ScalarEvent
+-): Anchor {
++): ValueAndTag {
+   const source = getScalarValue(state.source, event)
+   const rawTag = event.tagStart === NO_RANGE
+     ? ''
+@@ -171,7 +198,11 @@ function constructScalar (
+         throwError(state, `cannot resolve a node with !<${tagName}> explicit tag`)
+       }
+ 
+-      return { value: collectionTagDef.create(tagName), tag: collectionTagDef }
++      const carrier = collectionTagDef.create(tagName)
++      const value = collectionTagDef.carrierIsResult
++        ? carrier
++        : finalizeCollection(state, state.position, collectionTagDef, carrier)
++      return { value, tag: collectionTagDef }
+     }
+ 
+     throwError(state, `unknown scalar tag !<${tagName}>`)
+@@ -213,13 +244,13 @@ function collectionTag<Tag extends SequenceTagDefinition | MappingTagDefinition>
+ }
+ 
+ // A merge source must be a mapping; every mapping tag exposes the read side.
+-function isMappingTag (tag: AnyTag): tag is MappingTagDefinition<any> {
++function isMappingTag (tag: AnyTag): tag is MappingTagDefinition<any, any> {
+   return tag.nodeKind === 'mapping'
+ }
+ 
+ // Fold the keys of one mapping source into the target frame, honoring merge
+ // precedence: an already-present key (explicit or from an earlier source) wins.
+-function mergeKeys (state: ConstructorState, frame: MappingFrame, source: unknown, sourceTag: MappingTagDefinition<any>) {
++function mergeKeys (state: ConstructorState, frame: MappingFrame, source: unknown, sourceTag: MappingTagDefinition<any, any>) {
+   for (const sourceKey of sourceTag.keys(source)) {
+     if (frame.tag.has(frame.value, sourceKey)) continue
+ 
+@@ -300,10 +331,24 @@ function addValue (state: ConstructorState, value: unknown, tag: AnyTag) {
+   }
+ }
+ 
+-function storeAnchor (state: ConstructorState, event: ScalarEvent | SequenceEvent | MappingEvent, value: unknown, tag: AnyTag) {
++function storeAnchor (
++  state: ConstructorState,
++  event: ScalarEvent | SequenceEvent | MappingEvent,
++  value: unknown,
++  tag: AnyTag,
++  isValueFinal: boolean
++): Anchor | null {
+   if (event.anchorStart !== NO_RANGE) {
+-    state.anchors.set(state.source.slice(event.anchorStart, event.anchorEnd), { value, tag })
++    const anchor = {
++      value,
++      tag,
++      isValueFinal
++    }
++    state.anchors.set(state.source.slice(event.anchorStart, event.anchorEnd), anchor)
++    return anchor
+   }
++
++  return null
+ }
+ 
+ function constructFromEvents (events: Event[], options: ConstructorOptions): unknown[] {
+@@ -335,7 +380,7 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
+ 
+       case EVENT_SCALAR: {
+         const { value, tag } = constructScalar(state, event)
+-        storeAnchor(state, event, value, tag)
++        storeAnchor(state, event, value, tag, true)
+         addValue(state, value, tag)
+         break
+       }
+@@ -350,7 +395,7 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
+           'sequence'
+         )
+         const value = definition.tag.create(definition.tagName)
+-        storeAnchor(state, event, value, definition.tag)
++        const anchor = storeAnchor(state, event, value, definition.tag, definition.tag.carrierIsResult)
+ 
+         // `<<: [...]` — the parent mapping is waiting on a merge key, so this
+         // sequence is a list of merge sources: its elements must be mappings.
+@@ -360,7 +405,7 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
+           parent.hasKey && parent.key === MERGE_KEY
+ 
+         state.frames.push({
+-          kind: 'sequence', position: state.position, value, tag: definition.tag, index: 0, merge
++          kind: 'sequence', position: state.position, value, tag: definition.tag, anchor, index: 0, merge
+         })
+         break
+       }
+@@ -375,12 +420,13 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
+           'mapping'
+         )
+         const value = definition.tag.create(definition.tagName)
+-        storeAnchor(state, event, value, definition.tag)
++        const anchor = storeAnchor(state, event, value, definition.tag, definition.tag.carrierIsResult)
+         state.frames.push({
+           kind: 'mapping',
+           position: state.position,
+           value,
+           tag: definition.tag,
++          anchor,
+           key: undefined,
+           keyPosition: state.position,
+           hasKey: false,
+@@ -395,6 +441,9 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
+         if (!anchor) {
+           throwError(state, `unidentified alias "${name}"`)
+         }
++        if (!anchor.isValueFinal) {
++          throwError(state, `recursive alias "${name}" is not supported for tag ${anchor.tag.tagName} because it uses finalize()`)
++        }
+         addValue(state, anchor.value, anchor.tag)
+         break
+       }
+@@ -405,7 +454,14 @@ function constructFromEvents (events: Event[], options: ConstructorOptions): unk
+         if (frame.kind === 'document') {
+           state.documents.push(frame.value)
+         } else {
+-          addValue(state, frame.value, frame.tag)
++          const value = frame.tag.carrierIsResult
++            ? frame.value
++            : finalizeCollection(state, frame.position, frame.tag, frame.value)
++          if (frame.anchor) {
++            frame.anchor.value = value
++            frame.anchor.isValueFinal = true
++          }
++          addValue(state, value, frame.tag)
+         }
+         break
+       }
+diff --git a/src/tag.ts b/src/tag.ts
+index 544d5d0..151636e 100644
+--- a/src/tag.ts
++++ b/src/tag.ts
+@@ -28,34 +28,38 @@ interface ScalarTagDefinition<Result = unknown> {
+   representTagName: RepresentTagNameFn | null
+ }
+ 
+-interface SequenceTagDefinition<Container = unknown> {
++interface SequenceTagDefinition<Carrier = unknown, Result = Carrier> {
+   tagName: string
+   nodeKind: 'sequence'
+   implicit: false
+   matchByTagPrefix: boolean
+-  create: (tagName: string) => Container
+-  addItem: (container: Container, item: unknown, index: number) => void | string
++  create: (tagName: string) => Carrier
++  addItem: (carrier: Carrier, item: unknown, index: number) => void | string
++  finalize: (carrier: Carrier) => Result
++  carrierIsResult: boolean
+   identify: IdentifyFn | null
+   represent: SequenceRepresent
+   representTagName: RepresentTagNameFn | null
+ }
+ 
+-interface MappingTagDefinition<Container = unknown> {
++interface MappingTagDefinition<Carrier = unknown, Result = Carrier> {
+   tagName: string
+   nodeKind: 'mapping'
+   implicit: false
+   matchByTagPrefix: boolean
+-  create: (tagName: string) => Container
++  create: (tagName: string) => Carrier
+   // Writes a pair. Returns '' on success, a non-empty error message otherwise
+   // (key does not fit the representation, value rejected, ...). Always a string
+   // so the hot path never allocates an exception wrapper.
+-  addPair: (container: Container, key: unknown, value: unknown) => string
++  addPair: (carrier: Carrier, key: unknown, value: unknown) => string
+   // Read side, mirrors `Map` — defining a representation means defining how to
+   // read it back. `has` is the hot dedup probe (membership without fetching the
+   // value); `keys`/`get` are used only on the cold merge path (`<<`).
+-  has: (container: Container, key: unknown) => boolean
+-  keys: (container: Container) => Iterable<unknown>
+-  get: (container: Container, key: unknown) => unknown
++  has: (carrier: Carrier, key: unknown) => boolean
++  keys: (result: Result) => Iterable<unknown>
++  get: (result: Result, key: unknown) => unknown
++  finalize: (carrier: Carrier) => Result
++  carrierIsResult: boolean
+   identify: IdentifyFn | null
+   represent: MappingRepresent
+   representTagName: RepresentTagNameFn | null
+@@ -63,8 +67,8 @@ interface MappingTagDefinition<Container = unknown> {
+ 
+ type TagDefinition =
+   | ScalarTagDefinition<any>
+-  | SequenceTagDefinition<any>
+-  | MappingTagDefinition<any>
++  | SequenceTagDefinition<any, any>
++  | MappingTagDefinition<any, any>
+ 
+ interface ScalarTagOptions<Result> {
+   implicit?: boolean
+@@ -94,20 +98,22 @@ type RepresentOptions<Container, Canonical, Represent> =
+           representTagName?: RepresentTagNameFn | null
+         })
+ 
+-type SequenceTagOptions<Container> = {
++type SequenceTagOptions<Carrier, Result = Carrier> = {
+   matchByTagPrefix?: boolean
+-  create: SequenceTagDefinition<Container>['create']
+-  addItem: SequenceTagDefinition<Container>['addItem']
+-} & RepresentOptions<Container, ArrayLike<unknown>, SequenceRepresent>
++  create: SequenceTagDefinition<Carrier, Result>['create']
++  addItem: SequenceTagDefinition<Carrier, Result>['addItem']
++  finalize?: SequenceTagDefinition<Carrier, Result>['finalize']
++} & RepresentOptions<Result, ArrayLike<unknown>, SequenceRepresent>
+ 
+-type MappingTagOptions<Container> = {
++type MappingTagOptions<Carrier, Result = Carrier> = {
+   matchByTagPrefix?: boolean
+-  create: MappingTagDefinition<Container>['create']
+-  addPair: MappingTagDefinition<Container>['addPair']
+-  has: MappingTagDefinition<Container>['has']
+-  keys: MappingTagDefinition<Container>['keys']
+-  get: MappingTagDefinition<Container>['get']
+-} & RepresentOptions<Container, Map<unknown, unknown>, MappingRepresent>
++  create: MappingTagDefinition<Carrier, Result>['create']
++  addPair: MappingTagDefinition<Carrier, Result>['addPair']
++  has: MappingTagDefinition<Carrier, Result>['has']
++  keys: MappingTagDefinition<Carrier, Result>['keys']
++  get: MappingTagDefinition<Carrier, Result>['get']
++  finalize?: MappingTagDefinition<Carrier, Result>['finalize']
++} & RepresentOptions<Result, Map<unknown, unknown>, MappingRepresent>
+ 
+ function defineScalarTag<Result> (tagName: string, options: ScalarTagOptions<Result>): ScalarTagDefinition<Result> {
+   return {
+@@ -123,7 +129,9 @@ function defineScalarTag<Result> (tagName: string, options: ScalarTagOptions<Res
+   }
+ }
+ 
+-function defineSequenceTag<Container> (tagName: string, options: SequenceTagOptions<Container>): SequenceTagDefinition<Container> {
++function defineSequenceTag<Carrier, Result = Carrier> (tagName: string, options: SequenceTagOptions<Carrier, Result>): SequenceTagDefinition<Carrier, Result> {
++  const carrierIsResult = options.finalize === undefined
++
+   return {
+     tagName,
+     nodeKind: 'sequence',
+@@ -131,13 +139,17 @@ function defineSequenceTag<Container> (tagName: string, options: SequenceTagOpti
+     matchByTagPrefix: options.matchByTagPrefix ?? false,
+     create: options.create,
+     addItem: options.addItem,
++    finalize: options.finalize ?? (carrier => carrier as unknown as Result),
++    carrierIsResult,
+     identify: options.identify ?? null,
+     represent: options.represent ?? (data => data as ArrayLike<unknown>),
+     representTagName: options.representTagName ?? null
+   }
+ }
+ 
+-function defineMappingTag<Container> (tagName: string, options: MappingTagOptions<Container>): MappingTagDefinition<Container> {
++function defineMappingTag<Carrier, Result = Carrier> (tagName: string, options: MappingTagOptions<Carrier, Result>): MappingTagDefinition<Carrier, Result> {
++  const carrierIsResult = options.finalize === undefined
++
+   return {
+     tagName,
+     nodeKind: 'mapping',
+@@ -148,6 +160,8 @@ function defineMappingTag<Container> (tagName: string, options: MappingTagOption
+     has: options.has,
+     keys: options.keys,
+     get: options.get,
++    finalize: options.finalize ?? (carrier => carrier as unknown as Result),
++    carrierIsResult,
+     identify: options.identify ?? null,
+     represent: options.represent ?? (data => data as Map<unknown, unknown>),
+     representTagName: options.representTagName ?? null
+diff --git a/test/core/tags/custom.test.mjs b/test/core/tags/custom.test.mjs
+index c416947..e6fd882 100644
+--- a/test/core/tags/custom.test.mjs
++++ b/test/core/tags/custom.test.mjs
+@@ -1,7 +1,7 @@
+ import { describe, it } from 'node:test'
+ import assert from 'node:assert/strict'
+ import util from 'node:util'
+-import { dump, load, CORE_SCHEMA, defineMappingTag, defineScalarTag } from 'js-yaml'
++import { dump, load, CORE_SCHEMA, YAMLException, defineMappingTag, defineScalarTag, defineSequenceTag } from 'js-yaml'
+ 
+ function Tag1 (parameters) {
+   this.x = parameters.x
+@@ -167,4 +167,111 @@ describe('tags', () => {
+       'test: !<foo> bar\n'
+     )
+   })
++
++  it('finalizes a sequence carrier into an immutable value', () => {
++    class ImmutableSequence {
++      constructor (items) {
++        this.items = Object.freeze([...items])
++        Object.freeze(this)
++      }
++    }
++
++    const tag = defineSequenceTag('!immutable', {
++      create: () => [],
++      addItem: (carrier, item) => { carrier.push(item) },
++      finalize: carrier => new ImmutableSequence(carrier),
++      identify: value => value instanceof ImmutableSequence,
++      represent: value => value.items
++    })
++    const immutableSchema = CORE_SCHEMA.withTags(tag)
++    const value = load('{ original: &a !immutable [one, two], alias: *a }', { schema: immutableSchema })
++
++    assert.ok(value.original instanceof ImmutableSequence)
++    assert.deepStrictEqual(value.original.items, ['one', 'two'])
++    assert.strictEqual(value.alias, value.original)
++    assert.deepStrictEqual(load('!immutable', { schema: immutableSchema }), new ImmutableSequence([]))
++    assert.equal(dump(value.original, { schema: immutableSchema }), '!immutable\n- one\n- two\n')
++  })
++
++  it('finalizes a mapping carrier before exposing it as a value', () => {
++    class ImmutableMapping {
++      constructor (entries) {
++        this.entries = new Map(entries)
++        Object.freeze(this)
++      }
++    }
++
++    const immutableSchema = CORE_SCHEMA.withTags(defineMappingTag('!immutable', {
++      create: () => new Map(),
++      addPair: (carrier, key, value) => { carrier.set(key, value); return '' },
++      has: (carrier, key) => carrier.has(key),
++      keys: result => result.entries.keys(),
++      get: (result, key) => result.entries.get(key),
++      finalize: carrier => new ImmutableMapping(carrier),
++      identify: value => value instanceof ImmutableMapping,
++      represent: value => value.entries
++    }))
++    const value = load('!immutable { one: 1, two: 2 }', { schema: immutableSchema })
++
++    assert.ok(value instanceof ImmutableMapping)
++    assert.deepStrictEqual([...value.entries], [['one', 1], ['two', 2]])
++    assert.equal(dump(value, { schema: immutableSchema }), '!immutable\none: 1\ntwo: 2\n')
++  })
++
++  it('rejects recursive aliases when the carrier is not the result', () => {
++    const immutableSchema = CORE_SCHEMA.withTags(defineSequenceTag('!immutable', {
++      create: () => [],
++      addItem: (carrier, item) => { carrier.push(item) },
++      finalize: carrier => Object.freeze([...carrier]),
++      identify: Array.isArray,
++      represent: value => value
++    }))
++
++    assert.throws(
++      () => load('&a !immutable [*a]', { schema: immutableSchema }),
++      /recursive alias "a" is not supported for tag !immutable because it uses finalize\(\)/
++    )
++    assert.throws(
++      () => load('&a !immutable [&b [*a]]', { schema: immutableSchema }),
++      /recursive alias "a" is not supported for tag !immutable because it uses finalize\(\)/
++    )
++  })
++
++  it('reports finalize errors at the collection start', () => {
++    const immutableSchema = CORE_SCHEMA.withTags(defineSequenceTag('!immutable', {
++      create: () => [],
++      addItem: (carrier, item) => { carrier.push(item) },
++      finalize: () => { throw new Error('cannot create immutable value') },
++      identify: Array.isArray,
++      represent: value => value
++    }))
++
++    assert.throws(
++      () => load('root:\n  !immutable [one]', { schema: immutableSchema, filename: 'example.yml' }),
++      error => {
++        assert.ok(error instanceof YAMLException)
++        assert.equal(error.reason, 'cannot create immutable value')
++        assert.equal(error.mark.name, 'example.yml')
++        assert.equal(error.mark.line, 1)
++        assert.equal(error.mark.column, 2)
++        return true
++      }
++    )
++  })
++
++  it('keeps recursive aliases for tags whose carrier is the result', () => {
++    const value = load('&a [*a]')
++
++    assert.strictEqual(value[0], value)
++  })
++
++  it('does not call the placeholder finalizer when the carrier is the result', () => {
++    const tag = defineSequenceTag('!identity', {
++      create: () => [],
++      addItem: (carrier, item) => { carrier.push(item) }
++    })
++    tag.finalize = () => { throw new Error('placeholder finalizer was called') }
++
++    assert.deepStrictEqual(load('!identity [one]', { schema: CORE_SCHEMA.withTags(tag) }), ['one'])
++  })
+ })

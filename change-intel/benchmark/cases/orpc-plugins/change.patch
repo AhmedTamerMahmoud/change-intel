@@ -1,0 +1,559 @@
+From 31590a191c0d0ce75297bad8f81846bb14c9d1ea
+Subject: feat(server): plugins (#120)
+
+diff --git a/packages/server/package.json b/packages/server/package.json
+index 17e7e8ac..cf1add14 100644
+--- a/packages/server/package.json
++++ b/packages/server/package.json
+@@ -20,6 +20,11 @@
+         "import": "./dist/index.js",
+         "default": "./dist/index.js"
+       },
++      "./plugins": {
++        "types": "./dist/src/plugins/index.d.ts",
++        "import": "./dist/plugins.js",
++        "default": "./dist/plugins.js"
++      },
+       "./standard": {
+         "types": "./dist/src/adapters/standard/index.d.ts",
+         "import": "./dist/standard.js",
+@@ -52,6 +57,7 @@
+   },
+   "exports": {
+     ".": "./src/index.ts",
++    "./plugins": "./src/plugins/index.ts",
+     "./standard": "./src/adapters/standard/index.ts",
+     "./fetch": "./src/adapters/fetch/index.ts",
+     "./hono": "./src/adapters/hono/index.ts",
+diff --git a/packages/server/src/adapters/node/utils.ts b/packages/server/src/adapters/node/utils.ts
+index 35a682a9..96401727 100644
+--- a/packages/server/src/adapters/node/utils.ts
++++ b/packages/server/src/adapters/node/utils.ts
+@@ -45,6 +45,8 @@ export function nodeHttpResponseSendStandardResponse(
+     if (standardResponse.body === undefined) {
+       res.writeHead(standardResponse.status, standardResponse.headers)
+       res.end()
++
++      return
+     }
+ 
+     if (standardResponse.body instanceof Blob) {
+diff --git a/packages/server/src/adapters/standard/handler.test.ts b/packages/server/src/adapters/standard/handler.test.ts
+index 8283dc38..91cf5952 100644
+--- a/packages/server/src/adapters/standard/handler.test.ts
++++ b/packages/server/src/adapters/standard/handler.test.ts
+@@ -24,9 +24,11 @@ describe('standardHandler', () => {
+   }
+ 
+   const interceptor = vi.fn(({ next }) => next())
++  const interceptorRoot = vi.fn(({ next }) => next())
+ 
+   const handler = new StandardHandler(router, matcher, codec, {
+     interceptors: [interceptor],
++    interceptorsRoot: [interceptorRoot],
+   })
+ 
+   const controller = new AbortController()
+@@ -82,6 +84,15 @@ describe('standardHandler', () => {
+       request,
+       next: expect.any(Function),
+       context: { db: 'postgres' },
++      prefix: '/api/v1',
++    })
++
++    expect(interceptorRoot).toHaveBeenCalledOnce()
++    expect(interceptorRoot).toHaveBeenCalledWith({
++      request,
++      next: expect.any(Function),
++      context: { db: 'postgres' },
++      prefix: '/api/v1',
+     })
+   })
+ 
+@@ -131,6 +142,15 @@ describe('standardHandler', () => {
+       request,
+       next: expect.any(Function),
+       context: { db: 'postgres' },
++      prefix: '/api/v1',
++    })
++
++    expect(interceptorRoot).toHaveBeenCalledOnce()
++    expect(interceptorRoot).toHaveBeenCalledWith({
++      request,
++      next: expect.any(Function),
++      context: { db: 'postgres' },
++      prefix: '/api/v1',
+     })
+   })
+ 
+@@ -181,6 +201,15 @@ describe('standardHandler', () => {
+       request,
+       next: expect.any(Function),
+       context: { db: 'postgres' },
++      prefix: '/api/v1',
++    })
++
++    expect(interceptorRoot).toHaveBeenCalledOnce()
++    expect(interceptorRoot).toHaveBeenCalledWith({
++      request,
++      next: expect.any(Function),
++      context: { db: 'postgres' },
++      prefix: '/api/v1',
+     })
+   })
+ 
+@@ -207,5 +236,21 @@ describe('standardHandler', () => {
+       next: expect.any(Function),
+       context: {},
+     })
++
++    expect(interceptorRoot).toHaveBeenCalledOnce()
++    expect(interceptorRoot).toHaveBeenCalledWith({
++      request,
++      next: expect.any(Function),
++      context: {},
++    })
++  })
++
++  it('works without options', async () => {
++    const handler = new StandardHandler(router, matcher, codec)
++
++    expect(await handler.handle(request, { context: { db: 'postgres' } })).toEqual({
++      matched: true,
++      response: undefined,
++    })
+   })
+ })
+diff --git a/packages/server/src/adapters/standard/handler.ts b/packages/server/src/adapters/standard/handler.ts
+index 9b47f919..a501543d 100644
+--- a/packages/server/src/adapters/standard/handler.ts
++++ b/packages/server/src/adapters/standard/handler.ts
+@@ -1,83 +1,109 @@
+ import type { HTTPPath } from '@orpc/contract'
+-import type { Interceptable } from '@orpc/shared'
++import type { Interceptor } from '@orpc/shared'
+ import type { Context } from '../../context'
++import type { Plugin } from '../../plugins'
+ import type { Router } from '../../router'
+ import type { StandardCodec, StandardMatcher, StandardRequest, StandardResponse } from './types'
+ import { toORPCError } from '@orpc/contract'
+ import { intercept, trim } from '@orpc/shared'
++import { CompositePlugin } from '../../plugins'
+ import { createProcedureClient } from '../../procedure-client'
+ 
+ export type StandardHandleOptions<T extends Context> =
+   & { prefix?: HTTPPath }
+   & (Record<never, never> extends T ? { context?: T } : { context: T })
+ 
++export type WellStandardHandleOptions<T extends Context> = StandardHandleOptions<T> & { context: T }
++
+ export type StandardHandleRest<T extends Context> =
+   | [options: StandardHandleOptions<T>]
+   | (Record<never, never> extends T ? [] : never)
+ 
+ export type StandardHandleResult = { matched: true, response: StandardResponse } | { matched: false, response: undefined }
+ 
+-export interface StandardHandlerOptions<TContext extends Context> extends Interceptable<
+-  { context: TContext, request: StandardRequest },
+-  StandardHandleResult,
+-  unknown
+-> {
++export type StandardHandlerInterceptorOptions<TContext extends Context> = WellStandardHandleOptions<TContext> & { request: StandardRequest }
++
++export interface StandardHandlerOptions<TContext extends Context> {
++  plugins?: Plugin<TContext>[]
++
++  /**
++   * Interceptors at the request level, helpful when you want catch errors
++   */
++  interceptors?: Interceptor<StandardHandlerInterceptorOptions<TContext>, StandardHandleResult, unknown>[]
+ 
++  /**
++   * Interceptors at the root level, helpful when you want override the response
++   */
++  interceptorsRoot?: Interceptor<StandardHandlerInterceptorOptions<TContext>, StandardHandleResult, unknown>[]
+ }
+ 
+ export class StandardHandler<TContext extends Context> {
++  private readonly plugin: CompositePlugin<TContext>
++
+   constructor(
+     router: Router<TContext, any>,
+     private readonly matcher: StandardMatcher,
+     private readonly codec: StandardCodec,
+     private readonly options: NoInfer<StandardHandlerOptions<TContext>> = {},
+   ) {
++    this.plugin = new CompositePlugin(options?.plugins)
++    this.plugin.init(this.options)
++
+     this.matcher.init(router)
+   }
+ 
+-  async handle(request: StandardRequest, ...[options]: StandardHandleRest<TContext>): Promise<StandardHandleResult> {
+-    try {
+-      return await intercept(
+-        this.options,
+-        { request, context: options?.context ?? {} as TContext },
+-        async ({ request, context }) => {
+-          const method = request.method
+-          const url = request.url
+-          const pathname = `/${trim(url.pathname.replace(options?.prefix ?? '', ''), '/')}` as const
++  handle(request: StandardRequest, ...[options]: StandardHandleRest<TContext>): Promise<StandardHandleResult> {
++    const handleOptions = (options ?? {}) as WellStandardHandleOptions<TContext> // options only undefined when all fields are optional so we can safely force it to have a context
++    handleOptions.context ??= {} as TContext // context is optional only when all fields are optional so we can safely force it to have a context
+ 
+-          const match = await this.matcher.match(method, pathname)
++    return intercept(
++      this.options.interceptorsRoot ?? [],
++      { request, ...handleOptions },
++      async (interceptorRootOptions) => {
++        try {
++          return await intercept(
++            this.options.interceptors ?? [],
++            interceptorRootOptions,
++            async ({ request, context }) => {
++              const method = request.method
++              const url = request.url
++              const pathname = `/${trim(url.pathname.replace(options?.prefix ?? '', ''), '/')}` as const
+ 
+-          if (!match) {
+-            return { matched: false, response: undefined }
+-          }
++              const match = await this.matcher.match(method, pathname)
++
++              if (!match) {
++                return { matched: false, response: undefined }
++              }
++
++              const client = createProcedureClient(match.procedure, {
++                context,
++                path: match.path,
++              })
++
++              const input = await this.codec.decode(request, match.params, match.procedure)
+ 
+-          const client = createProcedureClient(match.procedure, {
+-            context,
+-            path: match.path,
+-          })
++              const output = await client(input, { signal: request.signal })
+ 
+-          const input = await this.codec.decode(request, match.params, match.procedure)
++              const response = this.codec.encode(output, match.procedure)
+ 
+-          const output = await client(input, { signal: request.signal })
++              return {
++                matched: true,
++                response,
++              }
++            },
++          )
++        }
++        catch (e) {
++          const error = toORPCError(e)
+ 
+-          const response = this.codec.encode(output, match.procedure)
++          const response = this.codec.encodeError(error)
+ 
+           return {
+             matched: true,
+             response,
+           }
+-        },
+-      )
+-    }
+-    catch (e) {
+-      const error = toORPCError(e)
+-
+-      const response = this.codec.encodeError(error)
+-
+-      return {
+-        matched: true,
+-        response,
+-      }
+-    }
++        }
++      },
++    )
+   }
+ }
+diff --git a/packages/server/src/plugins/base.ts b/packages/server/src/plugins/base.ts
+new file mode 100644
+index 00000000..42469c60
+--- /dev/null
++++ b/packages/server/src/plugins/base.ts
+@@ -0,0 +1,16 @@
++import type { StandardHandlerOptions } from '../adapters/standard'
++import type { Context } from '../context'
++
++export interface Plugin<TContext extends Context> {
++  init?(options: StandardHandlerOptions<TContext>): void
++}
++
++export class CompositePlugin<TContext extends Context> implements Plugin<TContext> {
++  constructor(private readonly plugins: Plugin<TContext>[] = []) {}
++
++  init(options: StandardHandlerOptions<TContext>): void {
++    for (const plugin of this.plugins) {
++      plugin.init?.(options)
++    }
++  }
++}
+diff --git a/packages/server/src/plugins/cors.ts b/packages/server/src/plugins/cors.ts
+new file mode 100644
+index 00000000..6a913b81
+--- /dev/null
++++ b/packages/server/src/plugins/cors.ts
+@@ -0,0 +1,101 @@
++import type { StandardHandlerInterceptorOptions, StandardHandlerOptions, StandardHeaders } from '../adapters/standard'
++import type { Context } from '../context'
++import type { Plugin } from './base'
++import { value, type Value } from '@orpc/shared'
++
++export interface CORSOptions<TContext extends Context> {
++  origin: Value<string | string[] | null | undefined, [origin: string, options: StandardHandlerInterceptorOptions<TContext>]>
++  allowMethods?: string[]
++  allowHeaders?: string[]
++  maxAge?: number
++  credentials?: boolean
++  exposeHeaders?: string[]
++}
++
++export class CORSPlugin<TContext extends Context> implements Plugin<TContext> {
++  private readonly options: CORSOptions<TContext>
++
++  constructor(options?: Partial<CORSOptions<TContext>>) {
++    const defaults: CORSOptions<TContext> = {
++      origin: '*',
++      allowMethods: ['GET', 'HEAD', 'PUT', 'POST', 'DELETE', 'PATCH'],
++    }
++
++    this.options = {
++      ...defaults,
++      ...options,
++    }
++  }
++
++  init(options: StandardHandlerOptions<TContext>): void {
++    options.interceptorsRoot ??= []
++
++    options.interceptorsRoot.unshift(async (interceptorOptions) => {
++      if (interceptorOptions.request.method === 'OPTIONS') {
++        const resHeaders: StandardHeaders = {}
++
++        if (this.options.maxAge !== undefined) {
++          resHeaders['access-control-max-age'] = this.options.maxAge.toString()
++        }
++
++        if (this.options.allowMethods?.length) {
++          resHeaders['access-control-allow-methods'] = this.options.allowMethods.join(',')
++        }
++
++        const allowHeaders = this.options.allowHeaders ?? interceptorOptions.request.headers['access-control-request-headers']
++
++        if (Array.isArray(allowHeaders) && allowHeaders.length) {
++          resHeaders['access-control-allow-headers'] = allowHeaders.join(',')
++        }
++        else if (typeof allowHeaders === 'string') {
++          resHeaders['access-control-allow-headers'] = allowHeaders
++        }
++
++        return {
++          matched: true,
++          response: {
++            status: 204,
++            headers: resHeaders,
++            body: undefined,
++          },
++        }
++      }
++
++      return interceptorOptions.next()
++    })
++
++    options.interceptorsRoot.unshift(async (interceptorOptions) => {
++      const result = await interceptorOptions.next()
++
++      if (!result.matched) {
++        return result
++      }
++
++      const origin = Array.isArray(interceptorOptions.request.headers.origin)
++        ? interceptorOptions.request.headers.origin.join(',') // the array case is never happen, but we make it for type safety
++        : interceptorOptions.request.headers.origin || ''
++
++      const allowedOrigin = await value(this.options.origin, origin, interceptorOptions)
++
++      const allowedOriginArr = Array.isArray(allowedOrigin) ? allowedOrigin : [allowedOrigin]
++
++      if (allowedOriginArr.includes(origin)) {
++        result.response.headers['access-control-allow-origin'] = origin
++      }
++
++      if (!allowedOriginArr.includes('*')) {
++        result.response.headers.vary = interceptorOptions.request.headers.vary ?? 'origin'
++      }
++
++      if (this.options.credentials) {
++        result.response.headers['access-control-allow-credentials'] = 'true'
++      }
++
++      if (this.options.exposeHeaders?.length) {
++        result.response.headers['access-control-expose-headers'] = this.options.exposeHeaders.join(',')
++      }
++
++      return result
++    })
++  }
++}
+diff --git a/packages/server/src/plugins/index.ts b/packages/server/src/plugins/index.ts
+new file mode 100644
+index 00000000..3784e420
+--- /dev/null
++++ b/packages/server/src/plugins/index.ts
+@@ -0,0 +1,3 @@
++export * from './base'
++export * from './cors'
++export * from './response-headers'
+diff --git a/packages/server/src/plugins/response-headers.ts b/packages/server/src/plugins/response-headers.ts
+new file mode 100644
+index 00000000..6325d906
+--- /dev/null
++++ b/packages/server/src/plugins/response-headers.ts
+@@ -0,0 +1,41 @@
++import type { StandardHandlerOptions } from '../adapters/standard'
++import type { Context } from '../context'
++import type { Plugin } from './base'
++
++export interface ResponseHeadersPluginContext {
++  resHeaders?: Headers
++}
++
++export class ResponseHeadersPlugin<TContext extends ResponseHeadersPluginContext & Context> implements Plugin<TContext> {
++  init(options: StandardHandlerOptions<TContext>): void {
++    options.interceptorsRoot ??= []
++
++    options.interceptorsRoot.push(async (interceptorOptions) => {
++      const headers = new Headers()
++
++      interceptorOptions.context.resHeaders = headers
++
++      const result = await interceptorOptions.next()
++
++      if (!result.matched) {
++        return result
++      }
++
++      const responseHeaders = result.response.headers
++
++      for (const [key, value] of headers) {
++        if (Array.isArray(responseHeaders[key])) {
++          responseHeaders[key].push(value)
++        }
++        else if (responseHeaders[key] !== undefined) {
++          responseHeaders[key] = [responseHeaders[key], value]
++        }
++        else {
++          responseHeaders[key] = value
++        }
++      }
++
++      return result
++    })
++  }
++}
+diff --git a/packages/server/tsup.config.ts b/packages/server/tsup.config.ts
+index f6f422ac..ab3da084 100644
+--- a/packages/server/tsup.config.ts
++++ b/packages/server/tsup.config.ts
+@@ -3,6 +3,7 @@ import { defineConfig } from 'tsup'
+ export default defineConfig({
+   entry: {
+     index: 'src/index.ts',
++    plugins: 'src/plugins/index.ts',
+     standard: 'src/adapters/standard/index.ts',
+     fetch: 'src/adapters/fetch/index.ts',
+     node: 'src/adapters/node/index.ts',
+diff --git a/packages/shared/src/interceptor.ts b/packages/shared/src/interceptor.ts
+index bca9f866..402ccd94 100644
+--- a/packages/shared/src/interceptor.ts
++++ b/packages/shared/src/interceptor.ts
+@@ -16,14 +16,6 @@ export type Interceptor<
+   TError,
+ > = (options: InterceptorOptions<TOptions, TResult>) => Promise<TResult> & { __error?: { type: TError } }
+ 
+-export interface Interceptable<
+-  TOptions extends InterceptableOptions,
+-  TResult,
+-  TError,
+-> {
+-  interceptors?: Interceptor<TOptions, TResult, TError>[]
+-}
+-
+ /**
+  * Can used for interceptors or middlewares
+  */
+@@ -95,12 +87,10 @@ export function onFinish<TError, TOptions extends { next(): any }, TRest extends
+ }
+ 
+ export async function intercept<TOptions extends InterceptableOptions, TResult, TError>(
+-  interceptable: Interceptable<TOptions, TResult, TError>,
++  interceptors: Interceptor<TOptions, TResult, TError>[],
+   options: NoInfer<TOptions>,
+   main: NoInfer<(options: TOptions) => Promisable<TResult>>,
+ ): Promise<TResult> {
+-  const interceptors = interceptable.interceptors ?? []
+-
+   let index = 0
+ 
+   const next = async (nextOptions: TOptions = options): Promise<TResult> => {
+diff --git a/playgrounds/openapi/src/main.ts b/playgrounds/openapi/src/main.ts
+index 98fe06b5..ee2c2f4b 100644
+--- a/playgrounds/openapi/src/main.ts
++++ b/playgrounds/openapi/src/main.ts
+@@ -3,6 +3,7 @@ import { OpenAPIGenerator } from '@orpc/openapi'
+ import { OpenAPIHandler } from '@orpc/openapi/node'
+ import { onError } from '@orpc/server'
+ import { RPCHandler } from '@orpc/server/node'
++import { CORSPlugin, ResponseHeadersPlugin } from '@orpc/server/plugins'
+ import { ZodCoercer, ZodToJsonSchemaConverter } from '@orpc/zod'
+ import { router } from './router'
+ import './polyfill'
+@@ -16,6 +17,12 @@ const openAPIHandler = new OpenAPIHandler(router, {
+       console.error(error)
+     }),
+   ],
++  plugins: [
++    new CORSPlugin({
++      origin: 'http://localhost:3000',
++    }),
++    new ResponseHeadersPlugin(),
++  ],
+ })
+ 
+ const rpcHandler = new RPCHandler(router, {
+@@ -24,6 +31,9 @@ const rpcHandler = new RPCHandler(router, {
+       console.error(error)
+     }),
+   ],
++  plugins: [
++    new CORSPlugin(),
++  ],
+ })
+ 
+ const openAPIGenerator = new OpenAPIGenerator({
+diff --git a/playgrounds/openapi/src/orpc.ts b/playgrounds/openapi/src/orpc.ts
+index 517a442c..be1080e8 100644
+--- a/playgrounds/openapi/src/orpc.ts
++++ b/playgrounds/openapi/src/orpc.ts
+@@ -1,8 +1,9 @@
++import type { ResponseHeadersPluginContext } from '@orpc/server/plugins'
+ import type { z } from 'zod'
+ import type { UserSchema } from './schemas/user'
+ import { ORPCError, os } from '@orpc/server'
+ 
+-export interface ORPCContext {
++export interface ORPCContext extends ResponseHeadersPluginContext {
+   user?: z.infer<typeof UserSchema>
+   db?: any
+ }

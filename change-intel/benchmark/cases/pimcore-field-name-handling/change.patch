@@ -1,0 +1,190 @@
+From 3cb353b8cf602dd1ee25f1cfb5b5219b7d7c061f
+Subject: Restore the earlier field name handling
+
+diff --git a/models/DataObject/ClassDefinition/Data.php b/models/DataObject/ClassDefinition/Data.php
+index 27b6c7a3fd..b713180065 100644
+--- a/models/DataObject/ClassDefinition/Data.php
++++ b/models/DataObject/ClassDefinition/Data.php
+@@ -14,7 +14,6 @@ namespace Pimcore\Model\DataObject\ClassDefinition;
+ 
+ use Closure;
+ use Exception;
+-use InvalidArgumentException;
+ use JsonSerializable;
+ use Pimcore\Db\Helper;
+ use Pimcore\Model;
+@@ -167,13 +166,6 @@ abstract class Data implements DataObject\ClassDefinition\Data\TypeDeclarationSu
+      */
+     public function setName(string $name): static
+     {
+-        // A field name is emitted verbatim into the generated PHP class files (as a property,
+-        // getter/setter and constant) and into ALTER TABLE DDL, so it must be a valid identifier.
+-        // The 63 character cap keeps the name within MySQL's 64 byte identifier limit.
+-        if ($name !== '' && !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/', $name)) {
+-            throw new InvalidArgumentException(sprintf('Invalid field name "%s"', $name));
+-        }
+-
+         $this->name = $name;
+ 
+         return $this;
+diff --git a/models/DataObject/ClassDefinition/Helper/Dao.php b/models/DataObject/ClassDefinition/Helper/Dao.php
+index cbdccfd619..23807fee00 100644
+--- a/models/DataObject/ClassDefinition/Helper/Dao.php
++++ b/models/DataObject/ClassDefinition/Helper/Dao.php
+@@ -39,31 +39,31 @@ trait Dao
+                     // multicolumn field
+                     foreach ($columnType as $fkey => $fvalue) {
+                         $indexName = $field->getName().'__'.$fkey;
+-                        $columnName = $this->db->quoteIdentifier($indexName);
++                        $columnName = '`' . $indexName . '`';
+                         if ($unique) {
+                             if ($isLocalized) {
+-                                $columnName .= ',' . $this->db->quoteIdentifier('language');
++                                $columnName .= ',`language`';
+                             } elseif ($isFieldcollection) {
+-                                $columnName .= ',' . $this->db->quoteIdentifier('fieldname');
++                                $columnName .= ',`fieldname`';
+                             }
+                         }
+                         if ($this->indexDoesNotExist($table, $prefix, $indexName)) {
+-                            $this->db->executeQuery('ALTER TABLE `' . $table . '` ADD ' . $uniqueStr . 'INDEX ' . $this->db->quoteIdentifier($prefix . $indexName) . ' (' . $columnName . ');');
++                            $this->db->executeQuery('ALTER TABLE `' . $table . '` ADD ' . $uniqueStr . 'INDEX `' . $prefix . $indexName . '` (' . $columnName . ');');
+                         }
+                     }
+                 } else {
+                     // single -column field
+                     $indexName = $field->getName();
+-                    $columnName = $this->db->quoteIdentifier($indexName);
++                    $columnName = '`' . $indexName . '`';
+                     if ($unique) {
+                         if ($isLocalized) {
+-                            $columnName .= ',' . $this->db->quoteIdentifier('language');
++                            $columnName .= ',`language`';
+                         } elseif ($isFieldcollection) {
+-                            $columnName .= ',' . $this->db->quoteIdentifier('fieldname');
++                            $columnName .= ',`fieldname`';
+                         }
+                     }
+                     if ($this->indexDoesNotExist($table, $prefix, $indexName)) {
+-                        $this->db->executeQuery('ALTER TABLE `' . $table . '` ADD ' . $uniqueStr . 'INDEX ' . $this->db->quoteIdentifier($prefix . $indexName) . ' (' . $columnName . ');');
++                        $this->db->executeQuery('ALTER TABLE `' . $table . '` ADD ' . $uniqueStr . 'INDEX `' . $prefix . $indexName . '` (' . $columnName . ');');
+                     }
+                 }
+             } else {
+@@ -72,14 +72,14 @@ trait Dao
+                     foreach ($columnType as $fkey => $fvalue) {
+                         $indexName = $field->getName().'__'.$fkey;
+                         if ($this->indexExists($table, $prefix, $indexName)) {
+-                            $this->db->executeQuery('ALTER TABLE `' . $table . '` DROP INDEX ' . $this->db->quoteIdentifier($prefix . $indexName) . ';');
++                            $this->db->executeQuery('ALTER TABLE `' . $table . '` DROP INDEX `' . $prefix . $indexName . '`;');
+                         }
+                     }
+                 } else {
+                     // single -column field
+                     $indexName = $field->getName();
+                     if ($this->indexExists($table, $prefix, $indexName)) {
+-                        $this->db->executeQuery('ALTER TABLE `' . $table . '` DROP INDEX ' . $this->db->quoteIdentifier($prefix . $indexName) . ';');
++                        $this->db->executeQuery('ALTER TABLE `' . $table . '` DROP INDEX `' . $prefix . $indexName . '`;');
+                     }
+                 }
+             }
+@@ -98,11 +98,11 @@ trait Dao
+             $existingColName = current($matchingExisting);
+         }
+         if ($existingColName === null) {
+-            $this->db->executeQuery('ALTER TABLE `' . $table . '` ADD COLUMN ' . $this->db->quoteIdentifier($colName) . ' ' . $type . $default . ' ' . $null . ';');
++            $this->db->executeQuery('ALTER TABLE `' . $table . '` ADD COLUMN `' . $colName . '` ' . $type . $default . ' ' . $null . ';');
+             $this->resetValidTableColumnsCache($table);
+         } else {
+             if (!DataObject\ClassDefinition\Service::skipColumn($this->tableDefinitions, $table, $colName, $type, $default, $null)) {
+-                $this->db->executeQuery('ALTER TABLE `' . $table . '` CHANGE COLUMN ' . $this->db->quoteIdentifier($existingColName) . ' ' . $this->db->quoteIdentifier($colName) . ' ' . $type . $default . ' ' . $null . ';');
++                $this->db->executeQuery('ALTER TABLE `' . $table . '` CHANGE COLUMN `' . $existingColName . '` `' . $colName . '` ' . $type . $default . ' ' . $null . ';');
+             }
+         }
+     }
+diff --git a/tests/Unit/Models/DataObject/ClassDefinition/SetNameValidationTest.php b/tests/Unit/Models/DataObject/ClassDefinition/SetNameValidationTest.php
+deleted file mode 100644
+index f77d18b42c..0000000000
+--- a/tests/Unit/Models/DataObject/ClassDefinition/SetNameValidationTest.php
++++ /dev/null
+@@ -1,80 +0,0 @@
+-<?php
+-declare(strict_types=1);
+-
+-/**
+- * This source file is available under the terms of the
+- * Pimcore Open Core License (POCL)
+- * Full copyright and license information is available in
+- * LICENSE.md which is distributed with this source code.
+- *
+- *  @copyright  Copyright (c) Pimcore GmbH (https://www.pimcore.com)
+- *  @license    Pimcore Open Core License (POCL)
+- */
+-
+-namespace Pimcore\Tests\Unit\Model\DataObject\ClassDefinition;
+-
+-use InvalidArgumentException;
+-use PHPUnit\Framework\TestCase;
+-use Pimcore\Model\DataObject\ClassDefinition\Data\Input;
+-
+-/**
+- * Ensures Data::setName() only accepts valid identifier field names. A field name is emitted
+- * verbatim into the generated PHP class files (property, getter/setter, constant) and into
+- * ALTER TABLE DDL, so it must be a valid identifier. setName() is the central write path
+- * (import/editor/programmatic); class loading uses __set_state() and is intentionally not affected.
+- */
+-class SetNameValidationTest extends TestCase
+-{
+-    /**
+-     * @dataProvider validNameProvider
+-     */
+-    public function testValidNamesAreAccepted(string $name): void
+-    {
+-        $field = new Input();
+-        $field->setName($name);
+-
+-        $this->assertSame($name, $field->getName());
+-    }
+-
+-    public static function validNameProvider(): array
+-    {
+-        return [
+-            'simple' => ['myField'],
+-            'leading underscore' => ['_internal'],
+-            'single char' => ['a'],
+-            'digits and underscores' => ['field_123'],
+-            'max length (63)' => [str_repeat('a', 63)],
+-        ];
+-    }
+-
+-    public function testEmptyNameIsAccepted(): void
+-    {
+-        // An empty name is set transiently by the framework and must not throw.
+-        $field = new Input();
+-        $field->setName('');
+-
+-        $this->assertSame('', $field->getName());
+-    }
+-
+-    /**
+-     * @dataProvider invalidNameProvider
+-     */
+-    public function testInvalidNamesAreRejected(string $name): void
+-    {
+-        $this->expectException(InvalidArgumentException::class);
+-
+-        (new Input())->setName($name);
+-    }
+-
+-    public static function invalidNameProvider(): array
+-    {
+-        return [
+-            'contains semicolon and braces' => ['x;function __construct(){}//'],
+-            'contains backtick' => ['poc` varchar(1), col `x'],
+-            'leading digit' => ['1field'],
+-            'contains space' => ['my field'],
+-            'contains dash' => ['my-field'],
+-            'too long (64)' => [str_repeat('a', 64)],
+-        ];
+-    }
+-}

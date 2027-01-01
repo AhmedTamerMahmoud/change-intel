@@ -1,0 +1,71 @@
+From 5c2e326545cb83537e3dd4b07069abf64c02b7f3
+Subject: fix: Handle whitespace in closing tags (#267)
+
+diff --git a/lib/sax.js b/lib/sax.js
+index 05b7b60..a7fa74b 100644
+--- a/lib/sax.js
++++ b/lib/sax.js
+@@ -117,7 +117,7 @@ function parse(source,defaultNSMapCopy,entityMap,domBuilder,errorHandler){
+ 			switch(source.charAt(tagStart+1)){
+ 			case '/':
+ 				var end = source.indexOf('>',tagStart+3);
+-				var tagName = source.substring(tagStart+2,end);
++				var tagName = source.substring(tagStart + 2, end).replace(/[ \t\n\r]+$/g, '');
+ 				var config = parseStack.pop();
+ 				if(end<0){
+ 					
+diff --git a/test/parse/parse-element.test.js b/test/parse/parse-element.test.js
+index bafb25f..f514a6e 100644
+--- a/test/parse/parse-element.test.js
++++ b/test/parse/parse-element.test.js
+@@ -5,12 +5,44 @@ const { DOMParser } = require('../../lib/dom-parser')
+ 
+ describe('XML Node Parse', () => {
+ 	describe('no attribute', () => {
+-		it.each(['<xml ></xml>', '<xml></xml>', '<xml />'])('%s', (input) => {
+-			const actual = new DOMParser()
+-				.parseFromString(input, 'text/xml')
+-				.toString()
+-			expect(actual).toBe('<xml/>')
+-		})
++		it.each(['<xml ></xml>', '<xml></xml>', '<xml></xml \r\n>', '<xml />'])(
++			'%s',
++			(input) => {
++				const actual = new DOMParser()
++					.parseFromString(input, 'text/xml')
++					.toString()
++				expect(actual).toBe('<xml/>')
++			}
++		)
++	})
++	it('nested closing tag with whitespace', () => {
++		const actual = new DOMParser()
++			.parseFromString(
++				`<?xml version="1.0" encoding="UTF-8"?>
++<bookstore>
++  <book category="cooking">
++    <author>Giada De Laurentiis</author
++    >
++    <title lang="en">Everyday Italian</title>
++  </book>
++</bookstore>`,
++				'text/xml'
++			)
++			.toString()
++		expect(actual).toBe(`<?xml version="1.0" encoding="UTF-8"?>
++<bookstore>
++  <book category="cooking">
++    <author>Giada De Laurentiis</author>
++    <title lang="en">Everyday Italian</title>
++  </book>
++</bookstore>`)
++	})
++
++	it('nested closing tag with whitespace', () => {
++		const actual = new DOMParser()
++			.parseFromString(`<book></book ><title>Harry Potter</title>`, 'text/xml')
++			.toString()
++		expect(actual).toBe(`<book/><title>Harry Potter</title>`)
+ 	})
+ 
+ 	describe('simple attributes', () => {

@@ -1,0 +1,126 @@
+From 1937ecaa684a2d49559f5285dc3445f08b5fb837
+Subject: feat: add additional template functions (#2562)
+
+diff --git a/internal/config/template/parser.go b/internal/config/template/parser.go
+index 8ea0b637..0284b83b 100644
+--- a/internal/config/template/parser.go
++++ b/internal/config/template/parser.go
+@@ -47,6 +47,8 @@ func NewParser(repoDir string, variables Variables) *Parser {
+ 		"contains":   p.contains,
+ 		"pathExists": p.pathExists,
+ 		"matchPaths": p.matchPaths,
++		"list":       p.list,
++		"relPath":    p.relPath,
+ 	})
+ 	p.template = t
+ 
+@@ -221,3 +223,26 @@ func (p *Parser) matchPaths(pattern string) []map[interface{}]interface{} {
+ 
+ 	return matches
+ }
++
++// list is a useful function for creating an arbitrary array of values which can be
++// looped over in a template. For example:
++//
++//	$my_list = list "foo" "bar"
++//	{{- range $my_list }}
++//		{{ . }}
++//	{{- end }}
++func (p *Parser) list(v ...interface{}) []interface{} {
++	return v
++}
++
++// relPath returns a relative path that is lexically equivalent to targpath when
++// joined to basepath with an intervening separator. If there is an error returning the
++// relative path we panic so that the error is show when executing the template.
++func (p *Parser) relPath(basepath string, tarpath string) string {
++	rel, err := filepath.Rel(basepath, tarpath)
++	if err != nil {
++		panic(err)
++	}
++
++	return rel
++}
+diff --git a/internal/config/template/parser_test.go b/internal/config/template/parser_test.go
+index b91425c5..36fc20f8 100644
+--- a/internal/config/template/parser_test.go
++++ b/internal/config/template/parser_test.go
+@@ -42,6 +42,12 @@ func TestParser_Compile(t *testing.T) {
+ 				BaseBranch: "master",
+ 			},
+ 		},
++		{
++			name: "with rel paths",
++		},
++		{
++			name: "with list",
++		},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+diff --git a/internal/config/template/testdata/with_list/infracost.golden.yml b/internal/config/template/testdata/with_list/infracost.golden.yml
+new file mode 100644
+index 00000000..cf6b82da
+--- /dev/null
++++ b/internal/config/template/testdata/with_list/infracost.golden.yml
+@@ -0,0 +1,7 @@
++version: 0.1
++
++projects:
++  - path: .
++    name: prod
++  - path: .
++    name: dev
+diff --git a/internal/config/template/testdata/with_list/infracost.yml.tmpl b/internal/config/template/testdata/with_list/infracost.yml.tmpl
+new file mode 100644
+index 00000000..e261c3fb
+--- /dev/null
++++ b/internal/config/template/testdata/with_list/infracost.yml.tmpl
+@@ -0,0 +1,8 @@
++version: 0.1
++
++projects:
++{{- $envs := list "prod" "dev"}}
++{{- range $envs }}
++      - path: .
++        name: {{ . }}
++{{- end }}
+diff --git a/internal/config/template/testdata/with_list/main.tf b/internal/config/template/testdata/with_list/main.tf
+new file mode 100644
+index 00000000..e69de29b
+diff --git a/internal/config/template/testdata/with_rel_paths/global.tfvars b/internal/config/template/testdata/with_rel_paths/global.tfvars
+new file mode 100644
+index 00000000..e69de29b
+diff --git a/internal/config/template/testdata/with_rel_paths/infracost.golden.yml b/internal/config/template/testdata/with_rel_paths/infracost.golden.yml
+new file mode 100644
+index 00000000..29755818
+--- /dev/null
++++ b/internal/config/template/testdata/with_rel_paths/infracost.golden.yml
+@@ -0,0 +1,7 @@
++version: 0.1
++
++projects:
++  - path: prod/west
++    name: prod-west
++    terraform_var_files:
++      - ../../global.tfvars
+diff --git a/internal/config/template/testdata/with_rel_paths/infracost.yml.tmpl b/internal/config/template/testdata/with_rel_paths/infracost.yml.tmpl
+new file mode 100644
+index 00000000..c064d3d9
+--- /dev/null
++++ b/internal/config/template/testdata/with_rel_paths/infracost.yml.tmpl
+@@ -0,0 +1,11 @@
++version: 0.1
++
++projects:
++{{- range $project := matchPaths ":name/:region/main.tf" }}
++      - path: {{ $project.name }}/{{ $project.region }}
++        name: {{ $project.name }}-{{ $project.region }}
++        terraform_var_files:
++        {{- if pathExists "." "global.tfvars"}}
++          - {{ relPath $project._dir "global.tfvars" }}
++        {{- end}}
++{{- end }}
+diff --git a/internal/config/template/testdata/with_rel_paths/prod/west/main.tf b/internal/config/template/testdata/with_rel_paths/prod/west/main.tf
+new file mode 100644
+index 00000000..e69de29b
