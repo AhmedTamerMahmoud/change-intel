@@ -1094,6 +1094,12 @@ hole raises the risk to `medium` (never lowers). New practice set `dev_open` (53
 pentest `required` recall 60.0 -> 66.7%, precision 71.4 -> 89.3%, on harmless 19.2 -> 3.9%; detection 71.1 -> 75.6%, false alarms 23.1% (same)**,
 guard 100%. Dev pentest recall 94.3 -> 91.1%. Do not tune on `holdout7`; no sealed set of any kind is left. Needs the next release.
 
+**Plan step 29, the attacker question asked three times (1 Jan 2027, $1.58, team agreed):** the mean of three answers counts (`agent.pentest_asks`).
+New practice set `dev_open2` (48): detection 69.3 -> 74.7%, false alarms the same; dev unchanged. **Sealed `holdout8` (45) once, before -> now:
+detection 54.2 -> 62.5%, false alarms 1.6% (same)**, guard 100%; pentest `required` recall 39.2 -> 37.2%, precision 87.0 -> 82.6%. Built but off: taking
+back a "security fix" nobody can confirm (29.3: false alarms 13.5 -> 7.8% on practice, detection -1.9, limit 1). Do not tune on `holdout8`; no sealed set is
+left. Needs the next release.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -1110,7 +1116,7 @@ guard 100%. Dev pentest recall 94.3 -> 91.1%. Do not tune on `holdout7`; no seal
 and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 26.3, three voices, 3 passes): detection 97.2%, false alarms
 6.9%, category F1 0.805, risk within one 97.1%, test recall 96.8%, guard 100%. Manual QA (rules + models): on the sealed `qa_holdout3`
 macro F1 0.78-0.80, file hit@3 85-91%, `required` recall 62.5% (1 Jan, plan step 25.7). Security on `holdout6` (real hole-opening
-commits, 1 Jan): detection 56.7%; on `holdout7` with steps 27-28: 75.6%, false alarms 23.1%. No sealed set is left.
+commits, 1 Jan): detection 56.7%; on `holdout7` with steps 27-28: 75.6%, false alarms 23.1%; on `holdout8` with step 29: 62.5%, false alarms 1.6%. No sealed set is left.
 OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the team's OK. `main` has no required checks: never
 use `gh pr merge --auto`; merge only after reading every check green.
 
