@@ -1113,10 +1113,14 @@ examples stay on v0.3.5 until the image is published, signed and pinned.
 **Release v1.0.0 (2 Jan 2027, `Plan step: none (packaging)`):** `main` 09ac805,
 `ghcr.io/ahmedtamermahmoud/change-intel@sha256:b47ba6e5cebd535ee22bd21ffa65785eefecaeeb246ba0c93bcb44c132823d5a`, signed (signature and SBOM in the registry; `cosign verify` not run
 here); pinned in the GitHub, nightly and GitLab examples, the docs and the demo README, and the client examples now name the three models. A
-pipeline copied before it needs the new pin and `model=` line together (docs/engine-image.md). The client demo stays on v0.3.4.
+pipeline copied before it needs the new pin and `model=` line together (docs/engine-image.md). The client demo moved to it the same day (below).
 
 **Repository tidied (2 Jan 2027, `Plan step: none (docs)`):** new front-page README, a docs index (`docs/README.md`), an up-to-date engine guide;
 five older documents moved to `docs/archive/` with every link updated. Nothing deleted, no code changed.
+
+**Client demo on v1.0.0 (2 Jan 2027, `Plan step: none (demo)`, about $0.1):** demo `main` 8d53440 (both workflows re-pinned, three models; pushed directly). The 5 open PRs
+re-run, one run each: as on v0.3.4, except **#17 (logout keeps the session alive): medium, no review, gate passes** (high on v0.3.4). Six repeats each: high in 3 of 6 on
+v1.0.0, 5 of 6 on v0.3.4 (too few to call a difference); every run asks for a pentest. Nothing tuned on it. Nightly clean. Runbook updated.
 
 ## 7. Milestones
 
@@ -1131,7 +1135,7 @@ five older documents moved to `docs/archive/` with every link updated. Nothing d
 ## 8. Next steps (2 Jan 2027)
 
 **Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 and 22 are done, as is the engine work of 25-30 (section 6; label checks and text reading by people are open); release **v1.0.0** is pinned in the examples
-and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 26.3, three voices, 3 passes): detection 97.2%, false alarms
+and docs; the client demo runs it too (section 6). Security dev reference (step 26.3, three voices, 3 passes): detection 97.2%, false alarms
 6.9%, category F1 0.805, risk within one 97.1%, test recall 96.8%, guard 100%. Manual QA (rules + models): on the sealed `qa_holdout3`
 macro F1 0.78-0.80, file hit@3 85-91%, `required` recall 62.5% (1 Jan, plan step 25.7). Security on `holdout6` (real hole-opening
 commits, 1 Jan): detection 56.7%; on `holdout7` with steps 27-28: 75.6%, false alarms 23.1%; on `holdout8` with step 29: 62.5%, false alarms 1.6%; on `holdout9`: 77.8% and 10.7%. No sealed set is left.
@@ -1139,7 +1143,7 @@ OpenRouter key: limit $70, about $47.7 used (14 Dec); more spending needs the te
 use `gh pr merge --auto`; merge only after reading every check green.
 
 1. **Live demo on unseen pull requests (final presentation, 3-7 Jan 2027), the last open milestone.** The client demo
-   (`abdelrahman-eladwy/change-intel-client-demo`) is on v0.3.4. Before the demo: add a **second GitHub account** as a reviewer
+   (`abdelrahman-eladwy/change-intel-client-demo`) is on v1.0.0. Before the demo: add a **second GitHub account** as a reviewer
    of the `security-review` environment, then turn on `enforce_admins` (plan step 21.4 tests exactly this: approval, a new
    commit after approval, the nightly); close #5 and the trial PRs #14-#17, never merge them.
    Running order, set-up checklist and expected results: [docs/live-demo-runbook.md](docs/live-demo-runbook.md) (15 Dec; the old

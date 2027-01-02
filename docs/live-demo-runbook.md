@@ -4,7 +4,7 @@
 tuned on what it shows (accuracy plan, rule 3). This replaces `docs/archive/management-demo.md` (24 Nov) for the final: that guide
 shows the old set-up, with our engine copied into the demo repository and our own scanners.
 
-**Goal, about 25 minutes:** show on GitHub, on pull requests nobody has run before, that the agent (the v0.3.4 container)
+**Goal, about 25 minutes:** show on GitHub, on pull requests nobody has run before, that the agent (the v1.0.0 container)
 plugs into a client's own pipeline, decides which of the client's scans run, asks a human when it matters, points testers
 at the right code, and that its gate cannot be fooled. Then a live challenge on security fixes published days ago.
 
@@ -12,7 +12,7 @@ at the right code, and that its gate cannot be fooled. Then a live challenge on 
 
 | Part | Why it is unseen |
 |---|---|
-| Scenario PRs (section 4) | Opened fresh on the day from the 8 patches of the 14 Dec client simulation (`change-intel/live_suite/client_sim/patches/`): new branches and new runs on v0.3.4. The patches are known; the runs are not. |
+| Scenario PRs (section 4) | Opened fresh on the day from the 8 patches of the 14 Dec client simulation (`change-intel/live_suite/client_sim/patches/`): new branches and new runs on v1.0.0. The patches are known; the runs are not. |
 | Audience PR (scene 6) | A change the audience asks for, typed in GitHub's web editor during the demo. |
 | Live challenge (section 6) | Security fixes published in the last few days, from projects in no benchmark split, assessed from the code diff only. |
 
@@ -23,8 +23,8 @@ challenge are the real test.
 
 The client demo is **[abdelrahman-eladwy/change-intel-client-demo](https://github.com/abdelrahman-eladwy/change-intel-client-demo)**:
 the Notes app, the client's own jobs (the app's tests, Gitleaks, Bandit, OSV-Scanner) and change-intel's `decide`,
-`human-review` and `gate` jobs, pinned to **v0.3.4**
-(`ghcr.io/ahmedtamermahmoud/change-intel@sha256:0132615e24f12bfdf1d0304048605757dfd4a5206e936dd771990cdbf5dc5abb`).
+`human-review` and `gate` jobs, pinned to **v1.0.0**
+(`ghcr.io/ahmedtamermahmoud/change-intel@sha256:b47ba6e5cebd535ee22bd21ffa65785eefecaeeb246ba0c93bcb44c132823d5a`).
 Only its owner can change its settings.
 
 | # | Who | What | Why |
@@ -39,7 +39,12 @@ Only its owner can change its settings.
 Items 1-3 are also plan step **21.4** (the gate on GitHub with two people). Record its result in the plan's progress
 log when the rehearsal (section 3) has run.
 
-**Freeze:** keep the demo on v0.3.4. If a new release must be shown, re-pin with
+**Checked on v1.0.0 (2 Jan 2027, the 5 open pull requests, one run each):** both YAML imports (#5, #16) critical, review required, Bandit and OSV fail;
+the `/apis/` edit (#14) low, the app's own test fails; `SameSite=Strict` (#15) medium, gate passes; nightly clean. **The logout change (#17)
+came out medium, so no approval was asked and the gate passed**; on v0.3.4 it was high. Repeated 6 times on each version: high in 3 of 6 on v1.0.0
+and 5 of 6 on v0.3.4. Every run named the problem and asked for a pentest. The scenarios of section 4 are not yet rehearsed on v1.0.0.
+
+**Freeze:** keep the demo on v1.0.0. If a new release must be shown, re-pin with
 `python change-intel/demo/setup_demo_repo.py <demo checkout> --client --engine-image <digest>` and run the rehearsal again.
 
 ## 3. Rehearsal, 1-2 days before (about 30 minutes, about $0.05)
