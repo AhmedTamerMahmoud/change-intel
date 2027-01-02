@@ -3,7 +3,7 @@
 For the team. This tracks the improvements to the client pipeline (the "decision maker" design) that need **no
 accuracy-plan step**: none of them changes how the agent decides (rules, prompts, catalogue, verdicts). It sits next to
 the roadmap in PR #74 (`docs/merge-and-dependency-roadmap.md`), which covers the merge check and dependency check
-items that do need plan steps. The handover of 3-5 Dec (`docs/handover-2026-12-05.md`) is the state before this.
+items that do need plan steps. The handover of 3-5 Dec (`docs/archive/handover-2026-12-05.md`) is the state before this.
 
 ## 1. At a glance
 

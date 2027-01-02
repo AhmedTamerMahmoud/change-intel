@@ -415,4 +415,4 @@ where hotspots point; the dev reference above includes them.
 | Engine image and releases | [docs/engine-image.md](engine-image.md) ("Releases") |
 | Manual QA results | `benchmark/results/20261214-step20.5_*` (`qa_holdout2`), `20261214-step19.6_*` (`qa_holdout`), `20261214-step21.2_*` (practice set); guide `change-intel/benchmark/qa_cases/README.md` |
 | Client selection results | `benchmark/results/20261203-step14.2_client-replay.json`, `20261203-step14.3_advisory-replay.json` |
-| Latest handover (3-5 Dec) | [docs/handover-2026-12-05.md](handover-2026-12-05.md) |
+| Latest handover (3-5 Dec) | [docs/archive/handover-2026-12-05.md](archive/handover-2026-12-05.md) |

@@ -1,6 +1,6 @@
 """Live challenge: run the engine on a security fix published days ago, that nobody on the team has seen.
 
-For the management demo (docs/management-demo.md): management picks one advisory from a fresh list, the engine
+For the management demo (docs/archive/management-demo.md): management picks one advisory from a fresh list, the engine
 assesses its fix commit live, then the advisory is revealed next to the verdict. Not the benchmark: nothing is tuned
 on what it shows (accuracy plan, rule 3).
 

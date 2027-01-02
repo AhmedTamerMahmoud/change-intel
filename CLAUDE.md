@@ -51,6 +51,7 @@ agreement.
 
 ```
 CLAUDE.md                     this file
+README.md, docs/README.md     front page, index of the documents (older ones in docs/archive/)
 .github/workflows/            CI: engine tests + rules-only benchmark, CI-scripts tests (Linux + Windows), plan check,
                               `measure tests` (test runtimes, 5.1), nightly full-scan trial, weekly advisory pack (D3)
 change-intel/
@@ -203,7 +204,7 @@ section 8).
 **New (14 Nov):** OpenRouter provider; benchmark reports model fallbacks and stops when credit runs out.
 **Phase 1 of the test selection plan (14 Nov):** change facts (`src/change_intel/facts.py`) and
 fact-triggered tests (`triggers` in `policy/tests.toml`), new `sca_new_packages` check
-(`ci/deps/new_packages.py`). Details: `docs/test-selection-plan.md`.
+(`ci/deps/new_packages.py`). Details: `docs/archive/test-selection-plan.md`.
 **Phase 3 (16 Nov, branch `phase3-containers-iac`):** the image scan builds only Dockerfiles whose build
 context the change touched (`scope = "changed"`, fail closed); new trigger-only `iac_kube_linter`
 (Kubernetes / Helm); self-tests for hadolint, image scan, Checkov, Trivy config, kube-linter (run in Linux
@@ -622,7 +623,7 @@ rules (27 never called `submit_assessment`, 2 hit the step limit), so its scores
 (`setup_demo_repo.py --vendor-engine --m3`, `main` 3b89e37, default pair). All 8 PRs on GitHub as intended: #1 none (fast
 path), #3 high with the two-user test failing 4 of 11 checks (IDOR), #6 critical with pyyaml reachable at `app.py:182`, #8
 blocked by the merge check next to #7 (plus an unplanted finding: #6's import route vs #7). Model cost $0.012 for 8
-assessments. Nightly workflows disabled until demo day. Guide: `docs/management-demo.md`.
+assessments. Nightly workflows disabled until demo day. Guide: `docs/archive/management-demo.md`.
 **Management decision (after the 24 Nov demo):** green light for the agent's idea and how it works; refinements to come
 later. Management did not like how the agent plugs into a pipeline today (672-line workflow copied into each repository,
 our own scanners, GitHub only). Proposed answer, for the team to agree (1 Dec, `Plan step: none (design)`):
@@ -831,7 +832,7 @@ the YAML import reopened) found the merge-check job failing when no other PR is 
 asked for review (pyyaml 5.3.1 reachable) and the merge check found no conflict. The example's dependency job takes the
 client's mirrors and an offline pack (#80), release **v0.2.4**; the pack is built, checked, signed and published every week
 and the publish job proves it by pulling it back as a client (#81-#83). Handover for whoever continues:
-[docs/handover-2026-12-05.md](docs/handover-2026-12-05.md).
+[docs/archive/handover-2026-12-05.md](docs/archive/handover-2026-12-05.md).
 
 **Client pipeline tools around the gate, release v0.2.5 (6-7 Dec, PRs #85-#92, all `Plan step: none`, $0 of model cost):**
 none changes a rule, prompt, catalogue or verdict. One PR comment updated in place (`ci/client_comment.py`, #86; shows only
@@ -842,7 +843,7 @@ PR runs, evidence for 14.4 (`ci/advisory_report.py`, #90); the client's own mode
 `CHANGE_INTEL_MODEL_URL`, #89; another model is not measured); the GitLab CI adapter (`ci/gitlab_client.py` +
 `ci/gitlab/client-pipeline-example.yml`, #92: decide in `.pre`, gate in `.post`, MR approvals as the review; tested only
 against a fake GitLab API). Report and setup guide updated for the client design (#85), status page
-`docs/tool-improvements-status.md` (#91). **Review on 7 Dec found and fixed:** the comment step's `| head -n 1` under
+`docs/archive/tool-improvements-status.md` (#91). **Review on 7 Dec found and fixed:** the comment step's `| head -n 1` under
 `pipefail` (the #79 SIGPIPE pattern) and a mode line that would claim "every job runs" after 14.4 (#86); the doctor called
 admin bypass "ok" when it could not read it, and its CODEOWNERS check was a prefix match (#87); the advisory report matched
 jobs by display name, not key, and counted unreadable or unfinished results as clean, so it under-counted misses (#90); the
@@ -884,7 +885,7 @@ assess, decide, tests, Bandit, the dependency check, the gate and the comment on
 OpenRouter (`demo/client/run_local.sh`). Gemma 4 26B-A4B (`gemma4:26b-a4b-it-qat`) matched the paid pair on all 4 (06 critical),
 75-150 s per change; qwen3:8b (9-18 s) and gpt-oss:20b (63-126 s) rated 06 medium. The gate blocked 06 under every model (Bandit
 + dependency check). One pass, a smoke test, not a benchmark; the CI default is unchanged. Details:
-[docs/local-model-demo-trial.md](docs/local-model-demo-trial.md).
+[docs/archive/local-model-demo-trial.md](docs/archive/local-model-demo-trial.md).
 
 **Semgrep in the image, release v0.2.7, plan steps 16-17 (9-10 Dec, PRs #99, #103, #104 and this branch):** v0.1.0-v0.2.6 skipped the
 48 AST rules silently in client pipelines (no Semgrep in the image); v0.2.7 (`main` 594d163,
@@ -1114,6 +1115,9 @@ examples stay on v0.3.5 until the image is published, signed and pinned.
 here); pinned in the GitHub, nightly and GitLab examples, the docs and the demo README, and the client examples now name the three models. A
 pipeline copied before it needs the new pin and `model=` line together (docs/engine-image.md). The client demo stays on v0.3.4.
 
+**Repository tidied (2 Jan 2027, `Plan step: none (docs)`):** new front-page README, a docs index (`docs/README.md`), an up-to-date engine guide;
+five older documents moved to `docs/archive/` with every link updated. Nothing deleted, no code changed.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -1139,7 +1143,7 @@ use `gh pr merge --auto`; merge only after reading every check green.
    of the `security-review` environment, then turn on `enforce_admins` (plan step 21.4 tests exactly this: approval, a new
    commit after approval, the nightly); close #5 and the trial PRs #14-#17, never merge them.
    Running order, set-up checklist and expected results: [docs/live-demo-runbook.md](docs/live-demo-runbook.md) (15 Dec; the old
-   24 Nov guides `docs/management-demo.md` and `change-intel/demo/REHEARSAL.md` show the earlier set-up). The 14 Dec simulation's 8
+   24 Nov guides `docs/archive/management-demo.md` and `change-intel/demo/REHEARSAL.md` show the earlier set-up). The 14 Dec simulation's 8
    pull requests are a replayable suite (`live_suite/client_sim/`) and a good script for the demo.
 2. **Team decisions waiting:** step 15 (PR #78) and the roadmap (PR #74); whether to top up the OpenRouter key; whether the
    manual QA model's extra `consider` alerts on harmless changes (3 of 17 on `qa_holdout3`) are acceptable.

@@ -224,7 +224,7 @@ from the pull request, so a PR cannot weaken the checks that judge it. No `pull_
 a commit SHA.
 
 Full reference (every input, every script): `change-intel/ci/README.md`. Demo runbooks: `change-intel/demo/REHEARSAL.md`,
-[management-demo.md](management-demo.md).
+[management-demo.md](archive/management-demo.md).
 
 ## 4. Changing what runs
 

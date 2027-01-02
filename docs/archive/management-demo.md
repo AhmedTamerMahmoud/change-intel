@@ -1,6 +1,6 @@
 # Management demo: the whole pipeline on a public demo repository
 
-> **For the 31 Dec final, use [live-demo-runbook.md](live-demo-runbook.md)** (the client demo on v0.3.4). This guide shows the
+> **For the 31 Dec final, use [live-demo-runbook.md](../live-demo-runbook.md)** (the client demo on v0.3.4). This guide shows the
 > 24 Nov set-up, with our engine copied into the demo repository and our own scanners.
 
 Prepared 24 Nov 2026 by the demo repository's owner (GitHub `BRHM1`), with a Claude session. `Plan step: none (demo)`: nothing in the engine, rules,

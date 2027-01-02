@@ -1,7 +1,7 @@
 # Live demo runbook: unseen pull requests on the client demo (final presentation, 3-7 January 2027)
 
 `Plan step: none (demo)`. Nothing in the engine, rules, prompts, catalogue or labels changes for the demo, and nothing is
-tuned on what it shows (accuracy plan, rule 3). This replaces `docs/management-demo.md` (24 Nov) for the final: that guide
+tuned on what it shows (accuracy plan, rule 3). This replaces `docs/archive/management-demo.md` (24 Nov) for the final: that guide
 shows the old set-up, with our engine copied into the demo repository and our own scanners.
 
 **Goal, about 25 minutes:** show on GitHub, on pull requests nobody has run before, that the agent (the v0.3.4 container)
@@ -136,7 +136,7 @@ Have every PR open in a browser tab beforehand.
 
 ## 6. Live challenge: fixes nobody has seen
 
-Unchanged from the 24 Nov demo (`docs/management-demo.md` section 5). The morning of the demo, from `change-intel/`
+Unchanged from the 24 Nov demo (`docs/archive/management-demo.md` section 5). The morning of the demo, from `change-intel/`
 (free, lists only):
 
 ```bash
