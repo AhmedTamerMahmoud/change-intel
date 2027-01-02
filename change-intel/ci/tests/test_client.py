@@ -1075,12 +1075,12 @@ def test_example_deps_step_checks_the_pack(tmp_path, pack, ok, mounted):
         assert args[args.index(name) - 1] == "-e"      # by name: the value is not on the command line
 
 
-PAIR = "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"
+MODELS = "openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen4-35b-a3b"
 
 
 @pytest.mark.parametrize("key, model, url, ok, want_model, want_config", [
     ("", "", "", True, "none", None),                                       # no key: rules only
-    ("k", "", "", True, PAIR, None),                                        # the measured pair
+    ("k", "", "", True, MODELS, None),                                      # the measured three
     ("", "ollama:qwen3:8b", "http://host.docker.internal:11434", True, "ollama:qwen3:8b",
      '[ollama]\nurl = "http://host.docker.internal:11434"\n'),
     ("k", "openrouter:my-model", "https://u:t@llm.corp/v1", True, "openrouter:my-model",

@@ -1109,6 +1109,11 @@ tune on `holdout9`; no sealed set is left.
 step 30; only the version number changes. The team adds nothing more to the image before the presentation (Ahmed Tamer's decision). The
 examples stay on v0.3.5 until the image is published, signed and pinned.
 
+**Release v1.0.0 (2 Jan 2027, `Plan step: none (packaging)`):** `main` 09ac805,
+`ghcr.io/ahmedtamermahmoud/change-intel@sha256:b47ba6e5cebd535ee22bd21ffa65785eefecaeeb246ba0c93bcb44c132823d5a`, signed (signature and SBOM in the registry; `cosign verify` not run
+here); pinned in the GitHub, nightly and GitLab examples, the docs and the demo README, and the client examples now name the three models. A
+pipeline copied before it needs the new pin and `model=` line together (docs/engine-image.md). The client demo stays on v0.3.4.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
@@ -1119,9 +1124,9 @@ examples stay on v0.3.5 until the image is published, signed and pinned.
 | 17 Dec | M3: model comparison, PR comment report, merge logic-bug check + dependency auto-fix (first versions) | Built and measured (accuracy plan steps 1-5 done 21 Nov); holdout scoring moved to 21 Nov by team agreement (once, 3 repeats) |
 | 3-7 Jan 2027 (was 31 Dec) | Final submission and presentation (organizer's new dates; slot shared separately; weekly meeting 4 on 31 Dec): live demo on unseen PRs, final benchmark report, setup guide | Report and setup guide done 22 Nov (brought forward at Ahmed Tamer's request), report corrected 12 Dec (numbers without case names, all four hidden sets): `docs/final-report.md`, `docs/setup-guide.md`; live demo not yet run |
 
-## 8. Next steps (28 Dec 2026)
+## 8. Next steps (2 Jan 2027)
 
-**Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 and 22 are done; release **v0.3.5** is pinned in the examples
+**Where we stand:** accuracy plan steps 1-14, 16-20 and 21.1-21.3 and 22 are done, as is the engine work of 25-30 (section 6; label checks and text reading by people are open); release **v1.0.0** is pinned in the examples
 and docs; the client demo stays on v0.3.4 (section 6). Security dev reference (step 26.3, three voices, 3 passes): detection 97.2%, false alarms
 6.9%, category F1 0.805, risk within one 97.1%, test recall 96.8%, guard 100%. Manual QA (rules + models): on the sealed `qa_holdout3`
 macro F1 0.78-0.80, file hit@3 85-91%, `required` recall 62.5% (1 Jan, plan step 25.7). Security on `holdout6` (real hole-opening
