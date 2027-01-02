@@ -38,12 +38,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The engine image, pinned by digest: release v0.3.5, signed with cosign (docs/engine-image.md, "Releases";
+  # The engine image, pinned by digest: release v1.0.0, signed with cosign (docs/engine-image.md, "Releases";
   # verify it before you pin it, and pin a newer release's digest to upgrade). The gate's --require-fingerprints
   # needs v0.2.2 or later, the merge / dependency checks' `--check` v0.2.3 or later,
   # the dependency job's mirrors and offline pack v0.2.4 or later (older images ignore them),
   # the PR comment jobs v0.2.5 or later (older images: no comment); the AST (Semgrep) rules v0.2.7 or later.
-  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:88b8af4ffbcaf1155f18d2f63ceb38b4d42aa5928fc6e239017968d79d264a80
+  CHANGE_INTEL_IMAGE: ghcr.io/ahmedtamermahmoud/change-intel@sha256:b47ba6e5cebd535ee22bd21ffa65785eefecaeeb246ba0c93bcb44c132823d5a
 
 jobs:
   # ---------------------------------------------------------------------------------------------- change-intel
@@ -84,15 +84,15 @@ jobs:
           # CHANGE_INTEL_MODEL, e.g. "ollama:qwen3:8b" (Ollama) or "openrouter:<model>" (any OpenAI-compatible server:
           # vLLM, LM Studio, a gateway), and CHANGE_INTEL_MODEL_URL, its address as the runner's container sees it
           # (a self-hosted runner, or http://host.docker.internal:11434 for one on the runner itself; a secret when it
-          # holds a user name or token). Unset: the measured pair on OpenRouter when the key is set, else rules only.
-          # Another model is not measured: our accuracy numbers are for the pair. The rules' floor and the guard
+          # holds a user name or token). Unset: the three measured models on OpenRouter when the key is set, else rules only.
+          # Another model is not measured: our accuracy numbers are for these three. The rules' floor and the guard
           # stay the same whatever the model.
           CHANGE_INTEL_MODEL: ${{ vars.CHANGE_INTEL_MODEL }}
           CHANGE_INTEL_MODEL_URL: ${{ secrets.CHANGE_INTEL_MODEL_URL || vars.CHANGE_INTEL_MODEL_URL }}
         run: |
           set -euo pipefail
           model=none
-          if [ -n "$OPENROUTER_API_KEY" ]; then model="openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b"; fi
+          if [ -n "$OPENROUTER_API_KEY" ]; then model="openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen4-35b-a3b"; fi
           if [ -n "$CHANGE_INTEL_MODEL" ]; then
             [[ "$CHANGE_INTEL_MODEL" =~ ^[A-Za-z0-9:._/+-]+$ ]] || { echo "::error::CHANGE_INTEL_MODEL is not a model name"; exit 1; }
             model="$CHANGE_INTEL_MODEL"

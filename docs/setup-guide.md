@@ -8,7 +8,7 @@ Three ways to use the engine:
 | [2. In a client's own pipeline](#2-in-a-clients-own-pipeline-recommended) **(recommended)** | a repository that already has its own security jobs: change-intel decides which run and judges their results, and ships no scanners | about 30 minutes |
 | [3. Our full pipeline](#3-our-full-pipeline) | a repository with no security jobs of its own: our pipeline brings the scans too | about 20 minutes |
 
-Updated 29 Dec 2026 for engine image v0.3.5. Background: [decision-maker-integration.md](decision-maker-integration.md).
+Updated 2 Jan 2027 for engine image v1.0.0. Background: [decision-maker-integration.md](decision-maker-integration.md).
 
 ## 1. On your machine
 
@@ -88,8 +88,8 @@ chosen jobs run as a child pipeline (`ci/gitlab/client-pipeline-example.yml`, ne
 ### 2.1 Steps
 
 1. **Pick and check the image.** Pin a release digest from [engine-image.md, "Releases"](engine-image.md#releases), never
-   `main`. Current: **v0.3.5**,
-   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:88b8af4ffbcaf1155f18d2f63ceb38b4d42aa5928fc6e239017968d79d264a80`.
+   `main`. Current: **v1.0.0**,
+   `ghcr.io/ahmedtamermahmoud/change-intel@sha256:b47ba6e5cebd535ee22bd21ffa65785eefecaeeb246ba0c93bcb44c132823d5a`.
    Check its signature first:
 
    ```bash

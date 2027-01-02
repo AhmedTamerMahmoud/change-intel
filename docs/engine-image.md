@@ -110,6 +110,7 @@ release's tag, and the `ci/` folder inside its image, still pin the release befo
 
 | Release | Date | Commit | Image (pin this) |
 |---|---|---|---|
+| v1.0.0 | 2 Jan 2027 | 09ac805 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:b47ba6e5cebd535ee22bd21ffa65785eefecaeeb246ba0c93bcb44c132823d5a` |
 | v0.3.5 | 28 Dec 2026 | f5a0e42 | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:88b8af4ffbcaf1155f18d2f63ceb38b4d42aa5928fc6e239017968d79d264a80` |
 | v0.3.4 | 27 Dec 2026 | b56c88a | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:0132615e24f12bfdf1d0304048605757dfd4a5206e936dd771990cdbf5dc5abb` |
 | v0.3.3 | 14 Dec 2026 | c47801b | `ghcr.io/ahmedtamermahmoud/change-intel@sha256:d1f6e14a119350539d34f49fb15d7bb133a2bca274d7e9f1a0c502a9f3d96a88` |
@@ -221,7 +222,15 @@ refusal (22.3). The examples pinned it until v0.3.5.
 v0.3.5: **job choice on GitLab** (plan step 14.4). Copy the new `ci/gitlab/client-pipeline-example.yml` and move
 the security jobs to `.gitlab/security-jobs.yml`; it needs this image. Also for GitLab: the dependency check
 completes (it got `HEAD` instead of a commit id and always asked for review), and an approval given before the last push
-no longer counts. GitHub pipelines need no change. The GitHub, nightly and GitLab examples pin it.
+no longer counts. GitHub pipelines need no change. The examples pinned it until v1.0.0.
+
+v1.0.0: accuracy-plan steps 23 and 25-30. **Three models** assess a change (`google/gemma-4-31b-it`, `qwen/qwen3.8-27b`,
+`qwen/qwen4-35b-a3b`; plan step 26.3) and the third is also asked three times who could attack the change (27-29). Manual QA scores
+each change first and writes test steps only when a person is needed (25). The attacker question runs only when the third
+model is named. The PR comment and every summary are in plain words (26.9), the merge check reads Django (26.4), the dependency check reads
+templates and loaded modules (26.5). **A pipeline copied before v1.0.0 still names two models:** move the pin and the `model=` line
+together, and on GitHub and GitLab copy the lines that set `CHANGE_INTEL_QA_PR_TEXT` (the pull request's own words, for
+manual QA only). The GitHub, nightly and GitLab examples pin it.
 
 ## Use it elsewhere
 
@@ -230,7 +239,7 @@ docker build -t change-intel change-intel/                    # or pull the publ
 docker run --rm -v "$PWD:/src" -w /src change-intel assess --repo . --base origin/main --head HEAD --text
 docker run --rm -v "$PWD:/src" -w /src change-intel reach --repo . --all
 docker run --rm -e OPENROUTER_API_KEY -v "$PWD:/src" -w /src change-intel assess --repo . --base origin/main \
-  --head HEAD --model openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b
+  --head HEAD --model openrouter:google/gemma-4-31b-it+openrouter:qwen/qwen3.8-27b+openrouter:qwen/qwen4-35b-a3b
 ```
 
 On GitLab CI or Jenkins, the `full` image can be the job image itself (`image: .../change-intel:<digest>-full`
