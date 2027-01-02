@@ -1105,6 +1105,10 @@ were tried; both off: the first gained 10 points on practice but 3 on the hidden
 once, engine as shipped: pentest `required` recall 73.0%, precision 74.2%, on harmless 7.1%; detection 77.8%, false alarms 10.7%**, guard 100%. Do not
 tune on `holdout9`; no sealed set is left.
 
+**Version 1.0.0 (2 Jan 2027, `Plan step: none (packaging)`):** the next release is **v1.0.0**, not v0.3.6 (never tagged). Same engine as after plan
+step 30; only the version number changes. The team adds nothing more to the image before the presentation (Ahmed Tamer's decision). The
+examples stay on v0.3.5 until the image is published, signed and pinned.
+
 ## 7. Milestones
 
 | Date (assumed) | Milestone | Status |
