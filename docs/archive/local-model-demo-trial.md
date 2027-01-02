@@ -44,7 +44,7 @@ CLIENT_REPO=../../change-intel-client-demo MODEL=gemma4:26b-a4b-it-qat \
     05-new-endpoint=441ae2f 06-yaml-import-v023=8c8a6d7
 ```
 
-[`demo/client/run_local.sh`](../change-intel/demo/client/run_local.sh) checks out each `origin/demo/<name>` branch in
+[`demo/client/run_local.sh`](../../change-intel/demo/client/run_local.sh) checks out each `origin/demo/<name>` branch in
 a temporary worktree and removes the worktree when it's done. Output goes to `demo/client/out/<model>/<name>/`. The
 bases are the commits the demo changes were made on: 01, 03 and 05 are already merged into the demo repo's `main`.
 Locally the gate exits 1 on every change, even 01: Gitleaks and OSV-Scanner are not run and nobody approves, so it fails
